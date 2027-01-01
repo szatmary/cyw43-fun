@@ -24,7 +24,7 @@
 //
 // cyw_setsockopt() fails with ENFILE if CYW_NET_TLS_CONNECTIONS are in use, also by a socket that has failed
 // and is not closed yet, and with EIO if the Pico's oscillator gives no random numbers.
-// cyw_recv() gives 0 only after the goodbye of the server. A connection that ends without one fails with
+// cyw_recv() and cyw_poll() only know of data that is checked. cyw_recv() gives 0 only after the goodbye of the server. A connection that ends without one fails with
 // ECONNRESET: somebody else may have cut it. cyw_shutdown() cannot end only our side and fails with EOPNOTSUPP.
 //
 // The chip asks the Pico for roots while it connects. Every call that looks at a socket answers, for all

@@ -8,7 +8,7 @@
 
 #ifdef CYW_NET_TLS
 #ifndef CYW_NET_TLS_CONNECTIONS
-#define CYW_NET_TLS_CONNECTIONS 1  // at a time, 22 KB of the chip each
+#define CYW_NET_TLS_CONNECTIONS 1  // at a time, see "TLS" in DESIGN.md for their memory
 #endif
 #ifndef CYW_NET_SOCKETS
 #define CYW_NET_SOCKETS 3     // TLS needs the room
@@ -83,7 +83,12 @@ typedef struct {
     uint32_t state;
     uint32_t eof;              // the other side has ended
     int32_t error;
-    uint32_t rx_in, tx_out;
+    uint32_t rx_in;
+#ifdef CYW_NET_TLS
+    uint32_t rx_ahead;         // TLS: text up to here is in the ring, but after rx_in it may be forged. It goes into the
+                               // holding buffer of tls/tls.c and no further. Written before rx_in, so it is never behind it
+#endif
+    uint32_t tx_out;
     uint32_t parent;           // socket + 1 it came from, while it waits for accept()
     uint32_t local_ip, remote_ip;
     uint16_t local_port, remote_port;  // host byte order

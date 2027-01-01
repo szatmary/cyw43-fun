@@ -446,6 +446,9 @@ static int take_free(int kind) {
         return i;
     uint32_t rx = pico[i].rx_out, tx = pico[i].tx_in;
     status[i] = (net_status_t){.rx_start = rx, .rx_in = rx, .tx_out = tx};
+#ifdef CYW_NET_TLS
+    status[i].rx_ahead = rx;
+#endif
     sockets[i].kind = kind;
     sockets[i].tx_given = tx;
     return i;
@@ -514,7 +517,7 @@ static void step_tcp(int i) {
     uint32_t state = status[i].state;
     if (!p || (state != NET_CONNECTED && state != NET_CLOSING))
         return;
-    uint32_t unread = status[i].rx_in - pico[i].rx_out;
+    uint32_t unread = net_tls(i) ? tls_uncollected(i) : status[i].rx_in - pico[i].rx_out;
     net_window(i, CYW_NET_RX_BYTES - unread);
     if (!net_send(i, pico[i].tx_in))
         return;

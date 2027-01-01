@@ -34,7 +34,7 @@ typedef struct {
     const net_protocol_t *protocol;  // NULL = the plain bytes
 #ifdef CYW_NET_TLS
     struct net_tls *tls;         // NULL = without
-    uint32_t room;               // for plain text, from net_window()
+    uint32_t room;               // for the plain text of a protocol, from net_window()
 #endif
     union {
         struct tcp_pcb *tcp;
@@ -102,6 +102,7 @@ uint32_t tls_acknowledged(int i, uint32_t bytes);  // gives how many bytes from 
 void tls_round(int i);                      // before the round of what is above. Can end the connection
 bool tls_busy(int i);                       // another round can do something at once
 void tls_window(int i, uint32_t room);
+uint32_t tls_uncollected(int i);            // text in the ring that the Pico has not read, genuine or not
 uint32_t tls_room(int i);
 void tls_write(int i, const void *data, uint32_t bytes);  // takes what tls_room() says
 void tls_flush(int i);

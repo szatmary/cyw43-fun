@@ -16,7 +16,7 @@ All network and Bluetooth protocol code runs in the chip. The Pico has only the 
 | `wpa_key.c` | makes the key of a network's name and password, in `chip/key.c` between everything else: 0.7 s, rounds of the main loop of up to 4 ms. The firmware needs 2.2 s for it, in which the whole chip stands still. Password and key are wiped from the chip program's memory afterwards |
 | `http/` | HTTP/1.1 client and server engine. Runs in the chip; the Pico opens requests as file descriptors |
 | `mqtt/` | MQTT 3.1.1 client engine, with the CMake option `CYW_NET_MQTT`. Runs in the chip; the Pico has a file descriptor for each broker |
-| `tls/` | TLS 1.2 client, with the CMake option `CYW_NET_TLS`: `tls_client.c` with BearSSL, micro-ecc and the chip's ROM; roots, names and random numbers on the Pico |
+| `tls/` | TLS 1.2 client, with the CMake option `CYW_NET_TLS`: `tls_client.c` is the handshake with BearSSL, micro-ecc and the chip's ROM, `tls_record.c` the records after it; roots, names, random numbers and text that is not checked yet on the Pico |
 | `ap/` | access point with a DHCP and a DNS server, with the CMake option `CYW_NET_AP`. Both servers run in the chip |
 | `mdns/` | the device's name and services in the local network (multicast DNS, DNS-SD), with the CMake option `CYW_NET_MDNS`. Runs in the chip, for the Pico (`cyw_mdns.h`) and for protocols in the chip (`net_mdns.h`) |
 | `esphome/` | the device side of ESPHome's native API for Home Assistant, with the CMake option `CYW_NET_ESPHOME`. Runs in the chip; the Pico has one file descriptor for the device |
@@ -114,15 +114,29 @@ with the ring of 4096, did not help enough to be an option.
 `chip/tls.c` sits between TCP and everything above it. Plain sockets, HTTP and MQTT call `net_writable()`, `net_write()` and
 `net_flush()` and get their `received()` with plain text; none of them knows about TLS. The API is in `tls/cyw_tls.h`.
 
-- **Sending.** Without TLS, bytes go from the send ring to TCP without a copy. A record is encrypted in BearSSL's
-  buffer and copied by lwIP. The layer remembers where each record ends, and reports its plain bytes as acknowledged when
-  TCP has all of it, so the rings, and QoS 1 of MQTT, work as without TLS. A goodbye (close_notify) goes before the FIN.
-- **Receiving.** A record of up to 16 KB can only be checked when it is complete, so it needs 16.7 KB for each
-  connection. Received packets wait in lwIP's buffers until BearSSL takes them. Plain text that has no room in the ring
-  stays in BearSSL's buffer, and TCP's window closes.
+- **Sending.** Without TLS, bytes go from the send ring to TCP without a copy. A record of up to 1 KB is encrypted in a
+  buffer of the connection and copied by lwIP. The layer remembers where each record ends, and reports its plain bytes as
+  acknowledged when TCP has all of it, so the rings, and QoS 1 of MQTT, work as without TLS. A goodbye (close_notify) goes before the FIN.
+- **Receiving.** A record has up to 16 KB, and its tag, which tells if it is genuine, comes last. BearSSL stores all of it
+  first. `tls_record.c` decrypts it in place in lwIP's packets as they arrive and keeps the running tag. Only the text
+  goes on, without headers, nonces and tags and without gaps, and each packet is free when its bytes are used.
+- **Text that may be forged** goes through the receive ring at once, up to `rx_ahead`. `rx_in` follows when the tag was
+  right. The application never gets more than that: every read and `POLLIN` go by `rx_in`. So that a long record does
+  not fill the ring, the Pico collects its text in a holding buffer (`tls/tls.c`) in every call that looks at the socket.
+  Genuine text makes room as soon as it is read, and short records do not go through this buffer at all. If the tag is
+  wrong, the connection is over with `EBADMSG`, and the application has got nothing of that record.
+- **The holding buffer** has 16 KB less the receive ring, because the last part of a record can wait in the ring. Each
+  connection has its own, always there. In a shared one a server that stops in the middle of a record would hold up the
+  other connections, and memory from the heap could be missing in the middle of a transfer.
+- **HTTP and MQTT** in the chip get whole records, for which each connection has 16 KB there with one of these options.
+- A program that makes no calls for a while only slows the connection down: the ring fills, and TCP's window closes.
 - **Handshake.** BearSSL checks certificates and keys inside of one call. In a handshake that call has a stack of its
   own, and gives the main loop a turn every 5 ms between the steps of the calculations, and while it waits for a root.
-  One handshake runs at a time; others wait for it, with their connection open.
+  One handshake runs at a time, and its memory is there once: BearSSL's client (3.4 KB), its input (0.8 KB) and the stack.
+  Afterwards a connection only has its keys. Others wait with an open TCP connection; that does not count for their
+  limit of 15 s.
+- After the handshake a server can send alerts and ask for a new handshake, which is declined. `tls_record.c` takes alerts
+  that are complete in one record; BearSSL would also take one that is cut into two.
 - **Roots** are in the Pico's flash. The chip puts the hash of a name into `root`, and every call on the Pico that
   looks at a socket answers with `tls_root()`.
 - **Time** comes from SNTP in the chip (`chip/clock.c`) or from `cyw_tls_time()`. SNTP is not authenticated: who can forge

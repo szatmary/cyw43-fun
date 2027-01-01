@@ -331,7 +331,12 @@ int net_wait_more(net_wait_t *w, int late) {
 static int look(int first, int count, net_status_t *s) {
     if (follow_link() || net_tls_serve())
         return -1;
-    return cyw_net_chip_read_status(first, count, s) ? net_fail(EIO) : 0;
+    if (cyw_net_chip_read_status(first, count, s))
+        return net_fail(EIO);
+    for (int i = 0; i < count; i++)
+        if (net_tls_collect(first + i, &s[i]))
+            return -1;
+    return 0;
 }
 
 int net_look(int fd, net_status_t *s) {
@@ -583,12 +588,17 @@ int cyw_send(int fd, const void *data, size_t bytes, int flags) {
     return cyw_sendto(fd, data, bytes, flags, NULL, 0);
 }
 
+// What the application may read. With TLS rx_out can be ahead of rx_in: then the last bytes held may be forged
+static uint32_t readable(int fd, const net_status_t *s) {
+    return s->rx_in - net_fds[fd].rx_out + net_tls_held(fd);
+}
+
 static int recv_stream(int fd, const net_status_t *s, void *data, size_t bytes, int flags) {
-    uint32_t n = MIN(bytes, s->rx_in - net_fds[fd].rx_out);
-    net_ring_read(fd, net_fds[fd].rx_out, data, n);
-    if (flags & MSG_PEEK)
+    uint32_t n = MIN(bytes, readable(fd, s)), held = net_tls_read(fd, data, n, flags & MSG_PEEK), rest = n - held;
+    net_ring_read(fd, net_fds[fd].rx_out, (uint8_t *)data + held, rest);
+    if (flags & MSG_PEEK || !rest)
         return n;
-    net_fds[fd].rx_out += n;
+    net_fds[fd].rx_out += rest;
     return net_tell(fd) ? -1 : (int)n;
 }
 
@@ -617,7 +627,7 @@ int cyw_recvfrom(int fd, void *data, size_t bytes, int flags, struct sockaddr *f
         net_status_t s;
         if (net_look(fd, &s))
             return -1;
-        if (s.rx_in != net_fds[fd].rx_out)
+        if (readable(fd, &s))
             return tcp ? recv_stream(fd, &s, data, bytes, flags) : recv_datagram(fd, data, bytes, flags, from, from_bytes);
         if (tcp && s.state != NET_CONNECTED && s.state != NET_ENDED)
             return net_fail(ENOTCONN);
@@ -756,7 +766,7 @@ int cyw_nonblock(int fd, bool on) {
 
 static short events_of(int fd, const net_status_t all[CYW_NET_SOCKETS]) {
     const net_status_t *s = &all[fd];
-    bool data = s->rx_in != net_fds[fd].rx_out;
+    bool data = readable(fd, s);
     uint32_t room = CYW_NET_TX_BYTES - (net_fds[fd].tx_in - s->tx_out);
     if (net_fds[fd].kind == NET_UDP)
         return (data ? POLLIN : 0) | (room >= sizeof(net_datagram_t) + CYW_NET_DATAGRAM ? POLLOUT : 0);

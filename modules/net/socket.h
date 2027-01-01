@@ -14,6 +14,10 @@ typedef struct {
     bool reconnects;         // for mqtt_reconnect()
     uint32_t rx_out, tx_in;  // as in net_control_t
     uint32_t rx_timeout_ms, tx_timeout_ms;  // 0 = none
+#ifdef CYW_NET_TLS
+    uint8_t hold;            // + 1, its holding buffer; 0 = none
+    uint16_t held, held_at;  // what the application has not read there, and where that starts. It is before rx_out
+#endif
 } net_fd_t;
 extern net_fd_t net_fds[CYW_NET_SOCKETS];
 
@@ -40,12 +44,24 @@ int net_wait_more(net_wait_t *w, int late);  // before the next look. -1 = no us
 enum { NET_HAS_TLS = 1 };
 int net_tls_name(int fd, const char *name, uint32_t bytes);
 int net_tls_serve(void);  // answers the question of a handshake for a root, if there is one
+int net_tls_collect(int fd, const net_status_t *s);  // makes room in the ring while a record is not complete
+uint32_t net_tls_held(int fd);
+uint32_t net_tls_read(int fd, void *to, uint32_t n, bool peek);  // gives how many of n bytes were held
 #else
 enum { NET_HAS_TLS = 0 };
 static inline int net_tls_name(int fd, const char *name, uint32_t bytes) {
     return net_fail(ENOPROTOOPT);
 }
 static inline int net_tls_serve(void) {
+    return 0;
+}
+static inline int net_tls_collect(int fd, const net_status_t *s) {
+    return 0;
+}
+static inline uint32_t net_tls_held(int fd) {
+    return 0;
+}
+static inline uint32_t net_tls_read(int fd, void *to, uint32_t n, bool peek) {
     return 0;
 }
 #endif
