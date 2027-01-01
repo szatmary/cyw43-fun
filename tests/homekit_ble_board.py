@@ -56,19 +56,21 @@ class Accessory(homekit_serial.Board):
         c.iid = lambda name: self.radio.numbers[name][1]
         return c
 
-    def secured(self, owner):
-        """A connection with pair-verify. Bluetooth itself may fail to begin one (reason 3e: the first packets got lost),
-        then it tries again like a phone; `lost` counts that."""
+    def begin(self, work):
+        """Returns a new connection and the result of work(connection), its first use. Bluetooth itself may fail to begin
+        one (reason 3e: the first packets got lost), then it tries again like a phone; `lost` counts that."""
         while True:
             c = self.connect()
             try:
-                owner.verify(c)
-                return c
+                return c, work(c)
             except Denied as e:
                 reason = str(e).split()[-1] if "disconnected" in str(e) else self.radio.other("disconnected")[0]
                 if reason != "3e":
                     raise Denied(f"disconnected {reason}") from e
                 self.lost += 1
+
+    def secured(self, owner):
+        return self.begin(owner.verify)[0]
 
     def paired(self):
         owner, c = Controller(), self.connect()
@@ -100,14 +102,13 @@ def pair(b):
     print("during pair-setup:", b.state())
     times = []
     for _ in range(5):
-        c = b.connect()
-        times.append(timed(owner.verify, c)[1])
+        c, (_, ms) = b.begin(lambda c: timed(owner.verify, c))
+        times.append(ms)
     print(f"pair-verify: median {statistics.median(times):.0f} ms, longest {max(times):.0f} ms")
     times, session = [], session_of(c.shared)
     for _ in range(5):
         shared = c.shared
-        c = b.connect()
-        session, ms = timed(resume, c, shared, session)
+        c, (session, ms) = b.begin(lambda c: timed(resume, c, shared, session))
         times.append(ms)
         assert c.read(c.iid(NAME)) == b"Test lamp"
     print(f"pair-resume: median {statistics.median(times):.0f} ms, longest {max(times):.0f} ms")

@@ -44,7 +44,8 @@
 // A segment without an acknowledgement is sent again after 3 or more times 2 * TCP_TMR_INTERVAL. With lwIP's 250 ms
 // each lost frame was a pause of more than a second, because the small rings leave no room for a fast retransmission
 #define TCP_TMR_INTERVAL          50
-#define LWIP_TCP_RTO_TIME         1000  // until the first acknowledgement, as RFC 6298 says
+#define LWIP_TCP_RTO_TIME         1500  // until the first acknowledgement
+#define TCP_SYNMAXRTX             12    // connect() gives up after so many of them: 18 s
 #define LWIP_HOOK_FILENAME        "lwip_hooks.h"
 #define LWIP_HOOK_TCP_INPACKET_PCB(pcb, header, ...) net_segment(pcb, header)
 #define TCP_MSS                   CYW_NET_MSS

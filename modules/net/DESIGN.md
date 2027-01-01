@@ -84,6 +84,9 @@ once; the programs took turns. Pauses in the data from the board per minute, and
 | another access point, without Bluetooth | 1.3, 1.1 | 16.5 | 0 | 3.0 s | 0.9 s |
 | 1.2 % dropped by the chip, without Bluetooth | 3.0, 2.3 | 22.7 | 0.4 | 4.3 s | 1.2 s |
 
+Until the first acknowledgement of a connection the wait is 1.5 s, 1 s in these measurements; a first segment that gets
+lost can still be a pause of 2 s.
+
 So Bluetooth is not the reason. With 1.2 % dropped the board sends 54 KB/s in place of 34. Pauses of 100 to 250 ms in
 both directions at once stay, about 50 in a minute, also without Bluetooth; they are not from lwIP's timer.
 
@@ -99,7 +102,8 @@ busy room, median and range in KB/s:
 | 4096 (default) | 270 (237 to 329) | 43 (27 to 91) | 15 (7 to 27) |
 | 8192 | 394 (263 to 495) | 128 (66 to 507) | 73 (17 to 396) |
 
-This was measured with lwIP's slow timer, see above. With the fast one, 4096 bytes and 1.2 % lost gave 82 to 104 KB/s.
+This was measured with lwIP's slow timer, see above. With the fast one, 4096 bytes and 1.2 % lost gave 82 to 187 KB/s
+in two runs.
 
 It costs 4.5 KB of chip memory for each socket, which is not there for 8 sockets. Smaller segments, 1024 or 536 bytes
 with the ring of 4096, did not help enough to be an option.
