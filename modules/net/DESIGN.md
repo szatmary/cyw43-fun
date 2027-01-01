@@ -89,6 +89,7 @@ lost can still be a pause of 2 s.
 
 So Bluetooth is not the reason. With 1.2 % dropped the board sends 54 KB/s in place of 34. Pauses of 100 to 250 ms in
 both directions at once stay, about 50 in a minute, also without Bluetooth; they are not from lwIP's timer.
+Switching off the power saving of the radio does not end them either; whether it makes them fewer is open.
 
 ### Size of the send ring
 

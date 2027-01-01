@@ -138,6 +138,20 @@ while (cyw_poll(all, 1, 1000) >= 0) {
 
 Complete programs: [web_server](../../examples/web_server), [tls](../../examples/tls), [wifi_setup](../../examples/wifi_setup), [esphome](../../examples/esphome), [homekit](../../examples/homekit) and [bluetooth](../../examples/bluetooth).
 
+## Power saving and broadcasts
+
+`cyw_net_start()` leaves the radio in the power saving mode that pico-sdk uses by default. In it a board missed about 1 of
+10 broadcasts from a PC, often several in a row; without it 0 of 1000. This matters to programs that wait for broadcasts
+or want to be found by mDNS at the first try. Switch it off after `cyw_net_start()`; the radio then takes more power:
+
+```c
+#include "pico/cyw43_arch.h"
+
+cyw43_wifi_pm(&cyw43_state, CYW43_NONE_PM);
+```
+
+Nobody sends a lost broadcast again, so some can get lost in any case.
+
 ## When something goes wrong
 
 - `cyw_net_join()` tells the reason with `errno`: `EACCES` is a wrong password, `ENOENT` means that there is no such network.
