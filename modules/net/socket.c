@@ -606,7 +606,7 @@ static short events_of(int fd, const net_status_t all[CYW_NET_SOCKETS]) {
     if (net_fds[fd].kind == NET_UDP)
         return (data ? POLLIN : 0) | (room >= sizeof(net_datagram_t) + CYW_NET_DATAGRAM ? POLLOUT : 0);
     switch (s->state) {
-    case NET_LISTENS: return waiting_for(fd, all) >= 0 ? POLLIN : 0;
+    case NET_LISTENS: return (net_fds[fd].homekit ? s->head : waiting_for(fd, all) >= 0) ? POLLIN : 0;
     case NET_CONNECTED:
         if (net_fds[fd].mqtt)
             return (data ? POLLIN : 0) | (s->head && room >= CYW_NET_TX_BYTES / 2 ? POLLOUT : 0);

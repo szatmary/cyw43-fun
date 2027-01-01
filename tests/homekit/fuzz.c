@@ -201,7 +201,8 @@ static uint32_t frames(uint8_t *to, const uint8_t *from, uint32_t bytes, const u
 
 static void fuzz_connection(void) {
     static uint8_t plain[PLAIN], sent[PLAIN * (1 + FRAME)];
-    int i = hk_ip_open(&h, now);
+    static uint8_t ring[HK_IP_RING_MIN];
+    int i = hk_ip_open(&h, now, ring, sizeof ring);
     must(i >= 0, "no connection is free");
     hk_ip_conn_t *c = &h.conn[i];
     uint64_t count = 0;

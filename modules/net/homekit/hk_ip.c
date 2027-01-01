@@ -4,9 +4,6 @@
 #include "hk_json.h"
 #include "monocypher.h"
 
-_Static_assert(!(HK_IP_RING & (HK_IP_RING - 1)) && HK_IP_RING >= 2048,
-               "the ring needs a power of two");
-
 enum { LENGTH = 2, TAG = 16 };  // around each frame
 
 enum { AID = 1 };  // the only accessory
@@ -23,11 +20,11 @@ static void start_aead(crypto_aead_ctx *a, const uint8_t key[32], uint64_t count
 }
 
 static uint8_t *place(hk_ip_conn_t *c, uint32_t at) {
-    return &c->data[at & (HK_IP_RING - 1)];
+    return (uint8_t *)&c->ring.data[at & (c->ring.size - 1)];
 }
 
 static uint32_t room(const hk_ip_conn_t *c) {
-    return HK_IP_RING - (c->ring.end + c->sealed - c->read);
+    return c->ring.size - (c->ring.end + c->sealed - c->read);
 }
 
 // HTTP takes the raw bytes, which may move the end of them back
@@ -48,7 +45,7 @@ static void open_frames(hk_ip_t *h, hk_ip_conn_t *c) {
         }
         if (c->sealed < whole) {
             // It will never fit, unless a request before it goes away
-            c->broken = !http_conn_received(&c->http) && whole > HK_IP_RING - (at - c->read);
+            c->broken = !http_conn_received(&c->http) && whole > c->ring.size - (at - c->read);
             return;
         }
         for (uint32_t i = 0; i < whole; i++)
@@ -68,6 +65,10 @@ static void open_frames(hk_ip_t *h, hk_ip_conn_t *c) {
         c->ring.end += bytes;
         http_rx(c);
     }
+}
+
+uint32_t hk_ip_room(const hk_ip_t *h, int i) {
+    return room(&h->conn[i]);
 }
 
 uint32_t hk_ip_rx(hk_ip_t *h, int i, const void *data, uint32_t bytes) {
@@ -219,11 +220,11 @@ typedef struct {
 } answer_t;
 
 static hk_in_t head_of(hk_ip_conn_t *c) {
-    return (hk_in_t){c->data, HK_IP_RING - 1, c->read, c->read + c->http.in.head_out};
+    return (hk_in_t){place(c, 0), c->ring.size - 1, c->read, c->read + c->http.in.head_out};
 }
 
 static hk_in_t body_of(hk_ip_conn_t *c) {
-    return (hk_in_t){c->data, HK_IP_RING - 1, c->read + c->http.in.head_out, c->ring.out};
+    return (hk_in_t){place(c, 0), c->ring.size - 1, c->read + c->http.in.head_out, c->ring.out};
 }
 
 static void skip_text(hk_in_t *in) {
@@ -784,7 +785,7 @@ uint32_t hk_ip_tx(hk_ip_t *h, int i, uint32_t now, const uint8_t **data) {
 
 // ---- Connections --------------------------------------------------------------------------------
 
-int hk_ip_open(hk_ip_t *h, uint32_t now) {
+int hk_ip_open(hk_ip_t *h, uint32_t now, uint8_t *ring, uint32_t bytes) {
     for (int i = 0; i < HK_SESSIONS; i++) {
         hk_ip_conn_t *c = &h->conn[i];
         if (c->open)
@@ -795,7 +796,7 @@ int hk_ip_open(hk_ip_t *h, uint32_t now) {
         c->open = true;
         c->since = now;
         c->event_at = now - HK_IP_EVENT_MS;
-        c->ring = (http_ring_t){.data = (char *)c->data, .size = HK_IP_RING};
+        c->ring = (http_ring_t){.data = (char *)ring, .size = bytes};
         http_conn_serve(&c->http, now);
         return i;
     }

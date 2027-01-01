@@ -3,6 +3,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
+#include "homekit/homekit_record.h"
 #include "mqtt/mqtt_record.h"
 
 #ifndef CYW_NET_SOCKETS
@@ -61,8 +62,10 @@ typedef struct {
     uint32_t lost;             // UDP datagrams that did not fit
     uint32_t head;             // HTTP: bytes of the head, they come first. 0 = not there yet
                                // MQTT: 0 = not connected, 2 = the broker has the subscriptions
+                               // HomeKit: bits HOMEKIT_HAS_...
     int32_t length;            // HTTP: of the body, -1 = not known
     uint32_t reply;            // HTTP: status of the reply. MQTT: subscription << 16 | its answer
+                               // HomeKit: 1 = paired
 } net_status_t;
 
 // Written by the Pico
@@ -78,7 +81,7 @@ typedef struct {
 
 typedef struct {
     uint8_t rx[CYW_NET_RX_BYTES], tx[CYW_NET_TX_BYTES];
-} net_ring_t;
+} __attribute__((aligned(4))) net_ring_t;
 
 typedef struct {
     uint32_t ip, mask, gateway, dns;  // network byte order
@@ -103,6 +106,7 @@ typedef struct {
 
 typedef struct {
     uint32_t frames_in, frames_out, no_room, no_send, lwip_assert, stack_left;
+    uint32_t longest_us;  // round of the main loop. The Pico may set it to 0
 } net_health_t;
 
 enum { NET_REUSE, NET_KEEPALIVE, NET_BROADCAST, NET_NODELAY };  // options

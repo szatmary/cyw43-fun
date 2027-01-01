@@ -9,6 +9,7 @@ typedef struct {
     bool open, nonblocking, read_ended, write_ended, error_taken;
     uint8_t kind, options;   // options: a bit for each of NET_REUSE and so on
     bool mqtt, reconnects;   // for mqtt_reconnect()
+    bool homekit;
     uint32_t rx_out, tx_in;  // as in net_control_t
     uint32_t rx_timeout_ms, tx_timeout_ms;  // 0 = none
 } net_fd_t;

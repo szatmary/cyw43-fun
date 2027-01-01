@@ -24,6 +24,7 @@ typedef struct {
     uint8_t in[700], out[HK_IP_SEND];
     uint32_t in_bytes, out_at, out_bytes;
     bool in_ended, out_ended;
+    uint8_t ring[HK_IP_RING_MIN];
 } link_t;
 
 static hk_ip_t h;
@@ -122,7 +123,8 @@ static void take(int listener) {
         return;
     }
     fcntl(fd, F_SETFL, O_NONBLOCK);
-    links[i] = (link_t){.fd = fd, .number = hk_ip_open(&h, now_ms())};
+    links[i] = (link_t){.fd = fd, };
+    links[i].number = hk_ip_open(&h, now_ms(), links[i].ring, sizeof links[i].ring);
     check(links[i].number >= 0, "hk_ip_open");
 }
 

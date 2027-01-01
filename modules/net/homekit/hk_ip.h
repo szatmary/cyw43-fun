@@ -18,10 +18,8 @@
 #include "../http/http_conn.h"
 #include "hk.h"
 
-#ifndef HK_IP_RING
-#define HK_IP_RING 2048  // for a whole request of each connection. A power of two
-#endif
 enum {
+    HK_IP_RING_MIN = 2048,
     HK_IP_PLAIN = 1024,  // most in one encrypted frame
     HK_IP_SEND = 2 + HK_IP_PLAIN + 16,
     HK_IP_BODY_START = 32,
@@ -49,7 +47,6 @@ typedef struct {
     hk_session_t session;
     http_conn_t http;
     http_ring_t ring;
-    uint8_t data[HK_IP_RING];
 } hk_ip_conn_t;
 
 typedef struct {
@@ -59,11 +56,14 @@ typedef struct {
     uint8_t frame[HK_IP_SEND];  // what hk_ip_tx() gives out, until its next call for any connection
 } hk_ip_t;
 
-int hk_ip_open(hk_ip_t *h, uint32_t now_ms);  // -1 = all in use
+// ring: for the received bytes until hk_ip_close(). A whole request must fit. Its size is a power of
+// two, at least HK_IP_RING_MIN. -1 = all connections are in use
+int hk_ip_open(hk_ip_t *h, uint32_t now_ms, uint8_t *ring, uint32_t bytes);
 // One that can be closed to make room: it has not proven who it is and does not pair just now. -1 =
 // none
 int hk_ip_dispensable(const hk_ip_t *h);
 uint32_t hk_ip_rx(hk_ip_t *h, int i, const void *data, uint32_t bytes);  // returns how many it took
+uint32_t hk_ip_room(const hk_ip_t *h, int i);  // so many bytes hk_ip_rx() takes at least
 void hk_ip_rx_end(hk_ip_t *h, int i);                                    // the other side has ended
 uint32_t hk_ip_tx(hk_ip_t *h, int i, uint32_t now_ms, const uint8_t **data);
 http_want_t hk_ip_poll(hk_ip_t *h, int i, uint32_t now_ms);

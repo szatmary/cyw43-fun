@@ -159,17 +159,24 @@ int hk_write(hk_t *hk, hk_session_t *s, uint32_t i, hk_value_t v, bool timed) {
     return HK_OK;
 }
 
+static int find_own(const hk_t *hk, uint32_t id) {  // by the number of the application
+    for (int i = 0; id != HK_OWN && i < hk->table.characteristics; i++)
+        if (hk->table.characteristic[i].id == id)
+            return i;
+    return -1;
+}
+
+bool hk_is_float(const hk_t *hk, uint32_t id) {
+    int i = find_own(hk, id);
+    return i >= 0 && hk->table.characteristic[i].format == HK_FLOAT;
+}
+
 bool hk_set(hk_t *hk, uint32_t id, hk_value_t v) {
-    for (int i = 0; id != HK_OWN && i < hk->table.characteristics; i++) {
-        const hk_characteristic_t *c = &hk->table.characteristic[i];
-        if (c->id != id)
-            continue;
-        if (!allowed(c, v))
-            return false;
-        change(hk, NULL, i, v);
-        return true;
-    }
-    return false;
+    int i = find_own(hk, id);
+    if (i < 0 || !allowed(&hk->table.characteristic[i], v))
+        return false;
+    change(hk, NULL, i, v);
+    return true;
 }
 
 bool hk_take_written(hk_t *hk, uint32_t *id, hk_value_t *v) {

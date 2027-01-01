@@ -7,9 +7,8 @@
 //
 // What the owner has to look at after calls:
 //
-// store_wanted  counts the changes of `store`. Copy the store, save it, set store_failed if that
-// did
-//               not work, and then store_saved to the value of store_wanted from before the copy.
+// store_wanted  counts the changes of `store`. Copy the store, save it, set store_failed if this
+//               failed, and then store_saved to the value of store_wanted from before the copy.
 //               Some replies wait for that
 // news          bits HK_NEWS_... that the owner clears
 // written       a bit for each characteristic that a controller has changed, see hk_take_written()
@@ -130,6 +129,7 @@ int hk_subscribe(hk_t *hk, hk_session_t *s, uint32_t i, bool on);
 int hk_write(hk_t *hk, hk_session_t *s, uint32_t i, hk_value_t v, bool timed);
 // From the application, with its own number. False = there is none, or the value is not allowed
 bool hk_set(hk_t *hk, uint32_t id, hk_value_t v);
+bool hk_is_float(const hk_t *hk, uint32_t id);  // false also if there is none
 // The next one a controller has changed. Only the last value of each is kept, so nothing can
 // overflow
 bool hk_take_written(hk_t *hk, uint32_t *id, hk_value_t *v);
