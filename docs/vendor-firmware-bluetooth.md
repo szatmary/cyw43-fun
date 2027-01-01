@@ -166,6 +166,35 @@ In our project the Bluetooth host stack (BTstack) runs on the **Wi-Fi CPU**, not
 [addons/bluetooth](../addons/bluetooth)), so these rings are driven from inside the chip; the controller firmware is the
 same either way.
 
+### The controller side, read from the ROM (code)
+
+The ring-and-doorbell description above is the *host's* view. Reading the ROM shows the controller's half, and it answers
+the first question directly: **the transport is in the ROM, not the patch.** The controller also never touches the
+chipcommon `CC_BT_*` registers (0x18000c7c / 0x18000d68 / 0x18000d6c) that the host side uses — those addresses do not
+appear anywhere in the ROM, and the whole 0x18000000 space is referenced exactly once, inside an address-translation
+helper at 0x7ba84 that folds Wi-Fi-side addresses into a local window (0x18000000→0x700000, 0x19000000→local). Instead the
+controller works a **hardware mailbox block at 0x360000**; the bridge is what mirrors that block to the chipcommon
+`CC_BT_*` registers (the mirroring itself is inferred, guess):
+
+- **Interrupt.** IRQ15 (vector 0x348, code) is the host-communication interrupt. Its stub reads a handler pointer from
+  RAM 0x201f90 and calls it; that pointer is installed by ROM routine 0x5f60, called from the transport init at 0x1a166
+  with handler **0x608bc** (and cleared to 0 by early init at 0x447c). The doorbell path is therefore wholly ROM.
+- **Service routine 0x608bc** reads mailbox status at [0x360000 + 0xa8], masked by [0x360000 + 0x84], acknowledges by
+  clearing bit 2 of +0xa8, then drives a state machine on a control struct at RAM 0x201fd0 (its state byte at +13).
+- **Transfer engine 0x606ee** is a `tbb` jump table over that state (states 0–8): a chunked copy with a data pointer at
+  +16, a chunk length at +14 and a remaining count at +20 — the controller-side counterpart of advancing the ring
+  in/out indices. The transport code runs roughly across ROM 0x60000–0x60a60 and touches the 0x360000 mailbox throughout.
+- The **HCI and Link-Manager core** is separate, around ROM 0x40000; its init at 0x406ea is the one place the ROM logs a
+  name (`BT:HCI&LM` at 0x4082c) and its state lives in data RAM at 0x206dc4–0x206f28. The transport engine hands received
+  command/ACL bytes to this core and takes event/ACL bytes back from it for the return direction.
+
+What the ROM does **not** settle: the maximum ACL payload the controller advertises, the number of HCI buffers, and the
+Number-Of-Completed-Packets flow control. The copy engine counts bytes per chunk but carries no ring-size constant — the
+4 KB ring size is the host side's (`BTSDIO_FWBUF_SIZE`). The constants 0xfb (251) and 27 sit near the HCI core (0x40bdc,
+0x41a3e), the LE data-length limits, but I did not tie them to a specific Read-Buffer-Size response, so the advertised
+caps stay **unread** (tried: scanning the HCI core for buffer-size literals; the command-response builders are not yet
+located).
+
 ## Link-layer scheduling: classic and LE
 
 The firmware programs the baseband state machine; the registers that do the work are measured in detail in
@@ -226,12 +255,11 @@ core. Our bare stack has no coexistence at all — only one radio can use the an
 
 ## What is unknown (Bluetooth)
 
-- **Which ROM function each of the four patches replaces, and what behaviour it fixes.** The patch code is disassembled
-  (structure above), but its ROM call targets and replace points are bare addresses; naming them needs the ROM itself. The
-  Bluetooth ROM is not in our hands. It can be read over the bus window
-  with `tools/monitor`, after one write that connects the Bluetooth core (`BT_WLAN_PWRUP` 0x640894 = 3); that has not been done
-  yet. With the ROM, the idle loop at 0x5f7ec, the HCI transport, the classic/LE scheduler, sleep and the coexistence
-  signalling could be read directly.
-- The grant/priority handshake between the Bluetooth and Wi-Fi cores for the antenna (needs the BT ROM and/or the `btc`
-  code in `wb.raw`).
-- The maximum HCI packet size the firmware accepts (the ring is 4 KB per direction; the per-packet cap is not read out).
+- **What each patched ROM function fixes.** The ROM is now in hand and the patch mechanism is read out (the config patch
+  table and its 14 slots, above); the slots' tail-call targets are named ROM addresses, but *why* each one is replaced —
+  the behaviour it corrects — is not recoverable without the errata, and the ROM has almost no log strings to go by.
+- The grant/priority handshake between the Bluetooth and Wi-Fi cores for the antenna (the controller side is the 0x360000
+  mailbox and the coex registers; the Wi-Fi-side `btc` arbiter in `wb.raw` is not disassembled).
+- The maximum HCI ACL payload, the HCI buffer count, and the completed-packets flow control the controller advertises.
+  The ring is 4 KB per direction (host side); the controller's copy engine carries no such cap, and the Read-Buffer-Size
+  response builder was not located in the HCI core.
