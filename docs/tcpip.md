@@ -139,7 +139,8 @@ the PC; `tls_tight.c` does not use it yet, and `CYW_NET_BARE` only.
   a byte of it. They are not lent for a window in the meantime, because a window is never taken back. More records at
   once take from the rest. With 56 blocks, the default then, two of the largest fit.
 - **All or nothing, first come first served.** `tip_expect()` is asked in each round until it is true. Only then the window grows
-  to the end of the record. It may be asked when everything before the record was read.
+  to the end of the record. It may only be asked when everything before the record was read: to save
+  blocks it moves what is there, and the Pico may still have addresses of text that it was given.
 - The blocks of a record count apart from the share of the socket, so what comes after it is held as always. Its last
   block counts for both, as it may have the beginning of the next record and stay longer.
 - **Short segments** fill each block before another one is begun, also when a gap is filled. Else 16 KB in segments of

@@ -260,7 +260,8 @@ void tip_read_datagram(tip_socket_t *s);  // the first one
 #if TIP_RECORD
 // For a record that nobody may read before all of it is there: `bytes` from the first one in s->rx on, at most
 // TIP_RECORD_MOST. True = it will have the memory for it, and the window is open so far. Call it again until then, all get it
-// in the order of their first call. What is in s->rx may move. It ends when the record was read, or the connection is over
+// in the order of their first call. It ends when the record was read, or the connection is over.
+// Only when everything before the record was read: what is in s->rx moves, and the Pico may have addresses of it
 bool tip_expect(tip_socket_t *s, uint32_t bytes);
 void tip_proved(tip_socket_t *s);         // the record is complete and may be read
 // It has memory, others wait for that, and for 5 s nothing has come or after 20 s the record is not complete: end it
