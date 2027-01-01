@@ -19,6 +19,9 @@ void cyw_bus_read_start(uint32_t address, void *to, size_t bytes);
 bool cyw_bus_busy(void);
 void cyw_box_init(int cpu, uint32_t mhz, const cyw_program_t *program);
 int cyw_wait_state(int cpu, uint32_t want);
+// Writes the unpacker and its job for a packed program, which will unpack to address `out`. What belongs to it ends at
+// `top`. Returns the address of the job; the unpacker lies before it, and the packed image must be written after it.
+uint32_t cyw_put_unpacker(const cyw_program_t *program, uint32_t out, uint32_t top, uint32_t then);
 void cyw_cancel_pop(void);  // only the Wi-Fi CPU can own queues
 void cyw_bt_air_reset(void);
 void cyw_ring(void);  // wakes a program or the loader that sleeps next to the firmware
