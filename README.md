@@ -318,7 +318,7 @@ The build prints what the program needs. About 195 KB are available, or 175 KB w
 
 With `-DCYW_FIRMWARE_COMPRESSED=ON`, off by default, the Wi-Fi firmware and the programs for the Wi-Fi CPU are stored packed (LZMA). The chip unpacks them itself before they start, so the Pico needs no RAM for it, with one exception below. `tests/net` takes 258 KB of flash instead of 378 KB; the start of Wi-Fi takes 0.43 s longer, 1.21 s instead of 0.78 s, and the start of a small program 28 ms longer. `cyw_net_start()` takes 1.37 s instead of 0.83 s in all. The free memory in the chip stays the same (all measured on a Pico W). If the packed bytes in flash are damaged, nothing starts and `cyw_run()` returns `CYW_E_DAMAGED`.
 
-A large program with little memory for variables leaves the chip no room to unpack it. The build notices that and lets the Pico unpack it while it loads; it prints `the Pico unpacks it`. `cyw_run()` then takes 13 KB of the heap and, by an estimate for 160 KB on an RP2040 at 125 MHz, about 0.9 s, so mind a watchdog. Without that memory it returns `CYW_E_NO_MEMORY`, or `malloc()` of pico-sdk panics, which is its default. This way has not run on a board yet. Programs that would save less than 4 KB stay as they are.
+A large program with little memory for variables leaves the chip no room to unpack it. The build notices that and lets the Pico unpack it while it loads; it prints `the Pico unpacks it`. An example is TLS with HTTP and MQTT when buffers and packets are as small as allowed: 97 KB, packed 64 KB. `cyw_run()` then takes 0.60 s instead of 0.08 s (measured on a Pico W at 125 MHz), 6 to 8 ms for each KB of the program, so mind a watchdog. Meanwhile it takes 13 KB of the heap, 16 KB where `malloc()` has to enlarge it. Without that memory it returns `CYW_E_NO_MEMORY` if the project defines `PICO_MALLOC_PANIC=0`; by default `malloc()` of pico-sdk panics. Programs that would save less than 4 KB stay as they are.
 
 Programs for the Bluetooth CPU and the Bluetooth firmware stay as they are. The packed firmware keeps its separate licence.
 
@@ -490,7 +490,7 @@ To build the examples, set `PICO_SDK_PATH` and run `cmake -S examples -B build -
 | `tests/psm.py` | tests of the assembler and, with a board running the monitor, the PSM |
 | `tests/rx.c` | receiving long Wi-Fi frames by DMA |
 | `tests/elrs.py` | the decoder and hop tracking of `examples/elrs` on a PC, needs gcc |
-| `tests/firmware.py` | starts of the Wi-Fi firmware, packed and damaged, with `tests/firmware` on the board |
+| `tests/firmware.py` | starts of the Wi-Fi firmware and of two large programs, which the chip or the Pico unpacks: packed, damaged and with too little heap; with `tests/firmware` on the board |
 | `tests/beside.py` | test of the `WIFI` mode, with `tests/beside` on the board |
 | `tests/tls.py` | TLS of `modules/net`, with `tests/tls` on the board; the PC makes certificates, good and bad ones, and is the server |
 | `tests/net.py` | sockets of `modules/net`, with `tests/net` on the board and the PC as the peer; `--native` checks the tests with the sockets of a Mac |

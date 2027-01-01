@@ -1,5 +1,6 @@
 // Starts the Wi-Fi firmware many times, driven by tests/firmware.py over USB. A packed firmware is stopped right before it
-// starts, to compare the chip's RAM with the plain one. Commands: s = start and scan, d = start a damaged one.
+// starts, to compare the chip's RAM with the plain one. Commands: s = start and scan, d = start a damaged one, i = Wi-Fi
+// on, p = start a large program (programs.c), n = scan, e = Wi-Fi off.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -11,6 +12,7 @@
 #include "cyw/program.h"
 #include "../../chip/unpack.h"
 #include "firmware_echo.h"
+#include "programs.h"
 
 #if CYW_FIRMWARE_COMPRESSED
 enum { MSR_MSP = 0xf380, MSR_MSP_2 = 0x8808, HERE = 0xe7fe };  // halfwords; HERE: a jump to itself
@@ -23,17 +25,30 @@ static const uint8_t *damage;       // this byte of the firmware arrives wrong
 static bool compare, held;
 static uint32_t hold_at;  // offset in the unpacker
 #endif
+enum { WATCHDOG_MS = 3000 };
+
 static uint32_t wrong, unpack_us, held_us, found;
 static volatile uint32_t limit_ms;  // the watchdog is fed until this time
+static volatile bool fed = true;
 
 static bool feed(repeating_timer_t *timer) {
-    if ((int32_t)(limit_ms - to_ms_since_boot(get_absolute_time())) > 0)
+    if (fed && (int32_t)(limit_ms - to_ms_since_boot(get_absolute_time())) > 0)
         watchdog_update();
     return true;
 }
 
 static void limit(uint32_t seconds) {
     limit_ms = to_ms_since_boot(get_absolute_time()) + seconds * 1000;
+}
+
+void stop_feeding(uint32_t ms) {
+    fed = false;
+    watchdog_enable(ms, true);
+}
+
+void feed_again(void) {
+    watchdog_enable(WATCHDOG_MS, true);
+    fed = true;
 }
 
 #if CYW_FIRMWARE_COMPRESSED
@@ -171,7 +186,7 @@ int main(void) {
     bool restarted = watchdog_enable_caused_reboot();
     limit(30);
     hard_assert(add_repeating_timer_ms(250, feed, NULL, &timer));
-    watchdog_enable(3000, true);
+    watchdog_enable(WATCHDOG_MS, true);
     stdio_init_all();
 #if CYW_FIRMWARE_COMPRESSED
     find_hold();
@@ -180,7 +195,7 @@ int main(void) {
     const uint32_t unpacker = 0;
 #endif
     for (;;) {
-        char line[20];
+        char line[40];
         uint32_t n = 0;
         int c;
         while ((c = getchar_timeout_us(10000)) != '\n') {
@@ -194,6 +209,19 @@ int main(void) {
             printf("H packed=%d restarted=%d unpacker=%lu\n", unpacker != 0, restarted, unpacker);
         else if (line[0] == 's' || line[0] == 'c')
             start_and_scan(line[0] == 'c');
+        else if (line[0] == 'i') {
+            int e = cyw43_arch_init();
+            cyw43_arch_enable_sta_mode();
+            printf("I init=%d on=%d\n", e, cyw43_wifi_pm(&cyw43_state, CYW43_DEFAULT_PM));
+        } else if (line[0] == 'p')
+            start_program(line);
+        else if (line[0] == 'n') {
+            int e = scan();
+            printf("N scan=%d found=%lu\n", e, found);
+        } else if (line[0] == 'e') {
+            cyw43_arch_deinit();
+            printf("E off=1\n");
+        }
 #if CYW_FIRMWARE_COMPRESSED
         else if (line[0] == 'd')
             start_damaged(strtoul(line + 1, NULL, 0));

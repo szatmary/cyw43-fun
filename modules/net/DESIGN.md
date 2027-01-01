@@ -91,8 +91,31 @@ Until the first acknowledgement of a connection the wait is 1.5 s, 1 s in these 
 lost can still be a pause of 2 s.
 
 So Bluetooth is not the reason. With 1.2 % dropped the board sends 54 KB/s in place of 34. Pauses of 100 to 250 ms in
-both directions at once stay, about 50 in a minute, also without Bluetooth; they are not from lwIP's timer.
-Switching off the power saving of the radio does not end them either; whether it makes them fewer is open.
+both directions at once stay, also without Bluetooth, and they are not from lwIP's timer, see the next section.
+
+### Pauses of 100 to 300 ms: the channel is full
+
+They come from the air and not from this code. All was measured on channel 11 of the network of the tests:
+
+- Two boards that send each other a small datagram every 10 ms stand still together 50 to 106 times a minute for 80 ms
+  or more, while the PC sends nothing. So it is not the PC, and not one board. Nearly all packets arrive after the pause:
+  they were held back, not lost.
+- The longest round of the chip program was 7 ms in these runs.
+- A third radio that only listens found the channel busy for 48 % of the time before the board joined. During the
+  pauses it was busy for 87 to 90 %, at other times for about 53 %. In 95 of 104 pauses it was over 75 %, but
+  only in 15 to 28 % of windows of the same lengths at random moments.
+- Much of that is broadcasts and multicasts. The access point sends the same number of them in two of its networks on
+  this channel, in rows after a beacon of up to 133 ms with a few ms for each frame. 91 of 104 pauses had such a row in them;
+  at random it would be 22 to 47 %. Their number changed between 8 and 20 per second within minutes. Other networks use
+  the same channel too.
+- 31 to 49 % of the board's requests for the channel (RTS) got no answer during pauses, 15 to 21 % otherwise.
+
+The PC got its answers from the router within 11 ms all the time; it was on 5 GHz, which this chip does not have. A
+channel with less traffic and fewer broadcasts in the network should help; that was not tried. An application has to expect such pauses.
+
+The power saving of the radio is not the cause. TCP with the PC, switched on and off in turn, 9 times 25 s each: 41
+pauses of 100 ms or more per minute with it, 38 without, and single runs from 12 to 77. The difference changed its sign
+between the pairs; a small effect would not show in this. The longest pause was 1.1 s with it and 1.2 s without.
 
 ### Size of the send ring
 
