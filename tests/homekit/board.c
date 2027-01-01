@@ -74,7 +74,7 @@ int board_open(void) {
     int fd = homekit_open(&accessory, &storage);
     if (fd >= 0 && !cyw_nonblock(fd, true))
         home = fd;
-    return home >= 0 ? 0 : -1;
+    return home;
 }
 
 static void print_state(void) {
@@ -141,7 +141,7 @@ int main(void) {
         read_usb();
         if (home >= 0)
             read_home();
-        else if (time_us_32() - beat > 500000) {
+        if (time_us_32() - beat > 500000) {
             beat = time_us_32();
             printf("ready %s, up %lu ms\n", e ? cyw_strerror(e) : "0", beat / 1000);
         }
