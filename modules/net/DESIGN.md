@@ -236,6 +236,8 @@ chip together with Bluetooth, ESPHome or HomeKit; CMake refuses that.
   reads in the answers how the password can be proven: SAE, that is WPA3, or something else. The strongest access point
   with WPA3 is taken, and if none has it, the strongest at all. The search runs while the chip makes the key of WPA2, and
   the firmware is then told channel and address, so that it need not search all channels again.
+  Joining the home network of the tests, which has no WPA3, takes 0.9 to 1.1 s since then, before it was 1.5 to 1.8 s
+  (12 joins each, in turns on the same board, until there is an address).
 - WPA3 needs the password itself, a finished key is only good for WPA2.
 - **No step down.** WPA2 lets everybody who hears the start of a connection, or plays the access point, try passwords at
   home for as long as they like; WPA3 does not. The rule: if one access point with this name has WPA3, this call of
@@ -252,7 +254,7 @@ chip together with Bluetooth, ESPHome or HomeKit; CMake refuses that.
 - The PC test of `offer.c` is in `tests/ap_native.py`, the cases `wpa3` and `no_step_down` of `tests/ap.py` join our own
   access point. No router with WPA3 was there to test with.
 
-**Not run on a board yet.** That the firmware has SAE for both sides is known from its code only.
+**WPA3 has not run on a board yet**, only the way to WPA2. That the firmware has SAE for both sides is known from its code.
 
 ## Access point
 
