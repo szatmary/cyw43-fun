@@ -9,7 +9,8 @@ commit. "Measured" means on a board, "PC" in a test on a computer, "planned" tha
 Details are in
 [tcpip.md](tcpip.md) (TCP/IP and the pool),
 [net-without-firmware.md](net-without-firmware.md) (the study it began with: measurements, what is missing, security),
-[registers.md](registers.md) (the hardware) and [protocols.md](protocols.md) (protocols above the sockets).
+[registers.md](registers.md) (the hardware), [stock-gaps.md](stock-gaps.md) (where the vendor firmware is still ahead, and what to do about it) and
+[protocols.md](protocols.md) (protocols above the sockets).
 
 ## Goal
 
@@ -231,3 +232,4 @@ firmware.
 | a look each 10 us, no microcode of our own | works, and was quick to build. It costs CPU time and sleep, see "Later" |
 | the standard headers stay | `stdint.h`, `stdbool.h` and `stddef.h` contain no code. Of the C library about 2 KB are in the program (measured), and `memcpy()`, `memset()` and `printf()` are our own |
 | no update over the air | not wanted |
+| Zigbee, Thread with Matter, SDR, and LoRa at 2.4 GHz later, each as a firmware of its own | wanted back, not now. They need the radio, but neither Wi-Fi nor our TCP/IP, so `firmware/radio` must stay usable alone. Their code is in the history, last in commit 284eb92 |
