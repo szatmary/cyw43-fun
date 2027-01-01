@@ -1,5 +1,6 @@
 """A board whose program answers in lines over USB, for tests/homekit_board.py and tests/homekit_ble_board.py."""
 
+import pathlib
 import queue
 import sys
 import threading
@@ -7,6 +8,12 @@ import time
 import traceback
 
 import serial
+
+
+def wifi():
+    """Name and password of the network for tests"""
+    lines = (pathlib.Path.home() / ".cyw43-test-wifi").read_text().splitlines()
+    return lines[0], lines[1]
 
 
 class Board:

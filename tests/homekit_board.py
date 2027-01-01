@@ -7,7 +7,6 @@ with an accessory that nobody has paired, except those that say otherwise.
 """
 
 import argparse
-import pathlib
 import random
 import socket
 import statistics
@@ -16,6 +15,7 @@ import time
 
 import homekit_serial
 from homekit_controller import Connection, Controller, Refused
+from homekit_saving import saving_fails
 from homekit_serial import run, timed
 
 CODE = "482-17-593"
@@ -24,14 +24,9 @@ ON, BRIGHTNESS = "25", "8"  # Apple's numbers
 PORT = 51826
 
 
-def secrets():
-    lines = (pathlib.Path.home() / ".cyw43-test-wifi").read_text().splitlines()
-    return lines[0], lines[1]
-
-
 class Board(homekit_serial.Board):
     def __init__(self, path):
-        self.secrets = self.wifi = secrets()
+        self.secrets = self.wifi = homekit_serial.wifi()
         super().__init__(path)
 
     def up(self):
@@ -200,6 +195,16 @@ def case_power_cut(b):
             owner.pair(c, CODE)
             b.fresh()
     print("paired after", seen[True], "cuts, not after", seen[False])
+
+
+def case_saving(b):
+    """Saving fails, or the application does not do it in time."""
+    saving_fails(b, CODE)
+
+
+def case_half_hour(b):
+    """The same as `use` for 30 minutes."""
+    case_use(b, 1800)
 
 
 def case_use(b, seconds=240):
