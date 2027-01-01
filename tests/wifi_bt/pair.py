@@ -73,17 +73,19 @@ def order(line, answer, seconds=10):
     chip.expect("END")
 
 
-def start(io, forget=True):
+def start(io, again=False):
     chip.restart()
     order(str(io), "io")
     order("b", r"start: 0")
     chip.at = chip.text.rindex("start: 0")
     chip.expect("ok: GATT server")
     address = chip.expect("address ([0-9a-f:]{17})")[1]
+    if again:  # the other side notices it by itself
+        peer.expect("disconnected", 10)
     if len(boards) > 1:
         peer.send("@" + address.replace(":", "") + "\n")
         peer.expect("device " + address.upper())
-    if forget:
+    if not again:
         order("f", "forget: 0")
     order("a", "advertise: 0")
 
@@ -222,8 +224,7 @@ def case_restart():
     peer.send("s1\n")
     peer.expect("done, error 0x00")
     chip.never("FAILED", 1.5)  # until the keys are in the flash
-    start(1, forget=False)
-    peer.expect("disconnected", 10)
+    start(1, again=True)
     connect_again()
     secret(True)
     peer.send("w0back\n")
