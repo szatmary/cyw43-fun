@@ -16,7 +16,7 @@
 #define BLUETOOTH_HAS(fd, call)
 #endif
 
-enum { POLL_US = 20, CHECK_US = 10000, LEAVE_MS = 1000 };
+enum { POLL_US = 20, CHECK_US = 10000 };
 
 net_fd_t net_fds[CYW_NET_SOCKETS];
 
@@ -64,13 +64,33 @@ int net_outcome(int bus, int result) {
 // The Wi-Fi driver tells about the link in its interrupt; the chip hears of it in the next call of ours
 static volatile uint32_t link_changes;
 static uint32_t link_seen;
+// CYW43_LINK_JOIN of the driver also means that it still tries, and it does not tell when it is back in an open network
+static volatile bool associated, keyed;
+static bool open_network;
 
-void cyw43_cb_tcpip_set_link_up(cyw43_t *self, int itf) {
+static bool joined(void) {
+    return associated && (keyed || open_network);
+}
+
+static void unlinked(void) {
+    associated = keyed = false;
     link_changes++;
 }
 
-void cyw43_cb_tcpip_set_link_down(cyw43_t *self, int itf) {
-    link_changes++;
+// on_link_event() knows better
+void cyw43_cb_tcpip_set_link_up(cyw43_t *self, int itf) {}
+void cyw43_cb_tcpip_set_link_down(cyw43_t *self, int itf) {}
+
+static void on_link_event(const cyw43_async_event_t *event) {
+    bool was = joined();
+    if (event->event_type == CYW43_EV_PSK_SUP)
+        keyed = event->status == 6;  // 6 = done
+    if (event->event_type == CYW43_EV_LINK && event->interface == CYW43_ITF_STA && !event->status) {
+        associated = event->flags & 1;
+        keyed &= associated;
+    }
+    if (joined() != was)
+        link_changes++;
 }
 
 // Frames that are no IP. The firmware and the driver handle what matters of them
@@ -84,7 +104,6 @@ int cyw43_tcpip_link_status(cyw43_t *self, int itf) {
 // answer. The second is common after a reset of the board, when the access point still has the old
 // session, and goes away with another try. net.cmake puts this function before the driver's.
 static volatile bool key_failed, key_refused;
-static volatile bool left;
 void __real_cyw43_cb_process_async_event(void *self, const cyw43_async_event_t *event);
 void espnow_on_event(const cyw43_async_event_t *event);
 
@@ -95,17 +114,12 @@ void __wrap_cyw43_cb_process_async_event(void *self, const cyw43_async_event_t *
     if (event->interface == CYW43_ITF_AP)
         return;  // the driver would take a device that leaves our access point for the end of our own connection
     __real_cyw43_cb_process_async_event(self, event);
-    if (event->event_type == CYW43_EV_DISASSOC)
-        left = true;
+    on_link_event(event);
     if (event->event_type != CYW43_EV_PSK_SUP)
         return;
     key_failed = event->status != 6;  // 6 = done. Some access points say nothing to a wrong password
     if (cyw43_wifi_link_status(&cyw43_state, CYW43_ITF_STA) == CYW43_LINK_BADAUTH)
         key_refused = true;
-}
-
-static bool joined(void) {
-    return cyw43_wifi_link_status(&cyw43_state, CYW43_ITF_STA) == CYW43_LINK_JOIN;
 }
 
 static int follow_link(void) {
@@ -145,31 +159,20 @@ int cyw_net_start(void) {
     return e;
 }
 
-// The driver hears later that the connection has ended, measured up to 36 ms. If the next one has begun by then, it
-// takes that for its end. So this waits
-static int disconnect(void) {
-    static const uint8_t none[6];
-    uint8_t bssid[6] = {0};  // stays so without a network. That is no error for the driver
-    if (cyw43_wifi_get_bssid(&cyw43_state, bssid))
-        return net_fail(EIO);
-    bool there = memcmp(bssid, none, sizeof none);
+static void leave(void) {
+    enum { LIMIT_MS = 1000 };
+    bool wait = associated;
 #if CYW_NET_MDNS
-    for (int i = 0; there && i < 2; i++) {  // multicast frames are not acknowledged, one can get lost
+    for (int i = 0; wait && i < 2; i++) {  // multicast frames are not acknowledged, one can get lost
         cyw_net_chip_mdns_goodbye();
         sleep_ms(50);
     }
 #endif
-    left = false;
-    if (cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA))
-        return net_fail(EIO);
-    absolute_time_t late = make_timeout_time_ms(LEAVE_MS);
-    while (there && !left) {
-        if (time_reached(late))
-            return net_fail(EIO);
+    cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA);
+    // It is not done yet, up to 35 ms were seen. The firmware drops a request to join until then, without any event
+    for (absolute_time_t end = make_timeout_time_ms(LIMIT_MS); wait && associated && !time_reached(end);)
         sleep_ms(1);
-    }
-    link_changes++;
-    return follow_link();
+    unlinked();
 }
 
 int cyw_net_join(const char *ssid, const char *password, uint32_t timeout_ms) {
@@ -178,14 +181,15 @@ int cyw_net_join(const char *ssid, const char *password, uint32_t timeout_ms) {
     absolute_time_t end = make_timeout_time_ms(timeout_ms);
     if (password && !*password)
         password = NULL;
-    if (disconnect())  // otherwise an old address looks like a success, and a wrong password stays in use
-        return -1;
     key_failed = false;
+    if (associated)
+        leave();  // the first request would only end the old connection
+    open_network = !password;
     bool unseen = false;  // the last search found no such network, and there was no link since
-    uint32_t links = 0;
     for (bool ask = true;;) {
         if (ask) {
             key_refused = false;
+            unlinked();
             if (cyw43_arch_wifi_connect_async(ssid, password, password ? CYW43_AUTH_WPA2_MIXED_PSK : CYW43_AUTH_OPEN))
                 return net_fail(EIO);
         }
@@ -193,10 +197,9 @@ int cyw_net_join(const char *ssid, const char *password, uint32_t timeout_ms) {
         if (s == CYW43_LINK_BADAUTH && key_refused)
             return net_fail(EACCES);
         ask = s == CYW43_LINK_BADAUTH || s == CYW43_LINK_FAIL;
-        if (s == CYW43_LINK_NONET) {
+        if (s == CYW43_LINK_NONET)
             unseen = true;
-            links = link_changes;
-        } else if (ask || links != link_changes)
+        else if (ask || associated)
             unseen = false;
         cyw_net_info_t info;
         if (cyw_net_info(&info))
@@ -211,8 +214,10 @@ int cyw_net_join(const char *ssid, const char *password, uint32_t timeout_ms) {
 }
 
 void cyw_net_leave(void) {
-    if (started)
-        disconnect();
+    if (!started)
+        return;
+    leave();
+    follow_link();
 }
 
 int cyw_net_info(cyw_net_info_t *info) {

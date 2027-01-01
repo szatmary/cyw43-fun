@@ -1311,13 +1311,26 @@ def joins(d):
     """Joining fails with the right errno, and works again"""
     d.do("leave")
     ok("left", d.values("info")["up"] == "0")
-    for name, password, reason in ((b"no network has this name 7f3a", None, "ENOENT"), (None, b"not the password", "EACCES")):
+    def fails(name, password, reason):
         d.start("join", 100, credentials(d.wifi, name, password))
         r = d.finish()
         ok("join: " + reason, not r.ok and r.words[0] == reason, *r.words, "%.1f s" % (r.us / 1e6))
+    fails(b"no network has this name 7f3a", None, "ENOENT")
+    fails(None, b"not the password", "EACCES")
     d.join()
-    d.ip = d.values("info")["ip"]
+    d.join()  # once more, while it is joined
     tcp_client(d)
+    d.clean()
+    # A fixed address is there before the connection, and must not pass for one
+    d.ip = d.values("info")["ip"]
+    with dns_server(d, d.pc):
+        tcp_client(d)
+        d.clean()
+        d.do("leave")
+        fails(None, b"not the password", "EACCES")
+        d.join()
+        tcp_client(d)
+        d.clean()
 
 
 @case
