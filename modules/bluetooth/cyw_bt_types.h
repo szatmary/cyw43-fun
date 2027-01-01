@@ -22,6 +22,9 @@
 #ifndef CYW_BT_STACK
 #define CYW_BT_STACK 3072  // bytes, for the work of BTstack in the chip
 #endif
+#ifndef CYW_BT_BONDING
+#define CYW_BT_BONDING 1  // pairing and bonding of Bluetooth itself
+#endif
 #ifndef CYW_BT_HOMEKIT
 #define CYW_BT_HOMEKIT 0  // HomeKit accessory, see ../net/homekit/cyw_homekit.h
 #endif

@@ -33,7 +33,7 @@ typedef struct {
 } cyw_bt_config_t;
 
 // Starts the chip and its programs, if cyw_net_start() has not, and the Bluetooth firmware. 0, or an
-// error of cyw_err_t. CYW_E_RANGE: name too long, or classic without the option
+// error of cyw_err_t. CYW_E_RANGE: name too long, or something without its option
 int cyw_bt_start(const cyw_bt_config_t *config);
 int cyw_bt_address(uint8_t address[6]);  // address[0] is the first byte of the text
 // LE: with the name and the first service of the GATT server. Goes on after a connection ends
@@ -41,6 +41,8 @@ int cyw_bt_advertise(bool on);
 int cyw_bt_discoverable(bool on);  // classic: others can find and connect
 
 // ---- Connections and pairing --------------------------------------------------------------------
+// Without the option CYW_BT_BONDING nobody can pair: that is for a GATT server in clear text, or with
+// encryption of its own such as HomeKit.
 // After a failed pairing the chip ends the connection, so that the other side can try again. After
 // three in a row it refuses for 60 s: CYW_BT_PAIRED with error 9. Bonded devices can still connect.
 

@@ -3,7 +3,6 @@
 // HCI packets in two rings that the Wi-Fi firmware has allocated; the Pico has started the Bluetooth
 // firmware. The protocol of the rings is the one of host/cyw_hci.c.
 #include "parts.h"
-#include "btstack_crypto.h"
 #include "btstack_run_loop_base.h"
 #include "rom.h"
 
@@ -34,6 +33,7 @@ const btstack_run_loop_t bt_run_loop = {
     .execute_on_main_thread = btstack_run_loop_base_add_callback,
 };
 
+#if CYW_BT_BONDING
 // ---- AES ----------------------------------------------------------------------------------------
 
 // The firmware has put the numbers of rounds at 0x3c0, where the ROM wants them
@@ -42,6 +42,7 @@ void btstack_aes128_calc(const uint8_t *key, const uint8_t *from, uint8_t *to) {
     uint32_t rounds = CYW_ROM(ROM_AES_KEY_ENCRYPT, (uint32_t)schedule, key, 128);
     CYW_ROM(ROM_AES_ENCRYPT, (uint32_t)schedule, rounds, from, to);
 }
+#endif
 
 // ---- HCI packets --------------------------------------------------------------------------------
 
@@ -161,6 +162,7 @@ bool bt_port_idle(void) {
     return !rings || rings->recv_in == rings->recv_out;
 }
 
+#if CYW_BT_BONDING
 // ---- Keys ---------------------------------------------------------------------------------------
 
 CYW_SHARED(bt_keys_t, bt_keys);  // the Pico loads and saves it
@@ -230,3 +232,4 @@ static int store_tag(void *context, uint32_t tag, const uint8_t *data, uint32_t 
 }
 
 const btstack_tlv_t bt_tlv = {.get_tag = get_tag, .store_tag = store_tag, .delete_tag = delete_tag};
+#endif

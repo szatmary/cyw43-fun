@@ -66,14 +66,15 @@ int cyw_bt_start(const cyw_bt_config_t *config) {
                         .need_passkey = config->need_passkey, .classic = config->classic};
     if (started)
         return CYW_OK;
-    if (strlen(config->name) > 29 || config->io > CYW_BT_KEYBOARD || (config->classic && !CYW_BT_CLASSIC))
+    if (strlen(config->name) > 29 || config->io > CYW_BT_KEYBOARD || (config->classic && !CYW_BT_CLASSIC) ||
+        (config->need_passkey && !CYW_BT_BONDING))
         return CYW_E_RANGE;
     strcpy(setup.name, config->name);
     int e = cyw_bt_program_start(own_address);
     if (e)
         return e;
     memcpy(setup.address, own_address, 6);
-    if (cyw_bt_keys_load())
+    if (CYW_BT_BONDING && cyw_bt_keys_load())
         return CYW_E_BUS;
     int result = 0;
     e = CHIP(_bt_begin)(&setup, &result);
@@ -222,7 +223,7 @@ short cyw_bt_ready(int fd) {
     int i = slot_of(fd);
     if (i < 0)
         return POLLNVAL;
-    if (cyw_bt_keys_keep() || look(i, &s))
+    if ((CYW_BT_BONDING && cyw_bt_keys_keep()) || look(i, &s))
         return POLLERR;
     short in = s.rx_in != slots[i].rx_out ? POLLIN : 0;
     if (!is_socket(i))
