@@ -136,6 +136,103 @@ this model is item 2 on the take-over list.
 The clean division is the lesson: the CPU is never in the path of a byte that the hardware can move or transform, and it
 is never blocked waiting for the radio.
 
+## The MAC microcode (PSM)
+
+The 44 KB block at offset 0x2b87c of `w.raw` is the program for the MAC's PSM, the small 16-bit processor described in
+[psm.md](psm.md). It was disassembled for this study with `tools/psm.py`'s `disassemble()`: each hardware instruction is
+**7 bytes, big-endian**, and maps one-to-one onto the fields that function reads (`c = w>>39`, then three 13-bit
+operands). The check that this unpacking is right: read big-endian, **6 297 of 6 512** words decode to a known opcode and
+**every** one of 4 595 jumps lands inside the program; read the other way only 3 % decode. The program is **6 272
+instructions** (to offset 0x363fc); the rest of `init2` is data. The listing is kept in `$B/vendorwork/uc.lst`, never in
+the repository. Below, `L0123` is an instruction index, `sprNNN` a MAC register (the PSM sees the d11 registers at
+`0x400 + 2·NNN`, so e.g. `spr004` is `MAC_RX_QUEUE`), and `[n]` a word of the shared memory it shares with the CPU. All of
+this is **code** (read at the given indices) unless marked otherwise, for version 7.95.49.
+
+### Main loop and idle
+
+The loop top is `L0002` (the most-jumped-to point, 64 times). It first checks whether a capture is running (`CAPTURE`),
+then a short list of hardware conditions and flags (`L0004`–`L000F`: carrier/energy, a copy in progress, transmit flags).
+If nothing is pending it runs `nap` at `L0011` — the instruction that lets the clock stop — and wakes on the next event.
+If anything is pending it falls into the dispatcher at `L0012`, which walks a set of shared-memory **deadline words**
+(`[0xaXX]`, `[0xbXX]`) and compares each to the MAC microsecond clock (`spr119`/`spr11A`, the running TSF): that is how a
+**timer or a beacon time (TBTT)** starts its handler. A **frame to send** starts when the transmit-request flag is set and
+`MAC_TX_CONTROL` bit 0 is clear (`L0051`→ the transmit routine `L0D2F`); a **received frame** starts from the receive
+condition tests (`MAC_RX_STATUS`, `L082D` onward). Two heavily-used helpers, `L0127` and `L012B`, read and write a PHY
+register, spinning on the PHY busy bit (`spr018` bit 14) — the microcode touches the PHY (gain, antenna) often during
+send and receive.
+
+### Receiving
+
+1. When a frame begins, the microcode programs the MAC to store it: it sets `RX_LONG` (`spr024`), `RX_EXPECT` and writes
+   `MAC_RX_QUEUE` with the "store" command, and arms a **250 µs timeout** (`[0xc1f] = TSF + 0xfa`, `L0861`).
+2. It waits for the 6-byte PLCP header (`jl RX_BYTES, 6`, `L0885`) and from it judges the **modulation** (OFDM/CCK/DSSS,
+   `r23`) and computes the **length**; a length over the shared-memory limit `[0x5d]`, or a bad type, drops the frame
+   (`L0886`–`L089B`). The computed length is written to `RX_EXPECT` so the MAC knows where the frame ends (`L08B5`).
+3. It matches the transmitter/receiver **address** against a table in shared memory (hardware condition checks `0x47`/
+   `0x56`, address words read through base `off4`, `L0968`–`L0989`) and turns the match into a **key-slot index** `r25`;
+   `r25·8` plus the table base gives the key location (`L0989`–`L098A`).
+4. For an encrypted frame it turns on **inline decryption**: it computes the packet-number offset into `MAC_AES_NUMBER_AT`
+   (30 bytes, +QoS/+4-addr adjustments, `L094C`–`L0952`), loads the matched key — eight 16-bit words into `MAC_KEY` — and
+   sets `MAC_AES_MODE` (0x110 for CCMP) and `MAC_CRYPTO`/`MAC_AES_CONTROL` with the cipher type (`L08B8`–`L08C0`,
+   `L10FE`–`L112C`). The AES runs as the frame streams in; the microcode waits until enough bytes are present
+   (`jext 0x6`, `L08C1`). If **no key matches**, it sets `MAC_CRYPTO` to pass the frame through undecrypted (`L09C2`) and
+   lets the CPU's `wlc_wsec_recvdata_decrypt` deal with it.
+5. It hands the frame to the **DMA** by writing `MAC_RX_QUEUE = 2` (`L09CE`); a frame that fails a check is **dropped**
+   with `MAC_RX_QUEUE = 0x14` (`L0D16`). The CPU hears of a good frame through the **RX DMA completion interrupt** (the
+   microcode does not copy it or poke the CPU itself); the PN/replay decision and the MIC-OK confirmation are left to the
+   CPU. It then **acknowledges**: it loads the response rate from shared word `[0x11]` into `MAC_TX_RATE`/`MAC_TX_OFDM`,
+   builds the response template, and writes `MAC_TX_CONTROL` with START (`L0CC7`–`L0CD5`), which the MAC sends one SIFS
+   (10 µs) after the frame ends — exactly the deadline our own stack cannot meet on the CPU.
+
+### Sending
+
+The transmit routine reads a **descriptor** (the d11 "txhdr") that the CPU placed in front of the frame, through a
+shared-memory base register (`off0`). The fields it reads (by offset within the descriptor):
+
+| offset | meaning |
+|---|---|
+| `[0x2,off0]` | flags: whether an ACK is required, QoS, HT, and whether to send RTS/CTS (`L01F3`, `L0202`) |
+| `[0x4,off0]`, `[0x5,off0]` | the transmit rate and OFDM settings → `MAC_TX_RATE`, `MAC_TX_OFDM` (`L0295`, `L02C0`) |
+| `[0x18]`, `[0x30,off0]` | the frame's FIFO index and an "in transit" flag |
+| `[0x21,off0]`, `[0x22,off0]` | a **lifetime deadline**; a frame past it is aborted (`L01C6`–`L01CD`) |
+| `[0x1b..0x1e,off0]`, `[0x27,off0]`, `[0x3,off0]` | where the microcode writes the **status back** for the CPU |
+
+- **Backoff and the contention window.** Before a transmission the microcode loads `MAC_BACKOFF` from a random value
+  masked by the current contention-window word (`spr12D & [0x151]`, `L01B1`), then writes `MAC_TX_CONTROL` with
+  START+LISTEN (`L01B2`). On a **retry** it recomputes the backoff, clamps it to at least 2 slots, and re-starts
+  (`L02FB`–`L0302`); the contention window grows across retries.
+- **Rate fallback.** The rate for each try comes from the descriptor's rate field; the microcode steps through the rate
+  series the CPU put there as tries fail, and reports the rate actually used in the status it writes back.
+- **RTS/CTS.** When the descriptor flag asks for it, the microcode sends an RTS (or CTS-to-self) frame first, built from a
+  small template (`L01F3`–`L020C`), and only transmits the data after the CTS.
+- **Status for the CPU.** When the frame finishes, the microcode writes the number of tries, the result, and the ACK
+  information into the descriptor's status fields (`L0280`–`L0294`) and the MAC raises the transmit-status interrupt; the
+  CPU's `wlc_bmac_txstatus` reads it. No frame data is copied back.
+
+### Key slots
+
+Keys live in a table in the PSM's shared memory, each **eight 16-bit words** (a 128-bit key). A frame's key is found by
+**address match** (step 3 above), not by a key index from the host on the fast path; the slot index times eight, plus the
+table base, is the key location. `MAC_AES_NUMBER_AT` is set per frame to the byte offset of the packet number, adjusted
+for the QoS and fourth-address header fields. The **number of slots** is bounded by the address-match table; the exact
+count is read from the CPU side in the next section (`wlc_key_insert`), not guessable from the microcode alone.
+
+### Sleep
+
+The microcode's whole contribution to power saving is the `nap` in the idle loop: when no frame, timer or transmit is
+pending it naps and the MAC clock can stop until the next hardware event or TSF deadline. It keeps the TSF
+(`spr119`/`spr11A`) running so it can wake for the next beacon. Turning the **radio and PHY** off, and the deeper PM2
+sleep, are driven by the CPU (the power-management module and the PHY registers); the microcode only stops its own clock
+between events. So "the receiver off between beacons" (in "Power saving" below) is a CPU action, not a microcode one.
+
+### Block-Ack and A-MPDU (overview)
+
+The receive path sets up the hardware to receive aggregated frames and the transmit path builds bursts, but the window
+and Block-Ack bookkeeping are shared with the CPU (`wlc_ampdu_*`). The depth, and the calculated pay-off (54 Mb/s rate
+selection first, then A-MSDU of two, then small A-MPDUs), is in `docs/80211n.md` on branch `chip-sockets-11n`: aggregates
+of four already capture nearly all the air-time gain, and for our traffic fewer TCP acknowledgements save more than large
+aggregates.
+
 ## Acknowledgements, retries, rate control
 
 - **Acknowledge / Block-Ack (measured + code).** The microcode sends the acknowledgement; for an A-MPDU burst the other
