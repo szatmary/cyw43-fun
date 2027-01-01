@@ -1,11 +1,14 @@
 # TCP/IP in the Wi-Fi chip with a POSIX-like API on the Pico, see cyw_net.h. After cyw43_fun.cmake:
 #   include(/path/to/cyw43-fun/modules/net/net.cmake)
 #   target_link_libraries(my_project cyw_net)
-# CYW_NET_SOCKETS, CYW_NET_RX_BYTES, CYW_NET_TX_BYTES and CYW_NET_PACKETS change the size of it, see cyw_net_types.h.
+# CYW_NET_SOCKETS, CYW_NET_RX_BYTES, CYW_NET_TX_BYTES, CYW_NET_PACKETS and CYW_NET_TLS_CONNECTIONS change the size of
+# it, see cyw_net_types.h, and HTTP_HEAD_MAX that of HTTP headers, see http/http_config.h. CYW_NET_TLS needs BEARSSL_PATH
+# and MICRO_ECC_PATH, see tls/tls.cmake.
 include_guard(GLOBAL)
 option(CYW_NET_BLUETOOTH "Bluetooth LE in the chip too, see ../bluetooth/cyw_bt.h" OFF)
 option(CYW_NET_MQTT "MQTT client in the chip, see mqtt/cyw_mqtt.h" OFF)
 option(CYW_NET_HTTP "HTTP client and server in the chip, see http/cyw_http.h" OFF)
+option(CYW_NET_TLS "TLS client in the chip for sockets, HTTP and MQTT, see tls/cyw_tls.h" OFF)
 option(CYW_NET_HOMEKIT "HomeKit accessory in the chip, see homekit/cyw_homekit.h; switches CYW_NET_MDNS on" OFF)
 option(CYW_NET_MDNS "Names and services for the local network (multicast DNS), see mdns/cyw_mdns.h" OFF)
 option(CYW_NET_ESPHOME "ESPHome native API for Home Assistant, see esphome/cyw_esphome.h; switches CYW_NET_MDNS on" OFF)
@@ -14,13 +17,13 @@ set(dir ${CMAKE_CURRENT_LIST_DIR})
 set(chip ${dir}/chip/net.c)             # sources for the chip
 set(headers ${dir}/cyw_net_types.h)     # types that chip and Pico share
 set(libraries cyw_net_lwip)
-set(options -Os)
+set(options -Os -DCYW_PRINTF_NO_FLOAT)
 set(stack 4096)
 include(${dir}/sizes.cmake)
 set(pico ${dir}/socket.c)               # sources for the Pico
 set(links cyw_wifi)                     # its libraries
 set(definitions)
-set(igmp)
+set(lwip_more)                          # of lwIP, for an option
 
 if(CYW_NET_HTTP OR CYW_NET_HOMEKIT)
   list(APPEND chip ${dir}/http/http_conn.c ${dir}/http/http_in.c)
@@ -67,7 +70,23 @@ if(CYW_NET_MDNS)
   list(APPEND pico ${dir}/mdns/mdns_pico.c)
   list(APPEND headers ${dir}/mdns/mdns_types.h)
   list(APPEND definitions CYW_NET_MDNS=1)
-  set(igmp core/ipv4/igmp)
+  list(APPEND lwip_more core/ipv4/igmp)
+endif()
+if(CYW_NET_TLS)
+  foreach(v CYW_NET_BLUETOOTH CYW_NET_ESPHOME CYW_NET_HOMEKIT)
+    if(${v})
+      message(FATAL_ERROR "CYW_NET_TLS with ${v}: they do not fit into the chip together. Switch one of them off.")
+    endif()
+  endforeach()
+  include(${dir}/tls/tls.cmake)
+  list(APPEND chip ${dir}/chip/tls.c ${dir}/chip/clock.c ${CYW_TLS_SOURCES})
+  list(APPEND pico ${dir}/tls/tls.c)
+  list(APPEND libraries ${CYW_TLS_LIBRARIES})
+  list(APPEND definitions CYW_NET_TLS=1)
+  list(APPEND lwip_more apps/sntp/sntp)
+  if(CYW_NET_TIME_SERVER)
+    list(APPEND options "-DCYW_NET_TIME_SERVER=\"${CYW_NET_TIME_SERVER}\"")
+  endif()
 endif()
 if(CYW_NET_BLUETOOTH)
   if(CYW_BT_CLASSIC)
@@ -86,7 +105,8 @@ if(CYW_NET_ESPNOW)
   list(APPEND pico ${dir}/../espnow/espnow.c)
 endif()
 
-foreach(v CYW_NET_SOCKETS CYW_NET_RX_BYTES CYW_NET_TX_BYTES CYW_NET_PACKETS CYW_NET_MDNS_SERVICES CYW_NET_ESPHOME_CLIENTS)
+foreach(v CYW_NET_SOCKETS CYW_NET_RX_BYTES CYW_NET_TX_BYTES CYW_NET_PACKETS CYW_NET_MDNS_SERVICES CYW_NET_TLS_CONNECTIONS CYW_NET_ESPHOME_CLIENTS
+    HTTP_HEAD_MAX)
   if(${v})
     list(APPEND definitions ${v}=${${v}})
   endif()
@@ -95,7 +115,7 @@ cyw_net_check_sizes()
 set(lwip)
 foreach(f core/init core/def core/dns core/inet_chksum core/ip core/mem core/memp core/netif core/pbuf core/tcp
     core/tcp_in core/tcp_out core/timeouts core/udp core/ipv4/dhcp core/ipv4/etharp core/ipv4/icmp core/ipv4/ip4
-    core/ipv4/ip4_addr netif/ethernet ${igmp})
+    core/ipv4/ip4_addr netif/ethernet ${lwip_more})
   list(APPEND lwip ${PICO_LWIP_PATH}/src/${f}.c)
 endforeach()
 list(TRANSFORM definitions PREPEND -D OUTPUT_VARIABLE sizes)
@@ -105,13 +125,13 @@ cyw_add_program(cyw_net_chip SOURCES ${chip} HEADERS ${headers} WIFI STACK ${sta
 target_compile_definitions(cyw_net_chip PUBLIC ${definitions})
 add_library(cyw_net INTERFACE)
 target_sources(cyw_net INTERFACE ${pico})
-target_include_directories(cyw_net INTERFACE ${dir} ${dir}/http ${dir}/mqtt ${dir}/mdns ${dir}/homekit ${dir}/esphome)
+target_include_directories(cyw_net INTERFACE ${dir} ${dir}/http ${dir}/mqtt ${dir}/mdns ${dir}/homekit ${dir}/esphome ${dir}/tls)
 target_link_libraries(cyw_net INTERFACE ${links} cyw_net_chip pico_cyw43_arch_none pico_rand)
 if(CYW_NET_ESPNOW)
   target_compile_definitions(cyw_net INTERFACE CYW_NET_ESPNOW=1)
   target_include_directories(cyw_net INTERFACE ${dir}/../espnow)
 endif()
 target_link_options(cyw_net INTERFACE -Wl,--wrap=cyw43_cb_process_async_event)  # see socket.c
-foreach(v dir chip headers libraries options stack pico links definitions igmp lwip sizes)
+foreach(v dir chip headers libraries options stack pico links definitions lwip_more lwip sizes)
   unset(${v})
 endforeach()

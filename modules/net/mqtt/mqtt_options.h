@@ -16,4 +16,6 @@ typedef struct {
     size_t will_bytes;
     int will_qos;  // 0 or 1
     bool will_retain;
+    const char *tls_name;  // not NULL = with TLS, often at port 8883. The name in the broker's certificate, usually
+                           // that of the host. Needs the CMake option CYW_NET_TLS, without it ENOPROTOOPT
 } mqtt_options_t;

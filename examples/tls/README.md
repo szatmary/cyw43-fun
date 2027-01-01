@@ -1,16 +1,16 @@
 # TLS offload
 
-The Wi-Fi chip runs a TLS 1.2 client alongside its firmware. The Pico passes it a host name and exchanges plain text; the chip handles DNS, TCP, TLS and certificate verification. The example downloads web pages, with commands listed at the top of `main.c`. To use another protocol over TLS, copy `tunnel.h` into your project.
-
-It uses lwIP, [BearSSL](https://www.bearssl.org) for TLS and certificates, and [micro-ecc](https://github.com/kmackay/micro-ecc) for elliptic curves. The example adds faster RSA signature verification, SHA-256 and AES from the chip ROM, and a random seed from an oscillator in the Pico (the TRNG on RP2350).
+Downloads web pages over HTTPS. HTTP, TLS 1.2, TCP and the check of the certificate run in the Wi-Fi chip alongside its firmware, with [`modules/net`](../../modules/net); the program on the Pico only has a file descriptor with the plain text, see [cyw_http.h](../../modules/net/http/cyw_http.h). For other protocols over TLS use a socket, see [cyw_tls.h](../../modules/net/tls/cyw_tls.h), or [MQTT](../../modules/net/mqtt/cyw_mqtt.h).
 
 ## Building
 
-Pass the paths to both libraries: `-DBEARSSL_PATH=/path/to/BearSSL -DMICRO_ECC_PATH=/path/to/micro-ecc`. Without them the example is skipped. Tested with commits 7bea48e and 13d27b5.
+`-DCYW_NET_TLS=ON -DCYW_NET_HTTP=ON`, and the paths to [BearSSL](https://www.bearssl.org) and [micro-ecc](https://github.com/kmackay/micro-ecc): `-DBEARSSL_PATH=/path/to/BearSSL -DMICRO_ECC_PATH=/path/to/micro-ecc`. Tested with commits 7bea48e and 13d27b5. The commands on USB are listed at the top of `main.c`.
 
 ## Details
 
-- **Connections:** two at a time, client only, no TLS 1.3. Local ports 40000 to 40999 of the shared IP address are reserved for it.
-- **Speed**, measured on a PicoPad: 0.6 s for a new connection to api.open-meteo.com, 0.1 s with session resumption. Throughput is 230 to 460 KB/s depending on the cipher.
-- **Memory:** about 171 KB on the chip; 70 KB stays free for the firmware.
-- **Certificates:** the 10 trusted root certificates are in `roots.h`. To add others, edit `roots.py`, which generates it. Validity dates are checked against SNTP time; without it the example downloads nothing.
+- **Certificates:** the 10 trusted root certificates are in `modules/net/tls/tls_roots.h`; `roots.py` next to it generates that file. A site with another root fails with `EPERM`. To trust others, call `cyw_tls_roots()`.
+- **Time:** the chip asks `pool.ntp.org`. Without an answer nothing is downloaded.
+- **Headers:** a website that sends more than 2 KB of headers fails with `EMSGSIZE`; build with `-DHTTP_HEAD_MAX=3072` for those.
+- **Speed and memory:** see [DESIGN.md](../../modules/net/DESIGN.md#tls).
+- **Test:** on a Pico W, a text of 222 KB from www.rfc-editor.org in 2.3 to 4.2 s with the connection; the chip has 54 KB free then. `tests/tls.py` tests TLS itself, with good and bad certificates.
+- The chip has the whole network: lwIP on the Pico cannot be used next to it.

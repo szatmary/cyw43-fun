@@ -331,7 +331,7 @@ cyw_add_library(chip_lwip SOURCES ${lwip_sources} INCLUDES chip ${PICO_SDK_PATH}
 cyw_add_program(chip SOURCES chip.c WIFI STACK 9000 LIBRARIES chip_lwip)
 ```
 
-[`examples/tls`](examples/tls) uses this to run lwIP, BearSSL and micro-ecc on the chip as a TLS 1.2 client. Its `tunnel.h` can be reused for any protocol over TLS.
+[`modules/net`](modules/net) uses this to run lwIP, BearSSL and micro-ecc on the chip. [`cyw_tls.h`](modules/net/tls/cyw_tls.h) tells how to use its TLS client for any protocol, and [`examples/tls`](examples/tls) gets web pages with it.
 
 ## Radio
 
@@ -393,6 +393,7 @@ The examples below have READMEs with requirements, test results and limitations.
 | [`espnow`](examples/espnow) | ESP-NOW with the standard Wi-Fi firmware, also while connected to a network. Does not need this library; with the sockets of `modules/net` use `-DCYW_NET_ESPNOW=ON` |
 | [`espnow_bare`](examples/espnow_bare) | ESP-NOW without vendor firmware, with optional encryption |
 | [`web_server`](examples/web_server) | web server and client whose HTTP and TCP/IP run in the chip. Needs `-DCYW_NET_HTTP=ON` |
+| [`tls`](examples/tls) | gets web pages over HTTPS. TLS and the check of the certificate run in the chip. Needs `-DCYW_NET_TLS=ON -DCYW_NET_HTTP=ON`, BearSSL and micro-ecc |
 | [`esphome`](examples/esphome) | the board in Home Assistant, like an ESPHome device. The protocol runs in the chip. Needs `-DCYW_NET_ESPHOME=ON` |
 | [`wifi_bare`](examples/wifi_bare) | WPA2 client without vendor firmware, 1 MB in about 1.4 s. An experiment; for products use the pico-sdk driver |
 
@@ -482,6 +483,7 @@ To build the examples, set `PICO_SDK_PATH` and run `cmake -S examples -B build -
 | `tests/elrs.py` | the decoder and hop tracking of `examples/elrs` on a PC, needs gcc |
 | `tests/firmware.py` | starts of the Wi-Fi firmware, packed and damaged, with `tests/firmware` on the board |
 | `tests/beside.py` | test of the `WIFI` mode, with `tests/beside` on the board |
+| `tests/tls.py` | TLS of `modules/net`, with `tests/tls` on the board; the PC makes certificates, good and bad ones, and is the server |
 | `tests/net.py` | sockets of `modules/net`, with `tests/net` on the board and the PC as the peer; `--native` checks the tests with the sockets of a Mac |
 | `tests/api`, `tests/host_log` | host–chip communication tests; `host_log` prints the result on USB |
 | `tests/bt_bus` | passive BLE reception interleaved with RAM transfers. Build with `-DCYW_GUARD=1` and open USB serial to run |

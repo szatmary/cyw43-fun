@@ -51,6 +51,7 @@ typedef struct {
 } rsa_t;
 
 static void rsa_reduce(rsa_t *s) {  // a = t / 2^(32 n) mod m (Montgomery)
+    tls_pause();
     uint32_t n = s->n, *t = s->t, top = 0;
     for (uint32_t i = 0; i < n; i++) {
         uint64_t v = (uint64_t)t[i + n] + rsa_row(t + i, s->m, t[i] * s->inv, n) + top;
