@@ -8,6 +8,7 @@
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
@@ -73,6 +74,17 @@ int os_send(int fd, const void *data, uint32_t bytes) {
 
 void os_end(int fd) {
     shutdown(fd, SHUT_WR);
+}
+
+uint32_t os_unacked(int fd) {
+    int n = 0;
+#ifdef __APPLE__
+    socklen_t bytes = sizeof n;
+    getsockopt(fd, SOL_SOCKET, SO_NWRITE, &n, &bytes);
+#else
+    ioctl(fd, TIOCOUTQ, &n);
+#endif
+    return n;
 }
 
 void os_close(int fd, bool reset) {

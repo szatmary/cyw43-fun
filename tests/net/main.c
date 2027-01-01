@@ -222,6 +222,12 @@ static void do_loss(char **a, int n) {  // of 256 frames
     chip_result(cyw_net_chip_write_loss(strtoul(a[0], NULL, 0)));
 }
 
+static void do_restart(char **a, int n) {
+    platform_limit(0);
+    for (;;) {
+    }
+}
+
 static void do_boot(char **a, int n) {
     ops_ok("");
     stdio_flush();
@@ -247,6 +253,7 @@ const command_t platform_commands[] = {
 #endif
     {"memory", 0, do_memory},
     {"loss", 1, do_loss},
+    {"restart", 0, do_restart},
     {"boot", 0, do_boot},
     {NULL, 0, NULL},
 };

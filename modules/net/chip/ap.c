@@ -8,7 +8,7 @@
 #include "netif/ethernet.h"
 #include "../ap/dhcp_server.h"
 #include "../ap/dns_server.h"
-#include "route.h"
+#include "lwip_hooks.h"
 
 enum { ROUND_MS = 50 };
 

@@ -7,7 +7,7 @@
 //
 // cyw_net_join() works at the same time. The radio has only one channel, so the access point moves to the channel of
 // the joined network; devices may lose the connection for a moment and have to join again. Packets are not
-// forwarded between the two networks.
+// forwarded between the two networks. Names of mdns/cyw_mdns.h are only known in the joined one.
 //
 // Functions return -1 and set errno on failure.
 #pragma once

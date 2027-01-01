@@ -1,0 +1,5 @@
+add_executable(homekit main.c ${CYW_GUARD_SRC})
+target_link_libraries(homekit cyw_net hardware_watchdog hardware_exception)
+pico_enable_stdio_usb(homekit 1)
+pico_enable_stdio_uart(homekit 0)
+pico_add_extra_outputs(homekit)

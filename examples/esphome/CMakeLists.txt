@@ -1,0 +1,5 @@
+add_executable(esphome main.c ${CYW_GUARD_SRC})
+target_link_libraries(esphome cyw_net hardware_adc hardware_watchdog hardware_exception)
+pico_enable_stdio_usb(esphome 1)
+pico_enable_stdio_uart(esphome 0)
+pico_add_extra_outputs(esphome)

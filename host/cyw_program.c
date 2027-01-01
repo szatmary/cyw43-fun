@@ -379,7 +379,16 @@ const char *cyw_strerror(int e) {
                                     "the chip does not answer on the bus any more, what was read is wrong; "
                                     "cyw_up() cures it",
                                     "no transmitting on this frequency, only from 2400 to 2483 MHz",
-                                    "the chip was reset by its watchdog, cyw_run() starts the program again"};
-    _Static_assert(sizeof s / sizeof *s == 1 - CYW_E_RESET, "one text for each cyw_err_t");
-    return e <= 0 && e >= CYW_E_RESET ? s[-e] : "unknown";
+                                    "the chip was reset by its watchdog, cyw_run() starts the program again",
+#if CYW_FIRMWARE_COMPRESSED
+                                    "the packed program or Wi-Fi firmware in flash is damaged",
+#endif
+    };
+#if CYW_FIRMWARE_COMPRESSED
+    enum { LAST = CYW_E_DAMAGED };
+#else
+    enum { LAST = CYW_E_RESET };
+#endif
+    _Static_assert(sizeof s / sizeof *s == 1 - LAST, "one text for each cyw_err_t");
+    return e <= 0 && e >= LAST ? s[-e] : "unknown";
 }

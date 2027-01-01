@@ -1,7 +1,8 @@
 """The Wi-Fi firmware from your copy of pico-sdk with our loader in it: python wifi_firmware.py FIRMWARE.h OUT.h --gcc GCC
-The result contains the firmware and must not be published."""
+With --pack it is stored packed, and the chip unpacks it. The result contains the firmware and must not be published."""
 
-import argparse, hashlib, pathlib, re, struct, subprocess, sys
+import argparse, hashlib, pathlib, re, struct, sys
+import pack
 
 SDK = pathlib.Path(__file__).resolve().parent.parent
 # By fingerprint. JUMP: where the start of the firmware goes over to its idle loop. PRINT: a debug print, its room is ours.
@@ -36,6 +37,7 @@ p = argparse.ArgumentParser(description=__doc__)
 p.add_argument("firmware", type=pathlib.Path)
 p.add_argument("out", type=pathlib.Path)
 p.add_argument("--gcc", default="arm-none-eabi-gcc")
+p.add_argument("--pack", action="store_true")
 a = p.parse_args()
 
 text = a.firmware.read_text()
@@ -52,24 +54,29 @@ assert struct.unpack_from("<I", image, at["TO_HOST"])[0] == TO_HOST_ROM
 
 out = a.out.resolve().parent
 out.mkdir(parents=True, exist_ok=True)
-flags = "-mcpu=cortex-m3 -mthumb -Os -Wall -ffreestanding -nostdlib --param=min-pagesize=0 -Wl,--no-warn-rwx-segments".split()
 defines = [f"-D{k}={at[k]:#x}" for k in ("FREE_LIST", "TO_HOST", "WL")]
-subprocess.run([a.gcc, *flags, *defines, f"-T{SDK / 'chip/loader.ld'}", SDK / "chip/loader.c", "-o", "loader.elf"], cwd=out, check=True)
-objcopy = re.sub(r"gcc(\.exe)?$", lambda m: "objcopy" + (m[1] or ""), a.gcc)
-subprocess.run([objcopy, "-O", "binary", "loader.elf", "loader.bin"], cwd=out, check=True)
-loader = (out / "loader.bin").read_bytes()
+loader = pack.build(a.gcc, out, "loader", "-Os", *defines, f"-T{SDK / 'chip/loader.ld'}", SDK / "chip/loader.c")
 
 image[PRINT : PRINT + 2] = b"\x70\x47"  # bx lr
 image[LOADER:PRINT_END] = loader + bytes(PRINT_END - LOADER - len(loader))
 image[JUMP : JUMP + 4] = branch(JUMP, LOADER)
-rows = "\n".join(",".join(map(str, image[i : i + 32])) + "," for i in range(0, len(image), 32))
+host = ""
+if a.pack:
+    plain = bytes(image[: length["CYW43_WIFI_FW_LEN"]])
+    packed, code, code_bytes, job = pack.firmware(plain, a.gcc, out)
+    packed += plain[plain.rindex(b"Version: ") :]  # cyw43-driver looks for it at the end
+    clm = image[len(plain) + 511 & ~511 :]
+    image = packed + bytes(-len(packed) % 512) + clm if clm else packed
+    length["CYW43_WIFI_FW_LEN"] = len(packed)
+    host = '#include "cyw/program.h"\n' + pack.c_unpacker(f"cyw_firmware + {code}", code_bytes, job)
+    print(f"Wi-Fi firmware: {len(plain)} bytes, packed {len(packed)}")
+if newer:
+    rest = re.sub(r"(#define cyw43_chipset_firmware_blob) \w+", r"\1 cyw_firmware", newer[0])
+    rest = re.sub(r"(#define CYW43_WIFI_FW_LEN) \(\d+\)", rf"\1 ({length['CYW43_WIFI_FW_LEN']})", rest)
+else:
+    rest = "".join(f"#define {k} ({v})\n" for k, v in length.items())
+    rest += "const uintptr_t fw_data = (uintptr_t)&cyw_firmware[0];\n"
 a.out.write_text(
     "// Made by cyw43-fun/tools/wifi_firmware.py. Contains the Wi-Fi firmware, do not publish.\n"
-    "static const unsigned char cyw_firmware[] CYW43_RESOURCE_ATTRIBUTE = {\n" + rows + "\n};\n"
-    + (
-        re.sub(r"(#define cyw43_chipset_firmware_blob) \w+", r"\1 cyw_firmware", newer[0])
-        if newer
-        else "".join(f"#define {k} ({v})\n" for k, v in length.items())
-        + "const uintptr_t fw_data = (uintptr_t)&cyw_firmware[0];\n"
-    )
+    f"static const unsigned char cyw_firmware[] CYW43_RESOURCE_ATTRIBUTE = {{\n{pack.c_array(image)}\n}};\n{rest}{host}"
 )

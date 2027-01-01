@@ -105,7 +105,7 @@ class Device:
     def fails(d, command, *reasons, limit=30):
         """Checks that a command fails for one of the reasons"""
         r = d.call(command, limit)
-        ok("%s: %s" % (command, " or ".join(reasons)), not r.ok and r.words[0] in reasons, *r.words)
+        ok("%s: %s" % (command, " or ".join(reasons)), not r.ok and r.words[0] in reasons, *r.words, "%.1f ms" % (r.us / 1000))
         return r
 
     def values(d, command):
@@ -234,6 +234,9 @@ class Native(Device):
         d.launch()
         return "native"
 
+    def check(d):
+        """Errors in memory have ended the program already"""
+
     def end(d):
         d.s.close()
         d.process.kill()
@@ -267,6 +270,15 @@ class Board(Device):
     def join(d, name=None, password=None):
         d.start("join", 100, credentials(d.wifi, name, password))
         note("joined in %.1f s" % (d.good().us / 1e6))
+
+    def check(d):
+        """Looks after a case if the program in the chip still works. If not, the board restarts"""
+        r = d.call("memory")
+        alive = r.ok and "lwip_assert=0" in r.words
+        if not alive:
+            ok("the chip works", False, *r.words)
+            d.start("restart")
+            d.recover()
 
     def recover(d):
         """Waits until the board is back after a restart by its watchdog"""
@@ -409,7 +421,7 @@ def tcp_server(d):
         s = d.peer()
         s.connect((d.ip, port))
         fd, address = d.accept(listener)
-        d.start("echo %d %d" % (fd, size % 5000 + 1), 60)
+        d.start("echo %d %d" % (fd, size // 3 % 5000 + 1), 60)
         sent = go(lambda: (s.sendall(pattern(seed, size)), s.shutdown(socket.SHUT_WR)))
         got = read(s, size)
         sent.result()
@@ -418,9 +430,12 @@ def tcp_server(d):
         ok("%d bytes echoed" % size, got == pattern(seed, size) and s.recv(1) == b"" and address == s.getsockname(), *address)
 
 
-def transfers(d, limit=60, size=MB):
-    """Large transfers: from the device, to it, and both at once"""
-    for chunk in (1460, 8192, BLOCK):
+CHUNKS = (1460, 8192, BLOCK)
+
+
+def one_way(d, chunks, limit=60, size=MB):
+    """Large transfers from the device and to it, for each size of a call"""
+    for chunk in chunks:
         fd, s = d.outgoing()
         d.start("push %d %d 7 %d" % (fd, size, chunk), limit)
         t = time.perf_counter()
@@ -433,6 +448,10 @@ def transfers(d, limit=60, size=MB):
         sent.result()
         ok("%d KB to the device, %d a call" % (size >> 10, chunk), True, speed(size, r.us))
         d.close(fd)
+
+
+def both_ways(d, limit=60, size=MB):
+    """A large transfer in both directions at once"""
     fd, s = d.incoming()
     sent = go(s.sendall, pattern(9, size))
     d.start("duplex %d %d 9 8192" % (fd, size), limit)
@@ -445,7 +464,8 @@ def transfers(d, limit=60, size=MB):
 @case
 def bulk(d):
     """1 MB each way, checked, and its speed"""
-    transfers(d)
+    one_way(d, CHUNKS)
+    both_ways(d)
 
 
 @case
@@ -683,6 +703,56 @@ def udp_echo(d):
 
 
 @case
+def udp_ring(d):
+    """So many datagrams that one starts just before the end of each ring of the chip"""
+    fd, port = d.bound("udp")
+    s = d.udp_peer()
+    s.settimeout(0.5)
+    rounds, good = 1600, 0  # 12 bytes each in the rings of 4096 and 8192 bytes
+    d.start("udp_echo %d %d 3000" % (fd, rounds), 60)
+    for first in range(0, rounds, 4):
+        want = {pattern(i, 4) for i in range(first, first + 4)}
+        for data in want:
+            s.sendto(data, (d.ip, port))
+        with contextlib.suppress(TimeoutError):
+            while want:
+                want.remove(s.recv(2000))
+        good += 4 - len(want)
+        if len(want) == 4:
+            break
+    d.good()
+    ok("returned and right", good >= rounds * 0.98, good, "of", rounds)
+
+
+@case
+def udp_sizes(d):
+    """Every size, on a socket whose place in the chip had a TCP connection before"""
+    fd, s = d.outgoing()
+    d.start("push %d 5003 1 1000" % fd)  # an odd number of bytes: the datagrams start anywhere in the ring
+    got = read(s, 5003)
+    d.good()
+    same("TCP before", got, pattern(1, 5003))
+    s.close()
+    d.close(fd)
+    time.sleep(0.5)
+    udp, port = d.bound("udp")
+    ok("the same place", udp == fd, udp)
+    s = d.udp_peer()
+    s.settimeout(0.5)
+    sizes, good, wrong = range(1473), 0, 0
+    d.start("udp_echo %d %d 3000" % (udp, len(sizes)), 90)
+    for size in sizes:
+        s.sendto(pattern(size, size), (d.ip, port))
+        with contextlib.suppress(TimeoutError):
+            right = s.recv(2000) == pattern(size, size)
+            good, wrong = good + right, wrong + (not right)
+        if size > 50 and not good:
+            break
+    d.good()
+    ok("0 to 1472 bytes", good >= len(sizes) * 0.98 and not wrong, "%d of %d, %d wrong" % (good, len(sizes), wrong))
+
+
+@case
 def udp_address(d):
     """Addresses, truncation, peek"""
     fd, s = d.open("udp"), d.udp_peer()
@@ -843,13 +913,11 @@ def small_window(d):
 def full_ring(d):
     """The PC does not read until the device cannot send any more"""
     fd, s = small_window(d)
-    want = b""
-    for seed in range(50):  # the network takes some of it after each
+    want, seed, quiet = b"", 0, 0
+    while quiet < 2:  # full when nothing fits for a second: acknowledgements can be late
         n = int(d.do("fill %d %d 1000" % (fd, seed)).words[0]) or int(d.do("fill %d %d 1" % (fd, seed)).words[0])
-        if not n:
-            break
-        want += pattern(seed, n)
-        time.sleep(0.3)
+        want, seed, quiet = want + pattern(seed, n), seed + 1, 0 if n else quiet + 1
+        time.sleep(1)
     r = d.do("poll 300 %d:4" % fd)
     ok("no POLLOUT when full", r.words[0] == "0", len(want), "bytes", *r.words)
     d.fails("send %d 10 1 d" % fd, "EAGAIN")
@@ -1021,13 +1089,21 @@ def soak(d, seconds):
     memory(d, before)
 
 
-def lossy(d, share, percent):
-    """The transfers while the chip drops frames in both directions"""
-    d.do("loss %d" % share)
+@contextlib.contextmanager
+def losses(d, percent):
+    """The chip drops frames in both directions"""
+    d.do("loss %d" % round(percent * 2.56))
     try:
+        yield
+    finally:
+        if not d.command:
+            d.do("loss 0")
+
+
+def small_transfers(d, percent):
+    with losses(d, percent):
         tcp_client(d)
         tcp_server(d)
-        transfers(d, 300)
         half_close(d)
         d.clean()
         fd, port = d.bound("udp")
@@ -1042,21 +1118,35 @@ def lossy(d, share, percent):
         d.good()
         # Each datagram passes the chip twice. This also shows that frames are really dropped
         ok("UDP loses about %d %%" % (2 * percent), 200 * (1 - 5 * percent / 100) <= good < 200, good, "of 200")
-    finally:
-        if not d.command:
-            d.do("loss 0")
 
 
 @case(board=True)
 def loss1(d):
-    """The transfers with 1 % of the frames lost in each direction"""
-    lossy(d, 3, 1)
+    """All transfers with 1 % of the frames lost in each direction, 2 minutes"""
+    small_transfers(d, 1)
+    with losses(d, 1):
+        one_way(d, CHUNKS, 300)
+        both_ways(d, 300)
 
 
 @case(board=True)
 def loss5(d):
-    """The transfers with 5 % of the frames lost in each direction"""
-    lossy(d, 13, 5)
+    """Small transfers with 5 % of the frames lost in each direction"""
+    small_transfers(d, 5)
+
+
+@case(board=True)
+def loss5_one_way(d):
+    """1 MB each way with 5 % lost, 4 minutes"""
+    with losses(d, 5):
+        one_way(d, CHUNKS, 300)
+
+
+@case(board=True)
+def loss5_both_ways(d):
+    """1 MB each way at once with 5 % lost"""
+    with losses(d, 5):
+        both_ways(d, 300)
 
 
 @case(board=True)
@@ -1187,6 +1277,7 @@ def run(d, name, f):
             d.clean()
         except Lost as e:
             note("it is back, reset: " + d.recover())
+    d.check()
     note("%.1f s" % (time.time() - t))
 
 

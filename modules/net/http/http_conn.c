@@ -43,6 +43,7 @@ static const char *reason(int status) {
         {201, "Created"},
         {202, "Accepted"},
         {204, "No Content"},
+        {207, "Multi-Status"},
         {301, "Moved Permanently"},
         {302, "Found"},
         {303, "See Other"},
@@ -61,6 +62,7 @@ static const char *reason(int status) {
         {417, "Expectation Failed"},
         {429, "Too Many Requests"},
         {431, "Request Header Fields Too Large"},
+        {470, "Connection Authorization Required"},  // of HomeKit
         {500, "Internal Server Error"},
         {501, "Not Implemented"},
         {503, "Service Unavailable"},
