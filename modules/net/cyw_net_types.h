@@ -61,6 +61,7 @@ typedef struct {
     uint32_t lost;             // UDP datagrams that did not fit
     uint32_t head;             // HTTP: bytes of the head, they come first. 0 = not there yet
                                // MQTT: 0 = not connected, 2 = the broker has the subscriptions
+                               // ESPHome: clients that get the states
     int32_t length;            // HTTP: of the body, -1 = not known
     uint32_t reply;            // HTTP: status of the reply. MQTT: subscription << 16 | its answer
 } net_status_t;

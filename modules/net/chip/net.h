@@ -9,6 +9,8 @@
 // A protocol between a TCP connection and the rings. All functions run in the main loop.
 typedef struct {
     void (*accepted)(int i);                   // a listening socket with this protocol got connection i
+    void (*listens)(int i);                    // in every round, for the listening socket. May be NULL
+    void (*stop)(int i);                       // the Pico closes the listening socket. May be NULL
     void (*received)(int i, struct pbuf *b);   // copies it; there is room as told with net_window()
     void (*sent)(int i, uint32_t bytes);       // acknowledged
     void (*round)(int i);                      // moves everything that can be moved

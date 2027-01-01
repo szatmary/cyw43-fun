@@ -643,6 +643,8 @@ CYW_CALL(int, end, uint32_t i) {  // shutdown() of the sending side
 }
 
 static void close_listener(int i) {
+    if (sockets[i].protocol && sockets[i].protocol->stop)
+        sockets[i].protocol->stop(i);
     tcp_close(sockets[i].tcp);
     for (int k = 0; k < CYW_NET_SOCKETS; k++) {
         if (sockets[k].listener != i + 1)
@@ -743,6 +745,8 @@ void cyw_loop(void) {
             step_udp(i);
         else if (sockets[i].protocol && status[i].state == NET_CONNECTED)
             sockets[i].protocol->round(i);
+        else if (sockets[i].protocol && sockets[i].protocol->listens && status[i].state == NET_LISTENS)
+            sockets[i].protocol->listens(i);
         else
             step_tcp(i);
     }
