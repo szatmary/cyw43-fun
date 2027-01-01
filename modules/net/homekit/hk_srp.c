@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: MIT
-// Numbers are arrays of 96 words, the lowest first, and are multiplied as Montgomery does it: times(x, y)
-// is x * y / R mod N with R = 2^3072. N ends with 64 one bits, so the factor of each row is just its lowest word.
+// Numbers are arrays of 96 words, the lowest first, and are multiplied as Montgomery does it:
+// times(x, y) is x * y / R mod N with R = 2^3072. N ends with 64 one bits, so the factor of each
+// row is just its lowest word.
 //
-// Nothing here branches on secret numbers or uses them as an address. What is left: UMULL and UMLAL of the
-// Cortex-M3 take 1 or 2 cycles less if an operand is small, so the time of a multiplication still tells a
-// little about its numbers. The secret exponent is used for one attempt only.
+// Nothing here branches on secret numbers or uses them as an address. What is left: UMULL and UMLAL
+// of the Cortex-M3 take 1 or 2 cycles less if an operand is small, so the time of a multiplication
+// still tells a little about its numbers. The secret exponent is used for one attempt only.
 #include "hk_srp.h"
 #include <string.h>
 #include "monocypher-ed25519.h"
 
-// WINDOW bits of b are used at a time. TEETH: the exponent of v is cut into 3 parts of SPAN bits, which share
-// their squarings; the table for that is made in advance.
+// WINDOW bits of b are used at a time. TEETH: the exponent of v is cut into 3 parts of SPAN bits,
+// which share their squarings; the table for that is made in advance.
 enum { N = HK_SRP_WORDS, WINDOW = 3, TEETH = 3, SPAN = 171 };
 
 // The group of RFC 5054, 3072 bits, with the generator 5
@@ -35,8 +36,8 @@ enum { IDLE, VERIFIER, PUBLIC, COMB, POWER_U, TABLE, POWER_B };  // phase
 
 // t[0..n) += a[0..n) * b, returns the carry
 #if defined __ARM_ARCH_7M__
-static __attribute__((noinline)) uint32_t row(uint32_t *t, const uint32_t *a, uint32_t b,
-                                              uint32_t n) {
+static
+    __attribute__((noinline)) uint32_t row(uint32_t *t, const uint32_t *a, uint32_t b, uint32_t n) {
     uint32_t c = 0, d, x, y, zero = 0;
 #define WORD(c, d)                                                                                 \
     "ldr %[y], [%[t]]\n ldr %[x], [%[a]], #4\n adds " c ", " c ", %[y]\n adc " d                   \
@@ -193,8 +194,8 @@ static bool small_power(hk_srp_t *s) {
     uint32_t bit = s->exponent[s->at / 8] >> (s->at % 8) & 1;
     memcpy(s->t, s->a, sizeof s->a);
     add(s, s->a, ~0u);
-    add(s, s->a, ~0u);           // 4 a
-    add(s, s->t, ~0u);           // 5 a
+    add(s, s->a, ~0u);  // 4 a
+    add(s, s->t, ~0u);  // 5 a
     uint32_t keep = bit - 1;
     for (int i = 0; i < N; i++)
         s->a[i] = (s->a[i] & ~keep) | (s->t[i] & keep);
@@ -237,7 +238,8 @@ static uint32_t exponent_bit(const hk_srp_t *s, uint32_t i) {
     return i < 8 * sizeof s->exponent ? s->exponent[i / 8] >> (i % 8) & 1 : 0;
 }
 
-// a = v^exponent with the table of comb_step(). The exponent u is public: entry 0 needs no multiplication
+// a = v^exponent with the table of comb_step(). The exponent u is public: entry 0 needs no
+// multiplication
 static bool comb_power_step(hk_srp_t *s) {
     if (!s->started) {
         square(s);
@@ -293,8 +295,8 @@ void hk_srp_again(hk_srp_t *s, const uint8_t secret[32]) {
     start_power(s, PUBLIC, 256);
 }
 
-void hk_srp_prepare(hk_srp_t *s, const char *user, const char *code, const uint8_t salt[HK_SRP_SALT],
-                    const uint8_t secret[32]) {
+void hk_srp_prepare(hk_srp_t *s, const char *user, const char *code,
+                    const uint8_t salt[HK_SRP_SALT], const uint8_t secret[32]) {
     uint8_t x[64];
     crypto_sha512_ctx h;
     crypto_sha512_init(&h);
