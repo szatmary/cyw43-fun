@@ -4,9 +4,13 @@
 #include "pico/cyw43_arch.h"
 #include "../socket.h"
 #include "cyw_ap.h"
+#include "net_ap.h"
 #include "../wpa_key.h"
 
 enum { DEFAULT_CHANNEL = 6, LAST_CHANNEL = 11 };
+enum { SIGN_OFF_MS = 1000 };           // after joining. The devices may have to follow to another channel before
+enum { REASON_LEAVING = 3 };           // IEEE 802.11: the sender leaves, or has left
+enum { IOCTL_DEAUTH = 201 << 1 | 1 };  // command of the firmware, as in cyw43_ll.h
 
 static uint32_t ip, mask;
 static bool portal, open;
@@ -34,6 +38,32 @@ static bool is_open(void) {
     int e = cyw43_ioctl(&cyw43_state, CYW43_IOCTL_GET_VAR, sizeof question, question, CYW43_ITF_STA);
     memcpy(&on, question, sizeof on);
     return !e && on == 1;
+}
+
+// When the board joins another network, the firmware goes on hearing the devices of the access point, but mostly what
+// it sends them does not arrive any more until they join again. So this signs them off. They hear of it at the latest
+// when they send something
+static void sign_off(async_context_t *context, async_at_time_worker_t *worker) {
+    uint8_t macs[CYW_NET_AP_LEASES][6];
+    int n = CYW_NET_AP_LEASES;
+    if (!open)
+        return;
+    cyw43_wifi_ap_get_stas(&cyw43_state, &n, macs[0]);
+    for (int i = 0; i < n; i++) {
+        uint8_t who[12] = {REASON_LEAVING};
+        memcpy(who + 4, macs[i], 6);
+        if (cyw43_ioctl(&cyw43_state, IOCTL_DEAUTH, sizeof who, who, CYW43_ITF_AP)) {
+            async_context_add_at_time_worker_in_ms(context, worker, SIGN_OFF_MS);  // no answer from the chip: once more
+            return;
+        }
+    }
+}
+
+void net_ap_on_link(void) {
+    static async_at_time_worker_t worker = {.do_work = sign_off};
+    async_context_t *context = cyw43_arch_async_context();
+    async_context_remove_at_time_worker(context, &worker);
+    async_context_add_at_time_worker_in_ms(context, &worker, SIGN_OFF_MS);
 }
 
 int cyw_net_ap_stop(void) {
