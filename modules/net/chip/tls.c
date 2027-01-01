@@ -46,7 +46,7 @@ typedef struct net_tls {
     uint32_t record_count;
     tls_peer_t peer;
     tls_reader_t reader;
-    tls_keys_t writer;
+    tls_cipher_t writer;
     uint32_t filled;         // text in out[]
     uint32_t at, left;       // a finished record there, and what TCP does not have of it
     uint8_t out[TLS_BEFORE + TEXT_BYTES + TLS_AFTER];  // BearSSL has it in the handshake
