@@ -16,6 +16,7 @@ FILTERS = [
     )
 ]  # fmt: skip
 RUNS, START = number("UNPACK_RUNS"), 2
+WINDOW = number("UNPACK_WINDOW")  # of images that the Pico unpacks
 WORK, CODE, JOB = number("UNPACK_WORK"), number("UNPACK_CODE"), 32
 # A packed firmware is moved to just below this. Above are the work area, the stack and the NVRAM of the driver
 FIRMWARE_END, STACK = 0x7C000, 0x7F000
@@ -62,9 +63,11 @@ def filter_code(data, packing, base=0):
     return struct.pack(f"<{n}H", *h) + data[2 * n :]
 
 
-def pack(data):
-    packed = lzma.compress(filter_code(data, True), lzma.FORMAT_RAW, filters=FILTERS)
-    if filter_code(lzma.decompress(packed, lzma.FORMAT_RAW, filters=FILTERS), False) != data:
+def pack(data, window=FILTERS[0]["dict_size"]):
+    """window: how far back the unpacker can copy from"""
+    filters = [dict(FILTERS[0], dict_size=window)]
+    packed = lzma.compress(filter_code(data, True), lzma.FORMAT_RAW, filters=filters)
+    if filter_code(lzma.decompress(packed, lzma.FORMAT_RAW, filters=filters), False) != data:
         raise SystemExit("pack.py: the packed image does not unpack to the same bytes")
     return packed
 

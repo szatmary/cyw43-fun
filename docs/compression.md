@@ -42,6 +42,21 @@ The firmware gets 1,166 bytes smaller and the unpacker 218 bytes larger, so 948 
 
 Packing the pools apart would save only 150 bytes more. Not worth the second stream.
 
+## Built in: the Pico unpacks what the chip cannot
+
+To unpack itself, a program needs room for the packed and the unpacked image in its own memory. A large one with few variables has none and used to be stored as it is. Now `tools/chip_build.py` packs it for the Pico (`host/cyw_unpack.c`), which unpacks it in parts of 256 bytes while it loads. It can copy only from the last 4 KB, which costs little:
+
+| copies from the last | Wi-Fi firmware | program of `modules/net` with nearly all options, 163,128 bytes |
+|---|---:|---:|
+| 4 KB | 118,851 | 107,450 |
+| 8 KB | 117,394 | 106,447 |
+| 16 KB | 116,291 | 105,738 |
+| any distance | 114,484 | 104,604 |
+
+The list of moved words is not packed then, because it is needed from the first part on. The code on the Pico takes 2.8 KB of flash, only if a program needs it. This saves flash, not memory in the chip: the program still has to fit there.
+
+Checked with the linked code for the RP2040 in an emulator, not on a board yet.
+
 ## Ideas not measured
 
 - **The ROM of the chip as a dictionary, read by the packer from the board.** The unpacker can copy from the ROM, which costs no flash, and firmware in RAM often contains changed copies of ROM functions. The ROM may differ between revisions of the chip, so the packer reads it from the very board it packs for, through `examples/monitor`. Such an image fits only chips with the same ROM: the unpacker has to compare a CRC of the parts it uses before it starts, and the option has to stay off by default. The revision (`CC_CHIP_ID`, bits 19:16) helps to explain a failure, but does not prove that the ROM is the same. Only for the Wi-Fi firmware, not for programs next to it, because the running firmware patches the ROM. The ROM itself must not be published. `python tools/rom_gain.py PORT` measures what it would save, `tools/rom_dump.py` compares boards; neither has run on a board yet.
