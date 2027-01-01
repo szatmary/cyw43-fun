@@ -71,7 +71,41 @@ away and comes back. `air.py --help` and `control.py` list everything.
 - **Trouble** (`radio.py`): on the air (lost, not acknowledged, forged), and behind the access point (lost, double, swapped, late). The same
   `--seed` makes the same decisions.
 
-What this network cannot show:
+### The board
+
+`tests/virtual/build.py` makes `build/virtual/board`, with `CYW_NET_BARE`, `CYW_NET_TIGHT` and `tests/net` as its program. `-DCYW_NET_HTTP=1` adds
+HTTP, `--tls` makes one with TLS and `tests/tls`, for `air.py --board`. Needs clang on a Mac.
+
+- **Real code:** of the chip everything from `firmware/wifi` up (joining, keys, encryption, TCP/IP, sockets, TLS), of the Pico everything from
+  `pico/bus/cyw_host.c` up. In place of the rest are `chip/main.c` (start, main loop, the functions of the ROM), `chip/wmac.c` (the MAC:
+  acknowledgements, repeats, which frames it opens by itself), `bus.c` (bus, registers, mailbox) and `pico/sdk.c` (pico-sdk).
+- **Both halves run in turns** in one thread. The compiler puts a call before every access to memory and into every block of code, and after a
+  random number of them the other half goes on, or an interrupt comes. So the Pico can see the memory of the chip between any two accesses. A
+  transfer on the bus is single words of 32 bits, as on the real one, and the chip goes on between them. `--seed` changes the order.
+- **Every failure can be repeated:** `air.py --record FOLDER` keeps what the boards got from outside, and
+  `build/virtual/board 0 0 SOME_FOLDER --replay FOLDER/board0` does exactly the same again, without a network, as often as you like and under
+  `lldb`. It ends with an error if the board sends anything else than before, so it needs the same build. The same seed alone does not give the
+  same run, as the PC is never equally fast.
+- **Mistakes end the board** with a list of functions: undefined behaviour in C, a transaction that the real bus would not take, an address outside
+  the chip's memory. A hang ends in a restart by the watchdog, as on a board.
+
+**64 bits:** the chip's code keeps pointers in variables of its own only, so they may be larger. Where the Pico reads an address from the chip's
+memory, or gives one, it has 32 bits and is the place in the chip's memory: `CYW_WIFI_ADDRESS()` makes it, and here it is the distance from the
+start of the program's variables. What both sides share has types of fixed size. `long` has 64 bits here, so `printf()` of the Pico's half reads
+`%lu` as `%u`.
+
+It shows mistakes in the logic, in the protocols, and in what chip and Pico do at the same time. It does not show:
+
+- **The radio:** sending and receiving, `firmware/radio` but for its interface, the registers and the queue of the MAC, acknowledgements within 10 us.
+- **Time and speed:** the chip is as fast as the PC, and all it does between two looks at the clock takes no time. Nor power, nor sleep.
+- **ARM with 32 bits:** the compiler for the chip, accesses that are not aligned, the order in which a write on the bus becomes visible, memory
+  that is too small, and the depth of the stack. The stack and heap numbers of `memory` are made up.
+- **Starting the chip:** the program is not loaded over the bus. The PIO program and DMA are not there, and a transfer is over when it has begun.
+- **The vendor firmware**, and the builds with lwIP.
+
+### The network
+
+What it cannot show:
 
 - **The TCP of the PC is lwIP's**, not that of a Mac: no timestamps, no window scaling, and it repeats data without SACK. The sizes of segments that a
   program makes with many small `send()` calls may change, as they pass two sockets.

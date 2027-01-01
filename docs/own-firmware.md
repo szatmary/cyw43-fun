@@ -211,7 +211,7 @@ firmware.
 | pool | received packets and data to send | board: all blocks came back. Never without a free one |
 | | TLS records of 16 KB | PC: random tests. Board: one connection, and two at once with 300 KB each way. Three or more at once: PC only |
 | TCP/IP | TCP, UDP, DHCP, DNS, ping | board: all with the pool, DNS before it. 1 MB at 195 to 410 KB/s each way, depending on the channel, with lwIP 190 to 290 in one run |
-| sockets | as with the vendor firmware | board: 7 cases of `tests/net.py` with the pool, more before it |
+| sockets | as with the vendor firmware | board: 7 cases of `tests/net.py` with the pool, more before it. PC: all of `tests/net.py` with a [virtual board](tests.md#virtual-boards) |
 | TLS | client 1.2, up to three connections | board: all of `tests/tls.py` but MQTT. 1 MB at 110 to 290 KB/s each way in two runs, a handshake in 0.33 s, 0.07 s with an old session. Open: a round of the main loop took up to 175 ms during a transfer |
 | HTTP | client, also over TLS, and server | board. Open: of 160 requests by 20 clients at once that keep their connections, 155 or 156 got an answer, with lwIP and the vendor firmware 138 |
 | MQTT | | not yet with our TCP/IP |
