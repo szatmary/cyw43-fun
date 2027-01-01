@@ -19,6 +19,9 @@
 #ifndef CYW_BT_GATT_BYTES
 #define CYW_BT_GATT_BYTES 2048  // values and queues of all characteristics
 #endif
+#ifndef CYW_BT_STACK
+#define CYW_BT_STACK 3072  // bytes, for the work of BTstack in the chip
+#endif
 #define CYW_BT_EVENTS    16    // that wait
 #define CYW_BT_KEY_BYTES 1536  // keys of bonded devices
 
@@ -84,6 +87,7 @@ typedef struct {
 typedef struct {
     uint32_t hci_in, hci_out, hci_error;
     uint32_t longest_us, start_us;  // longest bt_loop() since bt_working, and before (with a key pair)
+    uint32_t stack_left;            // never used, of CYW_BT_STACK
 } bt_health_t;
 
 enum { BT_CONFIRM, BT_REJECT, BT_PASSKEY, BT_PAIR, BT_DISCONNECT };  // answers

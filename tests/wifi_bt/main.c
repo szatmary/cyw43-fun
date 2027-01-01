@@ -152,7 +152,7 @@ static void health(void) {
         printf("program %lu bytes, free %lu, stack never used %lu\n", cyw_net_chip.total, cyw_wifi_free(), n.stack_left);
 #endif
     printf("HCI in %lu, out %lu, errors %lu\n", h.hci_in, h.hci_out, h.hci_error);
-    printf("longest round %lu us, before the start was over %lu us\n", h.longest_us, h.start_us);
+    printf("longest round %lu us, before the start was over %lu us, its stack never used %lu\n", h.longest_us, h.start_us, h.stack_left);
     cyw_print_log();
 }
 

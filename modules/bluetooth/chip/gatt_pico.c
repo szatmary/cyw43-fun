@@ -57,6 +57,7 @@ static bool reserve_ring(bt_ring_t *ring, uint32_t queue, uint32_t size) {
 // Returns the slot
 CYW_CALL(int, bt_gatt_add, const bt_characteristic_t *c) {
     static const bt_gatt_user_t user = {.read = on_read, .write = on_write};
+    bt_finish();
     if (count == CYW_BT_CHARACTERISTICS || c->size > BT_GATT_LONGEST)
         return -EINVAL;
     bt_ring_t rx = {0}, tx;

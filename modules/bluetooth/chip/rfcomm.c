@@ -153,10 +153,12 @@ static bool valid(uint32_t i, uint32_t state) {
 }
 
 CYW_CALL(int, bt_open) {
+    bt_finish();
     return take_free(BT_OPEN);
 }
 
 CYW_CALL(int, bt_listen, uint32_t i, uint32_t channel) {
+    bt_finish();
     if (!valid(i, BT_OPEN) || channel > CHANNELS)
         return -EINVAL;
     for (uint32_t c = 1; !channel && c <= CHANNELS; c++)
@@ -181,6 +183,7 @@ CYW_CALL(int, bt_listen, uint32_t i, uint32_t channel) {
 
 // accept(): the Pico has found socket i with a parent
 CYW_CALL(int, bt_take, uint32_t i) {
+    bt_finish();
     if (i < 1 || i > CYW_BT_SOCKETS || !bt_status[i].parent)
         return -EINVAL;
     bt_status[i].parent = 0;
@@ -196,6 +199,7 @@ static void end(int i) {
 }
 
 CYW_CALL(int, bt_close, uint32_t i) {
+    bt_finish();
     if (i < 1 || i > CYW_BT_SOCKETS || bt_status[i].state == BT_FREE || bt_status[i].state == BT_CLOSING)
         return -EBADF;
     if (bt_status[i].state == BT_LISTENS) {

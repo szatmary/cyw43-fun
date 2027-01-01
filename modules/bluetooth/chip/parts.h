@@ -32,6 +32,13 @@ bool bt_tx_message(int slot, void *to, uint32_t *bytes);  // copies the next one
 void bt_tx_done(int slot, uint32_t bytes);
 static inline uint32_t bt_message_bytes(uint32_t bytes) { return 4 + ((bytes + 3) & ~3u); }
 
+// slices.c
+void bt_slices_begin(void (*work)(void));
+void bt_slice(void);        // a round of the work, or the next part of it
+bool bt_paused(void);       // it is in the middle
+void bt_finish(void);       // every call of the Pico that uses BTstack begins with it
+uint32_t bt_stack_left(void);  // bytes never used
+
 // port.c: what BTstack needs from the platform
 extern const btstack_run_loop_t bt_run_loop;
 extern const hci_transport_t bt_transport;

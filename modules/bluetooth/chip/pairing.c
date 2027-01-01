@@ -263,6 +263,7 @@ void bt_pairing_begin(const bt_setup_t *setup) {
 }
 
 CYW_CALL(int, bt_answer, uint32_t link, uint32_t what, uint32_t passkey) {
+    bt_finish();
     if (link >= LINKS || !links[link].used)
         return -ENOTCONN;
     hci_con_handle_t handle = links[link].handle;
@@ -314,6 +315,7 @@ static uint8_t field(uint8_t *to, uint8_t at, uint8_t type, const void *data, ui
 }
 
 CYW_CALL(void, bt_advertise, bool on) {
+    bt_finish();
     if (!on) {
         gap_advertisements_enable(false);
         return;
@@ -327,6 +329,7 @@ CYW_CALL(void, bt_advertise, bool on) {
 }
 
 CYW_CALL(int, bt_discoverable, bool on) {
+    bt_finish();
 #ifdef ENABLE_CLASSIC
     if (own.classic) {
         gap_connectable_control(on);
@@ -338,6 +341,7 @@ CYW_CALL(int, bt_discoverable, bool on) {
 }
 
 CYW_CALL(void, bt_forget_bonds) {
+    bt_finish();
     for (int i = 0; i < NVM_NUM_DEVICE_DB_ENTRIES; i++) {
         int type = BD_ADDR_TYPE_UNKNOWN;
         bd_addr_t address;

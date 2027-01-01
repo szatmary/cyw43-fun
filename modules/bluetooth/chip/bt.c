@@ -91,6 +91,8 @@ static void on_event(uint8_t type, uint16_t channel, uint8_t *packet, uint16_t b
         btstack_crypto_random_generate(&request, random, sizeof random, on_random, NULL);
 }
 
+static void work(void);
+
 // The Pico has started the firmware and loaded bt_keys
 CYW_CALL(int, bt_begin, const bt_setup_t *setup) {
     static btstack_packet_callback_registration_t events = {.callback = on_event};
@@ -116,17 +118,14 @@ CYW_CALL(int, bt_begin, const bt_setup_t *setup) {
     if (setup->classic)
         bt_rfcomm_begin();
 #endif
+    bt_slices_begin(work);
     started = true;
     return -hci_power_control(HCI_POWER_ON);
 }
 
 // ---- Main loop ----------------------------------------------------------------------------------
 
-void bt_loop(void) {
-    if (!started)
-        return;
-    bool working = bt_working;
-    uint32_t start = cyw_time_us();
+static void work(void) {
     for (int i = 0; i < BT_SLOTS; i++)
         seen[i] = (bt_control_t){bt_rx_out(i), bt_tx_in(i)};
     bt_port_step();
@@ -135,14 +134,23 @@ void bt_loop(void) {
 #ifdef ENABLE_CLASSIC
     bt_rfcomm_step();
 #endif
+}
+
+void bt_loop(void) {
+    if (!started)
+        return;
+    bool working = bt_working;
+    uint32_t start = cyw_time_us();
+    bt_slice();
     uint32_t *longest = working ? &bt_health.longest_us : &bt_health.start_us;
     *longest = btstack_max(*longest, cyw_time_us() - start);
+    bt_health.stack_left = bt_stack_left();
 }
 
 bool bt_idle(void) {
     if (!started)
         return true;
-    if (!bt_port_idle())
+    if (bt_paused() || !bt_port_idle())
         return false;
     for (int i = 0; i < BT_SLOTS; i++)
         if (bt_status[i].state != BT_FREE && (seen[i].rx_out != bt_rx_out(i) || seen[i].tx_in != bt_tx_in(i)))
