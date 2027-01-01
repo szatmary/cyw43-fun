@@ -88,19 +88,16 @@ typedef struct {
     uint8_t key[32];
 } hk_pairing_t;
 
-#if HK_BLE
+// The same with both transports, so that an accessory keeps its pairings when it changes to the other
 enum { HK_STORE_FORMAT = 2 };
 
-typedef struct {
+typedef struct {  // only for Bluetooth
     uint16_t state_limit;     // GSN never gets higher before it is saved again. 0 = new
     uint16_t key_until;       // the GSN at which the key for broadcasts is too old. 0 = no key
     uint8_t key[32];          // a secret
     uint8_t advertising_id[6];
-    uint8_t interval[HK_CHARACTERISTICS];  // of its broadcasts, 0 = it has none
+    uint8_t interval[64];  // of the broadcasts of each characteristic, 0 = it has none
 } hk_ble_store_t;
-#else
-enum { HK_STORE_FORMAT = 1 };
-#endif
 
 typedef struct {
     uint32_t format;   // anything else than HK_STORE_FORMAT = nothing stored yet
@@ -111,7 +108,5 @@ typedef struct {
     uint32_t configuration;  // c#: one more whenever the table has changed
     uint8_t table[8];        // start of its hash
     hk_pairing_t pairings[HK_PAIRINGS];
-#if HK_BLE
     hk_ble_store_t ble;
-#endif
 } hk_store_t;

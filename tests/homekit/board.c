@@ -3,10 +3,12 @@
 //   set <number> <value>          from the application
 //   cut <n>                       the board restarts in the next save: after erasing (1), in the middle of
 //                                 a page (even numbers), after a page (odd ones), or at last after all
+//   fail <n>                      the n-th save from now on fails, without touching the flash
+//   stall <ms>                    the application does nothing for so long
 //   forget                        forgets all pairings and restarts
 //   restart
 //   state                         memory and times
-// and those of board_ip.c. The hardware watchdog restarts the board 8 s after the program stops.
+// and those of board_net.h. The hardware watchdog restarts the board 8 s after the program stops.
 #include "board.h"
 #include <malloc.h>
 #include <stdio.h>
@@ -20,7 +22,7 @@
 enum { WATCHDOG_MS = 8000 };
 
 static int home = -1;
-static uint32_t cut, saves, save_us;
+static uint32_t cut, fails, saves, save_us;
 
 static int load(void *data, size_t bytes) {
     return homekit_flash.load(data, bytes);
@@ -59,6 +61,10 @@ void __wrap_flash_range_program(uint32_t at, const uint8_t *data, size_t bytes) 
 }
 
 static int save(const void *data, size_t bytes) {
+    if (fails && !--fails) {
+        errno = EIO;
+        return -1;
+    }
     uint32_t start = time_us_32();
     int e = homekit_flash.save(data, bytes);
     save_us = time_us_32() - start;
@@ -86,12 +92,18 @@ static void print_state(void) {
 
 static void command(const char *line) {
     int id;
+    uint32_t ms;
     float value;
     if (sscanf(line, "set %d %f", &id, &value) == 2)
         printf("set %d\n", homekit_set_float(home, id, value) && homekit_set(home, id, value) ? errno : 0);
     else if (sscanf(line, "cut %lu", &cut) == 1)
         printf("cut\n");
-    else if (!strcmp(line, "state"))
+    else if (sscanf(line, "fail %lu", &fails) == 1)
+        printf("fail\n");
+    else if (sscanf(line, "stall %lu", &ms) == 1) {
+        printf("stall\n");
+        sleep_ms(ms);
+    } else if (!strcmp(line, "state"))
         print_state();
     else if (!strcmp(line, "forget")) {
         printf("forgets %d\n", homekit_forget(&homekit_flash));
@@ -139,6 +151,7 @@ int main(void) {
     for (uint32_t beat = 0;;) {
         watchdog_update();
         read_usb();
+        board_turn();
         if (home >= 0)
             read_home();
         if (time_us_32() - beat > 500000) {

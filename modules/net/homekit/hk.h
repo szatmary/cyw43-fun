@@ -2,16 +2,15 @@
 // HomeKit Accessory Protocol without a transport: pairing, and the values of one accessory. Runs in
 // the chip, without sockets, clock or blocking. hk_ip.h puts it on TCP.
 //
-// The owner calls hk_work() until it returns false, whenever there is time: the long calculations
-// are cut into slices of a few ms there.
+// The owner calls hk_work() in every round, and while it returns true at once: the long
+// calculations are cut into slices of a few ms there.
 //
 // What the owner has to look at after calls:
 //
-// store_wanted  counts the changes of `store`. Copy the store, save it, set store_failed if this
-//               failed, and then store_saved to the value of store_wanted from before the copy.
-//               Some replies wait for that
-// news          bits HK_NEWS_... that the owner clears
-// written       a bit for each characteristic that a controller has changed, see hk_take_written()
+// hk_store_waits()  true = save the store, see there
+// news              bits HK_NEWS_... that the owner clears
+// written           a bit for each characteristic that a controller has changed, see
+//                   hk_take_written()
 #pragma once
 #include "crypto_random.h"
 #include "crypto_slices.h"
@@ -33,6 +32,11 @@ enum {
 #endif
 // After this another phone may begin to pair; the code is typed in meanwhile
 enum { HK_SETUP_MS = 300000 };
+
+enum {
+    HK_SAVE_MS = 5000,    // saving that takes longer has failed
+    HK_RETRY_MS = 10000,  // after one that has failed
+};
 
 enum { HK_FAILURES_MAX = 100 };  // wrong codes, then no pairing any more. HomeKit's own number
 
@@ -59,11 +63,23 @@ typedef struct {
     };
 } hk_session_t;
 
+// A change of the pairings. Nobody sees it in `store` before it is in the flash
+typedef struct {
+    uint8_t stage;
+    const hk_session_t *by;  // wants to know how it ends. NULL = nobody
+    uint32_t number;         // the store with this one has it
+    hk_pairing_t pairings[HK_PAIRINGS];
+} hk_change_t;
+
 typedef struct {
     hk_table_t table;
     hk_store_t store;
-    volatile uint32_t store_wanted, store_saved;
-    volatile bool store_failed;
+    hk_change_t change;
+    // The store has a new number after each change. The last one, the last one in the flash, and the
+    // last one whose saving has ended in any way
+    uint32_t store_wanted, store_saved, store_tried;
+    uint32_t untried_since, rest_since;
+    bool untried, rests;  // rests: until the next attempt to save
     uint32_t news;
     uint64_t written;
     hk_session_t *sessions[HK_SESSIONS];
@@ -86,7 +102,7 @@ typedef struct {
     uint8_t setup;  // stage of pair-setup
     bool srp_started, srp_ready;
     hk_session_t *pairing;  // the one that is in pair-setup
-    uint32_t setup_since, save_target;
+    uint32_t setup_since, save_target;  // save_target: of a wrong code
     hk_pairing_t candidate;  // not yet checked
     hk_srp_t srp;
 } hk_t;
@@ -95,7 +111,19 @@ typedef struct {
 // False = the table or the store makes no sense
 bool hk_start(hk_t *hk, const hk_table_t *table, const hk_store_t *store, const void *random,
               uint32_t bytes);
-bool hk_work(hk_t *hk);  // true = there is more to do
+bool hk_work(hk_t *hk, uint32_t now_ms);  // true = there is more to do
+
+// ---- Store --------------------------------------------------------------------------------------
+// While hk_store_waits(): remember store_wanted, copy the store with hk_store_copy(), save it, and
+// call hk_store_result() with that number. Meanwhile store_wanted can change, then it waits again.
+// Replies about pairings wait for the result, at most HK_SAVE_MS. Without success the pairings stay
+// as they were, here and in the flash
+
+bool hk_store_waits(const hk_t *hk);
+void hk_store_copy(const hk_t *hk, uint32_t at, void *to, uint32_t bytes);  // from byte `at` on
+void hk_store_result(hk_t *hk, uint32_t number, bool failed, uint32_t now_ms);
+uint32_t hk_store_changed(hk_t *hk);  // for changes of `store` by others. Returns the new number
+bool hk_store_tried(const hk_t *hk, uint32_t number);  // saved, or failed
 
 bool hk_paired(const hk_t *hk);
 bool hk_session_open(hk_t *hk, hk_session_t *s);  // false = HK_SESSIONS are open

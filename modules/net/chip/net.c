@@ -253,6 +253,7 @@ void net_over(int i, int error) {
     status[i].error = error;
     publish();
     status[i].eof = true;
+    publish();
     status[i].state = NET_ENDED;
 }
 

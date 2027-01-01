@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: MIT
+#include "board_stream.h"
+#include <stdio.h>
+#include <string.h>
+#include "cyw_net.h"
+
+enum { PERIOD = 251, PIECE = 1460 };  // the byte at n is n % PERIOD, in both directions
+
+static int listener = -1, peer = -1;
+static uint32_t sent, received, wrong;
+static uint8_t pattern[PERIOD + PIECE], in[PIECE];
+
+int board_stream_open(void) {
+    struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(BOARD_STREAM_PORT)};
+    for (uint32_t i = 0; i < sizeof pattern; i++)
+        pattern[i] = i % PERIOD;
+    listener = socket(AF_INET, SOCK_STREAM, 0);
+    return listener < 0 || bind(listener, (struct sockaddr *)&a, sizeof a) || listen(listener, 1) ||
+                   cyw_nonblock(listener, true)
+               ? -1
+               : 0;
+}
+
+static void end(void) {
+    printf("stream sent=%lu received=%lu wrong=%lu\n", sent, received, wrong);
+    cyw_closesocket(peer);
+    peer = -1;
+}
+
+void board_stream_turn(void) {
+    if (listener < 0)
+        return;
+    if (peer < 0) {
+        peer = accept(listener, NULL, NULL);
+        if (peer < 0)
+            return;
+        sent = received = wrong = 0;
+    }
+    int n = recv(peer, in, sizeof in, MSG_DONTWAIT);
+    if (!n || (n < 0 && errno != EAGAIN)) {
+        end();
+        return;
+    }
+    if (n > 0) {
+        wrong += memcmp(in, pattern + received % PERIOD, n) != 0;
+        received += n;
+    }
+    n = send(peer, pattern + sent % PERIOD, PIECE, MSG_DONTWAIT);
+    if (n > 0)
+        sent += n;
+    else if (errno != EAGAIN)
+        end();
+}

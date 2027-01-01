@@ -336,6 +336,8 @@ void tls_round(int i) {
         int e = br_ssl_engine_last_error(g);
         if (e)
             fail(i, e);
+        else if (l->stage != TLS_READY)
+            net_give_up(i, NET_E_PROTOCOL);  // a goodbye in the handshake, which anybody can send: there never was a connection
         else if (!sockets[i].end_received)
             net_ended(i);
         else if (!sockets[i].protocol)

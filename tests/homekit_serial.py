@@ -1,5 +1,6 @@
 """A board whose program answers in lines over USB, for tests/homekit_board.py and tests/homekit_ble_board.py."""
 
+import pathlib
 import queue
 import sys
 import threading
@@ -9,11 +10,18 @@ import traceback
 import serial
 
 
+def wifi():
+    """Name and password of the network for tests"""
+    lines = (pathlib.Path.home() / ".cyw43-test-wifi").read_text().splitlines()
+    return lines[0], lines[1]
+
+
 class Board:
     secrets = ()  # never printed
 
     def __init__(self, path):
         self.path, self.lines = path, queue.Queue()
+        self.wifi_events = []  # (time, text), see tests/homekit/board_net.h
         self.open()
 
     def open(self):
@@ -41,7 +49,10 @@ class Board:
                 text = line.decode(errors="replace").strip()
                 for secret in self.secrets:
                     text = text.replace(secret, "***")
-                self.lines.put(text)
+                if text.startswith("wifi "):
+                    self.wifi_events.append((time.time(), text[5:]))
+                else:
+                    self.lines.put(text)
 
     def command(self, text):
         self.serial.write(text.encode() + b"\n")

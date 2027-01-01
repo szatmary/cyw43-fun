@@ -75,12 +75,14 @@ enum {  // errors, mapped to errno in socket.c
 };
 
 // Byte counts run freely; the place in the ring is count % size. Each word has one writer.
-// Written by the chip. The Pico reads it from the first word to the last, so `eof` comes before rx_in:
-// if eof is seen, the rx_in read after it is final.
+// Written by the chip. The Pico reads it from the first word to the last, and the chip writes `error` and rx_in, then
+// `eof`, then NET_ENDED: whoever sees one of them gets what was written before it from the words after it. In another
+// order a connection that breaks during the read looks like a proper end: the bus fetches blocks of 64 bytes, and
+// microseconds can pass between two of them.
 typedef struct {
     uint32_t state;
-    int32_t error;
     uint32_t eof;              // the other side has ended
+    int32_t error;
     uint32_t rx_in, tx_out;
     uint32_t parent;           // socket + 1 it came from, while it waits for accept()
     uint32_t local_ip, remote_ip;

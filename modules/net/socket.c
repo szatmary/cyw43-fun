@@ -126,7 +126,11 @@ static volatile bool key_failed, key_refused;
 void __real_cyw43_cb_process_async_event(void *self, const cyw43_async_event_t *event);
 void espnow_on_event(const cyw43_async_event_t *event);
 
+void (*net_wifi_watch)(const cyw43_async_event_t *event);
+
 void __wrap_cyw43_cb_process_async_event(void *self, const cyw43_async_event_t *event) {
+    if (net_wifi_watch)
+        net_wifi_watch(event);
 #ifdef CYW_NET_ESPNOW
     espnow_on_event(event);  // in ../espnow/espnow.c
 #endif

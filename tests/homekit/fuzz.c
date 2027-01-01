@@ -231,9 +231,9 @@ static void fuzz_connection(void) {
             uint32_t out = hk_ip_tx(&h, i, now, &data);
             must(out <= HK_IP_SEND, "sends too much");
             parts += out > 0;
-            hk_work(&h.hk);
-            h.hk.store_failed = !any(5);
-            h.hk.store_saved = h.hk.store_wanted;
+            hk_work(&h.hk, now);
+            if (hk_store_waits(&h.hk) && any(4))  // sometimes late
+                hk_store_result(&h.hk, h.hk.store_wanted, !any(5), now);
             now += any(50);
             if (!any(10))
                 hk_set(&h.hk, any(9), (hk_value_t){.i = any(2)});

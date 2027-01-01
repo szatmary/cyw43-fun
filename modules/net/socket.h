@@ -49,3 +49,7 @@ static inline int net_tls_serve(void) {
     return 0;
 }
 #endif
+
+// For tests: hears every event of the Wi-Fi firmware, in the interrupt of the driver. NULL = nobody
+struct _cyw43_async_event_t;
+extern void (*net_wifi_watch)(const struct _cyw43_async_event_t *event);

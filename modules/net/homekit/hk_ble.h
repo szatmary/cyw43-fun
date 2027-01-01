@@ -13,7 +13,7 @@
 // hk_ble_event()  says which characteristic shall send an empty indication
 // hk_ble_advertise()  what to send without a connection
 //
-// and hk_work(&h->hk) between them, see hk.h.
+// and hk_work(&h->hk, now) between them, see hk.h.
 #pragma once
 #include "hk.h"
 #if !HK_BLE
@@ -57,7 +57,7 @@ typedef struct {
     uint32_t started_at, timed_at;
     uint32_t bytes, done;   // of the body, or of the reply
     uint32_t next;          // for hk_pairings()
-    uint32_t save_target;   // the reply waits until this is saved
+    uint32_t save_target;   // the reply waits for this one, see hk_store_tried()
     uint8_t status;
     uint8_t body[HK_BLE_REQUEST], value[HK_BLE_REQUEST];
     hk_out_t out;
@@ -66,6 +66,8 @@ typedef struct {
     // Without a connection
     uint32_t air;    // what hk_ble_advertise() has last made
     uint16_t state;  // GSN: one more after changes
+    uint16_t state_safe;    // the limit in the flash
+    uint32_t limit_number;  // of the store that has the next limit
     bool counted;    // since the last connection or its end
     bool fast;
     uint32_t fast_until;
@@ -109,7 +111,8 @@ extern const uint8_t hk_ble_service_number[16], hk_ble_number[16];
 uint32_t hk_ble_value(const hk_t *hk, uint32_t i, uint8_t *to);  // a text needs HK_TEXT_MAX, others 4
 bool hk_ble_before(uint32_t now_ms, uint32_t until_ms);
 void hk_ble_changes(hk_ble_t *h, uint32_t now_ms);
-void hk_ble_state_up(hk_ble_t *h);
+void hk_ble_state_start(hk_ble_t *h);
+bool hk_ble_state_ready(hk_ble_t *h);  // false = the next one has to wait for the flash
 // The two requests that are about broadcasts. False = not valid
 bool hk_ble_configure(hk_ble_t *h, hk_in_t in, uint32_t i, hk_out_t *o);
 bool hk_ble_configure_protocol(hk_ble_t *h, hk_in_t in, hk_out_t *o);
