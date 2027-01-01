@@ -25,7 +25,8 @@ socket API, `cyw_net.h`, and links no network stack (`pico_cyw43_arch_none`).
 - Control operations are `CYW_CALL()`s that never wait for the network. Results arrive in the socket's state.
 - The Pico reads all socket states in one bus read, and wakes the chip with `cyw_ring()` after moving an index.
 
-## Test without a network
+## Tests
 
-`tests/net` can replace the radio by a wire: Ethernet frames go over USB serial to a second lwIP on the PC.
-It tests the real chip program and the real Pico code. Losses, reordering and duplicates can be injected.
+`tests/net` is a test program for the board, driven over USB by `tests/net.py`, with the PC as the peer on the same
+network. The chip can drop a share of the received and sent frames (`cyw_net_chip_write_loss()`, in 1/256), so
+retransmission is tested too. Name and password of the network are sent over USB and never stored.
