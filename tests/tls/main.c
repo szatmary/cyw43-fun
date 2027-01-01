@@ -396,8 +396,8 @@ static int command(char *line) {
     if (IS("state")) {
         net_health_t h;
         cyw_net_chip_read_health(&h);
-        printf("free %lu stack %lu tls_stack %lu longest_us %lu assert %lu no_room %lu no_send %lu\n", cyw_wifi_free(),
-               h.stack_left, h.tls_stack_left, h.longest_us, h.lwip_assert, h.no_room, h.no_send);
+        printf("free %lu stack %lu tls_stack %lu longest_us %lu assert %lu no_room %lu no_send %lu tls_error %lu\n", cyw_wifi_free(),
+               h.stack_left, h.tls_stack_left, h.longest_us, h.lwip_assert, h.no_room, h.no_send, h.tls_error);
         h.longest_us = 0;
         cyw_net_chip_write_health(&h);
         return 0;

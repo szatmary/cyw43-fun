@@ -248,7 +248,7 @@ static int error_of(int e) {
 }
 
 static void fail(int i, int e) {
-    printf("TLS: error %d of BearSSL with %s\n", e, link_of(i)->peer.name);
+    health.tls_error = e;
     net_give_up(i, error_of(e));
 }
 

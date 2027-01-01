@@ -139,6 +139,7 @@ typedef struct {
     uint32_t longest_us;  // round of the main loop. The Pico may set it to 0
 #ifdef CYW_NET_TLS
     uint32_t tls_stack_left;
+    uint32_t tls_error;  // the last one, its number in BearSSL; 0 = none
 #endif
 } net_health_t;
 
