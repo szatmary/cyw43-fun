@@ -717,6 +717,34 @@ def udp_ring(d):
 
 
 @case
+def udp_sizes(d):
+    """Every size, on a socket whose place in the chip had a TCP connection before"""
+    fd, s = d.outgoing()
+    d.start("push %d 5003 1 1000" % fd)  # an odd number of bytes: the datagrams start anywhere in the ring
+    got = read(s, 5003)
+    d.good()
+    same("TCP before", got, pattern(1, 5003))
+    s.close()
+    d.close(fd)
+    time.sleep(0.5)
+    udp, port = d.bound("udp")
+    ok("the same place", udp == fd, udp)
+    s = d.udp_peer()
+    s.settimeout(0.5)
+    sizes, good, wrong = range(1473), 0, 0
+    d.start("udp_echo %d %d 3000" % (udp, len(sizes)), 90)
+    for size in sizes:
+        s.sendto(pattern(size, size), (d.ip, port))
+        with contextlib.suppress(TimeoutError):
+            right = s.recv(2000) == pattern(size, size)
+            good, wrong = good + right, wrong + (not right)
+        if size > 50 and not good:
+            break
+    d.good()
+    ok("0 to 1472 bytes", good >= len(sizes) * 0.98 and not wrong, "%d of %d, %d wrong" % (good, len(sizes), wrong))
+
+
+@case
 def udp_address(d):
     """Addresses, truncation, peek"""
     fd, s = d.open("udp"), d.udp_peer()
