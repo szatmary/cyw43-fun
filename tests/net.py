@@ -1252,8 +1252,9 @@ def broadcast(d):
     fd, port = d.open("udp"), s.getsockname()[1]
     d.fails("sendto %d 255.255.255.255 %d 50 1" % (fd, port), "EACCES")
     d.do("option %d broadcast 1" % fd)
-    sent, good = 20, set()  # the access point sends a broadcast once, whoever misses it
+    sent, good = 20, set()
     for seed in range(1, sent + 1):
+        time.sleep(0.1)  # nobody sends a broadcast again, and who misses one often misses all of the same moment
         d.do("sendto %d 255.255.255.255 %d 50 %d" % (fd, port, seed))
     s.settimeout(3)
     with contextlib.suppress(TimeoutError):
