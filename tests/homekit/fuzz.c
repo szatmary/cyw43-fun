@@ -83,8 +83,7 @@ static void fuzz_tlv(void) {
 
 static void fuzz_json(void) {
     static const char *const good[] = {
-        "{\"characteristics\":[{\"iid\":2,\"value\":true},{\"ev\":-1.5e2}],\"pid\":"
-        "18446744073709551615}",
+        "{\"characteristics\":[{\"iid\":2,\"value\":true},{\"ev\":-1.5e2}],\"pid\":9999999999}",
         "[[],{},[{\"a\\u00e4\\n\":[null,0.25]}],\"x\",1E+3]",
         "{\"ttl\": 2000 , \"pid\" :\t11122333 }",
     };

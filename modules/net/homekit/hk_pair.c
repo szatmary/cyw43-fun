@@ -23,10 +23,19 @@ enum {  // hk->setup
     SETUP_CHECK,    // it is ready
     SETUP_REFUSED,  // wrong code; its count is on the way to the flash
     SETUP_M4_SENT,
-    SETUP_SAVING,  // the new pairing is on the way to the flash
+    SETUP_CHECKING,  // the signature of the phone
+    SETUP_SAVING,    // the new pairing is on the way to the flash
+    SETUP_SIGNING,
 };
 
-enum { VERIFY_IDLE, VERIFY_SHARED, VERIFY_M2_SENT, VERIFY_KEYS };  // session->stage
+enum {  // session->stage
+    VERIFY_IDLE,
+    VERIFY_SHARED,   // X25519 calculates
+    VERIFY_SIGNING,  // our proof
+    VERIFY_M2_SENT,
+    VERIFY_CHECKING,  // the proof of the other side
+    VERIFY_KEYS,
+};
 
 enum {
     ID_MAX = sizeof((hk_pairing_t *)0)->id,
@@ -144,7 +153,23 @@ bool hk_session_open(hk_t *hk, hk_session_t *s) {
     return false;
 }
 
+static bool take_slices(hk_t *hk, const void *worker) {  // false = somebody else calculates
+    if (hk->worker)
+        return false;
+    hk->worker = worker;
+    hk->worked = false;
+    return true;
+}
+
+static void end_slices(hk_t *hk, const void *worker) {
+    if (hk->worker != worker)
+        return;
+    hk->worker = NULL;
+    crypto_wipe(&hk->slices, sizeof hk->slices);
+}
+
 static void end_setup(hk_t *hk) {
+    end_slices(hk, hk->pairing);
     hk->pairing = NULL;
     if (hk->setup == SETUP_IDLE)  // nobody has seen B yet
         return;
@@ -159,13 +184,14 @@ static void end_setup(hk_t *hk) {
 
 void hk_session_close(hk_t *hk, hk_session_t *s) {
     if (hk->pairing == s) {
-        if (hk->setup ==
-            SETUP_SAVING) {  // the phone did not hear that it worked and will begin again
+        if (hk->setup == SETUP_SAVING || hk->setup == SETUP_SIGNING) {
+            // The phone did not hear that it worked and will begin again
             clear_pairings(hk);
             save(hk);
         }
         end_setup(hk);
     }
+    end_slices(hk, s);
     for (int i = 0; i < HK_SESSIONS; i++)
         if (hk->sessions[i] == s)
             hk->sessions[i] = NULL;
@@ -173,10 +199,19 @@ void hk_session_close(hk_t *hk, hk_session_t *s) {
 }
 
 bool hk_work(hk_t *hk) {
-    if (!hk->spare_ready) {
-        crypto_random(&hk->random, hk->spare_secret, sizeof hk->spare_secret);
-        crypto_x25519_public_key_small(hk->spare_public, hk->spare_secret);
+    static const uint8_t base[32] = {9};
+    if (hk->worker && !hk->worked) {
+        hk->worked = crypto_slices_step(&hk->slices);
+        return true;
+    }
+    if (hk->worker == hk) {
+        memcpy(hk->spare_public, hk->slices.result, sizeof hk->spare_public);
         hk->spare_ready = true;
+        end_slices(hk, hk);
+    }
+    if (!hk->spare_ready && take_slices(hk, hk)) {
+        crypto_random(&hk->random, hk->spare_secret, sizeof hk->spare_secret);
+        crypto_slices_x25519(&hk->slices, hk->spare_secret, base);
         return true;
     }
     if (hk_paired(hk) || (hk->srp_ready && hk->setup != SETUP_SECRET))
@@ -267,73 +302,100 @@ static hk_result_t setup_m3(hk_t *hk, hk_in_t in, hk_out_t *o, uint32_t now) {
     return HK_BAD;
 }
 
-static bool check_m5(hk_t *hk, hk_in_t in, const uint8_t key[32]) {  // and keeps the pairing
-    uint8_t plain[INNER_MAX + TAG], id[ID_MAX], theirs[KEY], signature[SIGNATURE],
-        text[32 + ID_MAX + KEY];
+static void setup_key(const hk_t *hk, uint8_t key[32], const char *salt, const char *info) {
+    derive(key, hk->srp.key, sizeof hk->srp.key, salt, info);
+}
+
+// Starts to check the signature, and keeps the pairing as a candidate
+static bool open_m5(hk_t *hk, hk_in_t in) {
+    uint8_t key[32], plain[INNER_MAX + TAG], signature[SIGNATURE], text[32 + ID_MAX + KEY];
+    hk_pairing_t *p = &hk->candidate;
+    setup_key(hk, key, "Pair-Setup-Encrypt-Salt", "Pair-Setup-Encrypt-Info");
     int n = open_sealed(in, key, "PS-Msg05", plain);
+    crypto_wipe(key, sizeof key);
     if (n < 0)
         return false;
     hk_in_t inner = hk_in(plain, n);
-    int id_bytes = hk_tlv_get(inner, TLV_IDENTIFIER, id, sizeof id);
-    if (id_bytes <= 0 || hk_tlv_get(inner, TLV_PUBLIC_KEY, theirs, KEY) != KEY ||
+    memset(p, 0, sizeof *p);
+    int id_bytes = hk_tlv_get(inner, TLV_IDENTIFIER, p->id, sizeof p->id);
+    if (id_bytes <= 0 || hk_tlv_get(inner, TLV_PUBLIC_KEY, p->key, KEY) != KEY ||
         hk_tlv_get(inner, TLV_SIGNATURE, signature, SIGNATURE) != SIGNATURE)
         return false;
-    derive(text, hk->srp.key, sizeof hk->srp.key, "Pair-Setup-Controller-Sign-Salt",
-           "Pair-Setup-Controller-Sign-Info");
-    memcpy(text + 32, id, id_bytes);
-    memcpy(text + 32 + id_bytes, theirs, KEY);
-    if (crypto_ed25519_check(signature, theirs, text, 32 + id_bytes + KEY))
-        return false;
-    clear_pairings(hk);
-    set_pairing(hk, 0, id, id_bytes, theirs, true);
-    hk->store.failures = 0;
+    p->id_bytes = id_bytes;
+    p->admin = true;
+    setup_key(hk, text, "Pair-Setup-Controller-Sign-Salt", "Pair-Setup-Controller-Sign-Info");
+    memcpy(text + 32, p->id, id_bytes);
+    memcpy(text + 32 + id_bytes, p->key, KEY);
+    crypto_slices_check(&hk->slices, signature, p->key, text, 32 + id_bytes + KEY);
     return true;
 }
 
-static void put_m6(hk_t *hk, hk_out_t *o, const uint8_t key[32]) {
-    uint8_t inner_bytes[INNER_MAX], signature[SIGNATURE], text[32 + ID + KEY];
+static void sign_m6(hk_t *hk) {
+    char id[HK_DEVICE_ID_TEXT];
+    hk_device_id(hk, id);
+    setup_key(hk, hk->text, "Pair-Setup-Accessory-Sign-Salt", "Pair-Setup-Accessory-Sign-Info");
+    memcpy(hk->text + 32, id, ID);
+    memcpy(hk->text + 32 + ID, hk->public, KEY);
+    crypto_slices_sign(&hk->slices, hk->secret, hk->text, 32 + ID + KEY);
+}
+
+static void put_m6(hk_t *hk, hk_out_t *o) {
+    uint8_t key[32], inner_bytes[INNER_MAX];
     char id[HK_DEVICE_ID_TEXT];
     hk_out_t inner = {.data = inner_bytes, .size = sizeof inner_bytes};
     hk_device_id(hk, id);
-    derive(text, hk->srp.key, sizeof hk->srp.key, "Pair-Setup-Accessory-Sign-Salt",
-           "Pair-Setup-Accessory-Sign-Info");
-    memcpy(text + 32, id, ID);
-    memcpy(text + 32 + ID, hk->public, KEY);
-    crypto_ed25519_sign(signature, hk->secret, text, sizeof text);
+    setup_key(hk, key, "Pair-Setup-Encrypt-Salt", "Pair-Setup-Encrypt-Info");
     hk_tlv_put(&inner, TLV_IDENTIFIER, id, ID);
     hk_tlv_put(&inner, TLV_PUBLIC_KEY, hk->public, KEY);
-    hk_tlv_put(&inner, TLV_SIGNATURE, signature, SIGNATURE);
+    hk_tlv_put(&inner, TLV_SIGNATURE, hk->slices.result, SIGNATURE);
     reply_state(o, 6);
     put_sealed(o, key, "PS-Msg06", &inner);
+    crypto_wipe(key, sizeof key);
 }
 
-static hk_result_t setup_m5(hk_t *hk, hk_in_t in, hk_out_t *o) {
-    if (hk->setup != SETUP_M4_SENT && hk->setup != SETUP_SAVING)
-        return HK_BAD;
-    if (hk->setup == SETUP_SAVING && !saved(hk))
+static hk_result_t setup_m5(hk_t *hk, hk_session_t *s, hk_in_t in, hk_out_t *o) {
+    switch (hk->setup) {
+    case SETUP_M4_SENT:
+        if (!take_slices(hk, s))
+            return HK_WAIT;
+        if (!open_m5(hk, in))
+            return setup_refuse(hk, o, 6);
+        hk->setup = SETUP_CHECKING;
         return HK_WAIT;
-    uint8_t key[32];
-    derive(key, hk->srp.key, sizeof hk->srp.key, "Pair-Setup-Encrypt-Salt",
-           "Pair-Setup-Encrypt-Info");
-    hk_result_t r = HK_DONE;
-    if (hk->setup == SETUP_M4_SENT) {
-        if (check_m5(hk, in, key)) {
-            save(hk);
-            hk->setup = SETUP_SAVING;
-            r = HK_WAIT;
-        } else
-            setup_refuse(hk, o, 6);
-    } else if (hk->store_failed) {  // better no pairing than one that is gone after a restart
+    case SETUP_CHECKING:
+        if (!hk->worked)
+            return HK_WAIT;
+        if (!hk->slices.good)
+            return setup_refuse(hk, o, 6);
+        end_slices(hk, s);
         clear_pairings(hk);
-        end_setup(hk);
-        reply_error(o, 6, E_UNKNOWN);
-    } else {
-        put_m6(hk, o, key);
+        hk->store.pairings[0] = hk->candidate;
+        hk->store.failures = 0;
+        save(hk);
+        hk->setup = SETUP_SAVING;
+        return HK_WAIT;
+    case SETUP_SAVING:
+        if (!saved(hk))
+            return HK_WAIT;
+        if (hk->store_failed) {  // better no pairing than one that is gone after a restart
+            clear_pairings(hk);
+            end_setup(hk);
+            return reply_error(o, 6, E_UNKNOWN);
+        }
+        if (take_slices(hk, s)) {
+            sign_m6(hk);
+            hk->setup = SETUP_SIGNING;
+        }
+        return HK_WAIT;
+    case SETUP_SIGNING:
+        if (!hk->worked)
+            return HK_WAIT;
+        put_m6(hk, o);
         hk->news |= HK_NEWS_PAIRED;
         end_setup(hk);
+        return HK_DONE;
     }
-    crypto_wipe(key, sizeof key);
-    return r;
+    return HK_BAD;
 }
 
 hk_result_t hk_pair_setup(hk_t *hk, hk_session_t *s, hk_in_t in, hk_out_t *o, uint32_t now) {
@@ -344,76 +406,127 @@ hk_result_t hk_pair_setup(hk_t *hk, hk_session_t *s, hk_in_t in, hk_out_t *o, ui
         return setup_m1(hk, s, in, o, now);
     if (hk->pairing != s)
         return HK_BAD;
-    return state == 3 ? setup_m3(hk, in, o, now) : state == 5 ? setup_m5(hk, in, o) : HK_BAD;
+    return state == 3 ? setup_m3(hk, in, o, now) : state == 5 ? setup_m5(hk, s, in, o) : HK_BAD;
 }
 
 // ---- Pair-verify --------------------------------------------------------------------------------
 
-static hk_result_t verify_m1(hk_t *hk, hk_session_t *s, hk_in_t in, hk_out_t *o) {
-    if (s->stage != VERIFY_SHARED) {
-        static const uint8_t zero[32];
-        if (!hk->spare_ready)
-            return HK_WAIT;
-        if (hk_tlv_get(in, TLV_PUBLIC_KEY, s->verify.theirs, KEY) != KEY)
-            return HK_BAD;
-        memcpy(s->verify.ours, hk->spare_public, KEY);
-        crypto_x25519(s->verify.shared, hk->spare_secret, s->verify.theirs);
-        crypto_wipe(hk->spare_secret, KEY);
-        hk->spare_ready = false;
-        s->stage = VERIFY_IDLE;
-        if (!crypto_verify32(s->verify.shared,
-                             zero))  // a point of low order: anybody knows the result
-            return HK_BAD;
-        s->stage = VERIFY_SHARED;
-        return HK_WAIT;  // the signature in another round
-    }
-    uint8_t key[32], text[KEY + ID + KEY], signature[SIGNATURE], inner_bytes[INNER_MAX];
+static void sign_m2(hk_t *hk, const hk_session_t *s) {
+    char id[HK_DEVICE_ID_TEXT];
+    hk_device_id(hk, id);
+    memcpy(hk->text, s->verify.ours, KEY);
+    memcpy(hk->text + KEY, id, ID);
+    memcpy(hk->text + KEY + ID, s->verify.theirs, KEY);
+    crypto_slices_sign(&hk->slices, hk->secret, hk->text, KEY + ID + KEY);
+}
+
+static void put_m2(hk_t *hk, const hk_session_t *s, hk_out_t *o) {
+    uint8_t key[32], inner_bytes[INNER_MAX];
     char id[HK_DEVICE_ID_TEXT];
     hk_out_t inner = {.data = inner_bytes, .size = sizeof inner_bytes};
     hk_device_id(hk, id);
-    memcpy(text, s->verify.ours, KEY);
-    memcpy(text + KEY, id, ID);
-    memcpy(text + KEY + ID, s->verify.theirs, KEY);
-    crypto_ed25519_sign(signature, hk->secret, text, sizeof text);
     hk_tlv_put(&inner, TLV_IDENTIFIER, id, ID);
-    hk_tlv_put(&inner, TLV_SIGNATURE, signature, SIGNATURE);
+    hk_tlv_put(&inner, TLV_SIGNATURE, hk->slices.result, SIGNATURE);
     derive(key, s->verify.shared, 32, "Pair-Verify-Encrypt-Salt", "Pair-Verify-Encrypt-Info");
     reply_state(o, 2);
     hk_tlv_put(o, TLV_PUBLIC_KEY, s->verify.ours, KEY);
     put_sealed(o, key, "PV-Msg02", &inner);
     crypto_wipe(key, sizeof key);
-    s->stage = VERIFY_M2_SENT;
-    return HK_DONE;
 }
 
-static hk_result_t verify_m3(hk_t *hk, hk_session_t *s, hk_in_t in, hk_out_t *o) {
-    uint8_t key[32], plain[INNER_MAX + TAG], id[ID_MAX], signature[SIGNATURE],
-        text[KEY + ID_MAX + KEY];
-    if (s->stage != VERIFY_M2_SENT)
-        return HK_BAD;
-    s->stage = VERIFY_IDLE;  // one attempt for each M1
+static hk_result_t verify_m1(hk_t *hk, hk_session_t *s, hk_in_t in, hk_out_t *o) {
+    static const uint8_t zero[32];
+    switch (s->stage) {
+    case VERIFY_IDLE:
+    case VERIFY_M2_SENT:  // again from the start
+        if (hk_tlv_get(in, TLV_PUBLIC_KEY, s->verify.theirs, KEY) != KEY)
+            return HK_BAD;
+        if (!hk->spare_ready || !take_slices(hk, s))
+            return HK_WAIT;
+        memcpy(s->verify.ours, hk->spare_public, KEY);
+        crypto_slices_x25519(&hk->slices, hk->spare_secret, s->verify.theirs);
+        crypto_wipe(hk->spare_secret, KEY);
+        hk->spare_ready = false;
+        s->stage = VERIFY_SHARED;
+        return HK_WAIT;
+    case VERIFY_SHARED:
+        if (!hk->worked)
+            return HK_WAIT;
+        memcpy(s->verify.shared, hk->slices.result, KEY);
+        if (!crypto_verify32(s->verify.shared,
+                             zero)) {  // a point of low order: anybody knows the result
+            end_slices(hk, s);
+            s->stage = VERIFY_IDLE;
+            return HK_BAD;
+        }
+        sign_m2(hk, s);
+        hk->worked = false;
+        s->stage = VERIFY_SIGNING;
+        return HK_WAIT;
+    case VERIFY_SIGNING:
+        if (!hk->worked)
+            return HK_WAIT;
+        put_m2(hk, s, o);
+        end_slices(hk, s);
+        s->stage = VERIFY_M2_SENT;
+        return HK_DONE;
+    }
+    return HK_BAD;
+}
+
+// Starts to check the signature of a controller that has a pairing
+static bool open_m3(hk_t *hk, hk_session_t *s, hk_in_t in) {
+    uint8_t key[32], plain[INNER_MAX + TAG], id[ID_MAX], signature[SIGNATURE];
+    uint8_t text[KEY + ID_MAX + KEY];
     derive(key, s->verify.shared, 32, "Pair-Verify-Encrypt-Salt", "Pair-Verify-Encrypt-Info");
     int n = open_sealed(in, key, "PV-Msg03", plain);
     crypto_wipe(key, sizeof key);
     if (n < 0)
-        return reply_error(o, 4, E_AUTHENTICATION);
+        return false;
     hk_in_t inner = hk_in(plain, n);
     int id_bytes = hk_tlv_get(inner, TLV_IDENTIFIER, id, sizeof id);
     int i = find_pairing(hk, id, id_bytes);
     if (i < 0 || hk_tlv_get(inner, TLV_SIGNATURE, signature, SIGNATURE) != SIGNATURE)
-        return reply_error(o, 4, E_AUTHENTICATION);
+        return false;
     memcpy(text, s->verify.theirs, KEY);
     memcpy(text + KEY, id, id_bytes);
     memcpy(text + KEY + id_bytes, s->verify.ours, KEY);
-    if (crypto_ed25519_check(signature, hk->store.pairings[i].key, text, KEY + id_bytes + KEY))
-        return reply_error(o, 4, E_AUTHENTICATION);
+    s->pairing = i;
+    crypto_slices_check(&hk->slices, signature, hk->store.pairings[i].key, text,
+                        KEY + id_bytes + KEY);
+    return true;
+}
+
+static void make_keys(hk_session_t *s) {
     uint8_t shared[32];
     memcpy(shared, s->verify.shared, sizeof shared);
     derive(s->keys.read, shared, 32, "Control-Salt", "Control-Read-Encryption-Key");
     derive(s->keys.write, shared, 32, "Control-Salt", "Control-Write-Encryption-Key");
     crypto_wipe(shared, sizeof shared);
-    s->pairing = i;
-    s->stage = VERIFY_KEYS;
+}
+
+static hk_result_t verify_m3(hk_t *hk, hk_session_t *s, hk_in_t in, hk_out_t *o) {
+    if (s->stage == VERIFY_M2_SENT) {
+        if (!take_slices(hk, s))
+            return HK_WAIT;
+        if (open_m3(hk, s, in)) {
+            s->stage = VERIFY_CHECKING;
+            return HK_WAIT;
+        }
+        end_slices(hk, s);
+        s->stage = VERIFY_IDLE;  // one attempt for each M1
+        return reply_error(o, 4, E_AUTHENTICATION);
+    }
+    if (s->stage != VERIFY_CHECKING)
+        return HK_BAD;
+    if (!hk->worked)
+        return HK_WAIT;
+    bool good = hk->slices.good && !s->doomed;  // the pairing may be gone since
+    end_slices(hk, s);
+    s->stage = good ? VERIFY_KEYS : VERIFY_IDLE;
+    if (!good)
+        return reply_error(o, 4, E_AUTHENTICATION);
+    make_keys(s);
     return reply_state(o, 4);
 }
 
@@ -501,7 +614,7 @@ static void after_change(hk_t *hk) {
     }
     for (int i = 0; i < HK_SESSIONS; i++) {
         hk_session_t *s = hk->sessions[i];
-        if (s && (s->secured || s->stage == VERIFY_KEYS) &&
+        if (s && (s->secured || s->stage >= VERIFY_CHECKING) &&
             !hk->store.pairings[s->pairing].id_bytes)
             s->doomed = true;
     }

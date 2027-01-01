@@ -3,35 +3,34 @@
 // the chip, without sockets, clock or blocking. hk_ip.h puts it on TCP.
 //
 // The owner calls hk_work() until it returns false, whenever there is time: the long calculations
-// are cut into slices there. The longest one that cannot be cut, a check of a signature, takes 49
-// ms in the chip.
+// are cut into slices of a few ms there.
 //
 // What the owner has to look at after calls:
-//   store_wanted  counts the changes of `store`. Copy the store, save it, set store_failed if that
-//   did not work, and then
-//                 store_saved to the value of store_wanted from before the copy. Some replies wait
-//                 for that
-//   news          bits HK_NEWS_... that the owner clears
-//   written       a bit for each characteristic that a controller has changed, see
-//   hk_take_written()
+//
+// store_wanted  counts the changes of `store`. Copy the store, save it, set store_failed if that
+// did
+//               not work, and then store_saved to the value of store_wanted from before the copy.
+//               Some replies wait for that
+// news          bits HK_NEWS_... that the owner clears
+// written       a bit for each characteristic that a controller has changed, see hk_take_written()
 #pragma once
-#include "hk_bytes.h"
 #include "crypto_random.h"
+#include "crypto_slices.h"
+#include "hk_bytes.h"
 #include "hk_srp.h"
 #include "hk_types.h"
 
 enum {
-    HK_NEWS_PAIRED =
-        1,  // the first pairing came or the last one went: the discovery data has changed
+    // The first pairing came or the last one went: the discovery data has changed
+    HK_NEWS_PAIRED = 1,
     HK_NEWS_IDENTIFY = 2,  // the accessory shall show itself, for example blink
 };
 
 #ifndef HK_SESSIONS
 #define HK_SESSIONS 8  // connections at a time. HomeKit asks for 8
 #endif
-enum {
-    HK_SETUP_MS = 300000
-};  // after this another phone may begin to pair; the code is typed in meanwhile
+// After this another phone may begin to pair; the code is typed in meanwhile
+enum { HK_SETUP_MS = 300000 };
 
 enum { HK_FAILURES_MAX = 100 };  // wrong codes, then no pairing any more. HomeKit's own number
 
@@ -69,10 +68,17 @@ typedef struct {
     bool spare_ready;
     uint8_t spare_secret[32], spare_public[32];  // for the next pair-verify
 
+    // One calculation at a time
+    const void *worker;  // whose it is: a session, or hk itself for the spare key. NULL = nobody's
+    bool worked;         // it is finished
+    crypto_slices_t slices;
+    uint8_t text[32 + 36 + 32];  // that gets signed
+
     uint8_t setup;  // stage of pair-setup
     bool srp_started, srp_ready;
     hk_session_t *pairing;  // the one that is in pair-setup
     uint32_t setup_since, save_target;
+    hk_pairing_t candidate;  // not yet checked
     hk_srp_t srp;
 } hk_t;
 

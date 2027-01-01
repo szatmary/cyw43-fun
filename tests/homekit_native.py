@@ -40,9 +40,9 @@ def setUpModule():
     homekit, crypto, http = net / "homekit", net / "crypto", net / "http"
     flags = "-g -O1 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-sign-compare".split()
     flags += ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
-    flags += [f"-I{p}" for p in (homekit, test, crypto)]
-    common = [*homekit.glob("hk_*.c"), homekit / "homekit_table.c", *crypto.glob("*.c")]
-    common += [http / "http_conn.c", http / "http_in.c"]
+    flags += [f"-I{p}" for p in (homekit, test, crypto, ROOT / "tests/mock")]
+    common = [*homekit.glob("hk_*.c"), homekit / "homekit_table.c", *crypto.glob("crypto_*.c")]
+    common += [crypto / "monocypher-ed25519.c", http / "http_conn.c", http / "http_in.c"]
 
     def make(name, *files):
         subprocess.run(["cc", *flags, *(test / f for f in files), *common, "-o", build / name], check=True)
@@ -52,6 +52,8 @@ def setUpModule():
             pool.submit(make, "program", "program.c"),
             pool.submit(make, "fuzz", "fuzz.c"),
             pool.submit(make, "vectors", "vectors_main.c", "vectors.c"),
+            pool.submit(make, "slices", "slices.c"),
+            pool.submit(make, "flash", "flash.c", homekit / "homekit_flash.c"),
         ]
         for job in jobs:
             job.result()
@@ -143,11 +145,25 @@ class Case(unittest.TestCase):
         return {(s["type"], x["type"]): x["iid"] for s in services for x in s["characteristics"]}
 
 
-class Vectors(unittest.TestCase):
-    def test_published(self):
-        r = subprocess.run([build / "vectors"], capture_output=True, text=True)
-        self.assertEqual((r.returncode, r.stderr), (0, ""))
-        self.assertEqual([line[-2:] for line in r.stdout.splitlines()], [" 1"] * 8, r.stdout)
+class Parts(unittest.TestCase):
+    def run_it(self, *command):
+        r = subprocess.run([build / command[0], *command[1:]], capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stderr), (0, ""), command)
+        return r.stdout
+
+    def test_published_vectors(self):
+        lines = self.run_it("vectors").splitlines()
+        self.assertEqual([line[-2:] for line in lines], [" 1"] * 8, lines)
+
+    def test_slices(self):
+        self.run_it("slices", str(random.randrange(2**31)))
+
+    def test_power_cut_while_saving(self):
+        self.run_it("flash")
+
+    def test_random_input(self):
+        seed = str(random.randrange(2**31))
+        print(f"fuzz with seed {seed}: {self.run_it('fuzz', seed, '20').strip()}")
 
 
 class Pairing(Case):
@@ -549,14 +565,6 @@ class Pieces(Values):
     """Everything again with a few bytes at a time."""
 
     most = 3
-
-
-class Random(unittest.TestCase):
-    def test_fuzz(self):
-        seed = random.randrange(2**31)
-        r = subprocess.run([build / "fuzz", str(seed), "20"], capture_output=True, text=True)
-        self.assertEqual((r.returncode, r.stderr), (0, ""), f"seed {seed}")
-        print(f"fuzz with seed {seed}: {r.stdout.strip()}")
 
 
 if __name__ == "__main__":

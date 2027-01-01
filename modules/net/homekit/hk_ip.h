@@ -3,11 +3,13 @@
 // sockets, clock or blocking: the owner moves the bytes. HTTP itself comes from ../http.
 //
 // A connection: hk_ip_open() gives its number. Then in every round:
-//   hk_ip_rx()    takes received bytes, maybe not all: the rest again later, and tell TCP only
-//   about the taken ones hk_ip_tx()    gives the next bytes to send, at most HK_IP_SEND. TCP must
-//   have room for so many before the call and has
-//                 to copy them. Calculates too, up to 49 ms. Again until it gives none
-//   hk_ip_poll()  says what to do with the connection, see http_conn.h
+//
+// hk_ip_rx()    takes received bytes, maybe not all: the rest again later, and tell TCP only about
+//               the taken ones
+// hk_ip_tx()    gives the next bytes to send, at most HK_IP_SEND. TCP must have room for so many
+//               before the call, and has to copy them. Again until it gives none
+// hk_ip_poll()  says what to do with the connection, see http_conn.h
+//
 // and hk_ip_close() when it is gone. Between the rounds of all connections call hk_work(&h->hk),
 // see hk.h.
 //
@@ -26,8 +28,7 @@ enum {
     HK_IP_BODY = 840,         // of a reply in one frame
     HK_IP_ITEMS = 64,         // in one request to write
     HK_IP_SILENT_MS = 60000,  // a connection without pair-verify has this long for the next request
-    HK_IP_EVENT_MS =
-        1000,  // at least between two events, except those of buttons. HomeKit's own number
+    HK_IP_EVENT_MS = 1000,    // between two events, except those of buttons. HomeKit's own number
 };
 
 typedef struct {
