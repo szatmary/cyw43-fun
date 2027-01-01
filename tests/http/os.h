@@ -7,7 +7,8 @@
 enum { OS_LATER = -1, OS_REFUSED = -2, OS_BROKEN = -3 };
 int os_listen(uint16_t *port);  // on 127.0.0.1. 0 = any, and gives the one it got
 int os_accept(int fd);
-int os_connect(const char *host, uint16_t port);  // goes on alone. OS_BROKEN = no such name
+int os_resolve(const char *host, uint32_t *ip);  // 0 or OS_BROKEN
+int os_connect(uint32_t ip, uint16_t port);      // goes on alone
 int os_connected(int fd);                         // 0 or one of these
 int os_recv(int fd, void *data, uint32_t bytes);  // 0 = the end, or one of these
 int os_send(int fd, const void *data, uint32_t bytes);

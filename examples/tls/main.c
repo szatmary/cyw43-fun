@@ -1,4 +1,4 @@
-// Gets web pages over HTTPS. HTTP, TLS, TCP and the check of the certificate run in the Wi-Fi chip next to its
+// Gets web pages over HTTPS. TLS, TCP and the check of the certificate run in the Wi-Fi chip next to its
 // firmware; this program only has a file descriptor with the plain text. Commands on USB, with Enter:
 //   w                      joins a network, asks for its name and password; they are not stored
 //   g https://host/path    gets a page and prints the beginning of it

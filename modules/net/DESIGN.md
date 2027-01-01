@@ -14,7 +14,7 @@ All network and Bluetooth protocol code runs in the chip. The Pico has only the 
 | `chip/` | chip program `cyw_net_chip`: lwIP with the raw API, and the socket table |
 | `socket.c` | the API on the Pico |
 | `wpa_key.c` | makes the key of a network's name and password, in `chip/key.c` between everything else: 0.7 s, rounds of the main loop of up to 4 ms. The firmware needs 2.2 s for it, in which the whole chip stands still. Password and key are wiped from the chip program's memory afterwards |
-| `http/` | HTTP/1.1 client and server engine. Runs in the chip; the Pico opens requests as file descriptors |
+| `http/` | HTTP/1.1 client and server, with the CMake option `CYW_NET_HTTP`. Runs on the Pico on top of the sockets, and in the chip for HomeKit; requests are file descriptors |
 | `mqtt/` | MQTT 3.1.1 client engine, with the CMake option `CYW_NET_MQTT`. Runs in the chip; the Pico has a file descriptor for each broker |
 | `tls/` | TLS 1.2 client, with the CMake option `CYW_NET_TLS`: `tls_client.c` is the handshake with BearSSL, micro-ecc and the chip's ROM, `tls_record.c` the records after it; roots, names, random numbers and text that is not checked yet on the Pico |
 | `ap/` | access point with a DHCP and a DNS server, with the CMake option `CYW_NET_AP`. Both servers run in the chip |
@@ -24,8 +24,8 @@ All network and Bluetooth protocol code runs in the chip. The Pico has only the 
 | `crypto/` | Monocypher, X25519 and Ed25519 in slices, random numbers, and SHA-256 with the chip's ROM |
 | `net.cmake` | library `cyw_net` |
 
-`chip/net.h` is how a protocol gets between TCP and the rings of a socket; `chip/http.c` does so for HTTP
-(option `CYW_NET_HTTP`), `chip/mqtt.c` for MQTT (`CYW_NET_MQTT`) and `chip/homekit.c` for HomeKit (`CYW_NET_HOMEKIT`).
+`chip/net.h` is how a protocol gets between TCP and the rings of a socket; `chip/mqtt.c` does so for
+MQTT (option `CYW_NET_MQTT`) and `chip/homekit.c` for HomeKit (`CYW_NET_HOMEKIT`).
 `chip/ap.c` is the second network interface. Without the options nothing of them is in the program, except about 100
 bytes for the choice of the interface. On the Pico, `socket.h` is the inside of `socket.c` for such APIs.
 
@@ -41,6 +41,27 @@ bytes for the choice of the interface. On the Pico, `socket.h` is the inside of 
 - UDP puts a header (address, port, length) before each datagram in the rings. A datagram that does not fit is dropped.
 - Control operations are `CYW_CALL()`s that never wait for the network. Results arrive in the socket's state.
 - The Pico reads all socket states in one bus read, and wakes the chip with `cyw_ring()` after moving an index.
+
+## HTTP
+
+- `http_conn.c` is the engine, without sockets and clock; `http_in.c` its receiving half. `http.c` puts it between the
+  sockets and the application on the Pico, so it also only gets text of TLS that is checked. HomeKit has the same engine
+  in the chip.
+- A connection has the number of its socket all the time. The library has it while it waits for a request and while it
+  ends, the application from `http_accept()` to `cyw_closesocket()`.
+- `net_look_at()` runs a round of every HTTP connection whose state it has just read. `cyw_poll()` and `http_accept()` read
+  the states of all sockets in one bus read anyway, so they need nothing more. A call that waits for one socket looks at
+  the others every millisecond, in one more read.
+- Received bytes go into 2 KB for each connection (`HTTP_HEAD_MAX`) on the Pico, where the parser works in place. The
+  texts of our own request wait there until TCP has connected.
+- Nothing is copied for sending: the engine says what comes next, and it goes straight into the send ring of the chip. A
+  chunk only begins when all of it has room there, so its end never depends on what the program does next. The head of
+  a reply with a body waits in the ring for the first bytes of the body, to be in one packet with them.
+- **Idle connections** must not keep new clients away while the program is busy. The library marks those without a
+  request with `spare`, and the chip gives up the oldest one when it needs its socket, if the Pico has read all that came
+  on it. The library sees that the socket is free or has a new parent.
+
+`tests/http_native.py` runs all of this on the PC with real connections.
 
 ## MQTT
 
@@ -111,7 +132,7 @@ with the ring of 4096, did not help enough to be an option.
 
 ## TLS
 
-`chip/tls.c` sits between TCP and everything above it. Plain sockets, HTTP and MQTT call `net_writable()`, `net_write()` and
+`chip/tls.c` sits between TCP and everything above it. Sockets and MQTT call `net_writable()`, `net_write()` and
 `net_flush()` and get their `received()` with plain text; none of them knows about TLS. The API is in `tls/cyw_tls.h`.
 
 - **Sending.** Without TLS, bytes go from the send ring to TCP without a copy. A record of up to 1 KB is encrypted in a
@@ -128,7 +149,7 @@ with the ring of 4096, did not help enough to be an option.
 - **The holding buffer** has 16 KB less the receive ring, because the last part of a record can wait in the ring. Each
   connection has its own, always there. In a shared one a server that stops in the middle of a record would hold up the
   other connections, and memory from the heap could be missing in the middle of a transfer.
-- **HTTP and MQTT** in the chip get whole records, for which each connection has 16 KB there with one of these options.
+- **MQTT** in the chip gets whole records, for which each connection has 16 KB there with `CYW_NET_MQTT`.
 - A program that makes no calls for a while only slows the connection down: the ring fills, and TCP's window closes.
 - **Handshake.** BearSSL checks certificates and keys inside of one call. In a handshake that call has a stack of its
   own, and gives the main loop a turn every 5 ms between the steps of the calculations, and while it waits for a root.
@@ -156,13 +177,13 @@ Measured on a Pico W with a PC as the server, 3 sockets, rings of 4 KB and one T
 | new connection, P-256 | 0.25 to 0.32 s; with the last session 0.04 to 0.07 s |
 | chains with RSA-4096 or P-384 | 0.35 to 0.9 s |
 | 1 MB | 150 to 260 KB/s received, 100 to 190 KB/s sent, depending on the cipher |
-| longest round of the main loop | 63 ms: one signature with P-256, or one record of 16 KB |
-| chip program | 175 KB; 183 KB with HTTP, 181 KB with MQTT, 189 KB with both |
+| longest round of the main loop | 63 ms: one signature with P-256 |
+| chip program | 159 KB, with and without HTTP; 182 KB with MQTT |
 | heap left for the firmware, joined | with HTTP and MQTT 48 KB |
 | flash | 60 KB more, 41 KB with `CYW_FIRMWARE_COMPRESSED` |
 
-The loader refuses programs over about 194 KB. Two connections need `CYW_NET_TLS_CONNECTIONS=2`, `CYW_NET_SOCKETS=2` and
-rings of 2 KB: 188 KB.
+The loader refuses programs over about 194 KB. With `CYW_NET_TLS_CONNECTIONS=2` the program has 170 KB, with 3 and
+`CYW_NET_PACKETS=6` 166 KB. MQTT with two connections is 210 KB, so that needs fewer sockets and smaller rings.
 
 Not there: TLS 1.3, servers, client certificates, IP addresses as names, revocation. TLS does not fit into the
 chip together with Bluetooth, ESPHome or HomeKit; CMake refuses that.

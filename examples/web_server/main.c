@@ -1,4 +1,4 @@
-// A web server and client. HTTP, TCP and IP run in the Wi-Fi chip; this program only has file
+// A web server and client. TCP and IP run in the Wi-Fi chip, HTTP on the Pico; this program only has file
 // descriptors. Commands on USB, with Enter:
 //   n my network            its name
 //   w my password           joins. Both stay in the RAM, and nothing of the password is shown

@@ -6,12 +6,15 @@
 #include "cyw_net_chip.h"  // made from chip/net.c
 
 enum { NET_BYTES, NET_MQTT, NET_HOMEKIT, NET_ESPHOME };
+enum { HTTP_NONE, HTTP_LISTENS, HTTP_WAITS, HTTP_OPEN };  // WAITS: http/http.c has it, the application does not know it
 
 typedef struct {
     bool open, nonblocking, read_ended, write_ended, error_taken;
     uint8_t kind, options;   // options: a bit for each of NET_REUSE and so on
     uint8_t records;         // NET_MQTT ...: the rings are not for cyw_send() and cyw_recv()
     bool reconnects;         // for mqtt_reconnect()
+    uint8_t http;            // HTTP_LISTENS ...
+    bool spare;              // as in net_control_t
     uint32_t rx_out, tx_in;  // as in net_control_t
     uint32_t rx_timeout_ms, tx_timeout_ms;  // 0 = none
 #ifdef CYW_NET_TLS
@@ -31,8 +34,12 @@ int net_outcome(int bus, int result);   // of a call of the chip: bus = error of
 bool net_valid(int fd);
 bool net_joined(void);                  // the station is in a network, with or without an address
 int net_key(const char *name, const char *password, char key[65]);  // for the firmware. "" = open network
-int net_look(int fd, net_status_t *s);  // also answers the chip's questions for roots
-int net_tell(int fd);                   // rx_out and tx_in to the chip
+// What the chip knows of sockets. Also does what has to be done meanwhile for TLS and HTTP
+int net_look(int fd, net_status_t *s);
+int net_look_at(int first, int count, net_status_t *s);
+int net_tell(int fd);                   // rx_out, tx_in and spare to the chip
+uint32_t net_readable(int fd, const net_status_t *s);  // bytes of TCP for net_recv_stream()
+int net_recv_stream(int fd, const net_status_t *s, void *data, size_t bytes, int flags);
 void net_ring_read(int fd, uint32_t count, void *to, uint32_t n);
 void net_ring_write(int fd, uint32_t count, const void *from, uint32_t n);
 int net_adopt(int fd, int kind, const net_status_t *s);
@@ -64,6 +71,28 @@ static inline uint32_t net_tls_held(int fd) {
 static inline uint32_t net_tls_read(int fd, void *to, uint32_t n, bool peek) {
     return 0;
 }
+#endif
+
+// HTTP, http/http.c. These stand for the calls of cyw_net.h
+#ifdef CYW_NET_HTTP
+int net_http_round(int first, int count, const net_status_t *s);  // for the sockets in s
+int net_http_others(void);  // the same for all, but not each time
+int net_http_recv(int fd, void *data, size_t bytes, int flags);
+int net_http_send(int fd, const void *data, size_t bytes, int flags);
+int net_http_end(int fd);
+int net_http_close(int fd);
+short net_http_events(int fd, const net_status_t *s);
+#define HTTP_HAS(fd, call)  \
+    if (net_fds[fd].http)   \
+        return call
+#else
+static inline int net_http_round(int first, int count, const net_status_t *s) {
+    return 0;
+}
+static inline int net_http_others(void) {
+    return 0;
+}
+#define HTTP_HAS(fd, call)
 #endif
 
 // For tests: hears every event of the Wi-Fi firmware, in the interrupt of the driver. NULL = nobody

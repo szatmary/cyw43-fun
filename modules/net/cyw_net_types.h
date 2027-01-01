@@ -94,17 +94,17 @@ typedef struct {
     uint16_t local_port, remote_port;  // host byte order
     uint32_t rx_start;         // an accepted socket is read from here
     uint32_t lost;             // UDP datagrams that did not fit
-    uint32_t head;             // HTTP: bytes of the head, they come first. 0 = not there yet
-                               // MQTT: 0 = not connected, 2 = the broker has the subscriptions
+    uint32_t head;             // MQTT: 0 = not connected, 2 = the broker has the subscriptions
                                // ESPHome: clients that get the states
                                // HomeKit: bits HOMEKIT_HAS_...
-    int32_t length;            // HTTP: of the body, -1 = not known
-    uint32_t reply;            // HTTP: status of the reply. MQTT: subscription << 16 | its answer
+    uint32_t reply;            // MQTT: subscription << 16 | its answer
                                // HomeKit: 1 = paired
 } net_status_t;
 
 // Written by the Pico
 typedef struct {
+    uint32_t spare;  // 1: the chip may give the connection up when a new one needs its place. Before rx_out, so that it
+                     // never gives up one of which the Pico has just read a part of a request
     uint32_t rx_out, tx_in;
 } net_control_t;
 
@@ -126,13 +126,6 @@ typedef struct {
     uint8_t mac[8];
     uint32_t seed[8];
 } net_setup_t;
-
-typedef struct {  // HTTP request of a client. Its texts go first into the send ring
-    uint32_t ip;
-    uint16_t port, path, host, headers;  // bytes of each text
-    int32_t length;
-    char method[16];
-} net_request_t;
 
 enum { NAME_NONE, NAME_WAITS, NAME_FOUND, NAME_UNKNOWN, NAME_NO_ANSWER };
 typedef struct {

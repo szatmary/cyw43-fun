@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Inside of the chip program: what net.c shares with the protocols on top of TCP (http.c ...).
+// Inside of the chip program: what net.c shares with the protocols on top of TCP (mqtt.c ...).
 #pragma once
 #include "cyw_chip.h"
 #include "lwip/netif.h"
@@ -13,7 +13,6 @@ typedef struct {
     void (*received)(int i, const uint8_t *data, uint32_t bytes);  // copies it; there is room, see net_window()
     void (*sent)(int i, uint32_t bytes);       // acknowledged
     void (*round)(int i);                      // moves everything that can be moved
-    void (*take)(int i);                       // the Pico has accepted it
     void (*end)(int i);                        // shutdown() of the sending side
     void (*close)(int i);                      // the Pico has closed it
     int (*gone)(int i, int error);             // the connection ended. Gives the error for the Pico
@@ -45,6 +44,7 @@ typedef struct {
     uint32_t tx_given;  // up to here lwIP has the ring
     uint32_t unacked;   // bytes from net_write() not acknowledged yet. lwIP may need them in the ring
     uint32_t closes_at;  // 0 = not closing
+    uint32_t spare_since;
 } net_socket_t;
 
 extern net_socket_t sockets[CYW_NET_SOCKETS];
