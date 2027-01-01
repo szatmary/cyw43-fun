@@ -289,3 +289,13 @@ tls_found_t tls_reader_take(tls_reader_t *r, uint8_t *data, uint32_t *bytes, uin
         return broken(r, BR_ERR_BAD_MAC);
     return r->work.type == TLS_DATA ? TLS_SURE : control(r);
 }
+
+uint32_t tls_reader_left(const tls_reader_t *r) {
+    const tls_work_t *w = &r->work;
+    switch (r->stage) {
+    case NONCE: return 8 - r->have + w->text + 16;
+    case TEXT: return w->text - w->done + 16;
+    case TAG: return 16 - r->have;
+    default: return 0;
+    }
+}

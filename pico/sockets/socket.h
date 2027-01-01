@@ -42,6 +42,15 @@ typedef struct {
     uint64_t start, checked, limit_us;  // limit 0 = none
 } net_wait_t;
 
+int net_pause(uint64_t until_us);  // before another look: until then, or until something has changed if the chip can say so
+#ifdef CYW_NET_SIGNALS  // signal.c: it can
+void net_signals_begin(void);
+int net_call_next(void);           // before the look of a cyw_poll() that does not wait, see cyw_net_on_ready()
+#else
+static inline void net_signals_begin(void) {}
+static inline int net_call_next(void) { return 0; }
+#endif
+
 int net_fail(int e);                    // sets errno, gives -1
 int net_errno(int net_error);
 int net_outcome(int bus, int result);   // of a call of the chip: bus = error of the call itself
@@ -76,6 +85,7 @@ static inline void net_seen(int first, int count, const net_status_t *s) {}
 int net_adopt(int fd, int kind, const net_status_t *s);
 net_wait_t net_wait_begin(uint32_t ms);
 int net_wait_more(net_wait_t *w, int late);  // before the next look. -1 = no use in waiting, see errno
+int net_wait_received(net_wait_t *w, const net_status_t *s);  // the same for data
 
 // The station: wifi.c with the vendor firmware, bare/wifi.c without
 bool net_joined(void);                   // in a network, with or without an address

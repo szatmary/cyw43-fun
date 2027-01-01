@@ -239,7 +239,7 @@ int net_http_recv(int fd, void *data, size_t bytes, int flags) {
             return net_fail(error_of(c));
         if (net_fds[fd].nonblocking || flags & MSG_DONTWAIT)
             return net_fail(EAGAIN);
-        if (net_wait_more(&w, EAGAIN))
+        if (net_wait_received(&w, &s))
             return -1;
     }
 }
@@ -427,7 +427,7 @@ int http_status(int fd, http_head_t *head) {
             return net_fail(error_of(c));
         if (net_fds[fd].nonblocking)
             return net_fail(EAGAIN);
-        if (net_wait_more(&w, EAGAIN))
+        if (net_wait_received(&w, &s))
             return -1;
     }
 }

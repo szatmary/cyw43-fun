@@ -1,9 +1,10 @@
 """Tests the TCP/IP of firmware/ip on this PC, without a board: python tests/tcpip_native.py.
 
 Single segments (tcpip/states.c), DHCP, DNS and the time (tcpip/services.c), the end of connections with
-TLS in sockets/tight.c (tcpip/close.c), random segments (tcpip/fuzz.c), and whole connections through a simulated network, with
-itself and with lwIP on the other side (tcpip/sim.c). Everything random starts from a number, so it can be repeated.
-Needs a C compiler with sanitizers, and PICO_SDK_PATH for lwIP. --long MINUTES runs new random cases for so long."""
+TLS in sockets/tight.c (tcpip/close.c), random segments (tcpip/fuzz.c), the shared memory with all sockets busy
+(tcpip/pool.c), and whole connections through a simulated network, with itself and with lwIP on the other side
+(tcpip/sim.c). Everything random starts from a number, so it can be repeated. Needs a C compiler with sanitizers, and PICO_SDK_PATH
+for lwIP. --long MINUTES runs new random cases for so long."""
 
 from concurrent.futures import ThreadPoolExecutor
 import os
@@ -52,6 +53,8 @@ def setUpModule():
          "-DCYW_NET_TLS", f"-I{HERE / 'chip'}", f"-I{ROOT / 'firmware/base'}", f"-I{ROOT / 'pico/sockets'}", *sources, HERE / "close.c"),
         ("services", *ours, *sources, HERE / "services.c"), ("fuzz", *ours, *sources, HERE / "fuzz.c"),
         ("fuzz_lent", *ours, LENT, *sources, HERE / "fuzz.c"),
+        ("pool", *ours, *sources, HERE / "pool.c"), ("pool_lent", *ours, LENT, *sources, HERE / "pool.c"),
+        ("pool_records", *ours, "-DTIP_RECORD=13", *sources, HERE / "pool.c"),
         ("lent", *ours, LENT, *library, *sources, HERE / "tip_endpoint.c"),
         ("sim", *ours, HERE / "sim.c"), ("small", *ours, *library, *sources, HERE / "tip_endpoint.c"),
         ("big", *ours, *library, *BIG, *sources, HERE / "tip_endpoint.c"),
@@ -109,6 +112,10 @@ class TcpIp(unittest.TestCase):
     def test_random_packets(self):
         self.all_good(parallel(lambda seed: run("fuzz_lent" if seed % 2 else "fuzz", 1000000, seed), range(1, 7)))
 
+    def test_shared_memory(self):
+        self.all_good(parallel(lambda c: run(c[0], 500000, c[1]),
+                               [(p, s) for p in ("pool", "pool_lent", "pool_records") for s in range(1, 21)]))
+
     def test_random_connections(self):
         r = random.Random(1)
         self.all_good(parallel(lambda c: simulate(c[0], c[1], **c[2]), [random_case(r) for _ in range(250)]))
@@ -144,6 +151,7 @@ def long(minutes):
     while time.time() < end:
         seeds = range(first + n, first + n + 30)
         results = parallel(lambda s: run("fuzz_lent" if s % 2 else "fuzz", 1000000, s) if s % 5 == 0 else
+                           run("pool_lent" if s % 2 else "pool", 1000000, s) if s % 5 == 1 else
                            (lambda c: simulate(c[0], c[1], **c[2]))(random_case(random.Random(s))), seeds)
         n += len(results)
         for x in filter(None, results):

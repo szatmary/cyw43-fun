@@ -291,6 +291,34 @@ static void do_boot(char **a, int n) {
     reset_usb_boot(0, 0);
 }
 
+static volatile uint32_t ready_at;
+
+static void ready(void *context) {
+    ready_at = time_us_32();
+}
+
+// Waits for a call of cyw_net_on_ready(), with nothing else. fd events ms
+static void do_on_ready(char **a, int n) {
+    struct pollfd p = {.fd = atoi(a[0]), .events = atoi(a[1])};
+    uint32_t start = time_us_32(), ms = atoi(a[2]);
+    ready_at = 0;
+    int r = cyw_net_on_ready(ready, NULL);
+    while (!r && !(r = cyw_poll(&p, 1, 0))) {
+        while (!ready_at && time_us_32() - start < ms * 1000)
+            tight_loop_contents();
+        if (!ready_at)
+            break;
+        ready_at = 0;
+    }
+    int e = errno;
+    cyw_net_on_ready(NULL, NULL);
+    errno = e;
+    if (r < 0)
+        ops_errno("");
+    else
+        ops_ok("%d %d", r, p.revents);
+}
+
 const command_t platform_commands[] = {
     {"hello", 0, do_hello},
     {"start", 0, do_start},
@@ -321,6 +349,7 @@ const command_t platform_commands[] = {
     {"hold", 1, do_hold},
 #endif
     {"memory", 0, do_memory},
+    {"on_ready", 3, do_on_ready},
     {"frames", 0, do_frames},
     {"loss", 1, do_loss},
     {"restart", 0, do_restart},

@@ -328,6 +328,10 @@ int net_wait_more(net_wait_t *w, int late) {
     return 0;
 }
 
+int net_wait_received(net_wait_t *w, const net_status_t *s) {
+    return net_wait_more(w, EAGAIN);
+}
+
 // ---- cyw_net.h ----------------------------------------------------------------------------------
 
 int cyw_socket(int domain, int type, int protocol) {

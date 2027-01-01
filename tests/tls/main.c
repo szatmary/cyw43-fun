@@ -16,6 +16,10 @@
 #include "cyw_mqtt.h"
 #endif
 
+#if CYW_NET_BARE
+#define cyw_wifi_free() 0ul  // there is no heap
+#endif
+
 enum { LIMIT_S = 60, BLOCK = 4096 };
 
 static volatile uint32_t limit_ms;  // the watchdog is fed until this time

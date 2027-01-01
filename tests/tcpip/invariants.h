@@ -32,7 +32,7 @@ static void invariants(void) {
         MUST(after(s->nxt, s->una) >= 0 && after(s->max, s->nxt) >= 0);
         MUST(s->ready - s->una == bytes + s->inserted + (s->state != TIP_OPEN));  // the SYN
         MUST(after(s->max, s->ready) <= (s->end_wanted && !s->end_acked));
-        MUST(after(s->rcv_adv, s->rcv_nxt) >= 0 && s->rcv_adv - s->rcv_nxt <= TIP_WINDOW * TIP_MSS);
+        MUST(after(s->rcv_adv, s->rcv_nxt) >= 0 && s->rcv_adv - s->rcv_nxt <= (TIP_WINDOW + TIP_RECORD) * TIP_MSS);
         MUST(s->mss >= 64 && s->mss <= TIP_MSS && (s->state != TIP_OPEN || s->cwnd));
         uint32_t last = s->rcv_nxt + 1;
         for (const tip_piece_t *p = s->later; p; p = p->next) {
@@ -43,6 +43,6 @@ static void invariants(void) {
     }
     for (const tip_block_t *b = tip.free_list; b; b = b->next)
         blocks++;
-    MUST(held == tip.held && held <= TIP_TO_RECEIVE && blocks == tip.free);
+    MUST(held == tip.held && held <= TIP_TO_RECEIVE + TIP_RECORD && blocks == tip.free);
     MUST(blocks + tip.out + (TIP_LENT ? 0 : held) == TIP_BLOCKS && parts + tip.free_parts == TIP_PARTS * tip.out);
 }
