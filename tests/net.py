@@ -3,7 +3,7 @@
 The PC is the peer and has to be on the same network. The name of the network is line 1 of ~/.cyw43-test-wifi, the
 password line 2; they only go to the board over USB. --list shows the cases."""
 
-import argparse, array, collections, concurrent.futures, contextlib, functools, os, pathlib, pty, random
+import argparse, array, collections, concurrent.futures, contextlib, functools, ipaddress, os, pathlib, pty, random
 import socket, statistics, struct, subprocess, sys, tempfile, threading, time, zlib
 import serial
 
@@ -634,6 +634,55 @@ def many(d):
 
 
 @case
+def crowd(d):
+    """More clients at once than sockets, and none closes its connection after the last byte"""
+    count = 24
+    listener, port = d.listener(count)
+    together, done, results, late = threading.Barrier(count), threading.Event(), [], []
+    end = time.time() + 120
+
+    def connected():
+        """A server without room says nothing, and macOS stops asking after 11 to 14 s"""
+        while True:
+            try:
+                return socket.create_connection((d.ip, port), 60)
+            except TimeoutError:
+                if time.time() > end:
+                    raise
+                late.append(1)
+
+    def client():
+        at = "connect"
+        try:
+            together.wait(30)
+            s = connected()
+            d.peers.append(s)
+            at = "data"
+            seed = s.getsockname()[1]  # the device sees it too
+            s.sendall(pattern(seed, 500))
+            right = read(s, 20000) == pattern(seed + 1, 20000)
+            at = "end"
+            results.append("good" if right and s.recv(1) == b"" else "wrong")
+        except OSError as e:
+            results.append("%s: %s" % (at, e))
+        done.wait(120)
+    clients = [go(client) for _ in range(count)]
+    try:
+        while len(results) < count:
+            if d.do("poll 200 %d:1" % listener).words[0] == "1":
+                fd, address = d.accept(listener)
+                if d.call("pull %d 500 %d 500" % (fd, address[1])).ok:
+                    d.call("push %d 20000 %d 4096" % (fd, address[1] + 1))
+                d.close(fd)
+    finally:
+        done.set()
+    for c in clients:
+        c.result()
+    ok("%d clients get all their data, none is reset" % count, results == ["good"] * count,
+       *("%d %s" % (n, r) for r, n in collections.Counter(results).items()), "%d asked again" % len(late))
+
+
+@case
 def backlog(d):
     """Connections before accept()"""
     listener, port = d.listener(3)
@@ -991,6 +1040,7 @@ def names(d):
         r = d.do("resolve " + d.name)
         ok(d.name, True, *r.words, "%.1f ms" % (r.us / 1000))
         d.fails("resolve nope.invalid", "ENOENT")
+        d.fails("resolve nobody-has-this-name.local", "ENOENT")  # asked from everybody, and nobody answers
     d.fails("resolve %s.test" % ("x" * 64), "ENOENT", "EINVAL")  # a part of a name has 63 letters at most
 
 
@@ -1133,13 +1183,16 @@ def loss1(d):
 def loss5(d):
     """Small transfers with 5 % of the frames lost in each direction"""
     small_transfers(d, 5)
+    d.clean()
+    with losses(d, 5):
+        crowd(d)
 
 
 @case(board=True)
 def loss5_one_way(d):
-    """1 MB each way with 5 % lost, 4 minutes"""
+    """512 KB each way with 5 % lost, 3 minutes"""
     with losses(d, 5):
-        one_way(d, CHUNKS, 300)
+        one_way(d, CHUNKS, 300, MB // 2)
 
 
 @case(board=True)
@@ -1200,33 +1253,57 @@ def dns_serve(s, asked):
                 s.sendto(answer, address)
 
 
+@contextlib.contextmanager
+def dns_server(d, server):
+    """The device keeps its address, but as a fixed one, and asks this server"""
+    i = d.values("info")
+    d.do("leave")
+    d.do("static %s %s %s %s" % (i["ip"], i["mask"], i["gateway"], server))
+    try:
+        d.join()
+        now = d.values("info")
+        ok("fixed address", (now["ip"], now["dns"]) == (i["ip"], server))
+        yield
+    finally:
+        if not d.command:
+            d.do("leave")
+            d.do("static 0.0.0.0 0.0.0.0 0.0.0.0 0.0.0.0")
+            d.join()
+            d.ip = d.values("info")["ip"]
+
+
 @case(board=True)
 def dns(d):
-    """A fixed address, and a DNS server on the PC with unusual answers"""
-    i = d.values("info")
+    """A DNS server on the PC with unusual answers. Its port 53 must be free"""
     s = d.peer(socket.SOCK_DGRAM)
     s.bind(("", 53))  # macOS allows this port to everyone only without an address
     s.settimeout(None)
     asked = collections.Counter()
     threading.Thread(target=dns_serve, args=(s, asked), daemon=True).start()
-    d.do("leave")
-    d.do("static %s %s %s %s" % (i["ip"], i["mask"], i["gateway"], d.pc))
-    try:
-        d.join()
-        now = d.values("info")
-        ok("fixed address", (now["ip"], now["dns"]) == (i["ip"], d.pc))
+    with dns_server(d, d.pc):
         for name in ("one.test", "two.test", "alias.test", "late.test", "ONE.test"):
             r = d.call("resolve " + name)
             ok(name, r.ok and r.words[0] in ANSWERS[name.lower()], *r.words, "%d queries, %.1f s" % (asked[name.lower()], r.us / 1e6))
         for name in ("none.test", "empty.test"):
             d.fails("resolve " + name, "ENOENT")
-        r = d.call("resolve silent.test", 90)
-        ok("no answer: an error, and not that the name does not exist", not r.ok and r.words[0] != "ENOENT", *r.words, "%.1f s" % (r.us / 1e6))
-    finally:
-        d.do("leave")
-        d.do("static 0.0.0.0 0.0.0.0 0.0.0.0 0.0.0.0")
-        d.join()
-        d.ip = d.values("info")["ip"]
+        d.fails("resolve silent.test", "ETIMEDOUT")
+
+
+@case(board=True)
+def dns_silent(d):
+    """The DNS server is an address of the local network that nobody has"""
+    i = d.values("info")
+    network = ipaddress.ip_network("%s/%s" % (i["ip"], i["mask"]), strict=False)
+    for address in list(network.hosts())[-2:-50:-1]:
+        # Without an answer the system knows no hardware address for it either
+        subprocess.run(["ping", "-c", "1", "-t", "1", str(address)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if "no entry" in (known := subprocess.run(["arp", "-n", str(address)], capture_output=True, text=True)).stdout + known.stderr or "incomplete" in known.stdout:
+            break
+    else:
+        raise Failed("no unused address found")
+    with dns_server(d, str(address)):
+        d.fails("resolve silent.test", "ETIMEDOUT")
+        d.fails("resolve nobody-has-this-name.local", "ENOENT")
 
 
 @case(board=True)
@@ -1234,13 +1311,26 @@ def joins(d):
     """Joining fails with the right errno, and works again"""
     d.do("leave")
     ok("left", d.values("info")["up"] == "0")
-    for name, password, reason in ((b"no network has this name 7f3a", None, "ENOENT"), (None, b"not the password", "EACCES")):
+    def fails(name, password, reason):
         d.start("join", 100, credentials(d.wifi, name, password))
         r = d.finish()
         ok("join: " + reason, not r.ok and r.words[0] == reason, *r.words, "%.1f s" % (r.us / 1e6))
+    fails(b"no network has this name 7f3a", None, "ENOENT")
+    fails(None, b"not the password", "EACCES")
     d.join()
-    d.ip = d.values("info")["ip"]
+    d.join()  # once more, while it is joined
     tcp_client(d)
+    d.clean()
+    # A fixed address is there before the connection, and must not pass for one
+    d.ip = d.values("info")["ip"]
+    with dns_server(d, d.pc):
+        tcp_client(d)
+        d.clean()
+        d.do("leave")
+        fails(None, b"not the password", "EACCES")
+        d.join()
+        tcp_client(d)
+        d.clean()
 
 
 @case

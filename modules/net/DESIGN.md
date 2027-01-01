@@ -52,6 +52,28 @@ All network and Bluetooth protocol code runs in the chip. The Pico has only the 
 
 `tests/mqtt_native.py` tests the engine on the PC.
 
+### More clients than sockets
+
+While no socket is free, the chip ignores requests for a connection (`net_room()`), and does not reset them. The other
+side asks again by itself and gets in when a socket is free. It does not do so for ever: macOS got in after 3 and 6 s
+without room, and gave up after 11 to 14 s. So a server has to be done with its clients faster than that, also when lost
+frames slow it down.
+
+### Size of the send ring
+
+The send ring limits how much is on its way. 4096 bytes are less than three full segments, too few for the three
+duplicate acknowledgements of a fast retransmission, so a lost segment mostly waits for the timer. For programs that send
+a lot, `CYW_NET_SOCKETS=4` with `CYW_NET_TX_BYTES=8192` is faster. Sent from a Pico W to a PC, 8 transfers each in a
+busy room, median and range in KB/s:
+
+| send ring | no frames lost | 1.2 % lost | 5 % lost |
+|---|---|---|---|
+| 4096 (default) | 270 (237 to 329) | 43 (27 to 91) | 15 (7 to 27) |
+| 8192 | 394 (263 to 495) | 128 (66 to 507) | 73 (17 to 396) |
+
+It costs 4.5 KB of chip memory for each socket, which is not there for 8 sockets. Smaller segments, 1024 or 536 bytes
+with the ring of 4096, did not help enough to be an option.
+
 ## TLS
 
 `chip/tls.c` sits between TCP and everything above it. Plain sockets, HTTP and MQTT call `net_writable()`, `net_write()` and

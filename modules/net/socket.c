@@ -64,13 +64,33 @@ int net_outcome(int bus, int result) {
 // The Wi-Fi driver tells about the link in its interrupt; the chip hears of it in the next call of ours
 static volatile uint32_t link_changes;
 static uint32_t link_seen;
+// CYW43_LINK_JOIN of the driver also means that it still tries, and it does not tell when it is back in an open network
+static volatile bool associated, keyed;
+static bool open_network;
 
-void cyw43_cb_tcpip_set_link_up(cyw43_t *self, int itf) {
+static bool joined(void) {
+    return associated && (keyed || open_network);
+}
+
+static void unlinked(void) {
+    associated = keyed = false;
     link_changes++;
 }
 
-void cyw43_cb_tcpip_set_link_down(cyw43_t *self, int itf) {
-    link_changes++;
+// on_link_event() knows better
+void cyw43_cb_tcpip_set_link_up(cyw43_t *self, int itf) {}
+void cyw43_cb_tcpip_set_link_down(cyw43_t *self, int itf) {}
+
+static void on_link_event(const cyw43_async_event_t *event) {
+    bool was = joined();
+    if (event->event_type == CYW43_EV_PSK_SUP)
+        keyed = event->status == 6;  // 6 = done
+    if (event->event_type == CYW43_EV_LINK && event->interface == CYW43_ITF_STA && !event->status) {
+        associated = event->flags & 1;
+        keyed &= associated;
+    }
+    if (joined() != was)
+        link_changes++;
 }
 
 // Frames that are no IP. The firmware and the driver handle what matters of them
@@ -92,15 +112,12 @@ void __wrap_cyw43_cb_process_async_event(void *self, const cyw43_async_event_t *
     espnow_on_event(event);  // in ../espnow/espnow.c
 #endif
     __real_cyw43_cb_process_async_event(self, event);
+    on_link_event(event);
     if (event->event_type != CYW43_EV_PSK_SUP)
         return;
     key_failed = event->status != 6;  // 6 = done. Some access points say nothing to a wrong password
     if (cyw43_wifi_link_status(&cyw43_state, CYW43_ITF_STA) == CYW43_LINK_BADAUTH)
         key_refused = true;
-}
-
-static bool joined(void) {
-    return cyw43_wifi_link_status(&cyw43_state, CYW43_ITF_STA) == CYW43_LINK_JOIN;
 }
 
 static int follow_link(void) {
@@ -140,6 +157,16 @@ int cyw_net_start(void) {
     return e;
 }
 
+static void leave(void) {
+    enum { LIMIT_MS = 1000 };
+    bool wait = associated;
+    cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA);
+    // It is not done yet, up to 35 ms were seen. The firmware drops a request to join until then, without any event
+    for (absolute_time_t end = make_timeout_time_ms(LIMIT_MS); wait && associated && !time_reached(end);)
+        sleep_ms(1);
+    unlinked();
+}
+
 int cyw_net_join(const char *ssid, const char *password, uint32_t timeout_ms) {
     if (!started)
         return net_fail(ENETDOWN);
@@ -147,11 +174,14 @@ int cyw_net_join(const char *ssid, const char *password, uint32_t timeout_ms) {
     if (password && !*password)
         password = NULL;
     key_failed = false;
+    if (associated)
+        leave();  // the first request would only end the old connection
+    open_network = !password;
     bool unseen = false;  // the last search found no such network, and there was no link since
-    uint32_t links = 0;
     for (bool ask = true;;) {
         if (ask) {
             key_refused = false;
+            unlinked();
             if (cyw43_arch_wifi_connect_async(ssid, password, password ? CYW43_AUTH_WPA2_MIXED_PSK : CYW43_AUTH_OPEN))
                 return net_fail(EIO);
         }
@@ -159,10 +189,9 @@ int cyw_net_join(const char *ssid, const char *password, uint32_t timeout_ms) {
         if (s == CYW43_LINK_BADAUTH && key_refused)
             return net_fail(EACCES);
         ask = s == CYW43_LINK_BADAUTH || s == CYW43_LINK_FAIL;
-        if (s == CYW43_LINK_NONET) {
+        if (s == CYW43_LINK_NONET)
             unseen = true;
-            links = link_changes;
-        } else if (ask || links != link_changes)
+        else if (ask || associated)
             unseen = false;
         cyw_net_info_t info;
         if (cyw_net_info(&info))
@@ -183,8 +212,7 @@ void cyw_net_leave(void) {
         sleep_ms(50);
     }
 #endif
-    cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA);
-    link_changes++;
+    leave();
     follow_link();
 }
 
@@ -723,6 +751,8 @@ int cyw_resolve(const char *text, uint32_t *to) {
             return net_fail(EIO);
         if (n.state == NAME_UNKNOWN)
             return net_fail(ENOENT);
+        if (n.state == NAME_NO_ANSWER)
+            return net_fail(ETIMEDOUT);
         if (n.state == NAME_FOUND) {
             *to = n.ip;
             return 0;
