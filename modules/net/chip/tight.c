@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 // TCP/IP next to the Wi-Fi firmware with ../tcpip in place of lwIP (net.c), see ../TIGHT.md. Received data stays in the
-// packets of the firmware until the Pico has read it, and the Pico writes what it sends into the blocks of the pool.
-// Packets are only noted in the interrupt of the firmware; all the rest runs in the main loop.
+// packets of the radio until the Pico has read it, and the Pico writes what it sends into the blocks of the pool. All of it
+// runs in the main loop.
 #include <string.h>
 #include "loop.h"
-#include "firmware.h"
+#include "link.h"
 #include "rom.h"
 #include "../tcpip/tcpip.h"
 
@@ -75,73 +75,34 @@ static bool unlucky(void) {  // not for secrets, and it must be fast
     return x >> 24 < loss;
 }
 
-// The interrupt only notes the packets. start.c gives us at most 20, those in this queue and those with waiting data
-// together. tcpip/ holds TIP_PACKETS of them at most, so there is always room for an ACK
-enum { QUEUE = 32, KEPT = 20 };
-_Static_assert(TIP_PACKETS <= KEPT - 4 && QUEUE > KEPT, "");
-static struct {
-    uint8_t *frame;
-    void *packet;
-    uint32_t bytes;
-} queue[QUEUE];
-static volatile uint32_t queue_in, queue_out;
-
-static bool is_ours(const uint8_t *frame) {
-    uint32_t type = frame[12] << 8 | frame[13];
-    return type == 0x0800 || type == 0x0806 || type == 0x86dd;
+static bool is_multicast(const uint8_t *frame) {
+    return frame[0] & 1 && frame[0] != 0xff;
 }
 
-bool cyw_wifi_keep_packet(uint8_t *frame, uint32_t bytes, void *packet) {
-    bool multicast = frame[0] & 1 && frame[0] != 0xff;
-    if (!started || !is_ours(frame) || frame[12] == 0x86 || multicast || cyw_wifi_interface() || unlucky())
+bool net_input(uint8_t *frame, uint32_t bytes, uint32_t room, void *packet) {
+    if (!started || is_multicast(frame) || unlucky())
         return false;
-    if (!packet) {
-        health.no_room++;
-        return false;
-    }
-    __typeof__(queue[0]) *q = &queue[queue_in % QUEUE];
-    q->frame = frame;
-    q->packet = packet;
-    q->bytes = bytes;
-    queue_in++;
     health.frames_in++;
-    return true;
-}
-
-// What was not kept: only what is no IP goes on to the Pico, events of the firmware and keys
-bool cyw_wifi_on_packet(const uint8_t *frame, uint32_t bytes) {
-    return is_ours(frame);
+    return tip_input(0, frame, bytes, room, packet);
 }
 
 void tip_packet_free(void *packet) {
-    cyw_wifi_free_packet(packet);
+    link_free(packet);
 }
 
-static fw_packet_t *out;
-
 uint8_t *tip_frame_new(uint32_t bytes) {
-    uint32_t was = cyw_lock();
-    out = fw_packet_new(((uint32_t *)FW_WL[1])[5], bytes);
-    cyw_unlock(was);
-    if (!out)
-        health.no_send++;
-    return out ? out->data : NULL;
+    uint8_t *frame = link_frame(bytes);
+    health.no_send += !frame;
+    return frame;
 }
 
 bool tip_frame_send(uint32_t net) {
-    uint32_t was = cyw_lock();
-    bool lost = unlucky();
-    int e = 0;
-    if (lost)
-        fw_packet_free(out);
-    else
-        e = fw_packet_send(FW_WL[2], out, 0);
-    cyw_unlock(was);
-    if (e)
-        health.no_send++;
-    else
+    bool sent = link_send();
+    if (sent)
         health.frames_out++;
-    return !e;
+    else
+        health.no_send++;
+    return sent;
 }
 
 bool tip_datagram(const tip_ends_t *e, const uint8_t *data, uint32_t bytes) {
@@ -543,7 +504,7 @@ void cyw_setup(void) {
 }
 
 static bool idle(void) {
-    if (busy || queue_in != queue_out || CYW_BOX->seq != CYW_BOX->done)
+    if (busy || !link_idle() || CYW_BOX->seq != CYW_BOX->done)
         return false;
     for (int i = 0; i < CYW_NET_SOCKETS; i++)
         if (status[i].state != NET_FREE && (pico[i].rx_out != seen[i].rx_out || pico[i].tx_in != seen[i].tx_in ||
@@ -554,12 +515,7 @@ static bool idle(void) {
 
 static void work(void) {
     tip.now = cyw_time_ms();
-    while (queue_in != queue_out) {
-        __typeof__(queue[0]) q = queue[queue_out % QUEUE];
-        queue_out++;
-        if (!tip_input(0, q.frame, q.bytes, 0, q.packet))
-            tip_packet_free(q.packet);
-    }
+    link_round();
     tip_dhcp_round();
     tip_dns_round();
     tell_name();

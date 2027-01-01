@@ -9,4 +9,7 @@ static inline void publish(void) {
     __asm volatile("dmb" ::: "memory");
 }
 
+extern net_health_t health;
+uint32_t cyw_stack_left(void);  // in start.c, or in bare/link.c
+
 bool key_round(void);  // key.c. True = has more to do: no sleep now
