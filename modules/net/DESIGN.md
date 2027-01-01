@@ -54,6 +54,11 @@ bytes for the choice of the interface. On the Pico, `socket.h` is the inside of 
 - Messages that do not fit in a ring: sending fails with `EMSGSIZE`. Received ones are skipped and acknowledged, or the
   broker would send them again forever; the Pico gets topic, length and `EMSGSIZE`.
 
+- A message reaches the Pico when it is complete, so a long one needs nearly the whole receive ring, 8192 bytes by default.
+  The window of TCP is made of whole segments, 7300 bytes then, and lwIP tells the other side about new room only when it is
+  a segment or half the window. So the end of messages of more than 7300 bytes with their header never came: 0 of 40, and
+  40 of 40 since `net_window()` tells about less if the ring has a part of a message and the Pico has nothing to read.
+
 `tests/mqtt_native.py` tests the engine on the PC.
 
 ### More clients than sockets
