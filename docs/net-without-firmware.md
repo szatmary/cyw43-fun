@@ -263,7 +263,7 @@ acknowledgement, whatever the rate. With 1460 bytes of data in a frame of 1552:
 | TCP acknowledgements to receive 1 MB | **600 to 642 transmissions (measured)**. 360 would do | the same lwIP, so probably as many |
 | CPU of the chip, for the radio alone | **11 % with little traffic, 32 to 35 % while receiving 1 MB, 30 to 32 % while sending (measured)**, on a full channel. 15, 45 to 49 and 34 to 37 % on the same board in turns when the CPU waited for each frame | not measured. The PSM acknowledges by itself |
 | CPU and receiver asleep between beacons | no, neither | yes: the version with it switches power saving on with a wake time of 200 ms after the last packet |
-| AES | hardware for all that is sent and for received frames above 512 bytes, else software | hardware |
+| AES | hardware for all that is sent and for received frames to us, software for those to everybody | hardware |
 | aggregation | none | yes, if the access point has 802.11n |
 | slow rates for a weak link | 24, 6, 1 Mb/s, always from the top | follows the link |
 
@@ -293,9 +293,8 @@ calibration, and telling the access point. The time to turn the radio on is not 
 time of the CPU. What limits it:
 
 - It is not a unit for memory to memory, so TLS cannot use it.
-- Received frames must go to RAM by DMA, and ours do that only above 512 bytes. Whether shorter ones can is open.
-  **The experiment:** pass encrypted frames of 100 to 500 bytes to `cyw_ccmp_go_on()` and count how many arrive with `MAC_CRYPTO_WRONG`
-  clear. The time is short: it must be called after 54 bytes have arrived and before the end.
+- Received frames must go to RAM by DMA. It has to begin after 54 bytes and before the end of the frame. That works for all packets
+  of TCP/IP: of 1513 frames, most of about 100 bytes, 1511 were good, none was missing.
 - It checks neither repeated numbers nor makes new ones. `ccmp.c` does.
 - It knows a header of 24 bytes only. The two more of QoS, and so 802.11n, need another setting, which is not known.
 

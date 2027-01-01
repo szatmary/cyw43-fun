@@ -75,9 +75,10 @@ The time limit comes from Wi-Fi: an acknowledgement must begin 10 us after the e
 frame is still on air. A look does not wait for a frame: it reads what has come, works out when the head or the end is due, and returns. Only
 for the last 20 us it stays. So the main loop goes on while a frame is on air, and the longest time between two looks is 10 to 12 us (measured).
 
-**Our answers begin about 5 us late** (measured, with the older code too). The MAC gives the last 40 or so bytes of a frame at 24 Mb/s only
-in the 10 us after the signal has gone. Then the CPU knows the checksum, 12 us after the end, but the transmitter must be told within 7. The
-access points we tried accept it, but 4 to 17 % of the answers never get on air, as somebody else has begun. Only a MAC that answers by itself can be on time.
+**What needs its checksum from the CPU is answered about 5 us late** (measured). The MAC gives the last 40 or so bytes of a frame at
+24 Mb/s only in the 10 us after the signal has gone. Then the CPU knows the checksum 12 us after the end, but the transmitter must be told
+within 7. So 4 to 17 % of these answers never got on air, as somebody else had begun. Encrypted frames for us do not wait for it: the MAC has
+checked their proof in time. What is left are RTS and the frames of joining.
 
 They exchange only addresses of blocks in a queue, and counters with one writer each.
 
@@ -86,9 +87,10 @@ They exchange only addresses of blocks in a queue, and counters with one writer 
 1. The interrupt sees a frame and reads its first 24 bytes. Is it for somebody else, or is there no block? Then it does not care for it.
 2. It loads the acknowledgement into the transmitter. The answer to RTS is CTS: an access point on a full channel asks with RTS
    before it sends.
-3. **More than 512 bytes:** the block goes into the descriptor of the DMA. The MAC decrypts the frame on its way, and the DMA writes
+3. **Encrypted and for us:** the block goes into the descriptor of the DMA. The MAC decrypts the frame on its way, and the DMA writes
    it into the block. The MAC tells if it is genuine, and only then the acknowledgement goes out.
-   **Up to 512 bytes:** the CPU reads the frame word by word into a block, and the main loop decrypts it there in software.
+   **All others:** the CPU reads the frame word by word and checks it. Frames to everybody are decrypted by the main loop. If they are longer
+   than 512 bytes, the DMA brings them too.
 4. The address of the block goes into the queue. The interrupt is done with it.
 5. The main loop checks the number of the packet (none may come twice), turns the Wi-Fi header into an Ethernet header in place, and
    calls `tip_input()`.
@@ -161,8 +163,8 @@ The other way there is no signal: the interrupt each 10 us wakes the chip, and i
 
 | | by | |
 |---|---|---|
-| Wi-Fi, all that is sent, and received frames above 512 bytes | MAC | no time of the CPU |
-| Wi-Fi, short received frames | CPU, AES of the ROM | about 125 us for a TCP acknowledgement (calculated) |
+| Wi-Fi, all that is sent, and received frames for us | MAC | no time of the CPU. Of 1513 frames up to 512 bytes, most of them TCP acknowledgements, it opened 1511 |
+| Wi-Fi, frames to everybody | CPU, AES of the ROM | 171 us for 88 bytes: 124 for ten blocks of AES, 18 for the bytes, and about 29 for the looks in between (measured) |
 | Wi-Fi, frames to everybody in mixed WPA/WPA2 networks | CPU, TKIP | only for reading |
 | keys of the network | CPU, SHA-1 and AES of the ROM | joining, and new group keys |
 | TLS | CPU | the AES of the MAC only works on frames |
@@ -207,6 +209,7 @@ firmware.
 | radio | start, channel, receive, send at 1, 6, 24 Mb/s | board |
 | | time that we reserve, and the rate of our answers | board: as the standard says, before it was 314 us for each frame instead of 44. Fewer repeats are not proved: 937 transmissions for 1 MB before, 917 now, which is within the scatter |
 | | answer to RTS | board: 400 of 400 datagrams on a full channel, 46 of 200 before |
+| | AES of the MAC for short frames | board: with it 2, 0, 1 and 0 frames for each MB sent came twice, before 22, 27, 77 and 41. Likely because our answers are now in time |
 | | queue for sending | board. No gain in speed proved |
 | | DMA straight into the block | board: 1 MB and UDP in both directions at home, no frame missing |
 | | choice of the rate | tried, no gain, not built in: 24 Mb/s stays, see [the numbers](net-without-firmware.md#a-choice-of-the-rate-that-was-not-worth-it) |
@@ -229,7 +232,7 @@ firmware.
 
 ## Next, from the bottom up
 
-1. Two experiments with the MAC: wake the CPU when a frame begins, and its AES for short frames.
+1. A program for the small processor in the MAC that wakes the CPU when a frame begins.
 2. More clients of the HTTP server than sockets. Then MQTT on all of this.
 3. Sleep between beacons, calibration with the temperature.
 4. Later: 802.11n, an interrupt for each frame and not each 10 us, then sleep of the chip between frames.

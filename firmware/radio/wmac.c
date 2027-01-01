@@ -1,6 +1,6 @@
 // Wi-Fi frames for a client of a WPA2 network, without the firmware of the chip and without
-// microcode. Long frames come through the DMA (cyw_rx.h), the MAC decrypts them and encrypts what is sent
-// (cyw_ccmp.h), and it sends at 24 Mb/s. Joining and the keys are in ../wifi.
+// microcode. Encrypted frames for us come through the DMA (cyw_rx.h), the MAC decrypts them and encrypts what
+// is sent (cyw_ccmp.h), and it sends at 24 Mb/s. Joining and the keys are in ../wifi.
 #include <string.h>
 #include "cyw_ccmp.h"
 #include "frame.h"
@@ -149,16 +149,17 @@ static void load_answer(const uint8_t *in) {
     mac_ready(ACK_AT, 6 + ACK_BYTES, r.ofdm, r.ofdm);
 }
 
-// What to do with a frame longer than ROOM. Ours are opened by the MAC, so it is known at their end
-// if they are good. Others are checked by the CPU, which takes too long for an answer
-enum { DROP, OPEN, CHECK };
-static int long_one(const uint8_t *b, bool ours) {
+// What to do with a frame. Ours are opened by the MAC, so it is known at their end if they are good: in time for the answer.
+// Others the CPU reads and checks word by word, for which there is only ROOM. Longer ones come by the DMA, and are checked later
+enum { READ, OPEN, CHECK };
+enum { OPEN_FROM = 80 };  // bytes, the MAC must have begun before the end. No packet of IP or ARP is shorter with all around it
+static int way_of(const uint8_t *b, uint32_t bytes, bool ours) {
     const uint8_t *f = b + HEAD;
-    if (length(b + 2) > WMAC_MOST + 4 || !(searching() || same(f + 10, home)))
-        return DROP;
+    if (bytes > HEAD + WMAC_MOST + 4 || !(searching() || same(f + 10, home)))
+        return READ;
     if (ours)
-        return key_number && f[1] & HIDDEN ? OPEN : DROP;
-    return f[4] & 1 && have_place() ? CHECK : DROP;
+        return key_number && f[1] & HIDDEN && bytes >= OPEN_FROM ? OPEN : READ;
+    return bytes > ROOM && f[4] & 1 && have_place() ? CHECK : READ;
 }
 
 enum { NOTHING, HEARD, ACK, PART };  // PART: the rest of it is still on air
@@ -234,7 +235,7 @@ static int hear(void) {  // one look
     if (in.is == QUIET) {
         if (!(s & SIGNAL))
             return NOTHING;
-        in = (typeof(in)){.since = cyw_time_us(), .way = DROP, .c = ~0u};
+        in = (typeof(in)){.since = cyw_time_us(), .way = READ, .c = ~0u};
         while ((s & (SIGNAL | HEADER)) == SIGNAL)
             s = REG16(MAC_RX_STATUS);
         if (!(s & SIGNAL))
@@ -252,7 +253,7 @@ static int hear(void) {  // one look
         bool more = REG16(MAC_RX_STATUS) & SIGNAL && cyw_cycles() - from < LONGEST_US * MHZ;
         if (!more && !gone)
             gone = cyw_cycles() | 1;
-        if (in.way == DROP) {
+        if (in.way == READ) {
             bytes = REG16(MAC_RX_BYTES) + 2;
             bool all = gone && ((in.timed && bytes >= in.bytes) || cyw_cycles() - gone > REST_US * MHZ);
             if (all && (bytes < HEAD + 14 || bytes > ROOM)) {
@@ -290,8 +291,7 @@ static int hear(void) {  // one look
             if (in.ours)
                 load_answer(b);
             due_after(b, in.bytes);
-            if (in.bytes > ROOM)
-                in.way = long_one(b, in.ours);
+            in.way = way_of(b, in.bytes, in.ours);
             if (in.way == OPEN) {
                 in.opened = key_number;
                 cyw_ccmp_go_on(aes_key, mac_is_ofdm(b + 2), next, sizeof *next);
@@ -307,7 +307,7 @@ static int hear(void) {  // one look
         }
     }
     in.is = QUIET;
-    if (in.way == DROP) {
+    if (in.way == READ) {
         good = c == GOOD;
         if (good && in.ours) {
             REG16(MAC_TX_CONTROL) = ANSWER;
@@ -484,7 +484,7 @@ CYW_CALL(int, tune, uint32_t channel) {  // 1 to 13
     cyw_ccmp_stop();
     int e = cyw_radio_tune(2407 + 5 * channel);
     mac_drop();
-    if (in.is == COMES && in.way != DROP)
+    if (in.is == COMES && in.way != READ)
         cyw_rx_start();  // without its end
     in.is = QUIET;
     return e < 0 ? e : CYW_OK;
