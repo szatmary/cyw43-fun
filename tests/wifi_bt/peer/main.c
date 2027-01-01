@@ -236,6 +236,21 @@ static void on_sm(uint8_t type, uint16_t channel, uint8_t *p, uint16_t size) {
     }
 }
 
+// Of the HCI traffic only what belongs to encryption with saved keys, and the SMP and ATT packets
+static void trace(uint8_t type, uint8_t in, uint8_t *p, uint16_t size) {
+    bool encryption = type == HCI_COMMAND_DATA_PACKET && little_endian_read_16(p, 0) == 0x2019;
+    bool changed = type == HCI_EVENT_PACKET && p[0] == HCI_EVENT_ENCRYPTION_CHANGE;
+    bool smp = type == HCI_ACL_DATA_PACKET && size > 8 && p[6] == 6, att = type == HCI_ACL_DATA_PACKET && size > 8 && p[6] == 4;
+    if (!encryption && !changed && !smp && !att)
+        return;
+    printf("%s %s", in ? "<" : ">", encryption ? "start encryption" : changed ? "encryption change" : smp ? "SMP" : "ATT");
+    for (int i = smp || att ? 8 : 2; i < (encryption ? 5 : btstack_min(size, 20)); i++)  // without the key
+        printf(" %02x", p[i]);
+    printf("\n");
+}
+
+static void no_message(int level, const char *format, va_list arguments) {}
+
 static void forget(void) {
     for (int i = 0; i < le_device_db_max_count(); i++) {
         int t = BD_ADDR_TYPE_UNKNOWN;
@@ -361,6 +376,8 @@ int main(void) {
     sm_init();
     gatt_client_init();
     gap_set_local_name("cyw43-fun peer");
+    static const hci_dump_t dump = {.log_packet = trace, .log_message = no_message};
+    hci_dump_init(&dump);
     hci_add_event_handler(&hci);
     sm_add_event_handler(&sm);
     gap_ssp_set_auto_accept(0);

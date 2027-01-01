@@ -95,6 +95,15 @@ def connect():
     peer.expect(r"characteristics 3, error 0x00")
 
 
+def connect_again():
+    """With the keys and no other pairing. The central side starts the encryption, as a phone does"""
+    connect()
+    peer.send("p\n")
+    peer.expect("encrypted again, error 0x00")
+    chip.expect(r"encrypted: link \d LE, error 0x00")
+    assert "paired" not in chip.text[chip.text.rindex("connected: link") :]
+
+
 def end():
     peer.send("x\n")
     peer.expect("disconnected")
@@ -139,12 +148,8 @@ def case_method(chip_io, peer_io, method):
         paired(method != "just works")
         secret(chip_io != 0)
         end()
-        connect()  # with the keys, no other pairing
-        peer.send("r2\n")
-        peer.expect("encrypted again, error 0x00|value|done, error 0x00")
-        chip.expect(r"encrypted: link \d LE, error 0x00")
+        connect_again()
         secret(chip_io != 0)
-        assert "paired" not in peer.text[peer.at - 300 :].split("connected")[-1]
         end()
 
     return run
@@ -162,7 +167,7 @@ def secret(allowed):
 
 def case_data():
     """Needs the bond of the case before"""
-    connect()
+    connect_again()
     peer.send("s1\n")
     peer.expect("done, error 0x00")
     for text in ("a", "hello", "x" * 150):
@@ -213,9 +218,7 @@ def case_restart():
     chip.never("FAILED", 1.5)  # until the keys are in the flash
     start(1, forget=False)
     peer.expect("disconnected", 10)
-    connect()
-    peer.send("r2\n")
-    chip.expect(r"encrypted: link \d LE, error 0x00, authenticated 1")
+    connect_again()
     secret(True)
     peer.send("w0back\n")
     peer.expect('notification 4 bytes "back"')
@@ -274,8 +277,8 @@ def case_lost_by_peer():
 def case_lost_by_chip():
     order("f", "forget: 0")
     connect()
-    peer.send("r2\n")
-    m = peer.expect(r"encrypted again, error 0x(..)|done, error 0x(..)")
+    peer.send("p\n")
+    m = peer.expect(r"encrypted again, error 0x(..)|paired, error 0x(..)")
     print("   the peer sees:", m[0])
     assert "0x00" not in m[0]
     chip.never("crash", 2)
@@ -339,7 +342,28 @@ def case_classic_no():
     peer.expect("disconnected", 5)
 
 
+def case_look():
+    """Which side leaves a connection without encryption? Read its output, it always ends well"""
+    start(1)
+    peer.send("f\n")
+    try_pairing(1, 2)
+    paired(True)
+    peer.send("s1\n")
+    peer.expect("done, error 0x00")
+    end()
+    connect()
+    for line in ("r2", "s1", "w0a", "p"):
+        peer.send(line + "\n")
+        chip.never("FAILED", 2)
+    peer.send("w0b\n")
+    chip.never("FAILED", 2)
+    at = peer.text.rindex("connected, error")
+    print("--- chip\n" + chip.text[chip.text.rindex("connected: link") :] + "--- peer\n" + peer.text[at:])
+    end()
+
+
 CASES = {
+    "look": case_look,
     "compare": case_method(2, 1, "compare"),
     "data": case_data,
     "show": case_method(1, 2, "show"),

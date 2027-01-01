@@ -34,7 +34,7 @@ if(CYW_BT_CLASSIC)
 else()
   list(APPEND CYW_BT_OPTIONS -DCYW_BT_CLASSIC=0)
 endif()
-# The small assembler functions of micro-ecc halve the time that pairing stops everything else
+# uECC_asm_small: assembler functions of micro-ecc for Thumb-2. Their gain is not measured
 cyw_add_library(cyw_bt_stack SOURCES ${files} OPTIONS -Os -DuECC_ASM=uECC_asm_small ${CYW_BT_OPTIONS}
   INCLUDES ${bt_dir}/chip ${stack}/src ${stack}/3rd-party/micro-ecc)
 string(REPLACE "-D" "" bt_definitions "${CYW_BT_OPTIONS}")
