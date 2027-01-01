@@ -215,6 +215,26 @@ firmware adds on top is the timing and policy:
   transmit/receive (measured, registers.md `BT_BR_DATA_PATH`); this keeps the CPU out of the byte path much as the Wi-Fi
   side's DMA does.
 
+### How a connection event runs, read from the ROM (code)
+
+The measured picture above — the firmware arms the baseband, the hardware runs the air exchange by itself — is confirmed
+by the ROM, and the ROM fills in *how the firmware learns the event is done*: it is **interrupt-driven off a
+baseband event-status block at 0x314000**, not polled.
+
+- The baseband and radio raise IRQ0–14, whose stubs all funnel into one group handler at **0x16cce** (code). That handler
+  reads the pending-event word at [0x314000 + 4], and for each set bit dispatches a handler and then **acknowledges by
+  writing the bit back** to [0x314000 + 4]. Bit 2 leads to an event-completion handler at **0x1b860**; a group of bits
+  (mask 0x78) leads to another. So one connection event is: the ROM programs the command block at 0x318000 for the slot,
+  the hardware does the TX/RX/ack/hop autonomously, and on completion it sets a bit at 0x314000+4 → IRQ → 0x16cce →
+  0x1b860, which reads the result and advances the connection state. The 0x318000 block is written from ~139 sites in the
+  ROM — the scheduler is spread across it, not one routine.
+- **Radio setup** is the 0x600000 register block (code): the ROM loads base 0x600000 and writes frequency at +0x104 and
+  carrier power at +0x10c (and the RSSI read-back), from many sites across ROM 0x18xx–0x28xx. This matches the measured
+  `BT_RADIO_*` map; the ROM confirms the firmware, not the hardware, picks the per-event frequency.
+- **Number of connections, channel selection and retransmission** I did not newly pin from the ROM beyond the measured
+  behaviour (one LE + one classic per the `addons/bluetooth` README; baseband-driven hopping and auto-ack). I did not find
+  a connection-context array sized to a fixed count, so the "one each" limit stays the README's claim, not a ROM reading.
+
 ## Encryption
 
 - The controller has a **hardware AES-128 block** at 0x318354…0x318c40 (`BT_AES_*`), reachable after waking the radio
@@ -224,6 +244,12 @@ firmware adds on top is the timing and policy:
   `addons/bluetooth` uses this for pairing (README).
 - Pairing itself (LE Secure Connections, classic Secure Simple Pairing) is mostly host-stack work; the controller provides
   the AES, the RNG and the air encryption.
+- From the ROM (code): the AES block is reached as the 0x318000 baseband window at offset 0x354 and up — the same base
+  the link layer uses, not a separate peripheral — so the key is loaded into those registers and a block is run inline
+  with the slot. **The per-packet counter — the LE nonce / packetCounter and the classic encryption clock — I did not
+  isolate in the ROM** (tried: following the AES-register writers back to their callers; they fan out through the
+  link-layer code and I could not separate the counter-increment path from the rest with confidence). So "key + counter"
+  is answered only to the level of *where the AES runs*, not *how the counter is maintained*.
 
 ## Sleep
 
