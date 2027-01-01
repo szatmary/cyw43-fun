@@ -79,8 +79,12 @@ int cyw43_tcpip_link_status(cyw43_t *self, int itf) {
 // session, and goes away with another try. net.cmake puts this function before the driver's.
 static volatile bool key_failed, key_refused;
 void __real_cyw43_cb_process_async_event(void *self, const cyw43_async_event_t *event);
+void espnow_on_event(const cyw43_async_event_t *event);
 
 void __wrap_cyw43_cb_process_async_event(void *self, const cyw43_async_event_t *event) {
+#ifdef CYW_NET_ESPNOW
+    espnow_on_event(event);  // in ../espnow/espnow.c
+#endif
     __real_cyw43_cb_process_async_event(self, event);
     if (event->event_type != CYW43_EV_PSK_SUP)
         return;
@@ -414,6 +418,8 @@ static int send_datagram(int fd, const void *data, size_t bytes, int flags, uint
             if (!ip)
                 return net_fail(EDESTADDRREQ);
         }
+        if (ip == INADDR_BROADCAST && !(net_fds[fd].options & 1 << NET_BROADCAST))
+            return net_fail(EACCES);
         if (size <= CYW_NET_TX_BYTES - (net_fds[fd].tx_in - s.tx_out)) {
             net_datagram_t h = {ip, port, bytes};
             net_ring_write(fd, net_fds[fd].tx_in, &h, sizeof h);
@@ -528,6 +534,15 @@ int cyw_closesocket(int fd) {
 
 // ---- Options and addresses ----------------------------------------------------------------------
 
+// NET_REUSE and so on, or -1
+static int option_of(int level, int option) {
+    return level == IPPROTO_TCP && option == TCP_NODELAY     ? NET_NODELAY
+           : level == SOL_SOCKET && option == SO_REUSEADDR ? NET_REUSE
+           : level == SOL_SOCKET && option == SO_KEEPALIVE ? NET_KEEPALIVE
+           : level == SOL_SOCKET && option == SO_BROADCAST ? NET_BROADCAST
+                                                           : -1;
+}
+
 int cyw_setsockopt(int fd, int level, int option, const void *value, socklen_t bytes) {
     BLUETOOTH_HAS(fd, cyw_bt_setsockopt(fd, level, option, value, bytes));
     if (!net_valid(fd))
@@ -540,31 +555,37 @@ int cyw_setsockopt(int fd, int level, int option, const void *value, socklen_t b
         *(option == SO_RCVTIMEO ? &net_fds[fd].rx_timeout_ms : &net_fds[fd].tx_timeout_ms) = ms;
         return 0;
     }
-    int what = level == IPPROTO_TCP && option == TCP_NODELAY     ? NET_NODELAY
-               : level == SOL_SOCKET && option == SO_REUSEADDR ? NET_REUSE
-               : level == SOL_SOCKET && option == SO_KEEPALIVE ? NET_KEEPALIVE
-               : level == SOL_SOCKET && option == SO_BROADCAST ? NET_BROADCAST
-                                                               : -1;
+    int what = option_of(level, option);
     if (what < 0)
         return net_fail(ENOPROTOOPT);
     if (bytes < sizeof(int))
         return net_fail(EINVAL);
-    int r = 0, e = cyw_net_chip_option(fd, what, *(const int *)value != 0, &r);
-    return net_outcome(e, r);
+    bool on = *(const int *)value;
+    int r = 0, e = cyw_net_chip_option(fd, what, on, &r);
+    if (net_outcome(e, r) < 0)
+        return -1;
+    net_fds[fd].options = (net_fds[fd].options & ~(1 << what)) | on << what;
+    return 0;
 }
 
 int cyw_getsockopt(int fd, int level, int option, void *value, socklen_t *bytes) {
     net_status_t s;
     if (!net_valid(fd))
         return net_fail(EBADF);
-    if (level != SOL_SOCKET || option != SO_ERROR)
+    int what = option_of(level, option);
+    if (what < 0 && (level != SOL_SOCKET || option != SO_ERROR))
         return net_fail(ENOPROTOOPT);
     if (*bytes < sizeof(int))
         return net_fail(EINVAL);
+    *bytes = sizeof(int);
+    if (what >= 0) {
+        *(int *)value = net_fds[fd].options >> what & 1;
+        return 0;
+    }
     if (net_look(fd, &s))
         return -1;
-    *(int *)value = s.error ? net_errno(s.error) : 0;
-    *bytes = sizeof(int);
+    *(int *)value = s.error && !net_fds[fd].error_taken ? net_errno(s.error) : 0;
+    net_fds[fd].error_taken = s.error;  // it is told once, as in POSIX
     return 0;
 }
 

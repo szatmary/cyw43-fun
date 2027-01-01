@@ -69,8 +69,7 @@ static void received(const event_t *e, const received_t *r, uint32_t bytes) {
 
 // Every event of the firmware comes through here, in an interrupt. The driver has turned type and
 // status round already
-void __real_cyw43_cb_process_async_event(void *self, const cyw43_async_event_t *ev);
-void __wrap_cyw43_cb_process_async_event(void *self, const cyw43_async_event_t *ev) {
+void espnow_on_event(const cyw43_async_event_t *ev) {
     const event_t *e = (const event_t *)ev;
     const uint8_t *data = (const uint8_t *)(e + 1);
     if (ev->event_type == EVENT_RECEIVED)
@@ -82,8 +81,15 @@ void __wrap_cyw43_cb_process_async_event(void *self, const cyw43_async_event_t *
         __dmb();
         sent = n;
     }
+}
+
+#ifndef CYW_NET_ESPNOW  // with modules/net its socket.c does this
+void __real_cyw43_cb_process_async_event(void *self, const cyw43_async_event_t *ev);
+void __wrap_cyw43_cb_process_async_event(void *self, const cyw43_async_event_t *ev) {
+    espnow_on_event(ev);
     __real_cyw43_cb_process_async_event(self, ev);
 }
+#endif
 
 uint32_t espnow_start(uint32_t c) {
     uint8_t mpc[8] = "mpc";  // 0 = the radio stays on without a network

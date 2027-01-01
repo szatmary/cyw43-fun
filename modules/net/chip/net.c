@@ -371,7 +371,7 @@ void net_finish(int i, bool reset) {
     if (!sockets[i].closes_at)
         sockets[i].closes_at = now | 1;
     if (sockets[i].unacked) {
-        if (now - sockets[i].closes_at > LINGER_MS)
+        if ((int32_t)(now - sockets[i].closes_at) > LINGER_MS)  // closes_at can be 1 ms ahead
             net_give_up(i, NET_E_TIMEOUT);
     } else if (reset)
         net_give_up(i, NET_OK);
@@ -420,8 +420,12 @@ static void on_datagram(void *arg, struct udp_pcb *u, struct pbuf *b, const ip_a
     if (size > CYW_NET_RX_BYTES - (in - pico[i].rx_out))
         status[i].lost++;
     else {
-        *(net_datagram_t *)(rings[i].rx + in % CYW_NET_RX_BYTES) = (net_datagram_t){from->addr, port, n};
-        uint32_t at = (in + sizeof(net_datagram_t)) % CYW_NET_RX_BYTES, first = LWIP_MIN(n, CYW_NET_RX_BYTES - at);
+        net_datagram_t h = {from->addr, port, n};
+        uint32_t at = in % CYW_NET_RX_BYTES, first = LWIP_MIN(sizeof h, CYW_NET_RX_BYTES - at);
+        memcpy(rings[i].rx + at, &h, first);  // it starts anywhere, also just before the end of the ring
+        memcpy(rings[i].rx, (uint8_t *)&h + first, sizeof h - first);
+        at = (in + sizeof h) % CYW_NET_RX_BYTES;
+        first = LWIP_MIN(n, CYW_NET_RX_BYTES - at);
         pbuf_copy_partial(b, rings[i].rx + at, first, 0);
         if (n > first)
             pbuf_copy_partial(b, rings[i].rx, n - first, first);
@@ -431,16 +435,21 @@ static void on_datagram(void *arg, struct udp_pcb *u, struct pbuf *b, const ip_a
     pbuf_free(b);
 }
 
+static void tx_copy(int i, uint32_t count, void *to, uint32_t n) {
+    uint32_t at = count % CYW_NET_TX_BYTES, first = LWIP_MIN(n, CYW_NET_TX_BYTES - at);
+    memcpy(to, rings[i].tx + at, first);
+    memcpy((uint8_t *)to + first, rings[i].tx, n - first);
+}
+
 static void step_udp(int i) {
     while (pico[i].tx_in != status[i].tx_out) {
         uint32_t out = status[i].tx_out;
-        net_datagram_t h = *(net_datagram_t *)(rings[i].tx + out % CYW_NET_TX_BYTES);
+        net_datagram_t h;
+        tx_copy(i, out, &h, sizeof h);
         struct pbuf *b = pbuf_alloc(PBUF_TRANSPORT, h.bytes, PBUF_RAM);
         if (!b)
             return;  // again in the next round
-        uint32_t at = (out + sizeof h) % CYW_NET_TX_BYTES, first = LWIP_MIN(h.bytes, CYW_NET_TX_BYTES - at);
-        memcpy(b->payload, rings[i].tx + at, first);
-        memcpy((uint8_t *)b->payload + first, rings[i].tx, h.bytes - first);
+        tx_copy(i, out + sizeof h, b->payload, h.bytes);
         ip_addr_t to = {h.ip};
         err_t e = udp_sendto(sockets[i].udp, b, &to, h.port);
         pbuf_free(b);
@@ -520,6 +529,8 @@ CYW_CALL(int, bind, uint32_t i, uint32_t ip, uint32_t port) {
         return NET_E_STATE;
     ip_addr_t a = {ip};
     bool udp = sockets[i].kind == NET_UDP;
+    if (status[i].local_port)  // tcp_bind() would put it into its list again, which then has no end
+        return NET_E_ARGUMENT;
     err_t e = udp ? udp_bind(sockets[i].udp, &a, port) : tcp_bind(sockets[i].tcp, &a, port);
     status[i].local_ip = ip;
     status[i].local_port = udp ? sockets[i].udp->local_port : sockets[i].tcp->local_port;
@@ -577,7 +588,7 @@ CYW_CALL(int, connect, uint32_t i, uint32_t ip, uint32_t port) {
 
 // accept(): the Pico has found socket i with a parent, and has set its rx_out to rx_start
 CYW_CALL(int, take, uint32_t i) {
-    if (i >= CYW_NET_SOCKETS || !status[i].parent)
+    if (i >= CYW_NET_SOCKETS || status[i].state == NET_FREE || !status[i].parent)  // free: it was reset just now
         return NET_E_STATE;
     status[i].parent = 0;
     sockets[i].owned = true;
@@ -656,8 +667,27 @@ static void on_name(const char *text, const ip_addr_t *found, void *arg) {
     name.state = found ? NAME_FOUND : NAME_UNKNOWN;
 }
 
+// lwIP sends any name; a server does not answer one with an empty part or one longer than 63, and the Pico would wait
+static bool valid_name(const char *text) {
+    for (uint32_t part = 0;; text++) {
+        if (*text && *text != '.') {
+            part++;
+            continue;
+        }
+        if (!part || part > 63)
+            return false;
+        if (!*text || !text[1])  // a name may end with a dot
+            return true;
+        part = 0;
+    }
+}
+
 CYW_CALL(int, resolve, const char text[CYW_NET_NAME]) {
     ip_addr_t a;
+    if (!valid_name(text)) {
+        name.state = NAME_UNKNOWN;
+        return NET_OK;
+    }
     name.state = NAME_WAITS;
     asked++;
     err_t e = dns_gethostbyname(text, &a, on_name, (void *)(uintptr_t)asked);
