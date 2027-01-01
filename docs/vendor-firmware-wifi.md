@@ -233,6 +233,70 @@ selection first, then A-MSDU of two, then small A-MPDUs), is in `docs/80211n.md`
 of four already capture nearly all the air-time gain, and for our traffic fewer TCP acknowledgements save more than large
 aggregates.
 
+## The CPU side of the same interface
+
+The CPU and the microcode meet at three shared structures: the transmit descriptor the CPU puts in front of each frame,
+the status the microcode prepends to each received frame, and the key table. All offsets below are **code** (read at the
+given ROM addresses) for version 7.95.49.
+
+### The transmit descriptor (d11 TX header)
+
+The CPU builds a fixed header in front of every outgoing frame; `wlc_get_txh_info` (0x82b8fc) reads it back field by
+field, and the constant at 0x82b94e gives its length: **112 bytes (0x70)**; the 802.11 frame begins right after it. The
+fields the code touches (byte offset within the header):
+
+| byte | size | meaning | evidence |
+|---|---|---|---|
+| 0x00 | 2 | MAC transmit control, low | code 0x82b938 |
+| 0x02 | 2 | MAC transmit control, high | code 0x82b942 |
+| 0x08 | 2 | PHY transmit control — the **rate/OFDM** the microcode loads into `MAC_TX_RATE`/`MAC_TX_OFDM` | code 0x82b964; microcode word 0x4 (= byte 8) |
+| 0x0a | 2 | PHY transmit control, second word | code 0x82b96e |
+| 0x42 | 4 | transmit time / **lifetime deadline** (compared to the TSF) | code 0x82b92a; microcode word 0x21 (= byte 0x42) |
+| 0x4c | 2 | **frame id** — echoed in the completion so the CPU matches the frame | code 0x82b91a |
+| 0x76 | — | start of the PLCP/body region the microcode copies | code 0x82b952 |
+| 0x8c | 2 | rate / PLCP length helper | code 0x82b978 |
+
+The microcode's view of the same header (16-bit word offsets, previous section) lines up: its rate at word 0x4 is byte
+0x8, its lifetime at word 0x21 is byte 0x42. The microcode also reads a **flags** word (RTS/CTS / ACK-required / QoS) and,
+on completion, writes the **tries, result and ACK RSSI** back into the header's status words, which `wlc_bmac_txstatus`
+reads. The remaining fields follow the public `d11txh` layout (brcmsmac `d11.h`); they were not all re-derived here.
+
+### The received-frame status (d11 RX header)
+
+The microcode prepends a status block to each frame before the DMA (`MAC_RX_HEADER` / `MAC_RX_HEADER_WORDS`, about
+**12 words = 24 bytes**, measured, [registers.md](registers.md)); the CPU reads it from the start of the DMA'd buffer in
+the bmac receive handler (0x84f3f8, which takes the buffer off the RX DMA object at `wlc_hw+0x140` and passes it up). The
+fields we have confirmed it carries: the **signal strength** (`MAC_RX_RSSI`, measured), the **decrypt result** (the MIC-OK
+bit of `MAC_CRYPTO`, measured), the frame length, and the 6-byte **PLCP** header, followed by the 802.11 frame. The full
+byte layout matches the public `d11rxhdr`; only these fields were re-derived here. Our own `chip/cyw_rx.c` uses the same
+prepend mechanism with 12 header words.
+
+### The DMA rings
+
+The d11 uses the `dma64` engine (strings `dma64_*`). Each descriptor is **4 words**: control flags (with a last/wrap
+bit), byte count, buffer address low, address high (0) — measured in [registers.md](registers.md) (`MAC_RX_DMA_RING`).
+
+- **Receive:** one ring (`MAC_RX_DMA`, 0x18001220). `OFFSET` leaves headroom so the 802.11 header lands aligned; the ring
+  is fed from the guaranteed pool and auto-refilled (`rxfilltrig`). The CPU takes each finished buffer in the DPC and the
+  pool hands it back after it goes up the bus.
+- **Transmit:** several rings, one per traffic class / FIFO (the QoS categories plus broadcast); `MAC_DMA0` (0x18001200)
+  is queue 0, the only one our own code drives. The CPU queues a frame to the matching ring; the microcode drains the FIFO
+  on air. The per-FIFO sizes are negotiated with the microcode at core init ("txfifo mismatch: ucode size %d driver size
+  %d", code). The exact descriptor counts were not read out here.
+
+### Key insert and the number of slots
+
+`wlc_key_insert` (0x8606e4) validates the cipher (5..31) and the key index, then plumbs the key. Default/group keys use
+indices **0–3** (`wlc_key_insert` rejects a default index above 3, code 0x860718). Pairwise keys are allocated by
+`wlc_key_allocate` (0x85fd70), a first-free search over the key array at `wlc+0x29c` starting at index **4**; the callers
+pass an end of **4+16 = 20** for a station and **4+128 = 132** for an access point — one pairwise key per associated
+station (code 0x85fd40–0x85fd4c and 0x860794–0x8607a4). So the software key table is 0–3 default plus up to ~16 (STA) or
+~128 (AP) pairwise slots. Each key's material is **eight 16-bit words** in the MAC shared memory (microcode side), and a
+transmitter/receiver address is mapped to its slot through the hardware **RCMTA** (receive-address match table; "failed to
+alloc RCMTA entry for RA/BSSID", code). The per-key packet-number counters live in the key structure (`wlc_key_iv_init` /
+`wlc_key_iv_update`, 0x860c9c / 0x860db0). The size of the *hardware* shared-memory key table (as opposed to the software
+array) was not separately confirmed.
+
 ## Acknowledgements, retries, rate control
 
 - **Acknowledge / Block-Ack (measured + code).** The microcode sends the acknowledgement; for an A-MPDU burst the other
@@ -250,9 +314,9 @@ aggregates.
   the radio, not memory to memory. For CCMP the mode word is 0x110 and the key is eight 16-bit words (measured).
 - **Key management (code).** `wlc_key_allocate` (0x85fd70) and `wlc_key_insert` (0x8606e4) place a key into a hardware key
   table in MAC shared memory and hand the slot index to the transmit and receive paths; `wlc_key_iv_init` / `..._iv_update`
-  (0x860c9c / 0x860db0) run the packet-number counters. The table holds several keys (per-station pairwise keys plus the
-  group keys), unlike our single-slot fast path that writes `MAC_KEY` for one key at a time. The exact slot count is not
-  confirmed here (unknown).
+  (0x860c9c / 0x860db0) run the packet-number counters. Indices 0–3 are group/WEP keys and pairwise keys run from index 4
+  (up to ~16 for a station, ~128 for an AP); see "The CPU side of the same interface" above. This is unlike our single-slot
+  fast path that writes `MAC_KEY` for one key at a time.
 - **In-firmware supplicant.** Because `idsup`/`idauth` are present, the four-way handshake, the PTK/GTK derivation and the
   group-key renewal run on the chip; the host only sees link events. In our stack this is `wpa.c` on the Pico today, to be
   moved into the chip (step 4 of [net-without-firmware.md](net-without-firmware.md)).
@@ -412,9 +476,12 @@ not touch the radio.
 
 ## What is unknown (Wi-Fi)
 
-- The number of hardware key slots and the MAC shared-memory key-table layout (described qualitatively above).
-- How the microcode signals the CPU for each received and sent frame, and its internal state machine — the 44 KB of
-  microcode was not disassembled here; only the CPU side is read.
+- The size of the *hardware* shared-memory key table. The software key array is known (0–3 group, pairwise from 4, up to
+  ~16 STA / ~128 AP; "The CPU side of the same interface"), and each key is eight 16-bit words, but how many the MAC
+  shared memory physically holds was not separately confirmed.
+- The microcode is now disassembled (see "The MAC microcode"), but it is read at the level of the registers and
+  shared-memory words it touches, not a full function-by-function reconstruction; the meaning of many shared-memory words
+  (`[0xaXX]`, `[0xbXX]` timers and flags) is inferred from use, not certain.
 - The CLM blob's contents and format, and exactly how the power limit is applied per rate (role only, by rule).
 - The firmware's counters for retransmissions and Block-Ack success are not read out here, so the vendor's own
   retransmission rate in our test conditions is not compared against our measured 834–935 transmissions per MB
