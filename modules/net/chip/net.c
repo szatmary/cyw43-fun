@@ -364,7 +364,7 @@ void net_finish(int i, bool reset) {
     if (!sockets[i].closes_at)
         sockets[i].closes_at = now | 1;
     if (sockets[i].unacked) {
-        if (now - sockets[i].closes_at > LINGER_MS)
+        if ((int32_t)(now - sockets[i].closes_at) > LINGER_MS)  // closes_at can be 1 ms ahead
             net_give_up(i, NET_E_TIMEOUT);
     } else if (reset)
         net_give_up(i, NET_OK);
