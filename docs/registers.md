@@ -169,8 +169,13 @@ Direct access after `cyw_radio_start()`. Before that the core is in reset, and a
 | 0x18001418 | `MAC_RX_BYTES` |  |  | number of bytes received so far, including the 6-byte PLCP header. Stops at 510 until data is removed | measured | PicoPad; Pico 2 W |
 | 0x1800141a | `MAC_RX_STATUS` | 11 | HEADER | the PLCP header has been received | measured | PicoPad; Pico 2 W |
 | 0x1800141a | `MAC_RX_STATUS` | 12 | SIGNAL | a frame is being received | measured | PicoPad; Pico 2 W |
+| 0x1800141c | `MAC_RX_KIND` | 12:10 | KIND | modulation of the frame that is being received: 0 = 1 to 11 Mb/s, 1 = 6 to 54 Mb/s, 2 = 802.11n (HT). The PLCP header in the shared memory is then the HT-SIG: MCS, two bytes length, flags | code | microcode 7.95.49 |
+| 0x1800141c | `MAC_RX_KIND` | 9 | PARTS | the frame is an aggregate (A-MPDU), see RX_PART | code | microcode 7.95.49 |
 | 0x18001448 | `MAC_RX_LONG` |  |  | 2 = allows RX_QUEUE = 2 and 1 to pass frames to the DMA; other effects are unknown | measured | PicoPad |
+| 0x1800144a | `MAC_RX_SPLIT` |  |  | number of bytes after which the MAC splits a frame with several packets (A-MSDU); with RX_LONG = 1 | code | microcode 7.95.49 |
 | 0x18001454 | `MAC_RX_EXPECT` |  |  | 0 = use the length from the PLCP header. Otherwise the expected length including these 6 bytes; a smaller value truncates the frame | measured | Pico 2 W |
+| 0x18001456 | `MAC_RX_PART` | 15 | WAIT | in an aggregate: the next part has not begun | code | microcode 7.95.49 |
+| 0x18001456 | `MAC_RX_PART` | 11:0 | LENGTH | length of the part from its delimiter. The vendor writes it to RX_EXPECT for each part | code | microcode 7.95.49 |
 | 0x18001492 | `MAC_CAPTURE` | 1 | ON_A | capture into the sample memory; set together with ON_B | measured | PicoPad |
 | 0x18001492 | `MAC_CAPTURE` | 4 | ON_B | capture into the sample memory; set together with ON_A | measured | PicoPad |
 | 0x18001492 | `MAC_CAPTURE` | 5 | ONCE | 1 = stop at the end; 0 = wrap around | measured | PicoPad |
@@ -185,9 +190,14 @@ Direct access after `cyw_radio_start()`. Before that the core is in reset, and a
 | 0x18001500 | `MAC_TX_CONTROL` | 4 | LISTEN | with START: waits until the channel is free and BACKOFF is 0. With BACKOFF 0 there is no spacing: the transmission starts right after the end of the other one, where its acknowledgement belongs | measured | PicoPad; Pico W |
 | 0x18001500 | `MAC_TX_CONTROL` | 14 | CHECKSUM | with START: appends the 4-byte checksum to the frame | measured | PicoPad |
 | 0x18001502 | `MAC_TX_AUX` |  |  | must be 0xc0; otherwise nothing is transmitted although ON_AIR is set. 0 after reset | measured | PicoPad |
+| 0x18001508 | `MAC_TX_REPLACE_LOW` |  |  | one bit for each of the first 16 words (16 bits each, the first 3 are the PLCP header) of the frame to send: take it from TX_WORD instead of the sample memory | code | name from brcmsmac (txe_wm_0); microcode 7.95.49 |
+| 0x1800150a | `MAC_TX_REPLACE_HIGH` |  |  | the same for the words 16 to 31 | code | brcmsmac (txe_wm_1); microcode 7.95.49 |
 | 0x1800150c | `MAC_TX_RATE` |  |  | 0x40 = 1 to 11 Mb/s, 0x41 = OFDM; the data rate is set in the PLCP header | measured | PicoPad; Pico 2 W |
+| 0x1800150c | `MAC_TX_RATE` | 1:0 | KIND | 0 = 1 to 11 Mb/s, 1 = OFDM, 2 = HT | public | brcmsmac |
+| 0x1800150c | `MAC_TX_RATE` | 4 | SHORT | short preamble at 2 to 11 Mb/s; HT frames without the old header (greenfield) | public | brcmsmac |
 | 0x1800150e | `MAC_TX_STATUS` | 7 | ON_AIR | a frame is being transmitted | measured | PicoPad; Pico 2 W |
-| 0x18001514 | `MAC_TX_OFDM` |  |  | OFDM settings: 2, bits 10:8 = coding rate (0 = 1/2, 1 = 2/3, 2 = 3/4), 13:11 = BPSK, QPSK, 16-QAM, 64-QAM | measured | Pico 2 W |
+| 0x18001512 | `MAC_TX_LSIG` |  |  | HT frames: length in the old header (L-SIG), so that old devices wait: 3 * (4 + data symbols of 4 us) - 3 | public | brcmsmac (txe_mmplcp1); microcode 7.95.49 |
+| 0x18001514 | `MAC_TX_OFDM` |  |  | OFDM settings: 2, bits 10:8 = coding rate (0 = 1/2, 1 = 2/3, 2 = 3/4, 4 = 5/6), 13:11 = BPSK, QPSK, 16-QAM, 64-QAM | measured | Pico 2 W |
 | 0x1800154c | `MAC_TX_FROM` |  |  | address of the frame in the sample memory, in 32-bit words | measured | PicoPad |
 | 0x18001552 | `MAC_CAPTURE_START` |  |  | first word of the capture | measured | PicoPad |
 | 0x18001554 | `MAC_CAPTURE_END` |  |  | last word | measured | PicoPad |
@@ -196,6 +206,11 @@ Direct access after `cyw_radio_start()`. Before that the core is in reset, and a
 | 0x1800155c | `MAC_PLAY_END` |  |  | last word to play; compared continuously. To jump, write this register first, then PLAY_START | measured | PicoPad; name from nexmon |
 | 0x18001568 | `MAC_TX_MOVE` |  |  | write 0, then 0x826 to pass the frame at TX_FROM to the transmitter. Requires CAPTURE.ON_A = 1; cyw_radio_capture_stop() clears it | measured | PicoPad; Pico 2 W |
 | 0x1800156a | `MAC_TX_BYTES` |  |  | frame length including the PLCP header | measured | PicoPad; Pico 2 W |
+| 0x18001570 | `MAC_TX_PARTS` |  |  | makes the frame a part of an aggregate: 0x80a = the first one, 0x00b = one in the middle, 0x003 = the last, 0 = a frame of its own. The MAC writes delimiter and padding | code | microcode 7.95.49 |
+| 0x18001572 | `MAC_TX_PART_LENGTH` | 15:4 | BYTES | length of the part with its checksum, for its delimiter | code | microcode 7.95.49 |
+| 0x18001574 | `MAC_TX_PARTS_PAD` | 13:8 | COUNT | number of empty delimiters between the parts, for receivers that need time | code | microcode 7.95.49 |
+| 0x18001580 | `MAC_TX_WORD_BITS` |  |  | 32 words: which bits of TX_WORD are used, the others come from the sample memory | code | microcode 7.95.49 |
+| 0x180015c0 | `MAC_TX_WORD` |  |  | 32 words that replace those of the frame, see TX_REPLACE_LOW. The vendor makes its acknowledgements and Block Acks this way | code | microcode 7.95.49 |
 | 0x18001600 | `MAC_TIME_CONTROL` | 15 | ON | enables counting of TIME_LO | measured | Pico 2 W |
 | 0x1800162e | `MAC_TIME_STEP_LO` |  |  | 2^26 / Wi-Fi CPU clock in MHz, lower 16 bits. Sets the rate of the MAC timers and the slot length. The reset value is for 88 MHz; cyw_radio_start() writes the right one | measured | Pico 2 W; Pico W |
 | 0x18001630 | `MAC_TIME_STEP_HI` |  |  | upper bits | measured | Pico 2 W |
@@ -217,7 +232,9 @@ Direct access after `cyw_radio_start()`. Before that the core is in reset, and a
 | 0x180017c8 | `MAC_KEY_AT` |  |  | probably the index of the next write to KEY; set to 0 before writing a key | code | PicoPad |
 | 0x180017d0 | `MAC_AES_CONTROL` |  |  | 0x305 starts AES, 0x309 followed by 0x300 stops it | measured | PicoPad |
 | 0x180017d0 | `MAC_AES_CONTROL` | 5 | OFDM | set for frames at 6 to 54 Mb/s; with the wrong value AES does not run | measured | PicoPad |
+| 0x180017d0 | `MAC_AES_CONTROL` | 7:5 | KIND | modulation as in RX_KIND, 2 = HT | code | microcode 7.95.49 |
 | 0x180017d2 | `MAC_AES_STATE` |  |  | 0 after a frame was processed; 3 and 0x8000 were observed when AES did not run | measured | PicoPad |
+| 0x180017d6 | `MAC_AES_LENGTH` |  |  | HT frames: length of the frame or part. 0x7d4 is set to 0 before | code | microcode 7.95.49 |
 
 ## PHY
 
