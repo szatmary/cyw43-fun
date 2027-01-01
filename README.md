@@ -18,7 +18,7 @@ What you can do with it:
 
 - **Extra RAM and CPU time.** Up to 505 KB for a program without Wi-Fi, up to about 185 KB alongside it.
 - **Thread, Zigbee and Matter** on an unmodified Pico W, plus a Wireshark sniffer.
-- **HTTPS offload.** TLS runs in the chip and saves RAM and CPU time on the Pico.
+- **The whole network stack in the chip.** [`modules/net`](modules/net): BSD sockets, HTTP, HTTPS, MQTT, an access point, HomeKit, ESPHome and Bluetooth LE with pairing. The Pico only has file descriptors.
 - **Wi-Fi frames without vendor firmware.** The examples include ESP-NOW and a WPA2 client.
 - **Raw radio access.** Receive samples at 20 or 40 MS/s, transmit at 40 MS/s, or use the board as an SDR receiver.
 - **Bluetooth** through BTstack with the Wi-Fi CPU free for your code, or custom GFSK packets without a stack.
@@ -296,7 +296,7 @@ This lets the chip answer network requests while the Pico is busy or stopped. `t
 
 ### Memory for sockets
 
-With `modules/net`, four CMake settings decide how much memory the sockets take in the chip, for example `cmake -DCYW_NET_SOCKETS=4 -DCYW_NET_RX_BYTES=4096 ...`. They apply to all sockets alike. HomeKit and ESPHome have smaller defaults, in brackets; with HomeKit over Bluetooth it is 3 sockets and 4 packets. With TLS the defaults are 3 sockets, 4096 bytes to receive and 8 packets.
+[`modules/net`](modules/net) has sockets, HTTP, MQTT and more that run in the chip; its page shows how to start. Four CMake settings decide how much memory the sockets take in the chip, for example `cmake -DCYW_NET_SOCKETS=4 -DCYW_NET_RX_BYTES=4096 ...`. They apply to all sockets alike. HomeKit and ESPHome have smaller defaults, in brackets; with HomeKit over Bluetooth it is 3 sockets and 4 packets. With TLS the defaults are 3 sockets, 4096 bytes to receive and 8 packets.
 
 | Setting | Default | Allowed | |
 |---|---:|---|---|
@@ -496,7 +496,7 @@ To build the examples, set `PICO_SDK_PATH` and run `cmake -S examples -B build -
 | `tests/ap.py` | access point of `modules/net` between two boards with `tests/net` |
 | `tests/api`, `tests/host_log` | host–chip communication tests; `host_log` prints the result on USB |
 | `tests/bt_bus` | passive BLE reception interleaved with RAM transfers. Build with `-DCYW_GUARD=1` and open USB serial to run |
-| `tests/bt_ram.py` | how much RAM the vendor Bluetooth firmware leaves free, with a board running the monitor. Not run on a board yet |
+| `tests/bt_ram.py` | how much RAM the vendor Bluetooth firmware leaves free, with a board running the monitor. Does not work with this firmware: it refuses the command to read its RAM (status 0x12) for every address and length |
 | `tests/bt_core.py` | an own Bluetooth program next to the connected Wi-Fi firmware, with `tests/bt_core` on the board and a PC with Bluetooth. Not run on a board yet |
 | `tests/bt_pairing.py` | chip program of `modules/bluetooth` in an emulator, pairing with Bumble |
 | `tests/wifi_bt` | `modules/bluetooth` on a board; `pair.py` pairs it with a second one that runs `peer` |

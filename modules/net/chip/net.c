@@ -41,7 +41,7 @@ volatile net_control_t *const pico = control;
 
 net_socket_t sockets[CYW_NET_SOCKETS];
 
-static bool busy;  // a listening socket has more to do
+static bool busy;  // a listening socket or key.c has more to do
 static net_control_t seen[CYW_NET_SOCKETS];  // what the last round of the main loop worked with
 
 enum { LINGER_MS = 20000 };  // after close: as long the rest may take
@@ -876,7 +876,7 @@ void cyw_loop(void) {
     }
     if (started)
         sys_check_timeouts();
-    busy = false;
+    busy = key_round();
     for (int i = 0; i < CYW_NET_SOCKETS; i++) {
         seen[i].rx_out = pico[i].rx_out;
         seen[i].tx_in = pico[i].tx_in;

@@ -5,7 +5,6 @@
 #include "../socket.h"
 #include "cyw_ap.h"
 #include "net_ap.h"
-#include "../wpa_key.h"
 
 enum { DEFAULT_CHANNEL = 6, LAST_CHANNEL = 11 };
 enum { SIGN_OFF_MS = 1000 };           // after joining. The devices may have to follow to another channel before
@@ -101,12 +100,11 @@ int cyw_net_ap_stop(void) {
 }
 
 int cyw_net_ap(const char *ssid, const char *password, int channel) {
-    size_t name_bytes = strlen(ssid), key_bytes = password ? strlen(password) : 0;
     cyw_net_info_t info;
-    if (!name_bytes || name_bytes > 32 || (key_bytes && (key_bytes < 8 || key_bytes > 63)) || channel < 0 ||
-        channel > LAST_CHANNEL)
+    char key[65];  // with the password the firmware would make the key again for everybody who joins, see wpa_key.h
+    if (channel < 0 || channel > LAST_CHANNEL)
         return net_fail(EINVAL);
-    if (cyw_net_info(&info) || cyw_net_ap_stop())
+    if (cyw_net_info(&info) || net_key(ssid, password, key) || cyw_net_ap_stop())
         return -1;
     uint32_t on = channel ? channel : DEFAULT_CHANNEL;
     if (net_joined() && station_channel(&on))
@@ -115,15 +113,10 @@ int cyw_net_ap(const char *ssid, const char *password, int channel) {
     if (net_outcome(e, r) < 0)
         return -1;
     open = true;
-    secret = key_bytes;
-    cyw43_wifi_ap_set_ssid(&cyw43_state, name_bytes, (const uint8_t *)ssid);
-    if (key_bytes) {
-        // With the password the firmware would make the key again for everybody who joins, see wpa_key.h
-        char key[64];
-        wpa_key(ssid, name_bytes, password, key_bytes, key);
-        cyw43_wifi_ap_set_password(&cyw43_state, sizeof key, (const uint8_t *)key);
-    }
-    cyw43_wifi_ap_set_auth(&cyw43_state, key_bytes ? CYW43_AUTH_WPA2_AES_PSK : CYW43_AUTH_OPEN);
+    secret = *key;
+    cyw43_wifi_ap_set_ssid(&cyw43_state, strlen(ssid), (const uint8_t *)ssid);
+    cyw43_wifi_ap_set_password(&cyw43_state, strlen(key), (const uint8_t *)key);
+    cyw43_wifi_ap_set_auth(&cyw43_state, secret ? CYW43_AUTH_WPA2_AES_PSK : CYW43_AUTH_OPEN);
     cyw43_wifi_ap_set_channel(&cyw43_state, on);
     cyw43_wifi_set_up(&cyw43_state, CYW43_ITF_AP, true, cyw43_arch_get_country_code());
     if (is_open())

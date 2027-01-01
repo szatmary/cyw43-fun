@@ -58,6 +58,7 @@ static inline void publish(void) {
     __asm volatile("dmb" ::: "memory");
 }
 
+bool key_round(void);                     // key.c. True = has more to do: no sleep now
 extern struct netif *net_interfaces[2];   // by the number of the firmware: station, access point. NULL = off
 err_t net_link_init(struct netif *n);     // for netif_add()
 

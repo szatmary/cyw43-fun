@@ -22,7 +22,8 @@ extern "C" {
 
 // Opens the network, WPA2. Calling it again starts it anew, with other settings.
 //   ssid      1 to 32 bytes
-//   password  8 to 63 characters. NULL or "" = open network, everybody can join and listen
+//   password  8 to 63 characters, or 64 hexadecimal digits, which are the finished WPA2 key. NULL or
+//             "" = open network, everybody can join and listen
 //   channel   1 to 11, 0 = the board chooses. While joined to a network, it is always that network's channel
 // EINVAL = a wrong argument or address. EADDRINUSE = a UDP socket has port 67, or 53 with the portal. EIO = the chip
 // has not started it
