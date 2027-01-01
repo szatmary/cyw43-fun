@@ -407,8 +407,11 @@ static void use_tcp(int i, struct tcp_pcb *p) {
 
 // How long nobody has used a connection that may go if somebody else needs its socket. 0 = it must stay
 static uint32_t spare_ms(int i) {
-    bool stays = !sockets[i].protocol || sockets[i].owned || sockets[i].unacked;  // the end of a reply is on its way
-    return status[i].state == NET_FREE || stays ? 0 : sockets[i].protocol->spare(i);
+    if (status[i].state == NET_FREE || sockets[i].unacked)  // the end of a reply is on its way
+        return 0;
+    if (sockets[i].protocol)
+        return sockets[i].owned ? 0 : sockets[i].protocol->spare(i);
+    return pico[i].spare && status[i].rx_in == pico[i].rx_out ? cyw_time_ms() - sockets[i].spare_since + 1 : 0;
 }
 
 // For one more client? A new connection is not given up for the next one before its first request can arrive
@@ -434,8 +437,10 @@ static int find_free(void) {
             spare = i;
         }
     }
-    if (spare >= 0)
+    if (spare >= 0) {
+        sockets[spare].owned = false;
         net_give_up(spare, NET_OK);
+    }
     return spare;
 }
 
@@ -446,6 +451,9 @@ static int take_free(int kind) {
         return i;
     uint32_t rx = pico[i].rx_out, tx = pico[i].tx_in;
     status[i] = (net_status_t){.rx_start = rx, .rx_in = rx, .tx_out = tx};
+#ifdef CYW_NET_TLS
+    status[i].rx_ahead = rx;
+#endif
     sockets[i].kind = kind;
     sockets[i].tx_given = tx;
     return i;
@@ -514,7 +522,7 @@ static void step_tcp(int i) {
     uint32_t state = status[i].state;
     if (!p || (state != NET_CONNECTED && state != NET_CLOSING))
         return;
-    uint32_t unread = status[i].rx_in - pico[i].rx_out;
+    uint32_t unread = net_tls(i) ? tls_uncollected(i) : status[i].rx_in - pico[i].rx_out;
     net_window(i, CYW_NET_RX_BYTES - unread);
     if (!net_send(i, pico[i].tx_in))
         return;
@@ -715,10 +723,7 @@ CYW_CALL(int, take, uint32_t i) {
         return NET_E_STATE;
     status[i].parent = 0;
     sockets[i].owned = true;
-    if (sockets[i].protocol)
-        sockets[i].protocol->take(i);
-    else
-        tcp_backlog_accepted(sockets[i].tcp);
+    tcp_backlog_accepted(sockets[i].tcp);
     return NET_OK;
 }
 
@@ -784,6 +789,13 @@ CYW_CALL(int, close, uint32_t i) {
         sockets[i].protocol->close(i);
     else
         status[i].state = NET_CLOSING;  // step_tcp() and step_udp() go on
+    return NET_OK;
+}
+
+CYW_CALL(int, reset, uint32_t i) {  // ends a connection at once. close() has to follow
+    if (!net_used(i) || sockets[i].kind != NET_TCP || status[i].state == NET_LISTENS)
+        return NET_E_STATE;
+    net_give_up(i, NET_E_RESET);
     return NET_OK;
 }
 
@@ -878,6 +890,8 @@ void cyw_loop(void) {
         sys_check_timeouts();
     busy = key_round();
     for (int i = 0; i < CYW_NET_SOCKETS; i++) {
+        if (!pico[i].spare)
+            sockets[i].spare_since = cyw_time_ms();
         seen[i].rx_out = pico[i].rx_out;
         seen[i].tx_in = pico[i].tx_in;
         if (status[i].state == NET_FREE)

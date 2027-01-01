@@ -1,19 +1,20 @@
 // SPDX-License-Identifier: MIT
-// TLS between TCP and what is above it, see "TLS" in ../DESIGN.md. net.c calls this for sockets with a
-// name from tls_name(); HTTP, MQTT and the plain sockets only see plain text.
+// TLS between TCP and what is above it, see "TLS" in ../DESIGN.md. BearSSL does the handshake, tls_record.c the rest.
+// net.c calls this for sockets with a name from tls_name(); HTTP, MQTT and the plain sockets only see plain text.
 #include "net.h"
 #include "clock.h"
 #include "lwip/priv/tcp_priv.h"
 #include "tls_client.h"
+#include "tls_record.h"
 
 CYW_SHARED(net_root_t, root);  // the handshake needs this root
 
 enum {
     TIME_MS = 5000,        // for the time server, after TCP has connected
-    HANDSHAKE_MS = 15000,  // for all of it, also waiting for the handshake of another connection
+    HANDSHAKE_MS = 15000,  // without the wait for the handshake of another connection
     SLICE_US = 5000,       // then others get a turn
-    OUT_BYTES = 1024,      // plain text in a record of ours, BearSSL wants a power of two
-    OUT_AROUND = 85,
+    TEXT_BYTES = 1024,     // plain text in a record of ours
+    HELLO_BYTES = 512 + 325,  // in a handshake BearSSL reads records in pieces. This is the least that it takes
     WINDOW = 4 * TCP_MSS,  // the other side may send ahead. More than the small rings let TCP_WND be
     QUEUE_MOST = 4,        // small packets must not take the whole pool
     RECORDS = 4,
@@ -23,18 +24,18 @@ enum {
 
 typedef enum {
     TLS_CONNECTS,  // TCP does
-    TLS_NO_TIME,   // waits for the clock
-    TLS_HELLO,     // ClientHello is on its way. Goes on when the server has answered and work is free
+    TLS_WAITS,     // for the clock, and for the handshake of another connection
     TLS_SHAKES,
     TLS_READY,
 } stage_t;
 
 typedef struct net_tls {
     bool used, tcp_ended, goodbye;
-    bool more;  // move() has stopped early, for the others
+    bool more;           // move() has stopped early, for the others
+    bool peer_goodbye, asked, unread;  // the other side: has ended, wants a new handshake, sends to a closed socket
     stage_t stage;
     uint32_t begun;
-    struct pbuf *queue;  // received, BearSSL has taken the first `taken` bytes
+    struct pbuf *queue;  // received, the first `taken` bytes are used
     uint32_t taken;
     // Plain text counts as acknowledged when its whole record is
     uint32_t sent, acknowledged;  // bytes of records, run freely
@@ -44,8 +45,16 @@ typedef struct net_tls {
     } records[RECORDS];
     uint32_t record_count;
     tls_peer_t peer;
-    br_ssl_client_context client;
-    uint8_t in[BR_SSL_BUFSIZE_INPUT], out[OUT_BYTES + OUT_AROUND];
+    tls_reader_t reader;
+    tls_keys_t writer;
+    uint32_t filled;         // text in out[]
+    uint32_t at, left;       // a finished record there, and what TCP does not have of it
+    uint8_t out[TLS_BEFORE + TEXT_BYTES + TLS_AFTER];  // BearSSL has it in the handshake
+#if TLS_KEEPS  // whole records, for protocols that run in the chip
+    uint32_t kept, kept_out;
+    bool kept_sure;
+    uint8_t keep[TLS_RECORD_MAX];
+#endif
 } link_t;
 static link_t links[CYW_NET_TLS_CONNECTIONS];
 
@@ -54,10 +63,13 @@ static bool seeded;
 
 // ---- Work ---------------------------------------------------------------------------------------
 // The engine of BearSSL checks certificates and keys inside of one call, and asks for roots there. In a
-// handshake these calls run on a stack of their own, so that the main loop goes on meanwhile.
+// handshake these calls run on a stack of their own, so that the main loop goes on meanwhile. All of this, 9 KB with the
+// stack, is there once: one handshake runs at a time, and after it a connection only has its keys.
 
 static struct {
     link_t *link;  // whose handshake it is, NULL = free
+    br_ssl_client_context client;
+    uint8_t in[HELLO_BYTES];
     void (*run)(br_ssl_engine_context *engine, size_t bytes);  // NULL = done
     size_t bytes;
     bool waits;    // for the Pico
@@ -78,7 +90,7 @@ static void leave_work(void) {
 
 static void work_loop(void) {
     for (;;) {
-        work.run(&work.link->client.eng, work.bytes);
+        work.run(&work.client.eng, work.bytes);
         work.run = NULL;
         leave_work();
     }
@@ -125,41 +137,25 @@ static uint32_t find_root(const uint8_t name[32], uint32_t index, uint8_t key[TL
     return work.key_bytes;
 }
 
-// ---- Records ------------------------------------------------------------------------------------
+// ---- Handshake ----------------------------------------------------------------------------------
 
 static link_t *link_of(int i) {
     return sockets[i].tls;
 }
 
-static void use(link_t *l, void (*run)(br_ssl_engine_context *, size_t), size_t bytes) {
-    if (l->stage != TLS_SHAKES) {
-        run(&l->client.eng, bytes);
-        return;
-    }
-    work.run = run;
+static void run(void (*what)(br_ssl_engine_context *, size_t), size_t bytes) {
+    work.run = what;
     work.bytes = bytes;
 }
 
-static bool send_record(int i) {
-    link_t *l = link_of(i);
+static bool shake_send(int i) {
     size_t n;
-    uint8_t *b = br_ssl_engine_sendrec_buf(&l->client.eng, &n);
-    if (!b)
-        return false;
-    n = LWIP_MIN(n, tcp_sndbuf(sockets[i].tcp));
+    uint8_t *b = br_ssl_engine_sendrec_buf(&work.client.eng, &n);
+    n = b ? LWIP_MIN(n, tcp_sndbuf(sockets[i].tcp)) : 0;
     if (!n || tcp_write(sockets[i].tcp, b, n, TCP_WRITE_FLAG_COPY) != ERR_OK)
         return false;  // again after the next acknowledgement
-    l->sent += n;
-    use(l, br_ssl_engine_sendrec_ack, n);
-    if (l->open && !br_ssl_engine_sendrec_buf(&l->client.eng, &n)) {
-        if (l->record_count == RECORDS)
-            l->record_count--;  // one acknowledgement for both
-        else
-            l->records[l->record_count].plain = 0;
-        l->records[l->record_count].plain += l->open;
-        l->records[l->record_count++].end = l->sent;
-        l->open = 0;
-    }
+    link_of(i)->sent += n;
+    run(br_ssl_engine_sendrec_ack, n);
     return true;
 }
 
@@ -172,21 +168,9 @@ static void widen_window(struct tcp_pcb *p, uint32_t bytes) {
     }
 }
 
-static bool take_record(link_t *l, struct tcp_pcb *p) {
-    size_t n;
-    uint8_t *b = br_ssl_engine_recvrec_buf(&l->client.eng, &n);
-    if (!b || !l->queue)
-        return false;
-    if (l->stage == TLS_HELLO) {
-        if (work.link)
-            return false;  // another handshake goes on
-        begin_work(l);
-        tls_client_check(&l->client, find_root, clock_now());
-        l->stage = TLS_SHAKES;
-    }
-    n = LWIP_MIN(n, l->queue->len - l->taken);
-    memcpy(b, (uint8_t *)l->queue->payload + l->taken, n);
-    l->taken += n;
+static void packet_used(int i, uint32_t bytes) {
+    link_t *l = link_of(i);
+    l->taken += bytes;
     if (l->taken == l->queue->len) {
         struct pbuf *first = l->queue;
         l->queue = first->next;
@@ -195,22 +179,169 @@ static bool take_record(link_t *l, struct tcp_pcb *p) {
         pbuf_free(first);
         l->taken = 0;
     }
-    widen_window(p, n);
-    use(l, br_ssl_engine_recvrec_ack, n);
+    widen_window(sockets[i].tcp, bytes);
+}
+
+static uint8_t *packet(const link_t *l, uint32_t *bytes) {
+    *bytes = l->queue->len - l->taken;
+    return (uint8_t *)l->queue->payload + l->taken;
+}
+
+// Never goes over the end of a record, so what follows the last one of the handshake stays for the reader
+static bool shake_take(int i) {
+    link_t *l = link_of(i);
+    size_t room;
+    uint8_t *b = br_ssl_engine_recvrec_buf(&work.client.eng, &room);
+    if (!b || !l->queue)
+        return false;
+    uint32_t n;
+    const uint8_t *from = packet(l, &n);
+    n = LWIP_MIN(n, room);
+    memcpy(b, from, n);
+    packet_used(i, n);
+    run(br_ssl_engine_recvrec_ack, n);
     return true;
 }
 
-static bool give_text(int i) {
-    br_ssl_engine_context *g = &link_of(i)->client.eng;
-    size_t n;
-    uint8_t *b = br_ssl_engine_recvapp_buf(g, &n);
-    n = b ? LWIP_MIN(n, sockets[i].room) : 0;
-    if (!n)
-        return false;
-    net_received(i, b, n);
-    sockets[i].room -= n;
-    br_ssl_engine_recvapp_ack(g, n);
+static void hello(int i) {
+    link_t *l = link_of(i);
+    uint8_t seed[32];
+    begin_work(l);
+    l->stage = TLS_SHAKES;
+    l->begun = cyw_time_ms();
+    tls_client_setup(&work.client, work.in, sizeof work.in, l->out, sizeof l->out);
+    tls_client_check(&work.client, find_root, clock_now());
+    br_hmac_drbg_generate(&chance, seed, sizeof seed);
+    br_ssl_engine_inject_entropy(&work.client.eng, seed, sizeof seed);
+    l->peer.port = sockets[i].tcp->remote_port;
+    br_ssl_client_reset(&work.client, l->peer.name, tls_client_resume(&work.client, &l->peer, clock_now()));
+}
+
+static void ready(int i) {
+    link_t *l = link_of(i);
+    tls_client_remember(&work.client, &l->peer);
+    tls_record_keys(&l->reader, &l->writer, &work.client.eng);
+    end_work();
+    l->stage = TLS_READY;
+    if (status[i].state == NET_CONNECTS)
+        status[i].state = NET_CONNECTED;
+}
+
+// ---- Records ------------------------------------------------------------------------------------
+
+static void seal(link_t *l, int type, uint32_t bytes) {
+    size_t n = bytes;
+    l->at = tls_seal(&l->writer, type, l->out + TLS_BEFORE, &n) - l->out;
+    l->left = n;
+    l->filled = 0;
+}
+
+static void warn(link_t *l, int alert) {
+    l->out[TLS_BEFORE] = 1;
+    l->out[TLS_BEFORE + 1] = alert;
+    seal(l, TLS_ALERT, 2);
+}
+
+static bool send_record(int i) {
+    link_t *l = link_of(i);
+    if (l->asked && !l->left && !l->filled) {
+        l->asked = false;
+        warn(l, TLS_NO_RENEGOTIATION);
+    }
+    uint32_t n = LWIP_MIN(l->left, tcp_sndbuf(sockets[i].tcp));
+    if (!n || tcp_write(sockets[i].tcp, l->out + l->at, n, TCP_WRITE_FLAG_COPY) != ERR_OK)
+        return false;  // again after the next acknowledgement
+    l->at += n;
+    l->left -= n;
+    l->sent += n;
+    if (l->open && !l->left) {
+        if (l->record_count == RECORDS)
+            l->record_count--;  // one acknowledgement for both
+        else
+            l->records[l->record_count].plain = 0;
+        l->records[l->record_count].plain += l->open;
+        l->records[l->record_count++].end = l->sent;
+        l->open = 0;
+    }
     return true;
+}
+
+static uint32_t ring_room(int i) {
+    return CYW_NET_RX_BYTES - tls_uncollected(i);
+}
+
+#if TLS_KEEPS
+static uint32_t text_room(int i) {
+    return sockets[i].protocol ? TLS_RECORD_MAX - link_of(i)->kept : ring_room(i);
+}
+
+static bool give_kept(int i) {
+    link_t *l = link_of(i);
+    uint32_t n = LWIP_MIN(l->kept - l->kept_out, sockets[i].room);
+    if (n)
+        net_received(i, l->keep + l->kept_out, n);
+    sockets[i].room -= n;
+    l->kept_out += n;
+    if (l->kept_out < l->kept)
+        return n;
+    l->kept = l->kept_out = 0;
+    l->kept_sure = false;
+    return true;
+}
+#else
+static uint32_t text_room(int i) {
+    return ring_room(i);
+}
+#endif
+
+// Text goes into the ring at once. The Pico may use it when rx_in gets there
+static void give_text(int i, const uint8_t *data, uint32_t bytes) {
+#if TLS_KEEPS
+    if (sockets[i].protocol) {
+        memcpy(link_of(i)->keep + link_of(i)->kept, data, bytes);
+        link_of(i)->kept += bytes;
+        return;
+    }
+#endif
+    net_ring_put(i, status[i].rx_ahead, data, bytes);
+    publish();
+    status[i].rx_ahead += bytes;
+}
+
+static void text_is_genuine(int i) {
+#if TLS_KEEPS
+    if (sockets[i].protocol) {
+        link_of(i)->kept_sure = true;
+        return;
+    }
+#endif
+    publish();
+    status[i].rx_in = status[i].rx_ahead;
+}
+
+static bool take_text(int i) {
+    link_t *l = link_of(i);
+#if TLS_KEEPS
+    if (l->kept_sure)
+        return give_kept(i);
+#endif
+    if (!l->queue || l->peer_goodbye || l->unread)
+        return false;
+    uint32_t n;
+    uint8_t *data = packet(l, &n);
+    switch (tls_reader_take(&l->reader, data, &n, text_room(i))) {
+    case TLS_TEXT:
+        l->unread = status[i].state == NET_CLOSING;
+        give_text(i, data, n);
+        break;
+    case TLS_SURE: text_is_genuine(i); break;
+    case TLS_GOODBYE: l->peer_goodbye = true; break;
+    case TLS_ASKS: l->asked = true; break;
+    default: break;
+    }
+    if (n)
+        packet_used(i, n);
+    return n;
 }
 
 static void move(int i) {
@@ -218,17 +349,22 @@ static void move(int i) {
     uint32_t start = cyw_time_us();
     l->more = false;
     for (;;) {
-        if (l->stage == TLS_SHAKES && cyw_time_us() - start > SLICE_US) {
+        if (l->stage == TLS_READY) {
+            if (!send_record(i) && !take_text(i))
+                return;
+            continue;
+        }
+        if (cyw_time_us() - start > SLICE_US) {
             l->more = true;
             return;
         }
-        if (work.link == l && work.run) {
-            if (!work.waits)
-                go_on();
-            if (work.run)
-                return;  // goes on in the next round
-        }
-        if (!send_record(i) && !give_text(i) && !take_record(l, sockets[i].tcp))
+        if (work.run && !work.waits)
+            go_on();
+        if (work.run)
+            return;  // goes on in the next round
+        if (br_ssl_engine_current_state(&work.client.eng) & BR_SSL_SENDAPP)
+            ready(i);
+        else if (!shake_send(i) && !shake_take(i))
             return;
     }
 }
@@ -252,29 +388,8 @@ static void fail(int i, int e) {
     net_give_up(i, error_of(e));
 }
 
-static void hello(int i) {
-    link_t *l = link_of(i);
-    uint8_t seed[32];
-    tls_client_setup(&l->client, l->in, sizeof l->in, l->out, sizeof l->out);
-    br_hmac_drbg_generate(&chance, seed, sizeof seed);
-    br_ssl_engine_inject_entropy(&l->client.eng, seed, sizeof seed);
-    l->peer.port = sockets[i].tcp->remote_port;
-    l->stage = TLS_HELLO;
-    if (!br_ssl_client_reset(&l->client, l->peer.name, tls_client_resume(&l->client, &l->peer, clock_now())))
-        fail(i, br_ssl_engine_last_error(&l->client.eng));
-}
-
-static void ready(int i) {
-    link_t *l = link_of(i);
-    tls_client_remember(&l->client, &l->peer);
-    end_work();
-    l->stage = TLS_READY;
-    if (status[i].state == NET_CONNECTS)
-        status[i].state = NET_CONNECTED;
-}
-
 void tls_connected(int i) {
-    link_of(i)->stage = TLS_NO_TIME;
+    link_of(i)->stage = TLS_WAITS;
     link_of(i)->begun = cyw_time_ms();
     tcp_nagle_disable(sockets[i].tcp);
     widen_window(sockets[i].tcp, WINDOW - sockets[i].tcp->rcv_wnd);
@@ -305,18 +420,40 @@ uint32_t tls_acknowledged(int i, uint32_t bytes) {
     return plain;
 }
 
+static bool keeps(const link_t *l) {
+#if TLS_KEEPS
+    return l->kept_sure;
+#else
+    return false;
+#endif
+}
+
+static bool handshake_failed(int i) {
+    uint32_t ms = cyw_time_ms() - link_of(i)->begun;
+    if (!work.run && br_ssl_engine_current_state(&work.client.eng) & BR_SSL_CLOSED) {
+        int e = br_ssl_engine_last_error(&work.client.eng);
+        if (e)
+            fail(i, e);
+        else
+            net_give_up(i, NET_E_PROTOCOL);  // a goodbye in the handshake, which anybody can send: there never was a connection
+    } else if (ms > HANDSHAKE_MS)
+        net_give_up(i, NET_E_TIMEOUT);
+    else
+        return false;
+    return true;
+}
+
 void tls_round(int i) {
     link_t *l = link_of(i);
     struct tcp_pcb *p = sockets[i].tcp;
-    uint32_t ms = cyw_time_ms() - l->begun;
     if (!p || l->stage == TLS_CONNECTS)
         return;
-    if (l->stage == TLS_NO_TIME) {
-        if (clock_now())
+    if (l->stage == TLS_WAITS) {
+        if (clock_now() && !work.link)
             hello(i);
-        else if (ms > TIME_MS)
+        else if (!clock_now() && cyw_time_ms() - l->begun > TIME_MS)
             net_give_up(i, NET_E_TIME);
-        if (!sockets[i].tcp || l->stage == TLS_NO_TIME)
+        if (l->stage != TLS_SHAKES)
             return;
     }
     move(i);
@@ -325,87 +462,71 @@ void tls_round(int i) {
         tcp_ack_now(p);
         tcp_output(p);
     }
-    if (work.link == l && work.run) {
-        if (ms > HANDSHAKE_MS)
-            net_give_up(i, NET_E_TIMEOUT);
+    if (l->stage == TLS_SHAKES && (handshake_failed(i) || work.run))
         return;
-    }
-    br_ssl_engine_context *g = &l->client.eng;
-    uint32_t state = br_ssl_engine_current_state(g);
-    if (state & BR_SSL_CLOSED) {
-        int e = br_ssl_engine_last_error(g);
-        if (e)
-            fail(i, e);
-        else if (l->stage != TLS_READY)
-            net_give_up(i, NET_E_PROTOCOL);  // a goodbye in the handshake, which anybody can send: there never was a connection
-        else if (!sockets[i].end_received)
-            net_ended(i);
-        else if (!sockets[i].protocol)
-            net_finish(i, false);  // the goodbye of the server ends both directions
-        return;
-    }
-    if (l->stage == TLS_SHAKES && state & BR_SSL_SENDAPP)
-        ready(i);
-    if (status[i].state == NET_CLOSING && state & BR_SSL_RECVAPP)
+    if (l->reader.error)
+        fail(i, l->reader.error);
+    else if (l->unread)
         net_give_up(i, NET_OK);  // nobody will read it: the other side gets a reset
-    else if (l->tcp_ended && !l->queue && !(state & BR_SSL_RECVAPP))
+    else if (l->peer_goodbye && !sockets[i].end_received)
+        net_ended(i);
+    else if (l->peer_goodbye && !sockets[i].protocol)
+        net_finish(i, false);  // the goodbye of the server ends both directions
+    else if (l->tcp_ended && !l->queue && !l->peer_goodbye && !keeps(l))
         net_give_up(i, NET_E_RESET);  // without a goodbye: somebody else may have cut it
-    else if (l->stage != TLS_READY && ms > HANDSHAKE_MS)
-        net_give_up(i, NET_E_TIMEOUT);
 }
 
 bool tls_busy(int i) {
     const link_t *l = link_of(i);
-    size_t n;
-    if (!sockets[i].tcp || l->stage < TLS_HELLO)
+    if (!sockets[i].tcp)
         return false;
+    if (l->stage == TLS_WAITS)
+        return clock_now() && !work.link;
     if (work.link == l && work.run)
         return !work.waits;
-    if (l->more)
-        return true;
-    return sockets[i].room && br_ssl_engine_recvapp_buf(&l->client.eng, &n);
+    return l->more || (sockets[i].room && keeps(l));
 }
 
 void tls_window(int i, uint32_t room) {
     sockets[i].room = room;
 }
 
+uint32_t tls_uncollected(int i) {
+    return status[i].rx_ahead - pico[i].rx_out;
+}
+
 uint32_t tls_room(int i) {
-    size_t n = 0;
-    if (link_of(i)->stage != TLS_READY || !br_ssl_engine_sendapp_buf(&link_of(i)->client.eng, &n))
-        return 0;
-    return n;
+    const link_t *l = link_of(i);
+    return l->stage == TLS_READY && !l->left && !l->peer_goodbye ? TEXT_BYTES - l->filled : 0;
 }
 
 void tls_write(int i, const void *data, uint32_t bytes) {
     link_t *l = link_of(i);
-    size_t n;
-    memcpy(br_ssl_engine_sendapp_buf(&l->client.eng, &n), data, bytes);
-    br_ssl_engine_sendapp_ack(&l->client.eng, bytes);  // a full record is ready to go
+    memcpy(l->out + TLS_BEFORE + l->filled, data, bytes);
+    l->filled += bytes;
     l->open += bytes;
-    while (send_record(i)) {
-    }
+    if (l->filled == TEXT_BYTES)
+        tls_flush(i);
 }
 
 void tls_flush(int i) {
-    br_ssl_engine_flush(&link_of(i)->client.eng, 0);
-    while (send_record(i)) {
-    }
+    link_t *l = link_of(i);
+    if (l->filled)
+        seal(l, TLS_DATA, l->filled);
+    send_record(i);
 }
 
 bool tls_goodbye(int i) {
     link_t *l = link_of(i);
-    size_t n;
     if (l->stage != TLS_READY)
         return true;
     tls_flush(i);
-    if (!l->goodbye && !br_ssl_engine_sendrec_buf(&l->client.eng, &n)) {
+    if (!l->goodbye && !l->left) {
         l->goodbye = true;
-        br_ssl_engine_close(&l->client.eng);
-        while (send_record(i)) {
-        }
+        warn(l, TLS_CLOSE_NOTIFY);
+        send_record(i);
     }
-    if (!l->goodbye || br_ssl_engine_sendrec_buf(&l->client.eng, &n))
+    if (l->left)
         return false;
     if (!l->queue)
         sockets[i].tcp->rcv_wnd = TCP_WND;  // else tcp_close() thinks that not all was read, and sends a reset

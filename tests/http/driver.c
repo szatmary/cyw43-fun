@@ -1,55 +1,27 @@
 // SPDX-License-Identifier: MIT
-// cyw_http.h and the calls of cyw_net.h that it needs, on the sockets of a PC. Does in one thread
-// what the chip and the Pico do together: each call that waits also runs the rounds of the chip.
+// What is below http.c, on the sockets of a PC: the chip with its rings, and the part of socket.c that http.c uses.
+// In one thread, so each look at the chip also runs a round of it.
 // The environment variable SLOW=n limits every read and write of TCP to 1 to n bytes.
-#include "pc.h"
+#include "pico/stdlib.h"
 #include <string.h>
-#define CYW_NET_NO_POSIX_NAMES
-#include "cyw_http.h"
+#include "socket.h"
 #include "driver.h"
-#include "http_args.h"
-#include "http_conn.h"
 #include "os.h"
 
-enum { CONNECTIONS = 4, RX = 4096, TX = 1024, FIRST_FD = 100, LISTEN_FD = 99, EVICT_MS = 400 };
+enum { EVICT_MS = 400 };
 
-_Static_assert(RX >= HTTP_HEAD_MAX, "a head must fit");
+// ---- The chip -----------------------------------------------------------------------------------
 
-typedef struct {
-    bool used;
-    bool connects;
-    bool open;  // the application has it
-    bool nonblocking, peer_ended, fin_sent;
-    int os;     // -1 = the connection is over
-    int error;  // errno
-    http_conn_t http;
-    http_ring_t rx;
-    uint32_t rx_out;  // what the application has read
-    uint32_t tx_in, tx_out;
-    char rx_data[RX], tx_data[TX];
-} conn_t;
-
-#define MIN(a, b) ((a) < (b) ? (a) : (b))
-#define MAX(a, b) ((a) > (b) ? (a) : (b))
-static conn_t conns[CONNECTIONS];
-
-static int listener = -1;
-static bool listener_nonblocking, moved;
+static struct {
+    int os;
+    bool owned, end_wanted, end_sent;
+    uint32_t spare_since;
+} chips[CYW_NET_SOCKETS];
+static net_status_t status[CYW_NET_SOCKETS];
+static net_control_t pico[CYW_NET_SOCKETS];
+static net_ring_t rings[CYW_NET_SOCKETS];
+static bool moved;
 uint16_t driver_port;
-
-static int fail(int e) {
-    errno = e;
-    return -1;
-}
-
-static int errno_of(int http_error) {
-    static const int all[] = {
-        [HTTP_E_TIMEOUT] = ETIMEDOUT, [HTTP_E_CUT] = ECONNRESET, [HTTP_E_PROTOCOL] = EPROTO,
-        [HTTP_E_TOO_BIG] = EMSGSIZE,  [HTTP_E_STATE] = EINVAL,   [HTTP_E_ARGUMENT] = EINVAL,
-        [HTTP_E_LENGTH] = EINVAL,
-    };
-    return all[http_error];
-}
 
 static uint32_t limit(uint32_t n) {
     static int slow = -1;
@@ -59,324 +31,251 @@ static uint32_t limit(uint32_t n) {
     return MIN(n, most);
 }
 
-// ---- The chip -----------------------------------------------------------------------------------
+static void over(int i, int error, bool reset) {
+    if (chips[i].os >= 0)
+        os_close(chips[i].os, reset);
+    chips[i].os = -1;
+    status[i].error = error;
+    status[i].eof = true;
+    status[i].state = chips[i].owned ? NET_ENDED : NET_FREE;
+}
 
-static conn_t *take_free(int os) {
-    for (conn_t *c = conns; c < conns + CONNECTIONS; c++) {
-        if (c->used)
-            continue;
-        uint32_t start = -(uint32_t)(rand() % RX);  // the counts overflow early
-        *c = (conn_t){
-            .used = true, .os = os, .rx = {c->rx_data, RX, start, start, start}, .rx_out = start};
-        return c;
+static uint32_t spare_ms(int i) {
+    bool spare = pico[i].spare && status[i].rx_in == pico[i].rx_out && !os_unacked(chips[i].os);
+    return status[i].state == NET_CONNECTED && spare ? os_ms() - chips[i].spare_since : 0;
+}
+
+static int find_free(void) {
+    int oldest = -1;
+    for (int i = 0; i < CYW_NET_SOCKETS; i++) {
+        if (status[i].state == NET_FREE)
+            return i;
+        if (spare_ms(i) > EVICT_MS && (oldest < 0 || spare_ms(i) > spare_ms(oldest)))
+            oldest = i;
     }
-    return NULL;
-}
-
-static void over(conn_t *c, int error, bool reset) {
-    os_close(c->os, reset);
-    c->os = -1;
-    c->error = error;
-    c->used = c->open;
-}
-
-static void receive(conn_t *c) {
-    http_ring_t *r = &c->rx;
-    uint32_t at = r->end % RX, room = RX - (r->end - c->rx_out);
-    if (room && !c->peer_ended) {
-        int n = os_recv(c->os, r->data + at, limit(MIN(room, RX - at)));
-        if (n == OS_BROKEN) {
-            over(c, ECONNRESET, true);
-            return;
-        }
-        c->peer_ended = !n;
-        r->end += MAX(n, 0);
-        moved |= n > 0;
+    if (oldest >= 0) {  // the real one does so only if somebody waits
+        chips[oldest].owned = false;
+        over(oldest, NET_OK, true);
     }
-    http_conn_rx(&c->http, r);
-    if (c->peer_ended && r->in == r->end)
-        http_conn_rx_end(&c->http);
+    return oldest;
 }
 
-static void transmit(conn_t *c) {
-    for (;;) {
-        uint32_t at = c->tx_out % TX, ready = c->tx_in - c->tx_out;
-        http_piece_t p = http_conn_tx(&c->http, MIN(ready, TX - at));
-        if (p.kind == HTTP_PIECE_NONE)
-            return;
-        const char *data = p.kind == HTTP_PIECE_OWN ? p.data : c->tx_data + at;
-        int n = p.kind == HTTP_PIECE_DROP ? (int)p.bytes : os_send(c->os, data, limit(p.bytes));
-        n = MAX(n, 0);  // receive() sees a broken connection
-        http_conn_tx_done(&c->http, n);
-        c->tx_out += p.kind == HTTP_PIECE_OWN ? 0 : n;
-        if (!n)
-            return;
+static int take_free(int state) {
+    int i = find_free();
+    if (i < 0)
+        return i;
+    if (!pico[i].rx_out)
+        pico[i].rx_out = pico[i].tx_in = -(uint32_t)(rand() % CYW_NET_RX_BYTES);  // the counts overflow early
+    uint32_t rx = pico[i].rx_out;
+    status[i] = (net_status_t){.state = state, .rx_start = rx, .rx_in = rx, .tx_out = pico[i].tx_in};
+    memset(&chips[i], 0, sizeof chips[i]);
+    chips[i].os = -1;
+    return i;
+}
+
+static void receive(int i) {
+    net_status_t *s = &status[i];
+    uint32_t at = s->rx_in % CYW_NET_RX_BYTES, room = CYW_NET_RX_BYTES - (s->rx_in - pico[i].rx_out);
+    if (!room || s->eof)
+        return;
+    int n = os_recv(chips[i].os, rings[i].rx + at, limit(MIN(room, CYW_NET_RX_BYTES - at)));
+    if (n == OS_BROKEN)
+        over(i, NET_E_RESET, true);
+    else if (n >= 0) {
+        s->eof = !n;
+        s->rx_in += n;
         moved = true;
     }
 }
 
-static void round_of(conn_t *c) {
-    if (c->connects) {
-        int e = os_connected(c->os);
-        c->connects = e == OS_LATER;
-        if (e == OS_REFUSED || e == OS_BROKEN)
-            over(c, e == OS_REFUSED ? ECONNREFUSED : ECONNRESET, true);
-        if (e)
-            return;
+static void transmit(int i) {
+    net_status_t *s = &status[i];
+    for (uint32_t ready; (ready = pico[i].tx_in - s->tx_out);) {
+        uint32_t at = s->tx_out % CYW_NET_TX_BYTES;
+        int n = os_send(chips[i].os, rings[i].tx + at, limit(MIN(ready, CYW_NET_TX_BYTES - at)));
+        if (n <= 0)
+            return;  // receive() sees a broken connection
+        s->tx_out += n;
+        moved = true;
     }
-    receive(c);
-    if (c->os < 0)
-        return;
-    transmit(c);
-    switch (http_conn_poll(&c->http, os_ms(), c->rx.end - c->rx_out < RX)) {
-    case HTTP_GO:
-        break;
-    case HTTP_END:
-        if (!c->fin_sent)
-            os_end(c->os);
-        c->fin_sent = true;
-        break;
-    case HTTP_CLOSE:  // as net_finish() of the chip
-        if (!os_unacked(c->os))
-            over(c, 0, false);
-        break;
-    case HTTP_RESET:
-        over(c, c->http.error ? errno_of(c->http.error) : 0, true);
-        break;
+    if (chips[i].end_wanted && !chips[i].end_sent)
+        os_end(chips[i].os);
+    chips[i].end_sent = chips[i].end_wanted;
+    if (s->state == NET_CLOSING && !os_unacked(chips[i].os))
+        over(i, NET_OK, s->rx_in != pico[i].rx_out);
+}
+
+static void round_of(int i) {
+    if (!pico[i].spare)
+        chips[i].spare_since = os_ms();
+    if (status[i].state == NET_CONNECTS) {
+        int e = os_connected(chips[i].os);
+        if (!e)
+            status[i].state = NET_CONNECTED;
+        else if (e != OS_LATER)
+            over(i, e == OS_REFUSED ? NET_E_REFUSED : NET_E_RESET, true);
     }
-}
-
-static void make_room(void) {  // closes the connection that has waited longest for a request
-    conn_t *oldest = NULL;
-    uint32_t now = os_ms();
-    for (conn_t *c = conns; c < conns + CONNECTIONS; c++)
-        if (c->used && c->os >= 0 && !c->open && http_conn_idle(&c->http) &&
-            now - c->http.since > EVICT_MS && !os_unacked(c->os) &&
-            (!oldest || now - c->http.since > now - oldest->http.since))
-            oldest = c;
-    if (oldest)
-        over(oldest, 0, false);
-}
-
-static bool all_used(void) {
-    for (int i = 0; i < CONNECTIONS; i++)
-        if (!conns[i].used)
-            return false;
-    return true;
-}
-
-static void chip(void) {
-    moved = false;
-    for (conn_t *c = conns; c < conns + CONNECTIONS; c++)
-        if (c->used && c->os >= 0)
-            round_of(c);
-    if (listener < 0)
+    if (status[i].state == NET_CONNECTED)
+        receive(i);
+    if (status[i].state == NET_CONNECTED || status[i].state == NET_CLOSING)
+        transmit(i);
+    if (status[i].state != NET_LISTENS)
         return;
-    if (all_used())
-        make_room();  // a real driver would do so only if somebody waits
-    int os = all_used() ? OS_LATER : os_accept(listener);
-    if (os >= 0)
-        http_conn_serve(&take_free(os)->http, os_ms());
+    int child = find_free(), os = child < 0 ? OS_LATER : os_accept(chips[i].os);
+    if (os < 0)
+        return;
+    take_free(NET_CONNECTED);
+    chips[child].os = os;
+    status[child].parent = i + 1;
 }
 
-static void work(void) {
-    chip();
+int cyw_net_chip_take(uint32_t i, int *r) {
+    status[i].parent = 0;
+    chips[i].owned = true;
+    return 0;
+}
+
+int cyw_net_chip_connect(uint32_t i, uint32_t ip, uint32_t port, int *r) {
+    chips[i].os = os_connect(ip, port);
+    status[i].state = NET_CONNECTS;
+    return 0;
+}
+
+int cyw_net_chip_option(uint32_t i, uint32_t what, bool on, int *r) {
+    return 0;
+}
+
+int cyw_net_chip_end(uint32_t i, int *r) {
+    chips[i].end_wanted = true;
+    return 0;
+}
+
+int cyw_net_chip_reset(uint32_t i, int *r) {
+    over(i, NET_E_RESET, true);
+    return 0;
+}
+
+int cyw_net_chip_close(uint32_t i, int *r) {
+    chips[i].owned = false;
+    if (status[i].state == NET_CONNECTED)
+        status[i].state = NET_CLOSING;
+    else
+        over(i, NET_OK, true);
+    return 0;
+}
+
+// ---- socket.c -----------------------------------------------------------------------------------
+
+net_fd_t net_fds[CYW_NET_SOCKETS];
+
+int net_fail(int e) {
+    errno = e;
+    return -1;
+}
+
+int net_errno(int e) {
+    return e == NET_E_REFUSED ? ECONNREFUSED : ECONNRESET;
+}
+
+int net_outcome(int bus, int result) {
+    return result < 0 ? net_fail(net_errno(result)) : result;
+}
+
+bool net_valid(int fd) {
+    return fd >= 0 && fd < CYW_NET_SOCKETS && net_fds[fd].open && net_fds[fd].http != HTTP_WAITS;
+}
+
+int net_look_at(int first, int count, net_status_t *s) {
+    if (count < CYW_NET_SOCKETS && net_http_others())
+        return -1;
+    for (int i = 0; i < CYW_NET_SOCKETS; i++)
+        round_of(i);
+    memcpy(s, status + first, count * sizeof *s);
+    return net_http_round(first, count, s);
+}
+
+int net_look(int fd, net_status_t *s) {
+    return net_look_at(fd, 1, s);
+}
+
+int net_tell(int fd) {
+    pico[fd] = (net_control_t){net_fds[fd].spare, net_fds[fd].rx_out, net_fds[fd].tx_in};
+    moved = true;
+    return 0;
+}
+
+uint32_t net_readable(int fd, const net_status_t *s) {
+    return s->rx_in - net_fds[fd].rx_out;
+}
+
+int net_recv_stream(int fd, const net_status_t *s, void *data, size_t bytes, int flags) {
+    for (size_t i = 0; i < bytes; i++)
+        ((uint8_t *)data)[i] = rings[fd].rx[net_fds[fd].rx_out++ % CYW_NET_RX_BYTES];
+    return net_tell(fd) ? -1 : (int)bytes;
+}
+
+void net_ring_write(int fd, uint32_t count, const void *from, uint32_t n) {
+    for (uint32_t i = 0; i < n; i++)
+        rings[fd].tx[(count + i) % CYW_NET_TX_BYTES] = ((const uint8_t *)from)[i];
+}
+
+int net_adopt(int fd, int kind, const net_status_t *s) {
+    net_fds[fd] = (net_fd_t){.open = true, .kind = kind, .rx_out = s->rx_start, .tx_in = pico[fd].tx_in};
+    return net_tell(fd);
+}
+
+net_wait_t net_wait_begin(uint32_t ms) {
+    return (net_wait_t){0};
+}
+
+int net_wait_more(net_wait_t *w, int late) {
     if (!moved)
         os_wait();
+    moved = false;
+    return 0;
 }
 
-// ---- The Pico -----------------------------------------------------------------------------------
+// ---- cyw_net.h ----------------------------------------------------------------------------------
 
-static conn_t *conn_of(int fd) {
-    conn_t *c = fd >= FIRST_FD && fd < FIRST_FD + CONNECTIONS ? &conns[fd - FIRST_FD] : NULL;
-    return c && c->open ? c : NULL;
+int cyw_socket(int domain, int type, int protocol) {
+    int i = take_free(NET_OPEN);
+    if (i < 0)
+        return net_fail(ENFILE);
+    chips[i].owned = true;
+    return net_adopt(i, NET_TCP, &status[i]) ? -1 : i;
 }
 
-static int error_of(const conn_t *c) {
-    return c->error ? c->error : c->http.error ? errno_of(c->http.error) : 0;
+int cyw_setsockopt(int fd, int level, int option, const void *value, socklen_t bytes) {
+    return 0;
 }
 
-static void read_head(conn_t *c, bool request, http_head_t *head) {
-    uint32_t bytes = c->http.in.head_out;
-    for (uint32_t i = 0; head && i < bytes; i++)
-        head->text[i] = c->rx_data[(c->rx_out + i) % RX];
-    c->rx_out += bytes;
-    if (!head)
-        return;
-    const char *p = head->text;
-    head->length = c->http.in.length;
-    head->method = head->path = head->query = NULL;
-    if (request) {
-        head->method = p;
-        head->path = p += strlen(p) + 1;
-        head->query = p += strlen(p) + 1;
-        p += strlen(p) + 1;
-    }
-    head->headers = p;
+int cyw_bind(int fd, const struct sockaddr *address, socklen_t bytes) {
+    driver_port = ntohs(((const struct sockaddr_in *)address)->sin_port);
+    return 0;
 }
 
-static uint32_t add_text(conn_t *c, const char *text, uint32_t bytes) {
-    return cyw_send(FIRST_FD + (c - conns), text, bytes, 0) == (int)bytes;
+int cyw_listen(int fd, int backlog) {
+    chips[fd].os = os_listen(&driver_port);
+    status[fd].state = NET_LISTENS;
+    return chips[fd].os < 0 ? net_fail(EADDRINUSE) : 0;
 }
 
-int http_open(const char *method, const char *url, const char *headers, int32_t length) {
-    http_url_t u;
-    char name[256];
-    int e = http_url_parse(url, &u);
-    if (!e && u.tls)
-        e = EPROTONOSUPPORT;
-    if (e || !http_lines_valid(headers) || u.name_bytes >= sizeof name)
-        return fail(e ? e : EINVAL);
-    memcpy(name, u.host, u.name_bytes);
-    name[u.name_bytes] = 0;
-    bool no_slash = *u.path != '/';
-    uint32_t header_bytes = headers ? strlen(headers) : 0;
-    int os = os_connect(name, u.port);
-    if (os < 0)
-        return fail(ENOENT);
-    conn_t *c = take_free(os);
-    if (!c) {
-        os_close(os, true);
-        return fail(ENFILE);
-    }
-    e = http_conn_request(&c->http, os_ms(), method, length, no_slash + u.path_bytes, u.host_bytes,
-                          header_bytes);
-    if (e) {
-        over(c, 0, true);
-        return fail(errno_of(e));
-    }
-    c->open = c->connects = true;
-    if (!(add_text(c, "/", no_slash) && add_text(c, u.path, u.path_bytes) &&
-          add_text(c, u.host, u.host_bytes) && add_text(c, headers, header_bytes))) {
-        e = errno;
-        cyw_closesocket(FIRST_FD + (c - conns));
-        return fail(e);
-    }
-    return FIRST_FD + (c - conns);
-}
-
-int http_status(int fd, http_head_t *head) {
-    conn_t *c = conn_of(fd);
-    if (!c || c->http.server || c->http.accepted)
-        return fail(c ? EINVAL : EBADF);
-    for (;; work()) {
-        if (http_conn_ready(&c->http))
-            break;
-        if (c->os < 0)
-            return fail(error_of(c));
-        if (c->nonblocking)
-            return chip(), fail(EAGAIN);
-    }
-    http_conn_accept(&c->http);
-    read_head(c, false, head);
-    return c->http.in.status;
-}
-
-int http_listen(uint16_t port) {
-    listener = os_listen(&port);
-    driver_port = port;
-    return listener < 0 ? fail(EADDRINUSE) : LISTEN_FD;
-}
-
-int http_accept(int fd, http_head_t *head) {
-    if (fd != LISTEN_FD)
-        return fail(EBADF);
-    for (;; work()) {
-        for (conn_t *c = conns; c < conns + CONNECTIONS; c++) {
-            if (!c->used || c->os < 0 || !c->http.server || c->open || !http_conn_ready(&c->http))
-                continue;
-            http_conn_accept(&c->http);
-            c->open = true;
-            read_head(c, true, head);
-            return FIRST_FD + (c - conns);
-        }
-        if (listener_nonblocking)
-            return chip(), fail(EAGAIN);
-    }
-}
-
-int http_reply(int fd, int status, const char *type, int32_t length, const char *headers) {
-    conn_t *c = conn_of(fd);
-    if (!c)
-        return fail(EBADF);
-    uint32_t type_bytes = type ? strlen(type) : 0, header_bytes = headers ? strlen(headers) : 0;
-    if (!http_lines_valid(headers) || (type && !http_value_valid(type)) ||
-        type_bytes + header_bytes > HTTP_HEAD_MAX)
-        return fail(EINVAL);
-    if (c->os < 0)
-        return fail(error_of(c) ? error_of(c) : EPIPE);
-    int e = http_conn_reply(&c->http, status, length, type_bytes, header_bytes);
-    if (e)
-        return fail(errno_of(e));
-    return add_text(c, type, type_bytes) && add_text(c, headers, header_bytes) ? 0 : -1;
+int cyw_resolve(const char *name, uint32_t *ip) {
+    return os_resolve(name, ip) ? net_fail(ENOENT) : 0;
 }
 
 int cyw_send(int fd, const void *data, size_t bytes, int flags) {
-    conn_t *c = conn_of(fd);
-    if (!c)
-        return fail(EBADF);
-    size_t sent = 0;
-    while (sent < bytes) {
-        if (error_of(c) || c->os < 0)
-            return fail(error_of(c) ? error_of(c) : EPIPE);
-        uint32_t at = c->tx_in % TX,
-                 n = MIN(MIN(TX - (c->tx_in - c->tx_out), TX - at), bytes - sent);
-        memcpy(c->tx_data + at, (const char *)data + sent, n);
-        c->tx_in += n;
-        sent += n;
-        if (!n && (c->nonblocking || flags & MSG_DONTWAIT))
-            return chip(), sent ? (int)sent : fail(EAGAIN);
-        if (!n)
-            work();
-    }
-    return sent;
+    return net_valid(fd) ? net_http_send(fd, data, bytes, flags) : net_fail(EBADF);
 }
 
 int cyw_recv(int fd, void *data, size_t bytes, int flags) {
-    conn_t *c = conn_of(fd);
-    if (!c || !c->http.accepted)
-        return fail(c ? EINVAL : EBADF);
-    for (;; work()) {
-        uint32_t at = c->rx_out % RX, n = MIN(MIN(c->rx.out - c->rx_out, RX - at), bytes);
-        if (n) {
-            memcpy(data, c->rx_data + at, n);
-            c->rx_out += n;
-            return n;
-        }
-        if (http_conn_received(&c->http))
-            return 0;
-        if (error_of(c) || c->os < 0)
-            return fail(error_of(c) ? error_of(c) : ECONNRESET);
-        if (c->nonblocking || flags & MSG_DONTWAIT)
-            return chip(), fail(EAGAIN);
-    }
+    return net_valid(fd) ? net_http_recv(fd, data, bytes, flags) : net_fail(EBADF);
 }
 
 int cyw_shutdown(int fd, int how) {
-    conn_t *c = conn_of(fd);
-    if (!c || how != SHUT_WR)
-        return fail(c ? EINVAL : EBADF);
-    http_conn_end(&c->http);
-    return 0;
+    return net_valid(fd) ? net_http_end(fd) : net_fail(EBADF);
 }
 
 int cyw_closesocket(int fd) {
-    conn_t *c = conn_of(fd);
-    if (!c)
-        return fail(EBADF);
-    c->open = false;
-    if (c->os < 0)
-        c->used = false;
-    else
-        http_conn_close(&c->http);
-    c->rx_out = c->rx.out;
-    return 0;
-}
-
-int cyw_nonblock(int fd, bool on) {
-    conn_t *c = conn_of(fd);
-    if (fd != LISTEN_FD && !c)
-        return fail(EBADF);
-    *(c ? &c->nonblocking : &listener_nonblocking) = on;
-    return 0;
+    return net_valid(fd) ? net_http_close(fd) : net_fail(EBADF);
 }

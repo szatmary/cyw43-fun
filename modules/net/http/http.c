@@ -1,33 +1,361 @@
 // SPDX-License-Identifier: MIT
-// HTTP on the Pico: checks the texts and hands them to the chip, see ../chip/http.c.
+// HTTP on the Pico: puts http_conn.c between the sockets and the application. See "HTTP" in ../DESIGN.md.
+//
+// A connection keeps its number, whoever has it: the library while it waits for a request and after the application has
+// closed it, in between the application. net_http_round() goes on with all of them. Every call that looks at a socket
+// runs it, see socket.c.
+#include <stddef.h>
 #include <string.h>
-#include "../socket.h"
+#include "pico/stdlib.h"
+#include "socket.h"
 #include "cyw_http.h"
 #include "http_args.h"
+#include "http_conn.h"
 
-// The head comes first in the receive ring
-static int read_head(int fd, const net_status_t *s, bool request, http_head_t *head) {
-    if (!head) {
-        net_fds[fd].rx_out += s->head;
-        return net_tell(fd);
+// A power of two that has room for the head
+#define RING_BYTES (HTTP_HEAD_MAX <= 1024 ? 1024 : HTTP_HEAD_MAX <= 2048 ? 2048 : HTTP_HEAD_MAX <= 4096 ? 4096 : 8192)
+_Static_assert(HTTP_HEAD_MAX <= RING_BYTES, "HTTP_HEAD_MAX is at most 8192");
+
+enum {
+    AROUND = 16,           // more than stands before the bytes of a chunk
+    HEAD_BYTES = HTTP_OWN_MAX + AROUND,  // of a reply, without the texts of the application
+    OTHERS_US = 1000,      // a call that waits for one socket looks at the others this often
+};
+
+typedef struct {
+    http_conn_t http;
+    http_ring_t rx;
+    uint32_t read;         // the application has the bytes of the ring up to here
+    uint32_t text, texts;  // of a request: the next and the last byte of its texts in data[], until they are sent
+    uint32_t taken;        // tx_out of the last round
+    uint8_t listener;      // + 1, 0 = none, or it is closed
+    bool told_end;         // the engine knows that the other side has ended
+    bool ended;            // so have we
+    bool over;             // the socket is of no use any more
+    bool untold;           // the chip does not know of the last bytes in its ring yet
+    bool sends;            // http_send() has more for it at once
+    int error;             // errno of the socket
+    char data[RING_BYTES];
+} conn_t;
+static conn_t conns[CYW_NET_SOCKETS];
+
+static int error_of(const conn_t *c) {
+    static const uint8_t all[] = {
+        [HTTP_E_TIMEOUT] = ETIMEDOUT, [HTTP_E_CUT] = ECONNRESET, [HTTP_E_PROTOCOL] = EPROTO, [HTTP_E_TOO_BIG] = EMSGSIZE,
+        [HTTP_E_STATE] = EINVAL,      [HTTP_E_ARGUMENT] = EINVAL, [HTTP_E_LENGTH] = EINVAL,
+    };
+    return c->http.error ? all[c->http.error] : c->error;
+}
+
+static void begin(int fd) {
+    conn_t *c = &conns[fd];
+    memset(c, 0, offsetof(conn_t, data));
+    c->rx = (http_ring_t){.data = c->data, .size = RING_BYTES};
+    c->taken = net_fds[fd].tx_in;
+}
+
+static void drop(int fd) {
+    int r;
+    net_fds[fd].open = false;
+    cyw_net_chip_close(fd, &r);
+}
+
+// ---- Rounds -------------------------------------------------------------------------------------
+
+static int receive(int fd, const net_status_t *s) {
+    conn_t *c = &conns[fd];
+    http_ring_t *r = &c->rx;
+    while (c->text == c->texts) {  // before, the ring has the texts
+        uint32_t at = r->end % RING_BYTES, room = RING_BYTES - (r->end - c->read);
+        uint32_t n = MIN(net_readable(fd, s), MIN(room, RING_BYTES - at));
+        if (!n)
+            break;
+        net_fds[fd].spare = false;
+        if (net_recv_stream(fd, s, c->data + at, n, 0) < 0)
+            return -1;
+        r->end += n;
     }
-    if (cyw_recv(fd, head->text, s->head, 0) != (int)s->head)
+    http_conn_rx(&c->http, r);
+    if (net_readable(fd, s) || r->in != r->end)
+        return 0;
+    if (s->eof && !s->error && !c->told_end) {
+        if (http_conn_ready(&c->http))
+            return 0;  // an end that comes too early would take the head away from the application
+        c->told_end = true;
+        http_conn_rx_end(&c->http);
+    }
+    c->over = s->error || s->state == NET_ENDED;
+    if (c->over && !http_conn_received(&c->http))
+        c->error = s->error ? net_errno(s->error) : ECONNRESET;
+    return 0;
+}
+
+static uint32_t room_of(int fd, const net_status_t *s) {
+    return s->state == NET_CONNECTED ? CYW_NET_TX_BYTES - (net_fds[fd].tx_in - s->tx_out) : 0;
+}
+
+// Gives the engine n bytes to send, and the chip what it makes of them. Returns how many of them it took. What begins a
+// chunk or the texts of a reply has room for all of it, so the rest never depends on the application
+static uint32_t transmit(int fd, const net_status_t *s, const char *data, uint32_t n) {
+    conn_t *c = &conns[fd];
+    for (uint32_t done = 0;;) {
+        uint32_t room = room_of(fd, s), most = c->http.left ? room : MAX(room, AROUND) - AROUND;
+        http_piece_t p = http_conn_tx(&c->http, MIN(n - done, most));
+        uint32_t k = p.kind == HTTP_PIECE_DROP ? p.bytes : MIN(p.bytes, room);
+        if (!k)
+            return done;
+        if (p.kind != HTTP_PIECE_DROP) {
+            net_ring_write(fd, net_fds[fd].tx_in, p.kind == HTTP_PIECE_OWN ? p.data : data + done, k);
+            net_fds[fd].tx_in += k;
+            c->untold = true;
+        }
+        http_conn_tx_done(&c->http, k);
+        if (p.kind != HTTP_PIECE_OWN)
+            done += k;
+    }
+}
+
+static int tell(int fd) {
+    bool untold = conns[fd].untold;
+    conns[fd].untold = false;
+    return untold ? net_tell(fd) : 0;
+}
+
+static int end_of_round(int fd, const net_status_t *s) {
+    conn_t *c = &conns[fd];
+    bool waits = net_fds[fd].http == HTTP_WAITS;
+    int r = 0, e = 0;
+    // Time only counts against the other side when it does not take what we have
+    c->http.progress |= s->tx_out != c->taken || s->state == NET_CONNECTS;
+    c->http.refused = s->state == NET_CONNECTED && room_of(fd, s) <= AROUND;
+    c->taken = s->tx_out;
+    switch (http_conn_poll(&c->http, to_ms_since_boot(get_absolute_time()), c->rx.end - c->read < RING_BYTES)) {
+    case HTTP_GO:
+        break;
+    case HTTP_END:
+        if (!c->ended)
+            e = cyw_net_chip_end(fd, &r);
+        c->ended = true;
+        break;
+    case HTTP_CLOSE:
+        c->over |= waits;  // that of a client stays until the application closes it
+        break;
+    case HTTP_RESET:
+        c->over = true;
+        e = cyw_net_chip_reset(fd, &r);
+        break;
+    }
+    if (e)
+        return net_fail(EIO);
+    if (c->over && waits) {
+        drop(fd);
+        return 0;
+    }
+    bool spare = waits && http_conn_idle(&c->http);
+    if (spare == net_fds[fd].spare)
+        return 0;
+    net_fds[fd].spare = spare;
+    return net_tell(fd);
+}
+
+static int round_of(int fd, const net_status_t *s) {
+    conn_t *c = &conns[fd];
+    if (net_fds[fd].http == HTTP_WAITS && (s->state == NET_FREE || s->parent)) {
+        net_fds[fd].open = false;  // it was spare, and the chip has given it to somebody else
+        return 0;
+    }
+    if (c->over)
+        return 0;
+    if (receive(fd, s))
         return -1;
+    c->text += transmit(fd, s, c->data + c->text, c->texts - c->text);
+    if (!c->sends && tell(fd))
+        return -1;
+    return end_of_round(fd, s);
+}
+
+static int adopt(int fd, const net_status_t *s) {
+    int listener = s->parent - 1, r = 0;
+    if (net_adopt(fd, NET_TCP, s))
+        return -1;
+    net_fds[fd].http = HTTP_WAITS;
+    if (cyw_net_chip_take(fd, &r) || cyw_net_chip_option(fd, NET_NODELAY, true, &r))
+        return net_fail(EIO);
+    begin(fd);
+    conns[fd].listener = listener + 1;
+    http_conn_serve(&conns[fd].http, to_ms_since_boot(get_absolute_time()));
+    return 0;
+}
+
+static bool is_http(int fd) {
+    return net_fds[fd].open && (net_fds[fd].http == HTTP_WAITS || net_fds[fd].http == HTTP_OPEN);
+}
+
+int net_http_round(int first, int count, const net_status_t *s) {
+    for (int i = 0; i < count; i++) {
+        int fd = first + i, parent = (int)s[i].parent - 1;
+        if (is_http(fd) && round_of(fd, &s[i]))
+            return -1;
+        if (!net_fds[fd].open && s[i].state != NET_FREE && parent >= 0 && net_fds[parent].open &&
+            net_fds[parent].http == HTTP_LISTENS && adopt(fd, &s[i]))
+            return -1;
+    }
+    return 0;
+}
+
+int net_http_others(void) {
+    static uint32_t last;
+    uint32_t now = time_us_32();
+    bool any = false;
+    for (int i = 0; i < CYW_NET_SOCKETS; i++)
+        any |= net_fds[i].open && net_fds[i].http;
+    if (!any || now - last < OTHERS_US)
+        return 0;
+    last = now;
+    net_status_t all[CYW_NET_SOCKETS];
+    return net_look_at(0, CYW_NET_SOCKETS, all);
+}
+
+// ---- Calls of cyw_net.h for these sockets -------------------------------------------------------
+
+static uint32_t unread(const conn_t *c) {
+    return http_conn_ready(&c->http) || c->http.in.phase == HTTP_IN_HEAD ? 0 : c->rx.out - c->read;
+}
+
+static uint32_t take(conn_t *c, void *to, uint32_t n, bool peek) {
+    uint32_t at = c->read % RING_BYTES, first = MIN(n, RING_BYTES - at);
+    memcpy(to, c->data + at, first);
+    memcpy((char *)to + first, c->data, n - first);
+    c->read += peek ? 0 : n;
+    return n;
+}
+
+int net_http_recv(int fd, void *data, size_t bytes, int flags) {
+    conn_t *c = &conns[fd];
+    for (net_wait_t w = net_wait_begin(net_fds[fd].rx_timeout_ms);;) {
+        net_status_t s;
+        if (net_look(fd, &s))
+            return -1;
+        if (unread(c))
+            return take(c, data, MIN(bytes, unread(c)), flags & MSG_PEEK);
+        if (http_conn_received(&c->http) && c->http.accepted)
+            return 0;
+        if (error_of(c))
+            return net_fail(error_of(c));
+        if (net_fds[fd].nonblocking || flags & MSG_DONTWAIT)
+            return net_fail(EAGAIN);
+        if (net_wait_more(&w, EAGAIN))
+            return -1;
+    }
+}
+
+int net_http_send(int fd, const void *data, size_t bytes, int flags) {
+    conn_t *c = &conns[fd];
+    size_t sent = 0;
+    for (net_wait_t w = net_wait_begin(net_fds[fd].tx_timeout_ms);;) {
+        net_status_t s;
+        if (net_fds[fd].write_ended)
+            return net_fail(EPIPE);
+        c->sends = true;
+        int e = net_look(fd, &s);
+        uint32_t n = e || c->over || c->text < c->texts ? 0 : transmit(fd, &s, (const char *)data + sent, bytes - sent);
+        c->sends = false;
+        if (e || tell(fd))
+            return -1;
+        if (c->over || c->http.error)
+            return sent ? (int)sent : net_fail(error_of(c) ? error_of(c) : EPIPE);
+        sent += n;
+        if (sent == bytes)
+            return sent;
+        if (n)
+            w = net_wait_begin(net_fds[fd].tx_timeout_ms);
+        else if (net_fds[fd].nonblocking || flags & MSG_DONTWAIT)
+            return sent ? (int)sent : net_fail(EAGAIN);
+        else if (net_wait_more(&w, EAGAIN))
+            return sent ? (int)sent : -1;
+    }
+}
+
+int net_http_end(int fd) {
+    net_status_t s;
+    http_conn_end(&conns[fd].http);
+    net_fds[fd].write_ended = true;
+    return net_look(fd, &s);
+}
+
+int net_http_close(int fd) {
+    conn_t *c = &conns[fd];
+    net_status_t s;
+    if (net_fds[fd].http == HTTP_LISTENS) {
+        for (int i = 0; i < CYW_NET_SOCKETS; i++) {
+            if (!is_http(i) || conns[i].listener != fd + 1)
+                continue;
+            conns[i].listener = 0;
+            if (net_fds[i].http == HTTP_WAITS)
+                drop(i);
+        }
+        drop(fd);
+        return 0;
+    }
+    http_conn_close(&c->http);
+    if (!c->listener)
+        c->http.keep = false;  // nobody waits for another request
+    c->read = c->rx.out;  // the rest of the body is skipped
+    net_fds[fd].http = HTTP_WAITS;
+    if (!c->over && c->http.server)
+        return net_look(fd, &s);
+    int r = 0;
+    if (!c->over && c->http.broken && cyw_net_chip_reset(fd, &r))
+        return net_fail(EIO);
+    drop(fd);
+    return 0;
+}
+
+static int request_for(int listener) {  // or -1
+    static int last;  // everybody gets a turn
+    for (int k = 1; k <= CYW_NET_SOCKETS; k++) {
+        int i = (last + k) % CYW_NET_SOCKETS;
+        if (net_fds[i].open && net_fds[i].http == HTTP_WAITS && conns[i].listener == listener + 1 && !conns[i].http.closed &&
+            http_conn_ready(&conns[i].http)) {
+            last = i;
+            return i;
+        }
+    }
+    return -1;
+}
+
+short net_http_events(int fd, const net_status_t *s) {
+    const conn_t *c = &conns[fd];
+    if (net_fds[fd].http == HTTP_LISTENS)
+        return request_for(fd) >= 0 ? POLLIN : 0;
+    if (error_of(c))
+        return POLLIN | POLLOUT | POLLHUP | POLLERR;
+    bool data = http_conn_ready(&c->http) || unread(c) || http_conn_received(&c->http) || net_fds[fd].read_ended;
+    bool room = c->over || (c->text == c->texts && room_of(fd, s) > AROUND && !net_fds[fd].write_ended);
+    return (data ? POLLIN : 0) | (room ? POLLOUT : 0);
+}
+
+// ---- Heads --------------------------------------------------------------------------------------
+
+static void read_head(int fd, http_head_t *head) {
+    conn_t *c = &conns[fd];
+    uint32_t bytes = c->http.in.head_out;
+    http_conn_accept(&c->http);
+    if (!head) {
+        c->read += bytes;
+        return;
+    }
+    take(c, head->text, bytes, false);
     const char *p = head->text;
-    head->length = s->length;
+    head->length = c->http.in.length;
     head->method = head->path = head->query = NULL;
-    if (request) {
+    if (c->http.server) {
         head->method = p;
         head->path = p += strlen(p) + 1;
         head->query = p += strlen(p) + 1;
         p += strlen(p) + 1;
     }
     head->headers = p;
-    return 0;
-}
-
-static int send_text(int fd, const char *text, uint32_t bytes) {
-    return !bytes || cyw_send(fd, text, bytes, 0) == (int)bytes ? 0 : -1;
 }
 
 static int close_with(int fd, int e) {
@@ -39,13 +367,17 @@ static int close_with(int fd, int e) {
 
 static const char agent[] = "User-Agent: pico-http\r\n";  // some servers refuse requests without one
 
+static void add_text(conn_t *c, const char *text, uint32_t bytes) {
+    memcpy(c->data + c->texts, text, bytes);
+    c->texts += bytes;
+}
+
 int http_open(const char *method, const char *url, const char *headers, int32_t length) {
     http_url_t u;
     char name[CYW_NET_NAME];
-    net_request_t q = {.length = length};
-    uint32_t header_bytes = headers ? strlen(headers) : 0;
+    uint32_t header_bytes = headers ? strlen(headers) : 0, ip;
     int e = http_url_parse(url, &u);
-    if (e || !http_lines_valid(headers) || strlen(method) >= sizeof q.method || length < -1)
+    if (e || !http_lines_valid(headers))
         return net_fail(e ? e : EINVAL);
     if (u.tls && !NET_HAS_TLS)
         return net_fail(EPROTONOSUPPORT);
@@ -53,46 +385,51 @@ int http_open(const char *method, const char *url, const char *headers, int32_t 
         return net_fail(ENAMETOOLONG);
     bool no_slash = *u.path != '/';
     uint32_t agent_bytes = http_lines_have(headers, "User-Agent:") ? 0 : strlen(agent);
-    if (no_slash + u.path_bytes + u.host_bytes + agent_bytes + header_bytes > CYW_NET_TX_BYTES)
+    if (no_slash + u.path_bytes + u.host_bytes + agent_bytes + header_bytes > RING_BYTES)
         return net_fail(EMSGSIZE);
     memcpy(name, u.host, u.name_bytes);
     name[u.name_bytes] = 0;
-    if (cyw_resolve(name, &q.ip))
+    if (cyw_resolve(name, &ip))
         return -1;
-    strcpy(q.method, method);
-    q.port = u.port;
-    q.path = no_slash + u.path_bytes;
-    q.host = u.host_bytes;
-    q.headers = agent_bytes + header_bytes;
-    int fd = cyw_socket(AF_INET, SOCK_STREAM, 0);
+    int fd = cyw_socket(AF_INET, SOCK_STREAM, 0), on = 1, r = 0;
     if (fd < 0)
         return -1;
-    if (u.tls && cyw_setsockopt(fd, SOL_TLS, TLS_HOSTNAME, name, u.name_bytes))
+    if ((u.tls && cyw_setsockopt(fd, SOL_TLS, TLS_HOSTNAME, name, u.name_bytes)) ||
+        cyw_setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on))
         return close_with(fd, errno);
-    int r = 0;
-    e = cyw_net_chip_http_request(fd, &q, &r);
-    if (net_outcome(e, r) < 0 || send_text(fd, "/", no_slash) || send_text(fd, u.path, u.path_bytes) ||
-        send_text(fd, u.host, u.host_bytes) || send_text(fd, agent, agent_bytes) ||
-        send_text(fd, headers, header_bytes))
+    conn_t *c = &conns[fd];
+    begin(fd);
+    if (http_conn_request(&c->http, to_ms_since_boot(get_absolute_time()), method, length, no_slash + u.path_bytes,
+                          u.host_bytes, agent_bytes + header_bytes))
+        return close_with(fd, EINVAL);
+    add_text(c, "/", no_slash);
+    add_text(c, u.path, u.path_bytes);
+    add_text(c, u.host, u.host_bytes);
+    add_text(c, agent, agent_bytes);
+    add_text(c, headers, header_bytes);
+    e = cyw_net_chip_connect(fd, ip, u.port, &r);
+    if (net_outcome(e, r) < 0)
         return close_with(fd, errno);
+    net_fds[fd].http = HTTP_OPEN;
     return fd;
 }
 
 int http_status(int fd, http_head_t *head) {
     if (!net_valid(fd))
         return net_fail(EBADF);
+    if (net_fds[fd].http != HTTP_OPEN || conns[fd].http.server || conns[fd].http.accepted)
+        return net_fail(EINVAL);
+    conn_t *c = &conns[fd];
     for (net_wait_t w = net_wait_begin(net_fds[fd].rx_timeout_ms);;) {
         net_status_t s;
         if (net_look(fd, &s))
             return -1;
-        if (s.head) {
-            int r = 0;
-            if (s.state == NET_CONNECTED && cyw_net_chip_http_take(fd, &r))
-                return net_fail(EIO);
-            return read_head(fd, &s, false, head) ? -1 : (int)s.reply;
+        if (http_conn_ready(&c->http)) {
+            read_head(fd, head);
+            return c->http.in.status;
         }
-        if (s.error || s.state != NET_CONNECTED)
-            return net_fail(s.error ? net_errno(s.error) : EINVAL);
+        if (error_of(c))
+            return net_fail(error_of(c));
         if (net_fds[fd].nonblocking)
             return net_fail(EAGAIN);
         if (net_wait_more(&w, EAGAIN))
@@ -104,47 +441,66 @@ int http_status(int fd, http_head_t *head) {
 
 int http_listen(uint16_t port) {
     struct sockaddr_in any = {.sin_family = AF_INET, .sin_port = htons(port)};
-    int one = 1, r = 0, fd = cyw_socket(AF_INET, SOCK_STREAM, 0);
+    int one = 1, fd = cyw_socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0)
         return -1;
-    if (net_outcome(cyw_net_chip_http_serve(fd, &r), r) < 0 ||
-        cyw_setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one) ||
+    if (cyw_setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one) ||
         cyw_bind(fd, (const struct sockaddr *)&any, sizeof any) || cyw_listen(fd, CYW_NET_SOCKETS))
         return close_with(fd, errno);
+    net_fds[fd].http = HTTP_LISTENS;
     return fd;
 }
 
 int http_accept(int fd, http_head_t *head) {
-    net_status_t s;
-    int r = cyw_accept(fd, NULL, NULL);
-    if (r < 0)
-        return -1;
-    return net_look(r, &s) || read_head(r, &s, true, head) ? close_with(r, errno) : r;
+    if (!net_valid(fd))
+        return net_fail(EBADF);
+    if (net_fds[fd].http != HTTP_LISTENS)
+        return net_fail(EINVAL);
+    for (net_wait_t w = net_wait_begin(net_fds[fd].rx_timeout_ms);;) {
+        net_status_t all[CYW_NET_SOCKETS];
+        if (net_look_at(0, CYW_NET_SOCKETS, all))
+            return -1;
+        int i = request_for(fd);
+        if (i >= 0) {
+            net_fd_t *f = &net_fds[i];
+            f->http = HTTP_OPEN;
+            f->nonblocking = f->read_ended = f->write_ended = false;
+            f->rx_timeout_ms = f->tx_timeout_ms = 0;
+            read_head(i, head);
+            return i;
+        }
+        if (net_fds[fd].nonblocking)
+            return net_fail(EAGAIN);
+        if (net_wait_more(&w, EAGAIN))
+            return -1;
+    }
 }
 
 int http_reply(int fd, int status, const char *type, int32_t length, const char *headers) {
     uint32_t type_bytes = type ? strlen(type) : 0, header_bytes = headers ? strlen(headers) : 0;
     if (!net_valid(fd))
         return net_fail(EBADF);
-    if (!http_lines_valid(headers) || (type && !http_value_valid(type)))
+    if (net_fds[fd].http != HTTP_OPEN || !http_lines_valid(headers) || (type && !http_value_valid(type)))
         return net_fail(EINVAL);
-    if (type_bytes + header_bytes > CYW_NET_TX_BYTES)
+    if (HEAD_BYTES + type_bytes + header_bytes > CYW_NET_TX_BYTES)
         return net_fail(EMSGSIZE);
+    conn_t *c = &conns[fd];
+    net_status_t s;
     for (net_wait_t w = net_wait_begin(net_fds[fd].tx_timeout_ms);;) {  // the last reply may still be there
-        net_status_t s;
         if (net_look(fd, &s))
             return -1;
-        if (s.error || s.state != NET_CONNECTED)
-            return net_fail(s.error ? net_errno(s.error) : EPIPE);
-        if (type_bytes + header_bytes <= CYW_NET_TX_BYTES - (net_fds[fd].tx_in - s.tx_out))
+        if (c->over)
+            return net_fail(error_of(c) ? error_of(c) : EPIPE);
+        if (HEAD_BYTES + type_bytes + header_bytes <= room_of(fd, &s))
             break;
         if (net_fds[fd].nonblocking)
             return net_fail(EAGAIN);
         if (net_wait_more(&w, EAGAIN))
             return -1;
     }
-    int r = 0, e = cyw_net_chip_http_reply(fd, status, length, type_bytes << 16 | header_bytes, &r);
-    if (net_outcome(e, r) < 0)
-        return -1;
-    return send_text(fd, type, type_bytes) || send_text(fd, headers, header_bytes) ? -1 : 0;
+    if (http_conn_reply(&c->http, status, length, type_bytes, header_bytes))
+        return net_fail(error_of(c) ? error_of(c) : EINVAL);
+    transmit(fd, &s, type, type_bytes);
+    transmit(fd, &s, headers, header_bytes);
+    return length > 0 ? 0 : tell(fd);  // else the body follows, and goes into the same packet
 }

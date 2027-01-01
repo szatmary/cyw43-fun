@@ -328,22 +328,27 @@ int net_wait_more(net_wait_t *w, int late) {
 
 // All calls for a socket come through here. Without follow_link() a program that never waits, for example one that only
 // tries connect() again and again, would not get back into the network after a loss
-static int look(int first, int count, net_status_t *s) {
-    if (follow_link() || net_tls_serve())
+int net_look_at(int first, int count, net_status_t *s) {
+    if (follow_link() || net_tls_serve() || (count < CYW_NET_SOCKETS && net_http_others()))
         return -1;
-    return cyw_net_chip_read_status(first, count, s) ? net_fail(EIO) : 0;
+    if (cyw_net_chip_read_status(first, count, s))
+        return net_fail(EIO);
+    for (int i = 0; i < count; i++)
+        if (net_tls_collect(first + i, &s[i]))
+            return -1;
+    return net_http_round(first, count, s);
 }
 
 int net_look(int fd, net_status_t *s) {
-    return look(fd, 1, s);
+    return net_look_at(fd, 1, s);
 }
 
 bool net_valid(int fd) {
-    return fd >= 0 && fd < CYW_NET_SOCKETS && net_fds[fd].open;
+    return fd >= 0 && fd < CYW_NET_SOCKETS && net_fds[fd].open && net_fds[fd].http != HTTP_WAITS;
 }
 
 int net_tell(int fd) {
-    net_control_t c = {net_fds[fd].rx_out, net_fds[fd].tx_in};
+    net_control_t c = {net_fds[fd].spare, net_fds[fd].rx_out, net_fds[fd].tx_in};
     if (cyw_net_chip_write_control(fd, 1, &c))
         return net_fail(EIO);
     cyw_w32(SDIO_MAILBOX, SDIO_MAILBOX_INT_ACK_M);  // wakes the program
@@ -448,11 +453,11 @@ int cyw_accept(int fd, struct sockaddr *address, socklen_t *bytes) {
     BLUETOOTH_HAS(fd, cyw_bt_accept(fd, address, bytes));
     if (!net_valid(fd))
         return net_fail(EBADF);
-    if (net_fds[fd].records)
+    if (net_fds[fd].records || net_fds[fd].http)
         return net_fail(EOPNOTSUPP);
     net_status_t all[CYW_NET_SOCKETS];
     for (net_wait_t w = net_wait_begin(net_fds[fd].rx_timeout_ms);;) {
-        if (look(0, CYW_NET_SOCKETS, all))
+        if (net_look_at(0, CYW_NET_SOCKETS, all))
             return -1;
         if (all[fd].state != NET_LISTENS)
             return net_fail(EINVAL);
@@ -571,6 +576,7 @@ int cyw_sendto(int fd, const void *data, size_t bytes, int flags, const struct s
         return net_fail(EBADF);
     if (net_fds[fd].records)
         return net_fail(EOPNOTSUPP);
+    HTTP_HAS(fd, to ? net_fail(EISCONN) : net_http_send(fd, data, bytes, flags));
     if (net_fds[fd].kind == NET_TCP)
         return to ? net_fail(EISCONN) : send_stream(fd, data, bytes, flags);
     if (to && check_address(to, to_bytes))
@@ -583,12 +589,17 @@ int cyw_send(int fd, const void *data, size_t bytes, int flags) {
     return cyw_sendto(fd, data, bytes, flags, NULL, 0);
 }
 
-static int recv_stream(int fd, const net_status_t *s, void *data, size_t bytes, int flags) {
-    uint32_t n = MIN(bytes, s->rx_in - net_fds[fd].rx_out);
-    net_ring_read(fd, net_fds[fd].rx_out, data, n);
-    if (flags & MSG_PEEK)
+// What the application may read. With TLS rx_out can be ahead of rx_in: then the last bytes held may be forged
+uint32_t net_readable(int fd, const net_status_t *s) {
+    return s->rx_in - net_fds[fd].rx_out + net_tls_held(fd);
+}
+
+int net_recv_stream(int fd, const net_status_t *s, void *data, size_t bytes, int flags) {
+    uint32_t n = MIN(bytes, net_readable(fd, s)), held = net_tls_read(fd, data, n, flags & MSG_PEEK), rest = n - held;
+    net_ring_read(fd, net_fds[fd].rx_out, (uint8_t *)data + held, rest);
+    if (flags & MSG_PEEK || !rest)
         return n;
-    net_fds[fd].rx_out += n;
+    net_fds[fd].rx_out += rest;
     return net_tell(fd) ? -1 : (int)n;
 }
 
@@ -613,12 +624,13 @@ int cyw_recvfrom(int fd, void *data, size_t bytes, int flags, struct sockaddr *f
     bool tcp = net_fds[fd].kind == NET_TCP;
     if (net_fds[fd].read_ended || (tcp && !bytes))
         return 0;
+    HTTP_HAS(fd, net_http_recv(fd, data, bytes, flags));
     for (net_wait_t w = net_wait_begin(net_fds[fd].rx_timeout_ms);;) {
         net_status_t s;
         if (net_look(fd, &s))
             return -1;
-        if (s.rx_in != net_fds[fd].rx_out)
-            return tcp ? recv_stream(fd, &s, data, bytes, flags) : recv_datagram(fd, data, bytes, flags, from, from_bytes);
+        if (net_readable(fd, &s))
+            return tcp ? net_recv_stream(fd, &s, data, bytes, flags) : recv_datagram(fd, data, bytes, flags, from, from_bytes);
         if (tcp && s.state != NET_CONNECTED && s.state != NET_ENDED)
             return net_fail(ENOTCONN);
         if (tcp && (s.eof || s.error))
@@ -647,6 +659,7 @@ int cyw_shutdown(int fd, int how) {
         net_fds[fd].read_ended = true;
     if (how == SHUT_RD || net_fds[fd].write_ended)
         return 0;
+    HTTP_HAS(fd, net_http_end(fd));
     int r = 0, e = cyw_net_chip_end(fd, &r);
     if (!e && r == NET_E_STATE)
         return net_fail(ENOTCONN);
@@ -658,6 +671,7 @@ int cyw_closesocket(int fd) {
     BLUETOOTH_HAS(fd, cyw_bt_close(fd));
     if (!net_valid(fd))
         return net_fail(EBADF);
+    HTTP_HAS(fd, net_http_close(fd));
     net_fds[fd].open = false;
     int r = 0, e = cyw_net_chip_close(fd, &r);
     return net_outcome(e, r);
@@ -756,7 +770,8 @@ int cyw_nonblock(int fd, bool on) {
 
 static short events_of(int fd, const net_status_t all[CYW_NET_SOCKETS]) {
     const net_status_t *s = &all[fd];
-    bool data = s->rx_in != net_fds[fd].rx_out;
+    HTTP_HAS(fd, net_http_events(fd, s));
+    bool data = net_readable(fd, s);
     uint32_t room = CYW_NET_TX_BYTES - (net_fds[fd].tx_in - s->tx_out);
     if (net_fds[fd].kind == NET_UDP)
         return (data ? POLLIN : 0) | (room >= sizeof(net_datagram_t) + CYW_NET_DATAGRAM ? POLLOUT : 0);
@@ -786,7 +801,7 @@ int cyw_poll(struct pollfd *fds, uint32_t count, int timeout_ms) {
         return net_fail(ENETDOWN);
     for (net_wait_t w = net_wait_begin(MAX(timeout_ms, 0));;) {
         int ready = 0;
-        if (look(0, CYW_NET_SOCKETS, all))
+        if (net_look_at(0, CYW_NET_SOCKETS, all))
             return -1;
         for (uint32_t i = 0; i < count; i++) {
             fds[i].revents = 0;
@@ -827,7 +842,7 @@ int cyw_resolve(const char *text, uint32_t *to) {
             *to = n.ip;
             return 0;
         }
-        if (net_tls_serve() || net_wait_more(&w, ETIMEDOUT))
+        if (net_tls_serve() || net_http_others() || net_wait_more(&w, ETIMEDOUT))
             return -1;
     }
 }
