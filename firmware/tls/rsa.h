@@ -7,6 +7,7 @@ uint32_t br_rsa_pkcs1_sig_unpad(const unsigned char *sig, size_t len, const unsi
 // t[0..n) += a[0..n) * b, returns the carry
 static __attribute__((noinline)) uint32_t rsa_row(uint32_t *t, const uint32_t *a, uint32_t b,
                                                   uint32_t n) {
+#ifdef __arm__
     uint32_t c = 0, x, y, d, zero = 0;
 #define WORD(c, d)                                                                                 \
     "ldr %[y], [%[t]]\n ldr %[x], [%[a]], #4\n adds " c ", " c ", %[y]\n adc " d                   \
@@ -25,6 +26,14 @@ static __attribute__((noinline)) uint32_t rsa_row(uint32_t *t, const uint32_t *a
                        : [b] "r"(b), [z] "r"(zero)
                        : "cc", "memory");
 #undef WORD
+#else
+    uint32_t c = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        uint64_t v = (uint64_t)a[i] * b + t[i] + c;
+        t[i] = v;
+        c = v >> 32;
+    }
+#endif
     return c;
 }
 
