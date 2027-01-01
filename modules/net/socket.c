@@ -723,6 +723,8 @@ int cyw_resolve(const char *text, uint32_t *to) {
             return net_fail(EIO);
         if (n.state == NAME_UNKNOWN)
             return net_fail(ENOENT);
+        if (n.state == NAME_NO_ANSWER)
+            return net_fail(ETIMEDOUT);
         if (n.state == NAME_FOUND) {
             *to = n.ip;
             return 0;

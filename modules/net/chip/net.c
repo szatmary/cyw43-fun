@@ -594,6 +594,8 @@ CYW_CALL(void, begin, const net_setup_t *setup) {
 CYW_CALL(int, link, bool up, const net_address_t *fixed) {
     netif_set_link_down(&nif);
     dhcp_release_and_stop(&nif);
+    for (int i = 0; i < DNS_MAX_SERVERS; i++)
+        dns_setserver(i, NULL);  // those of the last network; DHCP and fixed->dns set only as many as they have
     netif_set_addr(&nif, IP4_ADDR_ANY4, IP4_ADDR_ANY4, IP4_ADDR_ANY4);
     int e = NET_OK;
     if (up) {
@@ -778,12 +780,17 @@ CYW_CALL(int, close, uint32_t i) {
 }
 
 static uint32_t asked;
+static bool packet_comes;  // lwIP works on a received packet
 static void on_name(const char *text, const ip_addr_t *found, void *arg) {
     if ((uint32_t)(uintptr_t)arg != asked)
         return;  // the Pico has given up this question
     name.ip = found ? found->addr : 0;
     publish();
-    name.state = found ? NAME_FOUND : NAME_UNKNOWN;
+    // Without an address lwIP does not say why. Only a packet can be the answer of a server that there is none.
+    // For a name with .local there is no server, and nobody answers if it does not exist
+    uint32_t n = strlen(text);
+    bool local = n >= 6 && !strcmp(text + n - 6, ".local");
+    name.state = found ? NAME_FOUND : packet_comes || local ? NAME_UNKNOWN : NAME_NO_ANSWER;
 }
 
 // lwIP sends any name; a server does not answer one with an empty part or one longer than 63, and the Pico would wait
@@ -839,8 +846,10 @@ void cyw_loop(void) {
     while (queue_in != queue_out) {
         struct pbuf *p = queue[queue_out % QUEUE];
         queue_out++;
+        packet_comes = true;
         if (nif.input(p, &nif) != ERR_OK)
             pbuf_free(p);
+        packet_comes = false;
     }
     if (started)
         sys_check_timeouts();
