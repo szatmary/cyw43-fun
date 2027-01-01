@@ -366,6 +366,12 @@ static void half_open(void) {
     forget_sent();
     send_segment(in(HIS + 1, isn + 1, A, 0));
     GIVES(R, isn + 1, 0, 0);
+    tip_socket_t *l = listen_();
+    send_segment(in(HIS, 0, S, 0));
+    tip_abort(l);  // the listener is closed before the last step
+    forget_sent();
+    send_segment(in(HIS + 1, isn + 1, A, 0));
+    GIVES(R, isn + 1, 0, 0);
     listen_();  // he never answers
     send_segment(in(HIS, 0, S, 0));
     pass(60000);
