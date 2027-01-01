@@ -73,6 +73,21 @@ All network and Bluetooth protocol code runs in the chip. The Pico has only the 
   that can be calculated backwards.
 - A connection without a goodbye of the server ends with `ECONNRESET`, never as a normal end.
 
+Measured on a Pico W with a PC as the server, 3 sockets, rings of 4 KB and one TLS connection, the defaults with TLS:
+
+| | |
+|---|---|
+| new connection, P-256 | 0.25 to 0.32 s; with the last session 0.04 to 0.07 s |
+| chains with RSA-4096 or P-384 | 0.35 to 0.9 s |
+| 1 MB | 150 to 260 KB/s received, 100 to 190 KB/s sent, depending on the cipher |
+| longest round of the main loop | 63 ms: one signature with P-256, or one record of 16 KB |
+| chip program | 175 KB; 183 KB with HTTP, 181 KB with MQTT, 189 KB with both |
+| heap left for the firmware, joined | with HTTP and MQTT 48 KB |
+| flash | 60 KB more, 41 KB with `CYW_FIRMWARE_COMPRESSED` |
+
+The loader refuses programs over about 194 KB. Two connections need `CYW_NET_TLS_CONNECTIONS=2`, `CYW_NET_SOCKETS=2` and
+rings of 2 KB: 188 KB.
+
 Not there: TLS 1.3, servers, client certificates, IP addresses as names, revocation. TLS does not fit into the
 chip together with Bluetooth, ESPHome or HomeKit; CMake refuses that.
 

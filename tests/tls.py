@@ -2,8 +2,8 @@
 The PC is the server and has to be on the same network; its certificates are made for the run, and only the board gets
 their root. The name of the network is line 1 of ~/.cyw43-test-wifi, the password line 2; they only go to the board over
 USB. The case "web" uses the internet. --list shows the cases; "notime" is only for a program
-built with -DCYW_NET_TIME_SERVER=none.test, "two" for one with -DCYW_NET_TLS_CONNECTIONS=2 -DCYW_NET_SOCKETS=2 and
-without HTTP and MQTT. Needs pyserial and openssl."""
+built with -DCYW_NET_TIME_SERVER=none.test, "two" for one with -DCYW_NET_TLS_CONNECTIONS=2 -DCYW_NET_SOCKETS=2
+-DCYW_NET_RX_BYTES=2048 -DCYW_NET_TX_BYTES=2048 and without HTTP and MQTT. Needs pyserial and openssl."""
 
 import contextlib, hashlib, http.server, os, pathlib, socket, ssl, struct, subprocess, sys, tempfile, threading, time
 import serial
