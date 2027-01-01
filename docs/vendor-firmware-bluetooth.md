@@ -310,6 +310,29 @@ code itself is **not** `wb.raw`-specific: `btcx` is in *both* banners, and the c
 core. Our bare stack has no coexistence at all — only one radio can use the antenna
 ([net-without-firmware.md](net-without-firmware.md)).
 
+## What our own controller could reuse from the ROM
+
+The Wi-Fi ROM gives us [regs/rom.csv](../regs/rom.csv) — functions our firmware *calls*, because our firmware runs on that
+same Wi-Fi CPU. **The Bluetooth ROM is not like that.** It runs on a second CPU we do not execute on (our code is on the
+Wi-Fi CPU and the RP2040), so there is no `CYW_ROM(...)`-style call into it. These functions would only matter if we wrote
+our *own* firmware to run on the Bluetooth CPU in place of the vendor patch — and for that, the reusable value of the ROM
+is mostly the **register sequences already captured in [registers.md](registers.md)** (radio, AES, RNG, baseband), not
+callable code: the callable code is this ROM's RTOS plumbing, bound to its own RAM layout, so it is documentation of the
+CPU, not a drop-in library.
+
+With that caveat, the functions I read to the end (code). Addresses are Bluetooth-CPU ROM addresses:
+
+| addr | name | args | what it does |
+|---|---|---|---|
+| 0x7ba84 | `ADDR_XLATE` | (addr) → addr | folds an address into the CPU's local window: 0x19000000→local/ROM, 0x00180000→0x600000, 0x18000000→0x700000, 0x00200000→0x740000, others→0x680000/0x780000. This *is* the Bluetooth CPU's window map. |
+| 0x6e54 | `ISR_ENTER` | () | increments the IRQ-nesting counter at RAM 0x201fdc and saves r10; every IRQ stub calls it first. |
+| 0x6e10 | `ISR_EXIT` | () | decrements that counter and, if a reschedule is due, sets PendSV (ICSR at 0xe000ed04 = 0x10000000); every IRQ stub tail-calls it. |
+| 0x5f60 | `HOSTIRQ_REGISTER` | (id, fn) | installs `fn` as the IRQ15 host-communication callback (RAM 0x201f90) and stores `id` to the 0x360000 mailbox +0x14 (via 0x60e0). |
+| 0x606ee | `TRANSPORT_STEP` | (ctx) | runs the mailbox transfer state machine (a `tbb` over ctx state@+13; data ptr@+16, chunk len@+14, remaining@+20). |
+
+All are marked **code** — read from the disassembly, not exercised (the boards were not used this round). They are listed
+here, not in `regs/`, because `regs/` is the host-accessed chip map and these are internal to the other CPU.
+
 ## What is unknown (Bluetooth)
 
 - **What each patched ROM function fixes.** The ROM is now in hand and the patch mechanism is read out (the config patch
