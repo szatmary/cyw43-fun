@@ -2,6 +2,9 @@
 
 enum { PLCP = 6, NUMBER_AT = PLCP + 24, NUMBER = 8, BLOCK = 16 };
 enum { TO_AIR = 0x100, OPEN_TO_DMA = 0x8770, SEAL_TO_AIR = 0x1170 };  // MAC_CRYPTO
+// Measured: of frames that begin about 2 us after GO most are not acknowledged, of those that begin after 3 to 12 us one
+// of eight on a busy channel. The reason is not known, and no register shows when it is ready
+enum { BEFORE_AIR = 5 };  // us
 enum { GO = 0x305, STOP = 0x309, IDLE = 0x300 };                      // MAC_AES_CONTROL
 
 static void load(const uint16_t key[8]) {
@@ -46,6 +49,7 @@ void cyw_ccmp_send(const uint16_t key[8], bool ofdm) {
     load(key);
     REG16(MAC_CRYPTO) = SEAL_TO_AIR;
     go(ofdm);
+    cyw_wait_us(BEFORE_AIR);
 }
 
 void cyw_ccmp_stop(void) {

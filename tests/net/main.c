@@ -194,9 +194,8 @@ static void do_radio(char **a, int n) {  // since the last time
         return;
     }
     before = now;
-    ops_ok("ms=%lu irq_percent=%lu deaf_us=%lu full=%lu tries=%lu lost=%lu send_us=%lu good=%lu bad=%lu answered=%lu "
-           "again=%lu missing=%lu sent=%lu", us / 1000, (uint32_t)(c.cycles / 96ull * 100 / us), c.deaf / 96, c.full, c.tries,
-           c.lost, c.send_us, w.good, w.bad, w.acknowledged, w.again, w.missing, w.sent);
+    ops_ok("ms=%lu irq_percent=%lu deaf_us=%lu full=%lu good=%lu bad=%lu answered=%lu "
+           "again=%lu missing=%lu sent=%lu lost=%lu", us / 1000, (uint32_t)(c.cycles / 96ull * 100 / us), c.deaf / 96, c.full, w.good, w.bad, w.acknowledged, w.again, w.missing, w.sent, w.lost);
 }
 #else
 // The Pico does nothing for the chip meanwhile, as if it were asleep
