@@ -13,6 +13,7 @@ All network and Bluetooth protocol code runs in the chip. The Pico has only the 
 | `cyw_net_types.h` | memory shared by both sides |
 | `chip/` | chip program `cyw_net_chip`: lwIP with the raw API, and the socket table |
 | `socket.c` | the API on the Pico |
+| `wpa_key.c` | makes the key of a network's name and password on the Pico. The firmware needs 2.2 s for it, in which the whole chip stands still: joining took 3.0 s with it and takes 1.4 s without |
 | `http/` | HTTP/1.1 client and server engine. Runs in the chip; the Pico opens requests as file descriptors |
 | `mqtt/` | MQTT 3.1.1 client engine, with the CMake option `CYW_NET_MQTT`. Runs in the chip; the Pico has a file descriptor for each broker |
 | `tls/` | TLS 1.2 client, with the CMake option `CYW_NET_TLS`: `tls_client.c` with BearSSL, micro-ecc and the chip's ROM; roots, names and random numbers on the Pico |
@@ -24,7 +25,9 @@ All network and Bluetooth protocol code runs in the chip. The Pico has only the 
 | `net.cmake` | library `cyw_net` |
 
 `chip/net.h` is how a protocol gets between TCP and the rings of a socket; `chip/http.c` does so for HTTP
-(option `CYW_NET_HTTP`), `chip/mqtt.c` for MQTT (`CYW_NET_MQTT`) and `chip/homekit.c` for HomeKit (`CYW_NET_HOMEKIT`). `chip/ap.c` is the second network interface. Without the options nothing of them is in the program. On the Pico, `socket.h` is the inside of
+(option `CYW_NET_HTTP`), `chip/mqtt.c` for MQTT (`CYW_NET_MQTT`) and `chip/homekit.c` for HomeKit (`CYW_NET_HOMEKIT`).
+`chip/ap.c` is the second network interface. Without the options nothing of them is in the program, except about 100
+bytes for the choice of the interface. On the Pico, `socket.h` is the inside of
 `socket.c` for such APIs.
 
 ## Data path
@@ -132,9 +135,6 @@ chip together with Bluetooth, ESPHome or HomeKit; CMake refuses that.
   the board, and broadcasts.
 - The driver of pico-sdk takes events of the access point for its own connection, for example a device that leaves.
   `socket.c` keeps them from it.
-- `ap/wpa_key.c` makes the key of name and password on the Pico, once, in 0.6 s. The firmware can do that too, but it
-  does it again for everybody who joins, and the whole chip stands still meanwhile, measured 2.2 s: joining took 5.2 s
-  instead of 3.0 s, and calls of the Pico failed.
 - The firmware needs about 8 KB more with an access point and one device. So the receive rings are smaller with this
   option, otherwise the program does not fit together with HTTP.
 - `ap/dhcp_server.c` and `ap/dns_server.c` have neither sockets nor a clock, `chip/ap.c` connects them with lwIP. A device

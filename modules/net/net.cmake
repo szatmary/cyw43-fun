@@ -22,7 +22,7 @@ set(libraries cyw_net_lwip)
 set(options -Os -DCYW_PRINTF_NO_FLOAT)
 set(stack 4096)
 include(${dir}/sizes.cmake)
-set(pico ${dir}/socket.c)               # sources for the Pico
+set(pico ${dir}/socket.c ${dir}/wpa_key.c)  # sources for the Pico
 set(links cyw_wifi)                     # its libraries
 set(definitions)
 set(lwip_more)                          # of lwIP, for an option
@@ -102,7 +102,7 @@ if(CYW_NET_TLS)
 endif()
 if(CYW_NET_AP)
   list(APPEND chip ${dir}/chip/ap.c ${dir}/ap/dhcp_server.c ${dir}/ap/dns_server.c)
-  list(APPEND pico ${dir}/ap/ap.c ${dir}/ap/wpa_key.c)
+  list(APPEND pico ${dir}/ap/ap.c)
   list(APPEND definitions CYW_NET_AP=1)
   if(NOT CYW_NET_RX_BYTES)
     set(CYW_NET_RX_BYTES 4096)  # the firmware needs memory for the access point too, and this leaves 32 KB more

@@ -4,9 +4,13 @@
 #include "pico/cyw43_arch.h"
 #include "../socket.h"
 #include "cyw_ap.h"
-#include "wpa_key.h"
+#include "net_ap.h"
+#include "../wpa_key.h"
 
 enum { DEFAULT_CHANNEL = 6, LAST_CHANNEL = 11 };
+enum { SIGN_OFF_MS = 1000 };           // after joining. The devices may have to follow to another channel before
+enum { REASON_LEAVING = 3 };           // IEEE 802.11: the sender leaves, or has left
+enum { IOCTL_DEAUTH = 201 << 1 | 1 };  // command of the firmware, as in cyw43_ll.h
 
 static uint32_t ip, mask;
 static bool portal, open;
@@ -36,6 +40,32 @@ static bool is_open(void) {
     return !e && on == 1;
 }
 
+// When the board joins another network, the firmware goes on hearing the devices of the access point, but mostly what
+// it sends them does not arrive any more until they join again. So this signs them off. They hear of it at the latest
+// when they send something
+static void sign_off(async_context_t *context, async_at_time_worker_t *worker) {
+    uint8_t macs[CYW_NET_AP_LEASES][6];
+    int n = CYW_NET_AP_LEASES;
+    if (!open)
+        return;
+    cyw43_wifi_ap_get_stas(&cyw43_state, &n, macs[0]);
+    for (int i = 0; i < n; i++) {
+        uint8_t who[12] = {REASON_LEAVING};
+        memcpy(who + 4, macs[i], 6);
+        if (cyw43_ioctl(&cyw43_state, IOCTL_DEAUTH, sizeof who, who, CYW43_ITF_AP)) {
+            async_context_add_at_time_worker_in_ms(context, worker, SIGN_OFF_MS);  // no answer from the chip: once more
+            return;
+        }
+    }
+}
+
+void net_ap_on_link(void) {
+    static async_at_time_worker_t worker = {.do_work = sign_off};
+    async_context_t *context = cyw43_arch_async_context();
+    async_context_remove_at_time_worker(context, &worker);
+    async_context_add_at_time_worker_in_ms(context, &worker, SIGN_OFF_MS);
+}
+
 int cyw_net_ap_stop(void) {
     if (!open)
         return 0;
@@ -54,7 +84,7 @@ int cyw_net_ap(const char *ssid, const char *password, int channel) {
     if (cyw_net_info(&info) || cyw_net_ap_stop())
         return -1;
     uint32_t on = channel ? channel : DEFAULT_CHANNEL;
-    if (cyw43_wifi_link_status(&cyw43_state, CYW43_ITF_STA) == CYW43_LINK_JOIN && station_channel(&on))
+    if (net_joined() && station_channel(&on))
         return -1;
     int r = 0, e = cyw_net_chip_ap_up(ip ? ip : htonl(0xc0a80401), ip ? mask : htonl(0xffffff00), portal, &r);
     if (net_outcome(e, r) < 0)
@@ -62,7 +92,7 @@ int cyw_net_ap(const char *ssid, const char *password, int channel) {
     open = true;
     cyw43_wifi_ap_set_ssid(&cyw43_state, name_bytes, (const uint8_t *)ssid);
     if (key_bytes) {
-        // With the password the firmware would make the key again for everybody who joins, and do nothing else for 2.2 s
+        // With the password the firmware would make the key again for everybody who joins, see wpa_key.h
         char key[64];
         wpa_key(ssid, name_bytes, password, key_bytes, key);
         cyw43_wifi_ap_set_password(&cyw43_state, sizeof key, (const uint8_t *)key);

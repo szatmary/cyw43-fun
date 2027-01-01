@@ -158,9 +158,11 @@ static bool join_home(void) {
     char ip[INET_ADDRSTRLEN];
     joined = !cyw_net_join(home.name, home.password, JOIN_MS) && !cyw_net_info(&info);
     if (!joined) {
-        const char *why = errno == EACCES   ? "wrong password"
-                          : errno == ENOENT ? "the network is not there"
-                                            : strerror(errno);
+        const char *why = errno == EACCES      ? "wrong password"
+                          : errno == EINVAL    ? "a password has 8 to 63 characters"
+                          : errno == ENOENT    ? "the network is not there"
+                          : errno == ETIMEDOUT ? "no answer in time, perhaps the password is wrong"
+                                               : strerror(errno);
         snprintf(state, sizeof state, "{\"state\":\"failed\",\"why\":\"%s\"}", why);
         printf("not joined: %s\n", why);
         cyw_net_leave();  // else the chip goes on trying, on other channels
