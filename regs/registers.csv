@@ -145,7 +145,7 @@ MAC,0x570,TX_PARTS,,,"makes the frame a part of an aggregate: 0x80a = the first 
 MAC,0x572,TX_PART_LENGTH,15:4,BYTES,"length of the part with its checksum, for its delimiter",code,microcode 7.95.49
 MAC,0x574,TX_PARTS_PAD,13:8,COUNT,"number of empty delimiters between the parts, for receivers that need time",code,microcode 7.95.49
 MAC,0x580,TX_WORD_BITS,,,"32 words: which bits of TX_WORD are used, the others come from the sample memory",code,microcode 7.95.49
-MAC,0x5c0,TX_WORD,,,"32 words that replace those of the frame, see TX_REPLACE_LOW. The vendor makes its acknowledgements and Block Acks this way",code,microcode 7.95.49
+MAC,0x5c0,TX_WORD,,,"32 words that replace those of the frame, see TX_REPLACE_LOW. Read when the MAC takes the frame after TX_MOVE, later writes have no effect. The vendor makes its acknowledgements and Block Acks this way",measured,Pico W; microcode 7.95.49
 MAC,0x600,TIME_CONTROL,15,ON,enables counting of TIME_LO,measured,Pico 2 W
 MAC,0x62e,TIME_STEP_LO,,,"2^26 / Wi-Fi CPU clock in MHz, lower 16 bits. Sets the rate of the MAC timers and the slot length. The reset value is for 88 MHz; cyw_radio_start() writes the right one",measured,Pico 2 W; Pico W
 MAC,0x630,TIME_STEP_HI,,,upper bits,measured,Pico 2 W

@@ -2,16 +2,16 @@
 Needs tests/ht.c: python tools/chip_build.py --out build --radio PICO_SDK_PATH --include modules/wifi_mac --header tests/ht_frames.h tests/ht.c
 The network whose channel is used is in the file ~/.cyw43-test-wifi, its first line is the name. See docs/80211n.md"""
 
-import math, os, pathlib, struct, sys, time, zlib
+import collections, math, os, pathlib, struct, sys, time, zlib
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "python"))
 from cyw import *
 
-DBM = 9
+DBM = int(os.environ.get("DBM", 8))
 MBPS = (6.5, 13, 19.5, 26, 39, 52, 58.5, 65)
 CODING = (0x00, 0x08, 0x0A, 0x10, 0x12, 0x19, 0x1A, 0x1C)  # as in MAC_TX_OFDM, from brcmsmac
-LEGACY = {6: (0xB, 0x00), 24: (0x9, 0x10), 54: (0xC, 0x1A)}
+LEGACY = {6: (0xB, 0x00), 24: (0x9, 0x10), 36: (0xD, 0x12), 48: (0x8, 0x19), 54: (0xC, 0x1A)}
 ME, YOU = b"\x02HT\0\0\1", b"\x02HT\0\0\2"
 START, CHECKSUM, LISTEN = 1, 0x4000, 0x10
 
@@ -56,32 +56,45 @@ def aggregate(frames):  # complete, with all checksums
     return d
 
 
+def allowed(n):
+    if n < 0:
+        sys.exit("stopped: the chip has heard no beacon of our access point for this channel and does not send")
+
+
 def send(p, w, rate, ofdm, lsig, count=50, checksum=True, gap=300, busy=0, word=0, late=0, trace=0):
     p.write("frame", w + bytes(-len(w) % 4))
     control = START | LISTEN | (CHECKSUM if checksum else 0)
     n = p.send(struct.pack("<11H", rate, ofdm, lsig, len(w) - 6, control, count, gap, busy, word, late, trace), timeout=20)
+    allowed(n)
     _, a, b = struct.unpack("<3I", p.read("aired", 0, 12))
     return n, a / 96, b / 96
 
 
 def heard(p):
     k = "us kind part status bytes plcp good dbm head".split()
-    return [dict(zip(k, struct.unpack("<I4H6s?b40s", x[:58]))) for x in p.pop("heard")]
+    return [dict(zip(k, struct.unpack("<I4H6s?b96s", x[:116]))) for x in p.pop("heard")]
 
 
-def find(p):  # the channel of our access point, where it is loudest
+def element(d, kind):  # of a beacon
+    d = d[36:]
+    while len(d) >= 2 + (d[1] if len(d) > 1 else 0):
+        if d[0] == kind:
+            return d[2 : 2 + d[1]]
+        d = d[2 + d[1] :]
+
+
+def find(p):  # our access point where it is strongest: the channel that its beacon names, and its address
     name, best = open(os.path.expanduser("~/.cyw43-test-wifi"), "rb").readline().strip(), None
-    for channel in range(1, 14):
+    for channel in range(1, 12):
         p.tune(channel)
         heard(p)
         time.sleep(0.35)
         for h in heard(p):
-            d = h["head"]
-            if d[0] == 0x80 and d[36:].startswith(b"\0") and name.startswith(d[38:]) and d[37] == len(name):
-                best = max(best or (-99, 0), (h["dbm"], channel))
+            if h["head"][0] == 0x80 and element(h["head"], 0) == name and element(h["head"], 3) == bytes([channel]):
+                best = max(best or (-99, 0), (h["dbm"], channel, h["head"][16:22]))
     if not best:
         sys.exit("our network is not there")
-    return best[1]
+    return best[1], struct.pack("<B32s6s", len(name), name, best[2])
 
 
 def kinds(p, t):
@@ -104,10 +117,14 @@ def singles(a, b):
         if b:
             heard(b)
         n, lo, hi = send(a, w, rate, ofdm, lsig)
-        h = [x for x in heard(b) if x["head"][10:16] == ME] if b else []
+        got = heard(b) if b else []
+        h = [x for x in got if x["head"][10:16] == ME]
         x = h[0] if h else None
         print("  %-16s %3d  %6.1f to %6.1f (%5.1f)  %3d" % (name, n, lo, hi, us, len(h)),
               "kind %04x part %04x end %04x bytes %d plcp %s %d dBm" % (x["kind"], x["part"], x["status"], x["bytes"], x["plcp"].hex(), x["dbm"]) if x else "", flush=True)
+        bad = collections.Counter((x["kind"], x["status"], x["plcp"][:4].hex()) for x in got if not x["good"]).most_common(2)
+        if len(h) < 25 and b:
+            print("      not good: " + ", ".join("%d of kind %04x end %04x plcp %s" % (n, *k) for k, n in bad))
     for m, (code, c) in LEGACY.items():
         f = mpdu(m, 300)
         v = code | (len(f) + 4) << 5
@@ -127,7 +144,7 @@ def legacy(mbps, f):
 
 def while_on_air(a, b):
     for name, w, rate, ofdm, lsig in (
-        ("54 Mb/s", legacy(54, mpdu(1, 1500)), 0x41, 2 | LEGACY[54][1] << 8, 0),
+        ("24 Mb/s", legacy(24, mpdu(1, 1500)), 0x41, 2 | LEGACY[24][1] << 8, 0),
         ("MCS 7", ht_sig(7, 0, 1504, 0) + mpdu(1, 1500), 0x42, 2 | CODING[7] << 8, l_sig(7, 0, 1504)),
     ):
         for busy in (0, 1, 0, 1):
@@ -138,21 +155,33 @@ def while_on_air(a, b):
             print("sample memory written while %s is on air: %d, sent %d, good %d; %d words, %d of them wrong" % (name, busy, n, len(got), words, wrong))
 
 
+def power(a, b):  # only downwards
+    print("1500 bytes, good of 50, by the transmit power")
+    for dbm in (8, 5, 2, -1):
+        a.power(dbm)
+        line, level = "", []
+        for mbps in (24, 36, 48, 54):
+            heard(b)
+            send(a, legacy(mbps, mpdu(1, 1500)), 0x41, 2 | LEGACY[mbps][1] << 8, 0)
+            got = [x["dbm"] for x in heard(b) if x["head"][10:16] == ME]
+            level += got
+            line += "  %d Mb/s %2d" % (mbps, len(got))
+        print("  %d dBm:%s, received at %s dBm" % (dbm, line, sorted(level)[len(level) // 2] if level else "?"), flush=True)
+    a.power(DBM)
+
+
 def late(a, b):
-    print("a word replaced so many us after the start of a frame: how often the new, the old, another value arrived")
+    print("the MAC gets the frame so many us after the start: sent/good of 20; with a word from a register")
     for name, w, rate, ofdm, lsig in (
         ("24 Mb/s", legacy(24, mpdu(1, 40)), 0x41, 2 | LEGACY[24][1] << 8, 0),
         ("6 Mb/s", legacy(6, mpdu(1, 40)), 0x41, 2, 0),
     ):
-        for word in (13, 16):
-            line = ""
-            for us in (0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 60):
-                heard(b)
-                send(a, w, rate, ofdm, lsig, count=10, word=word, late=us)
-                v = [x["head"][2 * word - 6 : 2 * word - 4] for x in heard(b) if x["head"][10:16] == ME]
-                new, old = v.count(b"\x22\x22"), v.count(b"\x11\x11")
-                line += "  %d: %d/%d/%d" % (us, new, old, len(v) - new - old)
-            print("  %s word %d%s" % (name, word, line), flush=True)
+        line = ""
+        for us in (0, 1, 2, 4, 8, 12, 16, 20, 30):
+            heard(b)
+            n, _, _ = send(a, w, rate, ofdm, lsig, count=20, word=16, late=us)
+            line += "  %d: %d/%d" % (us, n, sum(x["head"][10:16] == ME and x["head"][26:28] == b"\x11\x11" for x in heard(b)))
+        print("  " + name + line, flush=True)
 
 
 def parts(a, b, m, sizes):
@@ -205,6 +234,7 @@ def by_mac(a, b, m, sizes, head=6, after=None):  # the MAC makes the aggregate. 
     a.write("frame", w + bytes(-len(w) % 4))
     eight = lambda l: struct.pack("<8H", *(l + [0] * (8 - len(l))))
     sent = a.send_parts(struct.pack("<5H", 0x42, 2 | CODING[m] << 8, l_sig(m, 0, total), 5, len(sizes)) + eight(at) + eight(n) + eight(after), timeout=5)
+    allowed(sent)
     _, lo, hi = struct.unpack("<3I", a.read("aired", 0, 12))
     print("aggregate made by the MAC, MCS %d of %s, %d bytes, header %d, after %s us: sent %d, %.1f us (%.1f)" % (m, sizes, total, head, after, sent, hi / 96, air_us(m, 0, total)))
     lines(a, "status %04x move %04x aggregate %04x bytes %4d", lambda x: x[:3])
@@ -216,17 +246,22 @@ if __name__ == "__main__":
     a = chip(sys.argv[1])
     b = chip(sys.argv[2]) if len(sys.argv) > 2 else None
     a.start(1, DBM)
-    channel = find(a)
+    channel, network = find(a)
     print("channel", channel)
+    a.write("network", network)
     a.tune(channel)
     if b:
         b.start(channel, DBM)
     kinds(a, 2)
+    if b:
+        b.write("all", b"\1\0\0\0")
     singles(a, b)
     if b:
+        b.write("all", bytes(4))
         kinds(b, 1)
         for m, sizes in ((0, (100, 100)), (3, (100, 200, 300)), (7, (100, 200, 300, 400))):
             parts(a, b, m, sizes)
+        power(a, b)
         while_on_air(a, b)
         late(a, b)
         send(a, ht_sig(3, 0, 1504, 0) + mpdu(1, 1500), 0x42, 2 | CODING[3] << 8, l_sig(3, 0, 1504), count=1, trace=1)

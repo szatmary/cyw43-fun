@@ -210,7 +210,7 @@ Direct access after `cyw_radio_start()`. Before that the core is in reset, and a
 | 0x18001572 | `MAC_TX_PART_LENGTH` | 15:4 | BYTES | length of the part with its checksum, for its delimiter | code | microcode 7.95.49 |
 | 0x18001574 | `MAC_TX_PARTS_PAD` | 13:8 | COUNT | number of empty delimiters between the parts, for receivers that need time | code | microcode 7.95.49 |
 | 0x18001580 | `MAC_TX_WORD_BITS` |  |  | 32 words: which bits of TX_WORD are used, the others come from the sample memory | code | microcode 7.95.49 |
-| 0x180015c0 | `MAC_TX_WORD` |  |  | 32 words that replace those of the frame, see TX_REPLACE_LOW. The vendor makes its acknowledgements and Block Acks this way | code | microcode 7.95.49 |
+| 0x180015c0 | `MAC_TX_WORD` |  |  | 32 words that replace those of the frame, see TX_REPLACE_LOW. Read when the MAC takes the frame after TX_MOVE, later writes have no effect. The vendor makes its acknowledgements and Block Acks this way | measured | Pico W; microcode 7.95.49 |
 | 0x18001600 | `MAC_TIME_CONTROL` | 15 | ON | enables counting of TIME_LO | measured | Pico 2 W |
 | 0x1800162e | `MAC_TIME_STEP_LO` |  |  | 2^26 / Wi-Fi CPU clock in MHz, lower 16 bits. Sets the rate of the MAC timers and the slot length. The reset value is for 88 MHz; cyw_radio_start() writes the right one | measured | Pico 2 W; Pico W |
 | 0x18001630 | `MAC_TIME_STEP_HI` |  |  | upper bits | measured | Pico 2 W |
