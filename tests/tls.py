@@ -703,7 +703,12 @@ class Test:
                     there.clear()
                     proxy = by_record(server(records).port, half(late, at, forged))
                     fd = t.b.do("request https://%s:%d/" % (NAME, proxy.port))
-                    there.wait(20)
+                    if fd < 0:
+                        ok("request", False, t.b.errno, "%d ms" % (t.b.us / 1000))
+                        continue
+                    end = time.time() + 20
+                    while not there.wait(0.02) and time.time() < end:
+                        t.b.do("poll %d 10" % fd)  # HTTP goes on only inside of calls
                     time.sleep(0.3)
                     known = what == "the body"
                     quiet = [t.b.do("status %d" % fd) == 200] if known else []
