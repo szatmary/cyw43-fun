@@ -63,6 +63,30 @@ side asks again by itself and gets in when a socket is free. It does not do so f
 without room, and gave up after 11 to 14 s. So a server has to be done with its clients faster than that, also when lost
 frames slow it down.
 
+### Waiting for an acknowledgement
+
+lwIP notices a lost segment by its timer, which has steps of 500 ms by default and waits at least 3 of them, twice as
+long after each further loss. The Wi-Fi firmware gives up some frames, more or less of them depending on the access
+point and the air, so there were pauses of 1 to 1.5 s, and 4.5 or 10.5 s when the same segment got lost two or three
+times. `TCP_TMR_INTERVAL` in `chip/lwipopts.h` makes the steps 100 ms now. lwIP gives up a connection after about 5
+minutes without an acknowledgement, in place of 20 or more.
+
+`tests/stream.py` has measured that on a Pico W with a PC, 3 sockets, rings of 2 KB and bytes in both directions at
+once; the programs took turns. Pauses in the data from the board per minute, and the longest one:
+
+| | minutes, before and after | 1 s or more, before | after | longest before | after |
+|---|---|---|---|---|---|
+| Wi-Fi firmware without Bluetooth | 3.7, 4.3 | 4.1 | 0 | 2.3 s | 0.5 s |
+| with Bluetooth, no LE | 2.5, 1.6 | 1.6 | 0 | 2.0 s | 0.5 s |
+| advertising | 2.5, 1.6 | 3.6 | 0 | 1.5 s | 0.7 s |
+| one LE connection, always in use | 2.5, 1.6 | 2.4 | 0 | 2.5 s | 0.5 s |
+| one LE connection after another | 2.5, 1.7 | 3.2 | 0 | 2.0 s | 0.6 s |
+| another access point, without Bluetooth | 1.3, 1.1 | 16.5 | 0 | 3.0 s | 0.9 s |
+| 1.2 % dropped by the chip, without Bluetooth | 3.0, 2.3 | 22.7 | 0.4 | 4.3 s | 1.2 s |
+
+So Bluetooth is not the reason. With 1.2 % dropped the board sends 54 KB/s in place of 34. Pauses of 100 to 250 ms in
+both directions at once stay, about 50 in a minute, also without Bluetooth; they are not from lwIP's timer.
+
 ### Size of the send ring
 
 The send ring limits how much is on its way. 4096 bytes are less than three full segments, too few for the three
@@ -74,6 +98,8 @@ busy room, median and range in KB/s:
 |---|---|---|---|
 | 4096 (default) | 270 (237 to 329) | 43 (27 to 91) | 15 (7 to 27) |
 | 8192 | 394 (263 to 495) | 128 (66 to 507) | 73 (17 to 396) |
+
+This was measured with lwIP's slow timer, see above. With the fast one, 4096 bytes and 1.2 % lost gave 82 to 104 KB/s.
 
 It costs 4.5 KB of chip memory for each socket, which is not there for 8 sockets. Smaller segments, 1024 or 536 bytes
 with the ring of 4096, did not help enough to be an option.

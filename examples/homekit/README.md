@@ -25,7 +25,7 @@ On a Pico W, with the controller of `tests/` on a Mac in the same network, or wi
 | New encrypted connection, median of 10 over Wi-Fi and 5 over Bluetooth | 0.19 s | 0.58 s, or 0.45 s when it resumes an earlier one |
 | Changing a value, median of 20 | 7 to 17 ms | 119 ms |
 | Longest stop of the chip's main loop | 13.3 ms | 11.0 ms |
-| Use without a break: writes, reads, events, new connections | 5 times 240 s, 1187 writes, longest 195 ms | 200 s, 321 writes, longest 365 ms |
+| Use without a break: writes, reads, events, new connections | 75 minutes, 4451 writes, longest 749 ms, no connection lost | 200 s, 321 writes, longest 365 ms |
 
 - The pairings were still there after restarts. In 8 tests each, the board restarted at a chosen step of saving the first pairing. Before the last page was written it came back unpaired, after it paired, and always worked. The flash kept its power in these tests.
 - Over Wi-Fi, 8 connections at a time got every event; a ninth is refused.
@@ -41,7 +41,7 @@ On a Pico W, with the controller of `tests/` on a Mac in the same network, or wi
 | Use without a break | 60 s, 92 changes | 300 s, 475 changes |
 | TCP to the board and back, at the same time | | 111 and 131 KB/s during use, 107 and 116 KB/s with advertisements only |
 
-  Later runs had 52 to 92 KB/s. TCP then sometimes paused, mostly from the board: up to 2.6 s, also with advertisements only, and once over 10 s while new Bluetooth connections were made without a break. Without Bluetooth this was not compared. About one or two in 70 Bluetooth connections fail to begin (reason 3e), with and without TCP; the next try worked.
+  Later runs had 50 to 120 KB/s, depending on the air and the access point. Pauses of TCP of a second and more, seen in these tests, came from the timer of lwIP and not from Bluetooth; they are fixed, see [DESIGN.md](../../modules/net/DESIGN.md). About one or two in 70 Bluetooth connections fail to begin (reason 3e), with and without TCP; the next try worked.
 
 - When saving fails or the application does nothing for 7 s, the phone gets an error, after 5 s at the latest, and the pairings are the same as before, also after a restart. Tested with pairing, adding and removing, over Wi-Fi and over Bluetooth.
 - This example takes 410 KB of flash with Wi-Fi, 225 KB of it the Wi-Fi firmware, 140 KB with Bluetooth alone, and 432 KB with Bluetooth next to TCP/IP. Of the Pico's RAM it uses 8, 6 and 8 KB, without the stacks and the heap.

@@ -9,6 +9,7 @@ pico_enable_stdio_usb(homekit_speed_test 1)
 pico_enable_stdio_uart(homekit_speed_test 0)
 pico_add_extra_outputs(homekit_speed_test)
 
+set(net ${CYW_ROOT}/tests/stream)  # joining, and TCP traffic
 set(cuts -Wl,--wrap=flash_range_erase -Wl,--wrap=flash_range_program)  # see board.c
 if(CYW_BT_HOMEKIT)
   if(CYW_NET_BLUETOOTH)  # next to TCP/IP
@@ -20,7 +21,8 @@ if(CYW_BT_HOMEKIT)
   endif()
   add_executable(homekit_ble_board board.c board_ble.c)
   if(CYW_NET_BLUETOOTH)
-    target_sources(homekit_ble_board PRIVATE board_net.c board_stream.c)
+    target_sources(homekit_ble_board PRIVATE ${net}/board_net.c ${net}/board_stream.c)
+    target_include_directories(homekit_ble_board PRIVATE ${net})
   endif()
   target_link_options(homekit_ble_board PRIVATE ${cuts})
   target_link_libraries(homekit_ble_board ${hk} hardware_watchdog)
@@ -31,7 +33,8 @@ endif()
 
 if(CYW_NET_HOMEKIT)
   include(${CYW_ROOT}/modules/net/net.cmake)
-  add_executable(homekit_board board.c board_ip.c board_net.c)
+  add_executable(homekit_board board.c board_ip.c ${net}/board_net.c)
+  target_include_directories(homekit_board PRIVATE ${net})
   target_link_options(homekit_board PRIVATE ${cuts})
   target_link_libraries(homekit_board cyw_net hardware_watchdog)
   pico_enable_stdio_usb(homekit_board 1)

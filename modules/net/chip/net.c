@@ -838,6 +838,20 @@ void cyw_setup(void) {
     cyw_timer(BT_POLL_US, wake);
 }
 
+static void count_resent(int i) {
+    const struct tcp_pcb *p = sockets[i].tcp;
+    if (!p || sockets[i].kind != NET_TCP || status[i].state == NET_LISTENS)
+        return;
+    if (p->nrtx > sockets[i].resent && p->flags & TF_INFR)
+        health.tcp_fast++;
+    else if (p->nrtx > sockets[i].resent) {
+        health.tcp_timeouts++;
+        health.tcp_rto_ms = LWIP_MAX(health.tcp_rto_ms, (uint32_t)sockets[i].rto * TCP_SLOW_INTERVAL);
+    }
+    sockets[i].resent = p->nrtx;
+    sockets[i].rto = p->rto;
+}
+
 static bool idle(void) {
     if (busy || queue_in != queue_out || CYW_BOX->seq != CYW_BOX->done || !bt_idle())
         return false;
@@ -868,6 +882,7 @@ void cyw_loop(void) {
         seen[i].tx_in = pico[i].tx_in;
         if (status[i].state == NET_FREE)
             continue;
+        count_resent(i);
         if (net_tls(i))
             tls_round(i);
         if (sockets[i].kind == NET_UDP)

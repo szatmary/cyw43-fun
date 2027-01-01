@@ -7,129 +7,21 @@ Each case starts with an accessory that nobody has paired. --list shows the case
 
 import argparse
 import random
-import socket
 import statistics
 import struct
-import threading
 import time
 
 import homekit_serial
 from homekit_ble_controller import Link, broadcast, parse_air, regular, resume, session_of
 from homekit_controller import Controller, Refused, add_pairing, list_pairings
+from homekit_radio import Denied, Radio
 from homekit_saving import saving_fails
 from homekit_serial import run, timed
+from tcp_stream import Stream
 
 CODE = "482-17-593"
 LAMP, LEVEL, HUE, TEMPERATURE = range(4)  # accessory.h
 ON, BRIGHTNESS, NAME = (0x43, 0x25), (0x43, 0x08), (0x3E, 0x23)
-SERVICE_NUMBER = "e604e95da759481787d3aa005083a0d1"
-NUMBER = "dc46f0fe81d24616b5d96abdd796939a"
-APPLE = "-0000-1000-8000-0026bb765291".replace("-", "")
-
-
-class Denied(Exception):
-    """An error of GATT, or the connection has ended."""
-
-
-class Radio(homekit_serial.Board):
-    def start(self, address):
-        end = time.time() + 20
-        while True:
-            try:
-                self.ask("a " + address)
-                return
-            except Denied:
-                assert time.time() < end, "the radio does not start"
-                time.sleep(0.3)
-
-    def ask(self, command, seconds=15):
-        """The lines of the answer. What comes at any time goes to `others`."""
-        self.others = [*getattr(self, "others", []), *self.pending()]
-        self.command(command)
-        out = []
-        while True:
-            line = self.wait("", seconds=seconds)
-            kind, *rest = line.split()
-            if kind == "done":
-                if rest != ["00"]:
-                    raise Denied(rest[0])
-                return out
-            if kind in ("indication", "disconnected", "air"):
-                self.others.append(line)
-                if kind == "disconnected" and command[0] in "shdrw":
-                    raise Denied(line)
-            else:
-                out.append(rest)
-
-    def pending(self):
-        out = []
-        while not self.lines.empty():
-            out.append(self.lines.get())
-        return out
-
-    def other(self, kind, seconds=5):
-        """The next one of this kind, without what came before it."""
-        end = time.time() + seconds
-        while True:
-            self.others += self.pending()
-            while self.others:
-                line = self.others.pop(0)
-                if line.startswith(kind):
-                    return line.split()[1:]
-                if line.startswith("disconnected"):
-                    raise Denied(line)
-            assert time.time() < end, f"no {kind}"
-            time.sleep(0.002)
-
-    # ---- For Link()
-
-    def discover(self):
-        """Fills numbers, {(service type, type): (service iid, iid)}, and handles, {iid: (value, its setup)}."""
-        self.numbers, self.handles = {}, {}
-        for first, last, uuid in self.ask("s"):
-            if not uuid.endswith(APPLE):
-                continue
-            service = None
-            for value, end, _, kind in self.ask(f"h {first} {last}"):
-                if kind == SERVICE_NUMBER:
-                    service = struct.unpack("<H", self.get(value))[0]
-                    continue
-                more = {u: h for h, u in self.ask(f"d {value} {end}")}
-                iid = struct.unpack("<H", self.get(more[NUMBER]))[0]
-                setup = next((h for u, h in more.items() if u.startswith("00002902")), None)
-                self.numbers.setdefault((int(uuid[:8], 16), int(kind[:8], 16)), (service, iid))
-                self.handles[iid] = value, setup
-
-    def get(self, handle):
-        return b"".join(bytes.fromhex(line[0]) for line in self.ask(f"r {handle}") if line)
-
-    def read(self, iid):
-        return self.get(self.handles[iid][0])
-
-    def write(self, iid, data):
-        self.ask(f"w {self.handles[iid][0]} {data.hex()}")
-
-    def subscribe(self, iid):
-        self.ask(f"w {self.handles[iid][1]} 0200")
-
-    def event(self, iid, seconds=5):
-        assert self.other("indication", seconds)[0] == self.handles[iid][0]
-
-    def air(self, fits=lambda data: True, seconds=10):
-        """The next advertisement that fits, with its signal"""
-        self.pending()
-        self.others = []
-        self.ask("l 1")
-        try:
-            end = time.time() + seconds
-            while time.time() < end:
-                *data, signal = self.other("air", seconds)
-                data = bytes.fromhex("".join(data))  # a scan response can be empty
-                if 0xFF in parse_air(data) and fits(data):
-                    return data, int(signal)
-            raise AssertionError("no such advertisement")
-        finally:
-            self.ask("l 0")
 
 
 class Accessory(homekit_serial.Board):
@@ -148,15 +40,6 @@ class Accessory(homekit_serial.Board):
                 return s["paired"] == "1"
             time.sleep(0.2)
         raise AssertionError(f"no accessory: {self.wait('ready')}, {s}")
-
-    def join(self):
-        """Returns the address in the network."""
-        self.secrets = homekit_serial.wifi()
-        self.command("n " + self.secrets[0])
-        self.command("w " + self.secrets[1])
-        line = self.wait("open", "not joined", "no stream", seconds=60).split()
-        assert line[0] == "open", " ".join(line)
-        return line[1]
 
     def connect(self, part=200):
         try:
@@ -370,69 +253,6 @@ def use(b, owner, seconds):
     print(f"{count} changes in {seconds} s, {b.lost} of {len(connections) + b.lost + 1} connections failed to begin:", b.state())
     for name, times in ("write", writes), ("event", events), ("connection with pair-verify", connections):
         print(f"{name}: median {statistics.median(times):.0f} ms, longest {max(times):.0f} ms")
-
-
-class Stream:
-    """TCP with the server of tests/homekit/board_stream.h, both directions as fast as they go."""
-
-    PATTERN = bytes(i % 251 for i in range(251 + 4096))
-
-    def __init__(self, host):
-        self.socket = socket.create_connection((host, 5001), 60)
-        self.sent = self.received = 0
-        self.error, self.ends = None, False
-        self.moved, self.pause = {}, {}  # of each direction: last time, longest time without bytes
-        self.threads = [threading.Thread(target=self.guard, args=(f,)) for f in (self.send, self.receive)]
-        for t in self.threads:
-            t.start()
-        self.measure()
-
-    def guard(self, move):
-        try:
-            while not self.ends:
-                move()
-        except Exception as e:
-            if not self.ends:
-                self.error = self.error or e
-
-    def count(self, direction):
-        now = time.time()
-        self.pause[direction] = max(self.pause.get(direction, 0), now - self.moved.get(direction, now))
-        self.moved[direction] = now
-
-    def send(self):
-        at = self.sent % 251
-        self.sent += self.socket.send(self.PATTERN[at : at + 4096])
-        self.count("out")
-
-    def receive(self):
-        data = self.socket.recv(4096)
-        at = self.received % 251
-        if self.ends and not data:
-            return
-        assert data and data == self.PATTERN[at : at + len(data)], "other bytes than the board has sent"
-        self.received += len(data)
-        self.count("in")
-
-    def measure(self, name=None):
-        """Throughput since the last call"""
-        assert not self.error, self.error
-        now = time.time(), self.sent, self.received
-        if name:
-            seconds, sent, received = (a - b for a, b in zip(now, self.last))
-            print(f"TCP {name}: {sent / seconds / 1000:.0f} KB/s to the board, {received / seconds / 1000:.0f} KB/s back,"
-                  f" longest pause {self.pause['out']:.1f} and {self.pause['in']:.1f} s")
-        self.last, self.pause = now, {"out": 0, "in": 0}
-
-    def close(self, b):
-        self.ends = True
-        self.socket.shutdown(socket.SHUT_WR)
-        for t in self.threads:
-            t.join()
-        self.socket.close()
-        line = b.wait("stream")
-        assert line.endswith("wrong=0"), line
-        assert not self.error, self.error
 
 
 def case_traffic(b):

@@ -94,6 +94,15 @@ class Board:
                 return
         raise AssertionError(f"no restart, but {seen[-5:]}")
 
+    def join(self):
+        """Returns the address in the network."""
+        self.secrets = wifi()
+        self.command("n " + self.secrets[0])
+        self.command("w " + self.secrets[1])
+        line = self.wait("open", "not joined", "no stream", seconds=60).split()
+        assert line[0] == "open", " ".join(line)
+        return line[1]
+
     def restart(self, command="restart"):
         since = time.time()
         self.command(command)

@@ -40,6 +40,8 @@ typedef struct {
         struct tcp_pcb *tcp;
         struct udp_pcb *udp;
     };
+    uint8_t resent;      // p->nrtx and p->rto in the last round
+    int16_t rto;
     uint32_t tx_given;  // up to here lwIP has the ring
     uint32_t unacked;   // bytes from net_write() not acknowledged yet. lwIP may need them in the ring
     uint32_t closes_at;  // 0 = not closing
