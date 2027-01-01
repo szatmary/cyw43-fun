@@ -96,6 +96,23 @@ class Server(unittest.TestCase):
         s.sendall(data)
         return read_all(s)
 
+    def until_broken(self, data):
+        """Everything the server sends for these bytes until it ends or resets the connection. macOS loses a reset now and
+        then, 3 of 1528 when many come fast. The server's side is gone then too, and answers more bytes with another one."""
+        s, got = self.connect(), b""
+        s.settimeout(1)
+        with contextlib.suppress(ConnectionError):
+            s.sendall(data)
+            for _ in range(5):
+                try:
+                    while part := s.recv(65536):
+                        got += part
+                    return got
+                except TimeoutError:
+                    s.sendall(b"\r\n")
+            self.fail("still open")
+        return got
+
     def status(self, data):
         return int(self.ask(data).split(b" ")[1])
 
@@ -178,8 +195,7 @@ class Server(unittest.TestCase):
         self.assertEqual(self.get(self.client(), "GET", "/wrong"), (200, b"refused"))
         self.assertEqual(self.get(self.client(), "GET", "/nothing")[0], 500)
         self.assertEqual(self.get(self.client(), "GET", "/much"), (200, b"hello"))
-        with self.assertRaises((http.client.IncompleteRead, ConnectionResetError)):
-            self.get(self.client(), "GET", "/little")
+        self.assertTrue(self.until_broken(b"GET /little HTTP/1.1\r\nHost: h\r\n\r\n").endswith(b"\r\n\r\nshort"))
 
     def test_body_limit(self):
         self.assertEqual(self.get(self.client(), "POST", "/echo", bytes(4999)), (200, bytes(4999)))
