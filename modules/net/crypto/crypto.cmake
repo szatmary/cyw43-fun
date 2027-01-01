@@ -8,7 +8,7 @@
 # -Os costs little speed here, and the linker drops the functions nobody uses.
 # crypto_slices.c contains monocypher.c.
 include_guard(GLOBAL)
-set(dir ${CMAKE_CURRENT_LIST_DIR})
-cyw_add_library(cyw_crypto SOURCES ${dir}/crypto_slices.c ${dir}/monocypher-ed25519.c ${dir}/crypto_random.c
-  ${dir}/sha256.c ${dir}/sha256_rom.c INCLUDES ${dir} ${CYW_ROOT}/chip ${CYW_ROOT}/include OPTIONS -Os)
-unset(dir)
+set(crypto_dir ${CMAKE_CURRENT_LIST_DIR})
+cyw_add_library(cyw_crypto SOURCES ${crypto_dir}/crypto_slices.c ${crypto_dir}/monocypher-ed25519.c ${crypto_dir}/crypto_random.c
+  ${crypto_dir}/sha256.c ${crypto_dir}/sha256_rom.c INCLUDES ${crypto_dir} ${CYW_ROOT}/chip ${CYW_ROOT}/include OPTIONS -Os)
+unset(crypto_dir)

@@ -15,6 +15,13 @@
 #if CYW_NET_MDNS
 #include "../mdns/net_mdns.h"
 #endif
+#if CYW_NET_BLUETOOTH
+#include "../../bluetooth/chip/bt.h"
+#else  // as if it never had anything to do
+enum { BT_POLL_US = 10000 };
+static void bt_loop(void) {}
+static bool bt_idle(void) { return true; }
+#endif
 
 _Static_assert(!(CYW_NET_RX_BYTES & (CYW_NET_RX_BYTES - 1)) && !(CYW_NET_TX_BYTES & (CYW_NET_TX_BYTES - 1)),
                "the rings need a power of two");
@@ -740,11 +747,11 @@ CYW_CALL(int, resolve, const char text[CYW_NET_NAME]) {
 static void wake(void) {}  // the timer only ends cyw_sleep()
 
 void cyw_setup(void) {
-    cyw_timer(10000, wake);
+    cyw_timer(BT_POLL_US, wake);
 }
 
 static bool idle(void) {
-    if (busy || queue_in != queue_out || CYW_BOX->seq != CYW_BOX->done)
+    if (busy || queue_in != queue_out || CYW_BOX->seq != CYW_BOX->done || !bt_idle())
         return false;
     for (int i = 0; i < CYW_NET_SOCKETS; i++)
         if (status[i].state != NET_FREE && (pico[i].rx_out != seen[i].rx_out || pico[i].tx_in != seen[i].tx_in))
@@ -777,6 +784,7 @@ void cyw_loop(void) {
         else
             step_tcp(i);
     }
+    bt_loop();
     health.stack_left = cyw_stack_left();
     health.longest_us = LWIP_MAX(health.longest_us, cyw_time_us() - start);
     uint32_t was = cyw_lock();  // an interrupt from here on ends the sleep at once
