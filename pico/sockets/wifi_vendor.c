@@ -210,7 +210,7 @@ static void remember(const char *name) {
 
 static int request(const char *ssid, const char *secret, bool with_wpa3, const found_t *to) {
     uint32_t auth = with_wpa3 ? CYW43_AUTH_WPA3_SAE_AES_PSK : open_network ? CYW43_AUTH_OPEN : CYW43_AUTH_WPA2_MIXED_PSK;
-    // Without this the firmware itself goes down to WPA2 where an access point has no WPA3, see DESIGN.md
+    // Without this the firmware itself goes down to WPA2 where an access point has no WPA3, see docs/protocols.md
     static const char name[] = "sae_transition_mode";
     uint8_t off[sizeof name + 4] = {0};
     memcpy(off, name, sizeof name);
