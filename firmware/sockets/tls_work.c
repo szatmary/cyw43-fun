@@ -103,10 +103,13 @@ static void begin(br_ssl_engine_context *engine, size_t unused) {
     inside.refused = 0;  // an old session: there is a full handshake instead
 }
 
+static void erase_stack(void) {
+    for (int k = 0; k < WORK_STACK / 4; k++)
+        work_stack[k] = UNUSED;
+}
+
 void work_begin(const void *owner, const tls_peer_t *peer, uint8_t *out, uint32_t out_bytes) {
     uint8_t seed[32];
-    for (int k = 0; k < WORK_STACK / 4; k++)  // also erases the secrets of the last one
-        work_stack[k] = UNUSED;
     work.owner = owner;
     work.peer = peer;
     inside.stack = work_stack + WORK_STACK / 4 - 9;  // what change_stack() takes
@@ -114,6 +117,8 @@ void work_begin(const void *owner, const tls_peer_t *peer, uint8_t *out, uint32_
     tls_client_setup(&work.client, inside.in, sizeof inside.in, out, out_bytes);
     br_hmac_drbg_generate(&chance, seed, sizeof seed);
     br_ssl_engine_inject_entropy(&work.client.eng, seed, sizeof seed);
+    memset(seed, 0, sizeof seed);
+    __asm volatile("" : : "r"(seed) : "memory");  // keeps the clearing
     work_run(begin, 0);  // not here: the program may have to decide about an old session
 }
 
@@ -128,6 +133,7 @@ void work_end(void) {
         left++;
     if (left * 4 < health.tls_stack_left)
         health.tls_stack_left = left * 4;
+    erase_stack();
     memset(&work, 0, sizeof work);
     memset(&inside, 0, sizeof inside);
 }
@@ -151,6 +157,8 @@ int work_failed(void) {
 CYW_CALL(void, tls_seed, const uint8_t seed[NET_TLS_SEED_BYTES]) {
     br_hmac_drbg_init(&chance, &br_sha256_vtable, seed, NET_TLS_SEED_BYTES);
     health.tls_stack_left = WORK_STACK;
+    if (!work_seeded)
+        erase_stack();  // for the first handshake. work_end() does it for the next ones
     work_seeded = true;
 }
 
