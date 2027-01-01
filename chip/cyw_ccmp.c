@@ -19,8 +19,9 @@ static void go(bool ofdm) {
     REG16(MAC_AES_CONTROL) = ofdm ? GO | MAC_AES_CONTROL_OFDM_M : GO;
 }
 
-void cyw_ccmp_go_on(const uint16_t key[8], bool ofdm) {
+void cyw_ccmp_go_on(const uint16_t key[8], bool ofdm, void *room, uint32_t bytes) {
     uint32_t t = cyw_time_us();
+    cyw_rx_to(room, bytes);
     load(key);
     while (REG16(MAC_RX_BYTES) <= NUMBER_AT + NUMBER + BLOCK && cyw_time_us() - t < 500) {
     }

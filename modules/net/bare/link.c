@@ -37,13 +37,13 @@ static uint32_t looked;     // cycles, end of the last look
 
 wmac_frame_t *mac_place(void) {
     if (unused_count)
-        return unused[unused_count - 1];
+        return unused[--unused_count];
     radio.full++;
     return NULL;
 }
 
-void mac_take(const wmac_frame_t *m) {  // the one from mac_place()
-    queue[queue_in % QUEUE] = unused[--unused_count];
+void mac_take(wmac_frame_t *m) {
+    queue[queue_in % QUEUE] = m;
     publish();
     queue_in++;
 }

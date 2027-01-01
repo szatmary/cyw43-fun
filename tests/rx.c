@@ -49,7 +49,7 @@ static void hear(void) {  // a frame is on air
     bytes = length((uint8_t *)w + 2);
     bool go = bytes > 100 && bytes <= MOST && REG16(MAC_RX_STATUS) & MAC_RX_STATUS_SIGNAL_M;
     if (go)
-        cyw_rx_go_on();
+        cyw_rx_go_on(room, sizeof room);
     while (REG16(MAC_RX_STATUS) & MAC_RX_STATUS_SIGNAL_M && cyw_time_us() - t < 25000) {
     }
     if (go) {
@@ -65,7 +65,7 @@ static void hear(void) {  // a frame is on air
                 result[4] = bytes;
         } else {
             result[2]++;
-            cyw_rx_start(room, sizeof room);
+            cyw_rx_start();
         }
     }
     drop();
@@ -77,7 +77,7 @@ CYW_CALL(int, listen, uint32_t channel, uint32_t ms) {
         return e;
     REG32(MAC_CONTROL) = 0x04000400 | MAC_CONTROL_SHARED_M;
     REG16(MAC_RX_EXPECT) = 0;
-    cyw_rx_start(room, sizeof room);
+    cyw_rx_start();
     drop();
     for (int i = 0; i < 5; i++)
         result[i] = 0;

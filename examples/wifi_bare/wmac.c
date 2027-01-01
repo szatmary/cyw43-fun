@@ -30,11 +30,11 @@ enum {
 #include "mac.h"
 #else
 CYW_QUEUE(wmac_frame_t, frames, 24);
-static wmac_frame_t *mac_place(void) {  // for the next frame, NULL = none
+static wmac_frame_t *mac_place(void) {  // for a frame
     static wmac_frame_t m;
     return &m;
 }
-static void mac_take(const wmac_frame_t *m) {  // it is complete
+static void mac_take(wmac_frame_t *m) {  // it is complete
     cyw_push(frames, m);
 }
 #endif
@@ -43,7 +43,12 @@ static uint8_t me[6], home[6];  // home: the access point, zeros = searching, be
 static uint16_t aes_key[8];
 static uint8_t key_number;  // 0 = no key
 static bool runs;
-static uint32_t room[(CYW_RX_FRAME + WMAC_MOST + 20) / 4] __attribute__((aligned(16)));
+static wmac_frame_t *next;  // for the next frame, NULL = there was no room
+_Static_assert(offsetof(wmac_frame_t, data) == CYW_RX_FRAME, "where the DMA puts a frame");
+
+static bool have_place(void) {
+    return next || (next = mac_place());
+}
 
 // ---- checksum ----------------------------------------------------------------------------------
 
@@ -148,7 +153,7 @@ static int long_one(const uint8_t *b, bool ours) {
         return DROP;
     if (ours)
         return key_number && f[1] & HIDDEN ? OPEN : DROP;
-    return f[4] & 1 ? CHECK : DROP;
+    return f[4] & 1 && have_place() ? CHECK : DROP;
 }
 
 enum { NOTHING, HEARD, ACK };
@@ -168,12 +173,13 @@ static int give(const uint8_t *f, uint32_t bytes, bool ours, uint8_t opened, int
         }
         memcpy(last, f + 22, 2);
     }
-    wmac_frame_t *m = mac_place();
-    if (!m)
+    if (!have_place())
         return HEARD;
-    m->bytes = bytes, m->dbm = dbm, m->opened = opened;
-    memcpy(m->data, f, bytes);
-    mac_take(m);
+    if (f != next->data)
+        memcpy(next->data, f, bytes);
+    next->bytes = bytes, next->dbm = dbm, next->opened = opened;
+    mac_take(next);
+    next = NULL;
     return HEARD;
 }
 
@@ -238,7 +244,7 @@ static int hear(void) {
         }
         if (i == ASK && !asked) {
             asked = true;
-            ours = wants_answer(f) && mac_place();  // without room it must not be acknowledged, then it comes again
+            ours = wants_answer(f) && have_place();  // without room it must not be acknowledged, then it comes again
             if (more && foreign(f, ours)) {
                 skips = true, since = t;
                 return HEARD;
@@ -248,9 +254,9 @@ static int hear(void) {
             if (HEAD + length(b + 2) > ROOM)
                 way = long_one(b, ours);
             if (way == OPEN)
-                cyw_ccmp_go_on(aes_key, mac_is_ofdm(b + 2));
+                cyw_ccmp_go_on(aes_key, mac_is_ofdm(b + 2), next, sizeof *next);
             else if (way == CHECK)
-                cyw_rx_go_on();
+                cyw_rx_go_on(next, sizeof *next);
         }
     }
     if (way == DROP) {
@@ -264,12 +270,12 @@ static int hear(void) {
         }
         if (way == OPEN)
             cyw_ccmp_stop();
-        f = (const uint8_t *)room + CYW_RX_FRAME, bytes = HEAD + length(b + 2);
+        f = next->data, bytes = HEAD + length(b + 2);
     }
     int8_t dbm = REG16(MAC_RX_RSSI);
     mac_drop();
     if (!there) {
-        cyw_rx_start(room, sizeof room);
+        cyw_rx_start();
         count.missing++;
         return HEARD;
     }
@@ -432,7 +438,7 @@ CYW_CALL(int, start, const uint8_t address[6], int dbm) {
         return e;
     memcpy(me, address, 6);
     crc_begin();
-    cyw_rx_start(room, sizeof room);
+    cyw_rx_start();
     mac_setup();
     mac_timing();
     cyw_radio_power(dbm);
