@@ -456,7 +456,11 @@ class Test:
         while (r := t.b.do("recv %d" % fd)) > 0:
             got.append(r)
         ok("server ends with a goodbye", sum(got) == 5000 and r == 0, got, r, t.b.errno)
-        ok("sending after it", t.b.do("send %d 100" % fd) == -1, t.b.errno)
+        # As with TCP, sending can still work for a moment after the other side has closed
+        end = time.time() + 1
+        while (r := t.b.do("send %d 100" % fd)) != -1 and time.time() < end:
+            pass
+        ok("sending after it", r == -1, t.b.errno)
         t.b.do("close %d" % fd)
         fd = t.open()
         t.b.do("ask %d cut 5000" % fd)
