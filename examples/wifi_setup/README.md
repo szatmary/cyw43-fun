@@ -25,6 +25,6 @@ The Pico does not send option 114: its address has to be `https` with a certific
 
 - **Name and password are in the flash of the Pico without encryption.** Who has the board can read them.
 - The setup page is `http`. Everybody who knows the password of the setup network can listen.
-- The radio has one channel. When the Pico joins the home network, its own network moves to that channel, and the phone may have to join again. The page goes on asking until it gets an answer.
+- The radio has one channel. When the Pico joins the home network, its own network moves to that channel, and the phone has to join again. The page goes on asking until it gets an answer.
 - If the home network also uses the addresses 192.168.4.x, the Pico cannot reach all of its devices until its own network has closed.
 - One request at a time. While the Pico joins a network, the page gets no answers.
