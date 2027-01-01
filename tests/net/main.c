@@ -16,6 +16,9 @@
 #if CYW_NET_AP
 #include "cyw_ap.h"
 #endif
+#if CYW_NET_REKEY
+#include "rekey.h"
+#endif
 #if CYW_NET_HTTP
 #include "cyw_http.h"
 #endif
@@ -294,6 +297,10 @@ const command_t platform_commands[] = {
     {"ap_stop", 0, do_ap_stop},
     {"ap_address", 2, do_ap_address},
     {"stations", 0, do_stations},
+#endif
+#if CYW_NET_REKEY
+    {"rekey", 1, do_rekey},
+    {"events", 0, do_events},
 #endif
 #if CYW_NET_HTTP
     {"http_serve", 2, do_http_serve},

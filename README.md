@@ -497,6 +497,7 @@ To build the examples, set `PICO_SDK_PATH` and run `cmake -S examples -B build -
 | `tests/tls.py` | TLS of `modules/net`, with `tests/tls` on the board; the PC makes certificates, good and bad ones, and is the server |
 | `tests/net.py` | sockets of `modules/net`, with `tests/net` on the board and the PC as the peer; `--native` checks the tests with the sockets of a Mac |
 | `tests/ap.py` | access point of `modules/net` between two boards with `tests/net` |
+| `tests/rekey.py` | new WPA2 keys while connections are open, between two boards with `tests/net`, built with `-DCYW_NET_AP=ON -DCYW_NET_REKEY=ON` |
 | `tests/api`, `tests/host_log` | host–chip communication tests; `host_log` prints the result on USB |
 | `tests/bt_bus` | passive BLE reception interleaved with RAM transfers. Build with `-DCYW_GUARD=1` and open USB serial to run |
 | `tests/bt_ram.py` | how much RAM the vendor Bluetooth firmware leaves free, with a board running the monitor. Does not work with this firmware: it refuses the command to read its RAM (status 0x12) for every address and length |

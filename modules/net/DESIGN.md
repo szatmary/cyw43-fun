@@ -271,6 +271,32 @@ chip together with Bluetooth, ESPHome or HomeKit; CMake refuses that.
 
 `tests/ap_native.py` tests both servers on the PC, `tests/ap.py` the whole with two boards.
 
+## New WPA2 keys
+
+An access point can give its devices new keys while they are connected. The group key encrypts broadcasts and multicast,
+the pairwise keys everything else. The firmware of the station does this alone and reports each new key with the event
+`PSK_SUP`, status 6, the same as after joining. `socket.c` changes nothing then: link, address and sockets stay.
+
+The firmware of our access point never renews a key, and no command for it was found. With `CYW_NET_REKEY`,
+`tests/net/rekey_chip.c` makes its authenticator do it. Measured with two boards on 1 January 2027:
+
+- New group keys did no harm. 24 MB over TCP, half in each direction, arrived with a new key every 2 to 5 s, in 10.2 to
+  11.9 s for 6 MB; without new keys it was 9.1 to 12.3 s. After each of 10 renewals 10 of 10 broadcasts arrived. When the
+  access point used a new key that it had not told, none of 50 did, so the test would notice a wrong key.
+  An earlier run, with DHCP leases of 60 s, lost a TCP connection while keys were renewed. Two HomeKit runs with such leases
+  lost theirs without new keys, so the lease is the likely cause; with the default of 600 s it did not happen again.
+- While there was TCP traffic, the access point did not take the answer to 7 of 13 new group keys, though the station
+  reported each one. Why is not known. Ours ignores that; another access point may sign the device off.
+- New pairwise keys can end the connection. While the station was sending, 2 of 2 renewals did: the firmware reported the
+  new keys, then frames that it could not decrypt (`ICV_ERROR`), and the driver joined again. Open TCP connections did not
+  survive. The supplicant in the ROM installs the new keys right after it has queued its last message, so that one
+  may leave with the new key, which the access point does not have yet. That is read from the code, not measured.
+- At other times a renewal of the pairwise keys seldom completes: it did in one run, ended the connection in two others,
+  and mostly the station did not react to the first message, so the old keys stayed in use. That also happened in all 5
+  renewals while the access point was sending. Why is not known.
+
+`tests/rekey.py` repeats this. Nothing was measured with the access point of another maker.
+
 ## HomeKit
 
 - `hk_pair.c` (pairing) and `hk_values.c` (the accessory's values) know no transport. `hk_ip.c` puts them on HTTP with

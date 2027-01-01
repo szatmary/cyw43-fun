@@ -29,6 +29,7 @@ On a Pico W, with the controller of `tests/` on a Mac in the same network, or wi
 
 - The pairings were still there after restarts. In 8 tests each, the board restarted at a chosen step of saving the first pairing. Before the last page was written it came back unpaired, after it paired, and always worked. The flash kept its power in these tests.
 - Over Wi-Fi, 8 connections at a time got every event; a ninth is refused.
+- With 37 new WPA2 group keys in 3 minutes, from a second Pico W as the access point, nothing was lost: 173 writes, the longest 134 ms, and 20 of 20 questions by multicast answered (`tests/rekey.py`). New pairwise keys can interrupt the Wi-Fi connection, see [DESIGN.md](../../modules/net/DESIGN.md#new-wpa2-keys); HomeKit was not tested with them.
 - A wrong setup code is refused, and the right one works afterwards.
 - Over Bluetooth, a phone that connects and says nothing is disconnected after 10 s. Finding all services takes 5.5 s, only the first time.
 - Bluetooth next to TCP/IP (`-DCYW_BT_HOMEKIT=ON -DCYW_BT_BONDING=OFF -DCYW_NET_BLUETOOTH=ON`) works too, also with TCP in both directions at the same time as fast as it goes:
