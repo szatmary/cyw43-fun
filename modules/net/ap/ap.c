@@ -81,18 +81,6 @@ static int set_mac(const uint8_t station[6], uint8_t mac[6]) {
     return cyw43_ioctl(&cyw43_state, CYW43_IOCTL_SET_VAR, sizeof data, data, CYW43_ITF_STA) ? net_fail(EIO) : 0;
 }
 
-// The driver gives the firmware the same text for WPA2 and WPA3, and that is the finished key of WPA2. WPA3 needs the
-// password
-static int set_wpa3_password(const char *password) {
-    static const char name[] = "sae_password";
-    uint8_t data[sizeof name + 2 + 128] = {0};
-    size_t bytes = strlen(password);
-    memcpy(data, name, sizeof name);
-    data[sizeof name] = bytes;
-    memcpy(data + sizeof name + 2, password, bytes);
-    return cyw43_ioctl(&cyw43_state, CYW43_IOCTL_SET_VAR, sizeof data, data, CYW43_ITF_AP) ? net_fail(EIO) : 0;
-}
-
 int cyw_net_ap_stop(void) {
     if (!open)
         return 0;
@@ -113,7 +101,13 @@ int cyw_net_ap(const char *ssid, const char *password, int channel) {
     if (channel < 0 || channel > LAST_CHANNEL || security < CYW_AP_WPA2 || security > CYW_AP_WPA3 ||
         (security != CYW_AP_WPA2 && kind != SECRET_PASSWORD))
         return net_fail(EINVAL);
-    if (cyw_net_info(&info) || net_key(ssid, password, key) || cyw_net_ap_stop())
+    if (cyw_net_info(&info))
+        return -1;
+    if (security != CYW_AP_WPA2)
+        strcpy(key, password);  // WPA3 needs it
+    else if (net_key(ssid, password, key))
+        return -1;
+    if (cyw_net_ap_stop())
         return -1;
     uint32_t on = channel ? channel : DEFAULT_CHANNEL;
     if (net_joined() && station_channel(&on))
@@ -130,7 +124,7 @@ int cyw_net_ap(const char *ssid, const char *password, int channel) {
     cyw43_wifi_ap_set_auth(&cyw43_state, secret ? auth[security] : CYW43_AUTH_OPEN);
     cyw43_wifi_ap_set_channel(&cyw43_state, on);
     cyw43_wifi_set_up(&cyw43_state, CYW43_ITF_AP, true, cyw43_arch_get_country_code());
-    if (is_open() && (security == CYW_AP_WPA2 || !set_wpa3_password(password)))
+    if (is_open())
         return 0;
     cyw_net_ap_stop();
     return net_fail(EIO);
