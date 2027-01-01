@@ -1,4 +1,4 @@
-// Test program for modules/net, driven by tests/net.py over USB. The commands are in ops.h; here are those that only the
+// Test program for the sockets, driven by tests/net.py over USB. The commands are in ops.h; here are those that only the
 // board has. A command over its time limit, a crash and a stopped timer interrupt end in a restart by the watchdog.
 #include <malloc.h>
 #include <stdio.h>
@@ -60,10 +60,6 @@ bool platform_read_line(char *line, size_t size) {
         int c = getchar_timeout_us(10000);
         if (c == PICO_ERROR_TIMEOUT) {
             cyw_print_log();
-#if CYW_NET_BARE
-            cyw_net_info_t info;
-            cyw_net_info(&info);  // joining needs the calls
-#endif
         } else if (c == '\n') {
             line[n] = 0;
             return whole;
@@ -209,9 +205,8 @@ static void do_radio(char **a, int n) {  // since the last time
         return;
     }
     before = now;
-    ops_ok("ms=%lu irq_percent=%lu deaf_us=%lu full=%lu tries=%lu lost=%lu send_us=%lu good=%lu bad=%lu answered=%lu "
-           "again=%lu missing=%lu sent=%lu", us / 1000, (uint32_t)(c.cycles / 96ull * 100 / us), c.deaf / 96, c.full, c.tries,
-           c.lost, c.send_us, w.good, w.bad, w.acknowledged, w.again, w.missing, w.sent);
+    ops_ok("ms=%lu irq_percent=%lu deaf_us=%lu full=%lu good=%lu bad=%lu answered=%lu "
+           "again=%lu missing=%lu sent=%lu lost=%lu", us / 1000, (uint32_t)(c.cycles / 96ull * 100 / us), c.deaf / 96, c.full, w.good, w.bad, w.acknowledged, w.again, w.missing, w.sent, w.lost);
 }
 #else
 // The Pico does nothing for the chip meanwhile, as if it were asleep
@@ -284,6 +279,16 @@ static void do_memory(char **a, int n) {
                h.lwip_assert);
 }
 
+static void do_frames(char **a, int n) {  // since the start
+    net_health_t h;
+    int e = cyw_net_chip_read_health(&h);
+    if (e)
+        chip_result(e);
+    else
+        ops_ok("in=%lu out=%lu no_send=%lu timeouts=%lu fast=%lu", h.frames_in, h.frames_out, h.no_send, h.tcp_timeouts,
+               h.tcp_fast);
+}
+
 static void do_loss(char **a, int n) {  // of 256 frames
     chip_result(cyw_net_chip_write_loss(strtoul(a[0], NULL, 0)));
 }
@@ -333,6 +338,7 @@ const command_t platform_commands[] = {
     {"hold", 1, do_hold},
 #endif
     {"memory", 0, do_memory},
+    {"frames", 0, do_frames},
     {"loss", 1, do_loss},
     {"restart", 0, do_restart},
     {"boot", 0, do_boot},

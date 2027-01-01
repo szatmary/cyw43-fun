@@ -1,4 +1,4 @@
-"""Access point of modules/net:  python tests/ap.py PORT_A PORT_B [case ...]
+"""Access point, addons/ap:  python tests/ap.py PORT_A PORT_B [case ...]
 
 Two boards with the program tests/net, built with CYW_NET_AP and CYW_NET_HTTP. A opens a network with a random name and
 password, B joins it. Both stop at the end. The PC only sends commands over USB, except in the case `both`: there A also

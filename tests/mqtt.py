@@ -1,4 +1,4 @@
-"""MQTT client of modules/net with Mosquitto:  python tests/mqtt.py PORT [case ...] [--tls]
+"""MQTT client of pico/mqtt with Mosquitto:  python tests/mqtt.py PORT [case ...] [--tls]
 
 The board has the program tests/net, built with CYW_NET_MQTT, for --tls also with CYW_NET_TLS. The PC has to be on the same
 network and needs mosquitto, mosquitto_pub, mosquitto_sub and mosquitto_passwd in PATH; without them nothing is tested. The
@@ -376,6 +376,29 @@ def keepalive(t):
     ok("pings", 14 <= pings[0] <= 17 and pings[0] == pings[1], *pings)
     b.publish("down/x", b"there?")
     ok("still connected", t.receive(fd)[0] == "down/x" and b.count("New client connected") == 2)  # the PC is the other one
+
+
+@case
+def asleep(t):
+    "The Pico does nothing for 30 s, with a keepalive of 5 s: nothing to read, more than there is room for, a dead broker"
+    b = t.use()
+    fd = t.open(keep=5)
+    t.subscribe(fd, "down/#")
+    for what, count in ("nothing comes", 0), ("nobody reads what comes", 200):
+        if count:
+            b.publish_many("down/x", [numbered(i, 1400) for i in range(count)])
+        known = b.count("Received PINGREQ from board")
+        t.d.do("hold 30000", 40)
+        pings = b.count("Received PINGREQ from board") - known
+        ok("pings while " + what, 6 <= pings <= 9, pings)
+        t.d.start("mqtt exchange %d up/x 1 1400 0 20 0 %d" % (fd, count), 60)
+        r = t.d.finish()
+        ok("then all messages", r.ok and got(r)["in"] == count, *r.words)
+    ok("on the same connection", b.count("New client connected from") == 2)  # the other one has sent the messages
+    t.way.frozen = True
+    t.d.do("hold 30000", 40)
+    r = t.d.call("mqtt receive %d" % fd)
+    ok("a dead broker is known afterwards", r.words[0] == "ETIMEDOUT" and r.us < 1e6, *r.words, "%.0f ms" % (r.us / 1000))
 
 
 @case

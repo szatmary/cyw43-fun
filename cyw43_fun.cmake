@@ -49,17 +49,17 @@ option(CYW_FIRMWARE_COMPRESSED "Store the Wi-Fi firmware and the programs for th
 if(CYW_FIRMWARE_COMPRESSED)
   set(CYW_PACK --pack)
   set(CYW_PACK_DEFINITION CYW_FIRMWARE_COMPRESSED=1)
-  set(CYW_PACK_SOURCE ${CYW_ROOT}/host/cyw_packed.c ${CYW_ROOT}/host/cyw_unpack.c)
+  set(CYW_PACK_SOURCE ${CYW_ROOT}/pico/bus/cyw_packed.c ${CYW_ROOT}/pico/bus/cyw_unpack.c)
 endif()
-set(CYW_PACK_FILES ${CYW_ROOT}/tools/pack.py ${CYW_ROOT}/chip/unpack.h ${CYW_ROOT}/chip/unpack.c ${CYW_ROOT}/chip/unpack.ld
-  ${CYW_ROOT}/chip/unpack_boot.S)
+set(CYW_PACK_FILES ${CYW_ROOT}/tools/pack.py ${CYW_ROOT}/firmware/base/unpack.h ${CYW_ROOT}/firmware/base/unpack.c ${CYW_ROOT}/firmware/base/unpack.ld
+  ${CYW_ROOT}/firmware/base/unpack_boot.S)
 
 add_library(cyw_host INTERFACE)
-target_sources(cyw_host INTERFACE ${CYW_ROOT}/host/cyw_host.c ${CYW_ROOT}/host/cyw_program.c ${CYW_ROOT}/host/cyw_log.c ${CYW_PACK_SOURCE})
+target_sources(cyw_host INTERFACE ${CYW_ROOT}/pico/bus/cyw_host.c ${CYW_ROOT}/pico/bus/cyw_program.c ${CYW_ROOT}/pico/bus/cyw_log.c ${CYW_PACK_SOURCE})
 target_include_directories(cyw_host INTERFACE ${CYW_ROOT}/include)
 target_compile_definitions(cyw_host INTERFACE ${CYW_PACK_DEFINITION})
 target_link_libraries(cyw_host INTERFACE pico_stdlib hardware_pio hardware_dma hardware_clocks)
-pico_generate_pio_header(cyw_host ${CYW_ROOT}/host/cyw_gspi.pio)
+pico_generate_pio_header(cyw_host ${CYW_ROOT}/pico/bus/cyw_gspi.pio)
 if(CYW_FIRMWARE_COMPRESSED)
   set(to ${CMAKE_CURRENT_BINARY_DIR}/cyw_unpacker/cyw_unpacker.c)
   add_custom_command(OUTPUT ${to}
@@ -82,14 +82,14 @@ function(cyw_add_wifi NAME IMAGE)
   endif()
   set(to ${CMAKE_CURRENT_BINARY_DIR}/${NAME}_firmware/cyw_wifi_firmware.h)
   add_custom_command(OUTPUT ${to}
-    DEPENDS ${from} ${CYW_ROOT}/tools/wifi_firmware.py ${CYW_ROOT}/chip/loader.c ${CYW_ROOT}/chip/loader.ld ${CYW_ROOT}/chip/firmware.h
+    DEPENDS ${from} ${CYW_ROOT}/tools/wifi_firmware.py ${CYW_ROOT}/firmware/vendor/loader.c ${CYW_ROOT}/firmware/vendor/loader.ld ${CYW_ROOT}/firmware/vendor/firmware.h
       ${CYW_PACK_FILES}
     COMMAND ${Python3_EXECUTABLE} ${CYW_ROOT}/tools/wifi_firmware.py ${from} ${to} --gcc ${CYW_GCC} ${CYW_PACK}
     COMMENT "Wi-Fi firmware with the loader for ${NAME}" VERBATIM)
   add_custom_target(${NAME}_firmware DEPENDS ${to})
   add_library(${NAME} INTERFACE)
   add_dependencies(${NAME} ${NAME}_firmware)
-  target_sources(${NAME} INTERFACE ${CYW_ROOT}/host/cyw_wifi.c ${CYW_ROOT}/host/cyw_program.c ${CYW_ROOT}/host/cyw_log.c ${CYW_PACK_SOURCE})
+  target_sources(${NAME} INTERFACE ${CYW_ROOT}/pico/bus/cyw_wifi.c ${CYW_ROOT}/pico/bus/cyw_program.c ${CYW_ROOT}/pico/bus/cyw_log.c ${CYW_PACK_SOURCE})
   target_include_directories(${NAME} INTERFACE ${CYW_ROOT}/include)
   target_compile_definitions(${NAME} INTERFACE CYW43_CHIPSET_FIRMWARE_INCLUDE_FILE="${to}" ${CYW_PACK_DEFINITION})
   target_link_libraries(${NAME} INTERFACE pico_stdlib)
@@ -101,12 +101,12 @@ cyw_add_wifi(cyw_wifi w43439A0_7_95_49_00_combined.h)
 
 # The same with the Wi-Fi firmware that leaves room for Bluetooth packets in the chip, and the Bluetooth firmware
 cyw_add_wifi(cyw_wifi_bt wb43439A0_7_95_49_00_combined.h)
-target_sources(cyw_wifi_bt INTERFACE ${CYW_ROOT}/host/cyw_hci.c ${CYW_ROOT}/host/cyw_bt_air.c)
+target_sources(cyw_wifi_bt INTERFACE ${CYW_ROOT}/pico/bus/cyw_hci.c ${CYW_ROOT}/pico/bus/cyw_bt_air.c)
 target_compile_definitions(cyw_wifi_bt INTERFACE CYW_BT_IMAGE_IN_DRIVER=1)
 
 # The official Bluetooth firmware, driven with HCI packets (include cyw/bluetooth.h)
 add_library(cyw_bluetooth INTERFACE)
-target_sources(cyw_bluetooth INTERFACE ${CYW_ROOT}/host/cyw_hci.c ${CYW_ROOT}/host/cyw_bt_air.c)
+target_sources(cyw_bluetooth INTERFACE ${CYW_ROOT}/pico/bus/cyw_hci.c ${CYW_ROOT}/pico/bus/cyw_bt_air.c)
 target_include_directories(cyw_bluetooth INTERFACE ${PICO_SDK_PATH}/lib/cyw43-driver/firmware)
 target_link_libraries(cyw_bluetooth INTERFACE cyw_host)
 
@@ -114,7 +114,7 @@ target_link_libraries(cyw_bluetooth INTERFACE cyw_host)
 # Only there if pico-sdk has its submodule lib/btstack.
 if(TARGET pico_btstack_base)
   add_library(cyw_btstack INTERFACE)
-  target_sources(cyw_btstack INTERFACE ${CYW_ROOT}/host/cyw_btstack.c)
+  target_sources(cyw_btstack INTERFACE ${CYW_ROOT}/pico/bus/cyw_btstack.c)
   target_link_libraries(cyw_btstack INTERFACE cyw_bluetooth pico_btstack_base pico_btstack_run_loop_async_context pico_btstack_flash_bank)
 endif()
 
@@ -193,7 +193,7 @@ function(cyw_add_program NAME)
     list(APPEND args --psm ${p})
     list(APPEND headers ${p})
   endforeach()
-  file(GLOB own ${CYW_ROOT}/chip/* ${CYW_ROOT}/include/cyw/*.h ${CYW_ROOT}/tools/ch*.py ${CYW_ROOT}/tools/p*.py)
+  file(GLOB own ${CYW_ROOT}/firmware/base/* ${CYW_ROOT}/firmware/radio/cyw_* ${CYW_ROOT}/firmware/vendor/* ${CYW_ROOT}/include/cyw/*.h ${CYW_ROOT}/tools/ch*.py ${CYW_ROOT}/tools/p*.py)
   if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.20)
     cmake_policy(SET CMP0116 NEW)
     set(depfile DEPFILE ${dir}/${NAME}.d)         # headers of the sources

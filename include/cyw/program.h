@@ -27,7 +27,7 @@ extern const cyw_program_t cyw_image;
 // ---- Used by generated files --------------------------------------------------------------------
 
 #if CYW_FIRMWARE_COMPRESSED
-// What unpacks packed images in the chip, see chip/unpack.h
+// What unpacks packed images in the chip, see firmware/base/unpack.h
 typedef struct {
     const uint8_t *code;
     uint32_t bytes;

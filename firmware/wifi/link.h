@@ -1,0 +1,27 @@
+// What the chip and the Pico tell each other about the radio, with CYW_NET_BARE
+#pragma once
+#include <stdbool.h>
+#include "../radio/frame.h"
+
+typedef struct {
+    uint8_t address[6];  // ours
+    uint8_t seed[32] __attribute__((aligned(8)));  // random
+} link_start_t;
+
+typedef struct {
+    char name[33];
+    uint8_t key[32];  // made of the password
+} link_network_t;
+
+typedef struct {
+    bool up;          // in the network, with or without an IP address
+    int8_t channel;   // of the access point, 0 = not found, -1 = found, but without WPA2
+    int8_t dbm;
+    int8_t error;     // the radio could not be tuned, CYW_E_...
+} link_joined_t;
+
+typedef struct {        // for measurements. The Pico may set all of it to 0
+    uint32_t cycles;    // the interrupt took so many, of 96 in a us
+    uint32_t deaf;      // longest time between two looks at the radio, cycles
+    uint32_t full;      // frames that were not acknowledged because there was no room for them
+} link_count_t;

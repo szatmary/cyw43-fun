@@ -1,4 +1,4 @@
-"""TLS of modules/net:  python tests/tls.py PORT [case ...]     with the program tests/tls on the board
+"""TLS for the sockets:  python tests/tls.py PORT [case ...]     with the program tests/tls on the board
 The PC is the server and has to be on the same network; its certificates are made for the run, and only the board gets
 their root. The name of the network is line 1 of ~/.cyw43-test-wifi, the password line 2; they only go to the board over
 USB. The case "web" uses the internet. --list shows the cases; "notime" is only for a program
@@ -703,7 +703,12 @@ class Test:
                     there.clear()
                     proxy = by_record(server(records).port, half(late, at, forged))
                     fd = t.b.do("request https://%s:%d/" % (NAME, proxy.port))
-                    there.wait(20)
+                    if fd < 0:
+                        ok("request", False, t.b.errno, "%d ms" % (t.b.us / 1000))
+                        continue
+                    end = time.time() + 20
+                    while not there.wait(0.02) and time.time() < end:
+                        t.b.do("poll %d 10" % fd)  # HTTP goes on only inside of calls
                     time.sleep(0.3)
                     known = what == "the body"
                     quiet = [t.b.do("status %d" % fd) == 200] if known else []

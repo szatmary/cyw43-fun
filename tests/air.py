@@ -1,4 +1,4 @@
-"""Two boards that run examples/monitor, a metre or less apart: python tests/air.py PORT PORT
+"""Two boards that run tools/monitor, a metre or less apart: python tests/air.py PORT PORT
 Each sends tones at 0 dBm on 2450 MHz, some 2 s in all, and the other one listens. Needs build/radio.bin, see board.py"""
 
 import os, sys, threading, time

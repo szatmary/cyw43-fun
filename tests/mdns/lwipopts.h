@@ -1,6 +1,6 @@
 // The options of the chip, for a PC with 64-bit pointers
 #include <sys/types.h>  // ssize_t
-#include "../../modules/net/chip/lwipopts.h"
+#include "../../firmware/lwip/lwipopts.h"
 #undef MEM_ALIGNMENT
 #define MEM_ALIGNMENT 8
 #undef MEM_SIZE

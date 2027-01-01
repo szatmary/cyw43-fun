@@ -1,4 +1,4 @@
-// The crash report of host/cyw_log.c without a board. See offline.py.
+// The crash report of pico/bus/cyw_log.c without a board. See offline.py.
 #include <assert.h>
 #include <stdio.h>
 #include "private.h"

@@ -6,7 +6,7 @@ import pack
 
 SDK = pathlib.Path(__file__).resolve().parent.parent
 # By fingerprint. JUMP: where the start of the firmware goes over to its idle loop. PRINT: a debug print, its room is ours.
-# The others: chip/firmware.h
+# The others: firmware/vendor/firmware.h
 KNOWN = {
     # 7.95.49, w43439A0_7_95_49_00_combined.h
     "dda7d2527e1cc9b1ebdd107d46932643617f6e83040f24cba722cbb0ded8c4a8": dict(
@@ -55,7 +55,7 @@ assert struct.unpack_from("<I", image, at["TO_HOST"])[0] == TO_HOST_ROM
 out = a.out.resolve().parent
 out.mkdir(parents=True, exist_ok=True)
 defines = [f"-D{k}={at[k]:#x}" for k in ("FREE_LIST", "TO_HOST", "WL")]
-loader = pack.build(a.gcc, out, "loader", "-Os", *defines, f"-T{SDK / 'chip/loader.ld'}", SDK / "chip/loader.c")
+loader = pack.build(a.gcc, out, "loader", "-Os", *defines, f"-T{SDK / 'firmware/vendor/loader.ld'}", SDK / "firmware/vendor/loader.c")
 
 image[PRINT : PRINT + 2] = b"\x70\x47"  # bx lr
 image[LOADER:PRINT_END] = loader + bytes(PRINT_END - LOADER - len(loader))

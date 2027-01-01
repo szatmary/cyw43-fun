@@ -1,4 +1,4 @@
-"""Tests the DHCP and DNS server and the WPA2 key of the access point (modules/net/ap), and how the board sees whether a
+"""Tests the DHCP and DNS server and the WPA2 key of the access point (addons/ap), and how the board sees whether a
 network has WPA3, on this PC, without a board: python tests/ap_native.py.
 
 Needs a C compiler with AddressSanitizer. The DHCP client here is written from RFC 2131 and 2132, the DNS client from
@@ -26,11 +26,11 @@ def setUpModule():
     global folder, program
     folder = tempfile.TemporaryDirectory()
     program = Path(folder.name) / "ap_native"
-    engine = ROOT / "modules/net/ap"
+    engine = ROOT / "addons/ap"
     subprocess.run(["cc", "-std=gnu11", "-g", "-O1", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
-                    "-fno-sanitize-recover=all", f"-I{engine}", f"-I{ROOT / 'modules/net'}", ROOT / "tests/ap_native.c", engine / "dhcp_server.c",
-                    engine / "dns_server.c", ROOT / "modules/net/wpa_key.c",
-                    ROOT / "modules/net/offer.c", "-o", program], check=True)
+                    "-fno-sanitize-recover=all", f"-I{engine}", f"-I{ROOT / 'firmware/wifi'}", f"-I{ROOT / 'pico/sockets'}", ROOT / "tests/ap_native.c", engine / "dhcp_server.c",
+                    engine / "dns_server.c", ROOT / "firmware/wifi/wpa_key.c",
+                    ROOT / "pico/sockets/offer.c", "-o", program], check=True)
 
 
 def tearDownModule():

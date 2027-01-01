@@ -1,4 +1,4 @@
-"""Checks a board that runs examples/monitor: python tests/board.py PORT [part ...]   parts: bus run radio rx play clocks cycles hang bt btclock hci program
+"""Checks a board that runs tools/monitor: python tests/board.py PORT [part ...]   parts: bus run radio rx play clocks cycles hang bt btclock hci program
 bt and program need tests/check.c: python tools/chip_build.py --out build tests/check.c
                                    python tools/chip_build.py --out build --name check_bt --bt tests/check.c
                                    python tools/chip_build.py --out build tests/big.c

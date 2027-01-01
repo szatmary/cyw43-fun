@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Runs the DHCP and DNS server of the access point (modules/net/ap) and its WPA2 key, and the look at what a network offers, on the PC for ap_native.py.
+// Runs the DHCP and DNS server of the access point (addons/ap) and its WPA2 key, and the look at what a network offers,
+// on the PC for ap_native.py.
 //   ap_native                     commands from stdin, one answer of several lines to each, "." ends it
 //   ap_native fuzz SEED ROUNDS    random input
 #include <assert.h>

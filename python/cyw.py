@@ -1,4 +1,4 @@
-"""Work inside the CYW43439 of a Pico W from a PC. The Pico runs examples/monitor.
+"""Work inside the CYW43439 of a Pico W from a PC. The Pico runs tools/monitor.
 
 from cyw import Chip
 c = Chip("COM5"); c.up(96)
@@ -363,7 +363,7 @@ class Chip:
         if not isinstance(image, (bytes, bytearray)):
             image = open(image, "rb").read()
         image = bytes(image) + bytes(-len(image) % 4)
-        words = re.findall(r"0x[0-9a-f]{8}", open(_here.parent / "host/bt_loader.h").read())
+        words = re.findall(r"0x[0-9a-f]{8}", open(_here.parent / "pico/bus/bt_loader.h").read())
         if len(image) > LAYOUT["CYW_BT_RAM_BYTES"]:
             raise CywError("the program is too big")
         if c._bt_used or c.r32("BT_HOOK"):
