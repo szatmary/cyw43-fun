@@ -222,7 +222,8 @@ Open, and to be reviewed by somebody else before daily use:
   the air in the clear and only must not repeat, so the weakness that [protocols.md](protocols.md) sees in `pico_rand`
   matters less here than for TLS.
 - **AES in the ROM** uses tables, and its time depends on the data. The firmware uses hardware.
-- **The parsers** for beacons, the answers to join and the key messages take bytes from strangers. They need a fuzz test.
+- **The parsers** for beacons, the answers to join and the key messages take bytes from strangers. `tests/join_native.py` gives
+  them short and random ones.
 - **TKIP for broadcasts** is as weak as with every client of such a network. Message 3 of the keys must repeat the security
   element of the beacon, so a forged beacon cannot make us take TKIP where the network has AES. Failures are not reported to the
   access point, as IEEE 802.11 wants: the known attacks use this report.
