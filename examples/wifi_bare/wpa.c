@@ -1,6 +1,6 @@
 #include "wpa.h"
 #include <string.h>
-#include "mbedtls/ccm.h"
+#include "ccmp.h"
 #include "mbedtls/md.h"
 #include "mbedtls/nist_kw.h"
 #include "mbedtls/pkcs5.h"
@@ -10,20 +10,10 @@ enum { HEAD = 24 };  // of a frame
 enum { ACK = 0x80, MIC = 0x100, SECURE = 0x200, ENCRYPTED = 0x1000, PAIR = 8, INSTALL = 0x40 };
 enum { INFO = 5, COUNTER = 9, NONCE = 17, PROOF_AT = 81, LENGTH = 97, DATA = 99 };  // in a message about keys
 
-typedef struct {
-    mbedtls_ccm_context ccm;
-    uint8_t key[16];
-    uint64_t last;  // number of the last frame
-    bool on;
-} crypt_key_t;
-
-static crypt_key_t pair, group[4];
-static uint64_t sent;  // number of our last frame
 static uint8_t pmk[32], ptk[60], wanted[16], ap[6], me[6], rsn[22], mine[32], theirs[32],
     counter[8];
 static bool counted, made;  // made: ptk is from message 1 of this try, not old and not zeros
 bool wpa_ready;
-uint32_t wpa_wrong, wpa_old;
 
 static void hmac(const uint8_t *key, uint32_t n, const uint8_t *p, uint32_t bytes, uint8_t out[20]) {
     mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA1), key, n, p, bytes, out);
@@ -36,18 +26,6 @@ static bool same(const uint8_t *a, const uint8_t *b, uint32_t n) {
     return !x;
 }
 
-static void set(crypt_key_t *k, const uint8_t key[16], uint64_t last) {
-    if (k->on && same(k->key, key, 16))  // the same once more must not start the numbers again
-        return;
-    mbedtls_ccm_free(&k->ccm);
-    mbedtls_ccm_init(&k->ccm);
-    mbedtls_ccm_setkey(&k->ccm, MBEDTLS_CIPHER_ID_AES, key, 128);
-    memcpy(k->key, key, 16);
-    k->last = last, k->on = true;
-    if (k == &pair)
-        sent = 0;
-}
-
 void wpa_password(const char *network, const char *password) {
     mbedtls_md_context_t md;
     mbedtls_md_init(&md);
@@ -55,6 +33,10 @@ void wpa_password(const char *network, const char *password) {
     mbedtls_pkcs5_pbkdf2_hmac(&md, (const uint8_t *)password, strlen(password), (const uint8_t *)network,
                               strlen(network), 4096, 32, pmk);
     mbedtls_md_free(&md);
+}
+
+void wpa_pmk(const uint8_t key[32]) {
+    memcpy(pmk, key, 32);
 }
 
 static void draw(void) {  // our random number, the same until the keys are there: message 1 may come twice
@@ -66,10 +48,9 @@ static void draw(void) {  // our random number, the same until the keys are ther
 
 void wpa_begin(const uint8_t a[6], const uint8_t m[6], const uint8_t *r) {
     memcpy(ap, a, 6), memcpy(me, m, 6), memcpy(rsn, r, sizeof rsn);
-    pair.on = wpa_ready = counted = made = false;
+    wpa_ready = counted = made = false;
     memset(ptk, 0, sizeof ptk);
-    for (int i = 0; i < 4; i++)
-        group[i].on = false;
+    ccmp_forget();
     draw();
 }
 
@@ -107,7 +88,7 @@ static bool group_key(const uint8_t *in, uint32_t n) {  // from the encrypted pa
             uint64_t last = 0;
             for (int k = 5; k >= 0; k--)
                 last = last << 8 | in[65 + k];
-            set(&group[d[i + 6] & 3], d + i + 8, last);
+            ccmp_key(CCMP_GROUP + (d[i + 6] & 3), d + i + 8, last);
             return true;
         }
     return false;
@@ -164,57 +145,7 @@ int wpa_message(const uint8_t *in, uint32_t bytes, uint8_t *out, bool *new_keys)
 }
 
 void wpa_install(void) {
-    set(&pair, wanted, 0);
+    ccmp_key(CCMP_PAIR, wanted, 0);
     wpa_ready = true;
     draw();
-}
-
-// The number, and what must not change on the way though it is not encrypted
-static void around(const uint8_t *f, uint8_t nonce[13], uint8_t a[22]) {
-    static const uint8_t order[6] = {7, 6, 5, 4, 1, 0};
-    nonce[0] = 0;
-    memcpy(nonce + 1, f + 10, 6);
-    for (int i = 0; i < 6; i++)
-        nonce[7 + i] = f[HEAD + order[i]];
-    a[0] = f[0] & 0x8f, a[1] = (f[1] & 0xc7) | 0x40;
-    memcpy(a + 2, f + 4, 18);
-    a[20] = f[22] & 0x0f, a[21] = 0;
-}
-
-uint32_t wpa_seal(uint8_t *f, uint32_t n) {
-    uint8_t *h = f + HEAD;
-    sent++;
-    f[1] |= 0x40;
-    h[0] = sent, h[1] = sent >> 8, h[2] = 0, h[3] = 0x20;
-    for (int i = 0; i < 4; i++)
-        h[4 + i] = sent >> (16 + 8 * i);
-    memset(h + CCMP_HEAD + n, 0, CCMP_PROOF);
-    return HEAD + CCMP_HEAD + n + CCMP_PROOF;
-}
-
-const uint8_t *wpa_key(void) {
-    return pair.key;
-}
-
-int wpa_open(uint8_t *f, uint32_t bytes, bool opened) {
-    uint8_t nonce[13], a[22], *h = f + HEAD;
-    if (bytes < HEAD + CCMP_HEAD + CCMP_PROOF || !(h[3] & 0x20))
-        return -1;
-    uint32_t n = bytes - HEAD - CCMP_HEAD - CCMP_PROOF;
-    crypt_key_t *k = f[4] & 1 ? &group[h[3] >> 6] : &pair;
-    uint64_t number = h[0] | h[1] << 8 | (uint64_t)(h[4] | h[5] << 8 | h[6] << 16 | (uint32_t)h[7] << 24) << 16;
-    if (!k->on)
-        return -1;
-    if (number <= k->last) {
-        wpa_old++;
-        return -1;
-    }
-    around(f, nonce, a);
-    if (!opened && mbedtls_ccm_auth_decrypt(&k->ccm, n, nonce, 13, a, 22, h + CCMP_HEAD,
-                                            h + CCMP_HEAD, h + CCMP_HEAD + n, CCMP_PROOF)) {
-        wpa_wrong++;
-        return -1;
-    }
-    k->last = number;
-    return n;
 }

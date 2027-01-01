@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Inside of the chip program: what net.c shares with the protocols on top of TCP (http.c ...).
+// Inside of the chip program: what net.c shares with the protocols on top of TCP (mqtt.c ...).
 #pragma once
 #include "cyw_chip.h"
 #include "lwip/netif.h"
@@ -13,7 +13,6 @@ typedef struct {
     void (*received)(int i, const uint8_t *data, uint32_t bytes);  // copies it; there is room, see net_window()
     void (*sent)(int i, uint32_t bytes);       // acknowledged
     void (*round)(int i);                      // moves everything that can be moved
-    void (*take)(int i);                       // the Pico has accepted it
     void (*end)(int i);                        // shutdown() of the sending side
     void (*close)(int i);                      // the Pico has closed it
     int (*gone)(int i, int error);             // the connection ended. Gives the error for the Pico
@@ -34,7 +33,7 @@ typedef struct {
     const net_protocol_t *protocol;  // NULL = the plain bytes
 #ifdef CYW_NET_TLS
     struct net_tls *tls;         // NULL = without
-    uint32_t room;               // for plain text, from net_window()
+    uint32_t room;               // for the plain text of a protocol, from net_window()
 #endif
     union {
         struct tcp_pcb *tcp;
@@ -45,6 +44,7 @@ typedef struct {
     uint32_t tx_given;  // up to here lwIP has the ring
     uint32_t unacked;   // bytes from net_write() not acknowledged yet. lwIP may need them in the ring
     uint32_t closes_at;  // 0 = not closing
+    uint32_t spare_since;
 } net_socket_t;
 
 extern net_socket_t sockets[CYW_NET_SOCKETS];
@@ -55,6 +55,18 @@ extern volatile net_control_t *const pico;  // changes at any time
 
 extern struct netif *net_interfaces[2];   // by the number of the firmware: station, access point. NULL = off
 err_t net_link_init(struct netif *n);     // for netif_add()
+
+// The radio: link.c with the vendor firmware, ../bare/link.c without
+err_t link_out(struct netif *n, struct pbuf *p);
+bool net_frame(const uint8_t *frame, uint32_t bytes, uint32_t interface);  // one came. True = it was for this program
+#if CYW_NET_BARE
+void link_round(void);                    // work of the main loop, before that for the packets
+bool link_idle(void);
+uint32_t cyw_stack_left(void);            // of the 4 KB that are sure; more is free below them
+#else
+static inline void link_round(void) {}
+static inline bool link_idle(void) { return true; }
+#endif
 
 int net_error(err_t e);
 bool net_used(uint32_t i);                // the Pico may use it
@@ -96,6 +108,7 @@ uint32_t tls_acknowledged(int i, uint32_t bytes);  // gives how many bytes from 
 void tls_round(int i);                      // before the round of what is above. Can end the connection
 bool tls_busy(int i);                       // another round can do something at once
 void tls_window(int i, uint32_t room);
+uint32_t tls_uncollected(int i);            // text in the ring that the Pico has not read, genuine or not
 uint32_t tls_room(int i);
 void tls_write(int i, const void *data, uint32_t bytes);  // takes what tls_room() says
 void tls_flush(int i);

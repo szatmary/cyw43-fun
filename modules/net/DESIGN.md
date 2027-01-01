@@ -16,10 +16,12 @@ TCP/IP of our own in place of lwIP. This page tells what runs today.
 | `cyw_net_types.h` | memory shared by both sides |
 | `chip/` | chip program `cyw_net_chip`: lwIP with the raw API, and the socket table |
 | `socket.c` | the API on the Pico |
+| `wifi.c`, `chip/link.c` | everything about the vendor firmware: joining on the Pico, Ethernet frames in the chip |
+| `bare/` | an experiment, with the CMake option `CYW_NET_BARE`: the same without the vendor firmware, see [docs/net-without-firmware.md](../../docs/net-without-firmware.md) |
 | `wpa_key.c` | makes the key of a network's name and password, in `chip/key.c` between everything else: 0.7 s, rounds of the main loop of up to 4 ms. The firmware needs 2.2 s for it, in which the whole chip stands still. Password and key are wiped from the chip program's memory afterwards |
-| `http/` | HTTP/1.1 client and server engine. Runs in the chip; the Pico opens requests as file descriptors |
+| `http/` | HTTP/1.1 client and server, with the CMake option `CYW_NET_HTTP`. Runs on the Pico on top of the sockets, and in the chip for HomeKit; requests are file descriptors |
 | `mqtt/` | MQTT 3.1.1 client engine, with the CMake option `CYW_NET_MQTT`. Runs in the chip; the Pico has a file descriptor for each broker |
-| `tls/` | TLS 1.2 client, with the CMake option `CYW_NET_TLS`: `tls_client.c` with BearSSL, micro-ecc and the chip's ROM; roots, names and random numbers on the Pico |
+| `tls/` | TLS 1.2 client, with the CMake option `CYW_NET_TLS`: `tls_client.c` is the handshake with BearSSL, micro-ecc and the chip's ROM, `tls_record.c` the records after it; roots, names, random numbers and text that is not checked yet on the Pico |
 | `ap/` | access point with a DHCP and a DNS server, with the CMake option `CYW_NET_AP`. Both servers run in the chip |
 | `mdns/` | the device's name and services in the local network (multicast DNS, DNS-SD), with the CMake option `CYW_NET_MDNS`. Runs in the chip, for the Pico (`cyw_mdns.h`) and for protocols in the chip (`net_mdns.h`) |
 | `esphome/` | the device side of ESPHome's native API for Home Assistant, with the CMake option `CYW_NET_ESPHOME`. Runs in the chip; the Pico has one file descriptor for the device |
@@ -27,8 +29,8 @@ TCP/IP of our own in place of lwIP. This page tells what runs today.
 | `crypto/` | Monocypher, X25519 and Ed25519 in slices, random numbers, and SHA-256 with the chip's ROM |
 | `net.cmake` | library `cyw_net` |
 
-`chip/net.h` is how a protocol gets between TCP and the rings of a socket; `chip/http.c` does so for HTTP
-(option `CYW_NET_HTTP`), `chip/mqtt.c` for MQTT (`CYW_NET_MQTT`) and `chip/homekit.c` for HomeKit (`CYW_NET_HOMEKIT`).
+`chip/net.h` is how a protocol gets between TCP and the rings of a socket; `chip/mqtt.c` does so for
+MQTT (option `CYW_NET_MQTT`) and `chip/homekit.c` for HomeKit (`CYW_NET_HOMEKIT`).
 `chip/ap.c` is the second network interface. Without the options nothing of them is in the program, except about 100
 bytes for the choice of the interface. On the Pico, `socket.h` is the inside of `socket.c` for such APIs.
 
@@ -45,6 +47,27 @@ bytes for the choice of the interface. On the Pico, `socket.h` is the inside of 
 - Control operations are `CYW_CALL()`s that never wait for the network. Results arrive in the socket's state.
 - The Pico reads all socket states in one bus read, and wakes the chip with `cyw_ring()` after moving an index.
 
+## HTTP
+
+- `http_conn.c` is the engine, without sockets and clock; `http_in.c` its receiving half. `http.c` puts it between the
+  sockets and the application on the Pico, so it also only gets text of TLS that is checked. HomeKit has the same engine
+  in the chip.
+- A connection has the number of its socket all the time. The library has it while it waits for a request and while it
+  ends, the application from `http_accept()` to `cyw_closesocket()`.
+- `net_look_at()` runs a round of every HTTP connection whose state it has just read. `cyw_poll()` and `http_accept()` read
+  the states of all sockets in one bus read anyway, so they need nothing more. A call that waits for one socket looks at
+  the others every millisecond, in one more read.
+- Received bytes go into 2 KB for each connection (`HTTP_HEAD_MAX`) on the Pico, where the parser works in place. The
+  texts of our own request wait there until TCP has connected.
+- Nothing is copied for sending: the engine says what comes next, and it goes straight into the send ring of the chip. A
+  chunk only begins when all of it has room there, so its end never depends on what the program does next. The head of
+  a reply with a body waits in the ring for the first bytes of the body, to be in one packet with them.
+- **Idle connections** must not keep new clients away while the program is busy. The library marks those without a
+  request with `spare`, and the chip gives up the oldest one when it needs its socket, if the Pico has read all that came
+  on it. The library sees that the socket is free or has a new parent.
+
+`tests/http_native.py` runs all of this on the PC with real connections.
+
 ## MQTT
 
 - `mqtt_conn.c` is the engine, without sockets and clock; `mqtt_in.c` its receiving half. The glue moves the bytes
@@ -57,7 +80,24 @@ bytes for the choice of the interface. On the Pico, `socket.h` is the inside of 
 - Messages that do not fit in a ring: sending fails with `EMSGSIZE`. Received ones are skipped and acknowledged, or the
   broker would send them again forever; the Pico gets topic, length and `EMSGSIZE`.
 
-`tests/mqtt_native.py` tests the engine on the PC.
+- A message reaches the Pico when it is complete, so a long one needs nearly the whole receive ring, 8192 bytes by default.
+  The window of TCP is made of whole segments, 7300 bytes then, and lwIP tells the other side about new room only when it is
+  a segment or half the window. So the end of messages of more than 7300 bytes with their header never came: 0 of 40, and
+  40 of 40 since `net_window()` tells about less if the ring has a part of a message and the Pico has nothing to read.
+
+`tests/mqtt_native.py` tests the engine on the PC, `tests/mqtt.py` the whole with Mosquitto and a board: refused users, QoS
+0 and 1, kept messages, the will, silence, lengths up to the limit, a broker that restarts, connections that break, and a
+second client with the same id. What was seen with Mosquitto 2.1.4:
+
+- A broker that went silent was noticed after 22.5 s with a keepalive of 10 s: 7.5 s until the ping, and `MQTT_REPLY_MS`.
+- When connections break, messages come twice if their acknowledgement got lost, as QoS 1 allows: with 3000 in each
+  direction and 7 or 8 breaks about 100 to the Pico and up to 21 to the PC. None was lost.
+- Its ACL file refuses no subscription: `mqtt_subscribe()` succeeds for a topic that the user may not read.
+- By its manual it keeps 1000 messages with QoS 1 for a client that is away or slow, unless `max_queued_messages` is set.
+  The test sets it to no limit.
+
+Mochi MQTT 2.7.9, another broker, does two things that MQTT 3.1.1 does not allow: it sends DISCONNECT when it ends a
+connection, which is `EPROTO` here, and after a reconnect it sends what was not acknowledged in another order.
 
 ### More clients than sockets
 
@@ -137,18 +177,32 @@ with the ring of 4096, did not help enough to be an option.
 
 ## TLS
 
-`chip/tls.c` sits between TCP and everything above it. Plain sockets, HTTP and MQTT call `net_writable()`, `net_write()` and
+`chip/tls.c` sits between TCP and everything above it. Sockets and MQTT call `net_writable()`, `net_write()` and
 `net_flush()` and get their `received()` with plain text; none of them knows about TLS. The API is in `tls/cyw_tls.h`.
 
-- **Sending.** Without TLS, bytes go from the send ring to TCP without a copy. A record is encrypted in BearSSL's
-  buffer and copied by lwIP. The layer remembers where each record ends, and reports its plain bytes as acknowledged when
-  TCP has all of it, so the rings, and QoS 1 of MQTT, work as without TLS. A goodbye (close_notify) goes before the FIN.
-- **Receiving.** A record of up to 16 KB can only be checked when it is complete, so it needs 16.7 KB for each
-  connection. Received packets wait in lwIP's buffers until BearSSL takes them. Plain text that has no room in the ring
-  stays in BearSSL's buffer, and TCP's window closes.
+- **Sending.** Without TLS, bytes go from the send ring to TCP without a copy. A record of up to 1 KB is encrypted in a
+  buffer of the connection and copied by lwIP. The layer remembers where each record ends, and reports its plain bytes as
+  acknowledged when TCP has all of it, so the rings, and QoS 1 of MQTT, work as without TLS. A goodbye (close_notify) goes before the FIN.
+- **Receiving.** A record has up to 16 KB, and its tag, which tells if it is genuine, comes last. BearSSL stores all of it
+  first. `tls_record.c` decrypts it in place in lwIP's packets as they arrive and keeps the running tag. Only the text
+  goes on, without headers, nonces and tags and without gaps, and each packet is free when its bytes are used.
+- **Text that may be forged** goes through the receive ring at once, up to `rx_ahead`. `rx_in` follows when the tag was
+  right. The application never gets more than that: every read and `POLLIN` go by `rx_in`. So that a long record does
+  not fill the ring, the Pico collects its text in a holding buffer (`tls/tls.c`) in every call that looks at the socket.
+  Genuine text makes room as soon as it is read, and short records do not go through this buffer at all. If the tag is
+  wrong, the connection is over with `EBADMSG`, and the application has got nothing of that record.
+- **The holding buffer** has 16 KB less the receive ring, because the last part of a record can wait in the ring. Each
+  connection has its own, always there. In a shared one a server that stops in the middle of a record would hold up the
+  other connections, and memory from the heap could be missing in the middle of a transfer.
+- **MQTT** in the chip gets whole records, for which each connection has 16 KB there with `CYW_NET_MQTT`.
+- A program that makes no calls for a while only slows the connection down: the ring fills, and TCP's window closes.
 - **Handshake.** BearSSL checks certificates and keys inside of one call. In a handshake that call has a stack of its
   own, and gives the main loop a turn every 5 ms between the steps of the calculations, and while it waits for a root.
-  One handshake runs at a time; others wait for it, with their connection open.
+  One handshake runs at a time, and its memory is there once: BearSSL's client (3.4 KB), its input (0.8 KB) and the stack.
+  Afterwards a connection only has its keys. Others wait with an open TCP connection; that does not count for their
+  limit of 15 s.
+- After the handshake a server can send alerts and ask for a new handshake, which is declined. `tls_record.c` takes alerts
+  that are complete in one record; BearSSL would also take one that is cut into two.
 - **Roots** are in the Pico's flash. The chip puts the hash of a name into `root`, and every call on the Pico that
   looks at a socket answers with `tls_root()`.
 - **Time** comes from SNTP in the chip (`chip/clock.c`) or from `cyw_tls_time()`. SNTP is not authenticated: who can forge
@@ -168,13 +222,13 @@ Measured on a Pico W with a PC as the server, 3 sockets, rings of 4 KB and one T
 | new connection, P-256 | 0.25 to 0.32 s; with the last session 0.04 to 0.07 s |
 | chains with RSA-4096 or P-384 | 0.35 to 0.9 s |
 | 1 MB | 150 to 260 KB/s received, 100 to 190 KB/s sent, depending on the cipher |
-| longest round of the main loop | 63 ms: one signature with P-256, or one record of 16 KB |
-| chip program | 175 KB; 183 KB with HTTP, 181 KB with MQTT, 189 KB with both |
+| longest round of the main loop | 63 ms: one signature with P-256 |
+| chip program | 159 KB, with and without HTTP; 182 KB with MQTT |
 | heap left for the firmware, joined | with HTTP and MQTT 48 KB |
 | flash | 60 KB more, 41 KB with `CYW_FIRMWARE_COMPRESSED` |
 
-The loader refuses programs over about 194 KB. Two connections need `CYW_NET_TLS_CONNECTIONS=2`, `CYW_NET_SOCKETS=2` and
-rings of 2 KB: 188 KB.
+The loader refuses programs over about 194 KB. With `CYW_NET_TLS_CONNECTIONS=2` the program has 170 KB, with 3 and
+`CYW_NET_PACKETS=6` 166 KB. MQTT with two connections is 210 KB, so that needs fewer sockets and smaller rings.
 
 Not there: TLS 1.3, servers, client certificates, IP addresses as names, revocation. TLS does not fit into the
 chip together with Bluetooth, ESPHome or HomeKit; CMake refuses that.
@@ -190,15 +244,24 @@ chip together with Bluetooth, ESPHome or HomeKit; CMake refuses that.
 - Frames from one device of the access point to another are forwarded by the firmware. The program sees only what is for
   the board, and broadcasts.
 - The driver of pico-sdk takes events of the access point for its own connection, for example a device that leaves.
-  `socket.c` keeps them from it.
-- When the board joins another network, the firmware still hears the devices of the access point, but what it sends does
-  not reach them until they join again. Measured with a second Pico W in 8 of 9 tries, also without a change of the
-  channel; with power saving switched off in the second one it went on. So `ap/ap.c` signs all devices off then.
-- Not solved: the same can happen to a device that joins after the board has gone from one network to another with the
-  access point open. Its DHCP requests arrive and the offers are sent, but do not reach it. In 2 of 40 tries a
-  cyw_net_join() of 10 s ended with ETIMEDOUT because of that; the next one worked.
+  `wifi.c` keeps them from it.
+- `ap/ap.c` gives the access point a MAC of its own, that of the station with other bits in the first byte. The driver of
+  pico-sdk leaves both the same one. That works until the board joins a network; from then on the chip reports no more
+  when a device of the access point falls asleep or wakes up (the register with these reports, 0x18001140, does not
+  change any more), and the firmware keeps what it knew last. A device that was asleep gets nothing: its packets wait in
+  a queue and expire. One that joins later counts as awake, so what comes while it sleeps is lost, broadcasts too, and
+  sometimes the offer of the DHCP server. Measured with a second Pico W that is silent and saves power, while the board
+  is in another network:
+
+  | arrived | the same MAC | its own MAC |
+  |---|---|---|
+  | datagrams, device was there before | 0 of 40 | 139 of 140 |
+  | datagrams, device joined later | 14 of 100 | 390 of 390 |
+  | broadcasts, device joined later | 0 of 100 | 183 of 190 |
+
+  With the same MAC 2 of 90 joins within 10 s failed, with its own none of 71; that difference alone would prove nothing.
 - A Pico W that has lost an access point asks for a reassociation when it is back. The firmware of our access point
-  accepts that, but never sends keys. `socket.c` notices that none came, leaves and joins anew.
+  accepts that, but never sends keys. `wifi.c` notices that none came, leaves and joins anew.
 - `cyw_net_ap_stations()` asks the firmware for the devices that have their keys. The list of the driver also has those
   with a wrong password.
 - The firmware needs about 8 KB more with an access point and one device. So the receive rings are smaller with this
@@ -210,6 +273,32 @@ chip together with Bluetooth, ESPHome or HomeKit; CMake refuses that.
 - Multicast DNS only works in the station's network. Devices of the access point get no answer to names with `.local`.
 
 `tests/ap_native.py` tests both servers on the PC, `tests/ap.py` the whole with two boards.
+
+## New WPA2 keys
+
+An access point can give its devices new keys while they are connected. The group key encrypts broadcasts and multicast,
+the pairwise keys everything else. The firmware of the station does this alone and reports each new key with the event
+`PSK_SUP`, status 6, the same as after joining. `socket.c` changes nothing then: link, address and sockets stay.
+
+The firmware of our access point never renews a key, and no command for it was found. With `CYW_NET_REKEY`,
+`tests/net/rekey_chip.c` makes its authenticator do it. Measured with two boards on 1 January 2027:
+
+- New group keys did no harm. 24 MB over TCP, half in each direction, arrived with a new key every 2 to 5 s, in 10.2 to
+  11.9 s for 6 MB; without new keys it was 9.1 to 12.3 s. After each of 10 renewals 10 of 10 broadcasts arrived. When the
+  access point used a new key that it had not told, none of 50 did, so the test would notice a wrong key.
+  An earlier run, with DHCP leases of 60 s, lost a TCP connection while keys were renewed. Two HomeKit runs with such leases
+  lost theirs without new keys, so the lease is the likely cause; with the default of 600 s it did not happen again.
+- While there was TCP traffic, the access point did not take the answer to 7 of 13 new group keys, though the station
+  reported each one. Why is not known. Ours ignores that; another access point may sign the device off.
+- New pairwise keys can end the connection. While the station was sending, 2 of 2 renewals did: the firmware reported the
+  new keys, then frames that it could not decrypt (`ICV_ERROR`), and the driver joined again. Open TCP connections did not
+  survive. The supplicant in the ROM installs the new keys right after it has queued its last message, so that one
+  may leave with the new key, which the access point does not have yet. That is read from the code, not measured.
+- At other times a renewal of the pairwise keys seldom completes: it did in one run, ended the connection in two others,
+  and mostly the station did not react to the first message, so the old keys stayed in use. That also happened in all 5
+  renewals while the access point was sending. Why is not known.
+
+`tests/rekey.py` repeats this. Nothing was measured with the access point of another maker.
 
 ## HomeKit
 

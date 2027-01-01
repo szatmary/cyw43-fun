@@ -18,7 +18,7 @@ What you can do with it:
 
 - **Extra RAM and CPU time.** Up to 505 KB for a program without Wi-Fi, up to about 185 KB alongside it.
 - **Thread, Zigbee and Matter** on an unmodified Pico W, plus a Wireshark sniffer.
-- **The whole network stack in the chip.** [`modules/net`](modules/net): BSD sockets, HTTP, HTTPS, MQTT, an access point, HomeKit, ESPHome and Bluetooth LE with pairing. The Pico only has file descriptors.
+- **The whole network stack in the chip.** [`modules/net`](modules/net): BSD sockets, TLS, MQTT, an access point, HomeKit, ESPHome and Bluetooth LE with pairing. The Pico only has file descriptors. HTTP runs on the Pico on top of them.
 - **Wi-Fi frames without vendor firmware.** The examples include ESP-NOW and a WPA2 client.
 - **Raw radio access.** Receive samples at 20 or 40 MS/s, transmit at 40 MS/s, or use the board as an SDR receiver.
 - **Bluetooth** through BTstack with the Wi-Fi CPU free for your code, or custom GFSK packets without a stack.
@@ -296,13 +296,13 @@ This lets the chip answer network requests while the Pico is busy or stopped. `t
 
 ### Memory for sockets
 
-[`modules/net`](modules/net) has sockets, HTTP, MQTT and more that run in the chip; its page shows how to start. Four CMake settings decide how much memory the sockets take in the chip, for example `cmake -DCYW_NET_SOCKETS=4 -DCYW_NET_RX_BYTES=4096 ...`. They apply to all sockets alike. HomeKit and ESPHome have smaller defaults, in brackets; with HomeKit over Bluetooth it is 3 sockets and 4 packets. With TLS the defaults are 3 sockets, 4096 bytes to receive and 8 packets.
+[`modules/net`](modules/net) has sockets, TLS, MQTT and more that run in the chip, and HTTP on top of them; its page shows how to start. Four CMake settings decide how much memory the sockets take in the chip, for example `cmake -DCYW_NET_SOCKETS=4 -DCYW_NET_RX_BYTES=4096 ...`. They apply to all sockets alike. HomeKit and ESPHome have smaller defaults, in brackets; with HomeKit over Bluetooth it is 3 sockets and 4 packets. With TLS the defaults are 3 sockets, 4096 bytes to receive and 8 packets.
 
 | Setting | Default | Allowed | |
 |---|---:|---|---|
 | `CYW_NET_SOCKETS` | 8 (9) | 1 to 32 | open at a time, also the ones that listen |
-| `CYW_NET_RX_BYTES` | 8192 (2048) | 2048 to 16384, a power of two | receive buffer of each socket; a small one makes downloads slower |
-| `CYW_NET_TX_BYTES` | 4096 (2048) | 2048 to 32768, a power of two | send buffer of each socket; also the longest HTTP head or MQTT message |
+| `CYW_NET_RX_BYTES` | 8192 (2048) | 2048 to 16384, a power of two | receive buffer of each socket; a small one makes downloads slower. Also the longest MQTT message that can be received |
+| `CYW_NET_TX_BYTES` | 4096 (2048) | 2048 to 32768, a power of two | send buffer of each socket; also the longest head of an HTTP reply or MQTT message |
 | `CYW_NET_PACKETS` | 12 (8) | 4 to 15 | received packets that can wait, 1.5 KB each |
 
 The build prints what the program needs. About 195 KB are available, or 175 KB with Bluetooth; `cyw_run()` returns `CYW_E_TOO_BIG` if it does not fit. Examples:
@@ -392,7 +392,7 @@ The examples below have READMEs with requirements, test results and limitations.
 |---|---|
 | [`espnow`](examples/espnow) | ESP-NOW with the standard Wi-Fi firmware, also while connected to a network. Does not need this library; with the sockets of `modules/net` use `-DCYW_NET_ESPNOW=ON` |
 | [`espnow_bare`](examples/espnow_bare) | ESP-NOW without vendor firmware, with optional encryption |
-| [`web_server`](examples/web_server) | web server and client whose HTTP and TCP/IP run in the chip. Needs `-DCYW_NET_HTTP=ON` |
+| [`web_server`](examples/web_server) | web server and client. TCP/IP runs in the chip, HTTP on the Pico. Needs `-DCYW_NET_HTTP=ON` |
 | [`tls`](examples/tls) | gets web pages over HTTPS. TLS and the check of the certificate run in the chip. Needs `-DCYW_NET_TLS=ON -DCYW_NET_HTTP=ON`, BearSSL and micro-ecc |
 | [`wifi_setup`](examples/wifi_setup) | a new device opens its own network with a page to enter the home network. Needs `-DCYW_NET_HTTP=ON -DCYW_NET_AP=ON` |
 | [`esphome`](examples/esphome) | the board in Home Assistant, like an ESPHome device. The protocol runs in the chip. Needs `-DCYW_NET_ESPHOME=ON` |
@@ -467,6 +467,7 @@ To build the examples, set `PICO_SDK_PATH` and run `cmake -S examples -B build -
 | `examples/` | the examples above, and `led`, a basic one |
 | `docs/registers.md` | known registers, with a confidence level for each entry |
 | `docs/psm.md` | PSM and its assembler, `tools/psm.py` |
+| `docs/net-without-firmware.md` | a study and a prototype: `modules/net` without the vendor firmware |
 | `docs/compression.md` | ideas and measurements for packing the Wi-Fi firmware smaller |
 | `regs/` | register tables; `tools/gen_regs.py` generates the headers and the document |
 | `template/` | project template for `new_project.py` |
@@ -474,7 +475,8 @@ To build the examples, set `PICO_SDK_PATH` and run `cmake -S examples -B build -
 | `tools/rom_gain.py` | how much smaller the packed Wi-Fi firmware gets with the ROM of a board as a dictionary |
 | `tests/offline.py` | generator, Python API and host tests with a simulated bus, using GCC and arm-none-eabi-gcc |
 | `tests/http_native.py` | HTTP of `modules/net/http` on a PC, with its sockets and with random input. Needs a C compiler with sanitizers |
-| `tests/mqtt_native.py` | MQTT engine of `modules/net` against a broker on the PC, and with random input |
+| `tests/mqtt_native.py` | MQTT engine of `modules/net` against a broker on the PC, and with random input. Also against Mosquitto if it is in `PATH` |
+| `tests/mqtt.py` | MQTT of `modules/net` with Mosquitto on the PC and `tests/net` on the board, `--tls` with TLS. Needs the programs of Mosquitto in `PATH`; without them it says that nothing was tested |
 | `tests/ap_native.py` | DHCP and DNS server of the access point of `modules/net` with clients of its own, and with random input. Needs a C compiler with sanitizers |
 | `tests/mdns_native.py` | multicast DNS of `modules/net` with lwIP on a PC. Needs `PICO_SDK_PATH` |
 | `tests/tcpip_native.py` | our own small TCP/IP, which will replace lwIP in `modules/net` ([TIGHT.md](modules/net/TIGHT.md)), on a PC: against itself and lwIP through a simulated network, and with random input. Needs `PICO_SDK_PATH` |
@@ -492,9 +494,11 @@ To build the examples, set `PICO_SDK_PATH` and run `cmake -S examples -B build -
 | `tests/elrs.py` | the decoder and hop tracking of `examples/elrs` on a PC, needs gcc |
 | `tests/firmware.py` | starts of the Wi-Fi firmware and of two large programs, which the chip or the Pico unpacks: packed, damaged and with too little heap; with `tests/firmware` on the board |
 | `tests/beside.py` | test of the `WIFI` mode, with `tests/beside` on the board |
+| `tests/tls_native.py` | on the PC: the TLS records of `modules/net`, cut everywhere, forged and in the wrong order. Needs `BEARSSL_PATH` and the Python package cryptography |
 | `tests/tls.py` | TLS of `modules/net`, with `tests/tls` on the board; the PC makes certificates, good and bad ones, and is the server |
 | `tests/net.py` | sockets of `modules/net`, with `tests/net` on the board and the PC as the peer; `--native` checks the tests with the sockets of a Mac |
 | `tests/ap.py` | access point of `modules/net` between two boards with `tests/net` |
+| `tests/rekey.py` | new WPA2 keys while connections are open, between two boards with `tests/net`, built with `-DCYW_NET_AP=ON -DCYW_NET_REKEY=ON` |
 | `tests/api`, `tests/host_log` | host–chip communication tests; `host_log` prints the result on USB |
 | `tests/bt_bus` | passive BLE reception interleaved with RAM transfers. Build with `-DCYW_GUARD=1` and open USB serial to run |
 | `tests/bt_ram.py` | how much RAM the vendor Bluetooth firmware leaves free, with a board running the monitor. Does not work with this firmware: it refuses the command to read its RAM (status 0x12) for every address and length |

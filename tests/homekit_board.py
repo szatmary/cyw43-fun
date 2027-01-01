@@ -25,8 +25,9 @@ PORT = 51826
 
 
 class Board(homekit_serial.Board):
-    def __init__(self, path):
-        self.secrets = self.wifi = homekit_serial.wifi()
+    def __init__(self, path, wifi=None, connect=socket.create_connection):
+        self.secrets = self.wifi = wifi or homekit_serial.wifi()
+        self.way = connect
         super().__init__(path)
 
     def up(self):
@@ -40,7 +41,7 @@ class Board(homekit_serial.Board):
         return line[2] == "1"
 
     def connect(self):
-        return Connection(PORT, self.host)
+        return Connection(PORT, self.host, self.way)
 
     def secured(self, owner):
         c = self.connect()

@@ -352,6 +352,14 @@ static int command(char *line) {
         return ask(v1, a[2], v3);
     if (IS("recv"))
         return cyw_recv(v1, block, BLOCK, 0);
+    if (IS("receive"))
+        return receive(v1, v2, 0);
+    if (IS("peek"))
+        return cyw_recv(v1, block, BLOCK, MSG_PEEK | MSG_DONTWAIT);
+    if (IS("poll")) {
+        struct pollfd p = {v1, POLLIN, 0};
+        return cyw_poll(&p, 1, v2) < 0 ? -1 : p.revents;
+    }
     if (IS("send"))
         return send_pattern(v1, v2);
     if (IS("beside"))
@@ -381,6 +389,14 @@ static int command(char *line) {
         printf("%lu bytes, CRC %08lx\n", sum, crc);
         errno = e;
         return k < 0 ? -1 : status;
+    }
+    if (IS("request"))
+        return http_open("GET", a[1], NULL, 0);
+    if (IS("status")) {  // without waiting
+        cyw_nonblock(v1, true);
+        int status = http_status(v1, NULL);
+        cyw_nonblock(v1, false);
+        return status;
     }
     if (IS("post")) {  // the server answers with what it got
         int fd = http_open("POST", a[1], NULL, v2), r = -1;

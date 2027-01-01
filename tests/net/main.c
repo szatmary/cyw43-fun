@@ -5,7 +5,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include "pico/bootrom.h"
+#if !CYW_NET_BARE
 #include "pico/cyw43_arch.h"
+#endif
 #include "pico/stdlib.h"
 #include "hardware/watchdog.h"
 #include "cyw/program.h"
@@ -14,8 +16,14 @@
 #if CYW_NET_AP
 #include "cyw_ap.h"
 #endif
+#if CYW_NET_REKEY
+#include "rekey.h"
+#endif
 #if CYW_NET_HTTP
 #include "cyw_http.h"
+#endif
+#if CYW_NET_MQTT
+#include "mqtt_ops.h"
 #endif
 #include "ops.h"
 
@@ -52,6 +60,10 @@ bool platform_read_line(char *line, size_t size) {
         int c = getchar_timeout_us(10000);
         if (c == PICO_ERROR_TIMEOUT) {
             cyw_print_log();
+#if CYW_NET_BARE
+            cyw_net_info_t info;
+            cyw_net_info(&info);  // joining needs the calls
+#endif
         } else if (c == '\n') {
             line[n] = 0;
             return whole;
@@ -125,13 +137,6 @@ static void do_static(char **a, int n) {  // ip mask gateway dns
 }
 
 #if CYW_NET_AP
-static void result(int r) {
-    if (r < 0)
-        ops_errno("");
-    else
-        ops_ok("");
-}
-
 // Name and password as for join, an empty password opens the network to everybody
 static void do_ap(char **a, int n) {  // channel portal
     char name[34], password[65];
@@ -141,13 +146,13 @@ static void do_ap(char **a, int n) {  // channel portal
     int r = whole ? cyw_net_ap(name, password, atoi(a[0])) : 0;
     wipe(password, sizeof password);
     if (whole)
-        result(r);
+        ops_result(r);
     else
         ops_fail("USAGE", " name or password too long");
 }
 
 static void do_ap_stop(char **a, int n) {
-    result(cyw_net_ap_stop());
+    ops_result(cyw_net_ap_stop());
 }
 
 static void do_ap_address(char **a, int n) {  // ip mask
@@ -177,6 +182,23 @@ static void do_stations(char **a, int n) {
 }
 #endif
 
+#if CYW_NET_BARE
+static void do_radio(char **a, int n) {  // since the last time
+    static uint32_t before;
+    static const link_count_t none;
+    link_count_t c;
+    wmac_count_t w;
+    uint32_t now = time_us_32(), us = now - before;
+    if (cyw_net_chip_read_radio(&c) || cyw_net_chip_write_radio(&none) || cyw_net_chip_radio_count(&w)) {
+        ops_fail("CHIP", "");
+        return;
+    }
+    before = now;
+    ops_ok("ms=%lu irq_percent=%lu deaf_us=%lu full=%lu tries=%lu lost=%lu send_us=%lu good=%lu bad=%lu answered=%lu "
+           "again=%lu missing=%lu sent=%lu", us / 1000, (uint32_t)(c.cycles / 96ull * 100 / us), c.deaf / 96, c.full, c.tries,
+           c.lost, c.send_us, w.good, w.bad, w.acknowledged, w.again, w.missing, w.sent);
+}
+#else
 // The Pico does nothing for the chip meanwhile, as if it were asleep
 static void do_hold(char **a, int n) {  // ms
     uint32_t ms = strtoul(a[0], NULL, 0);
@@ -186,6 +208,7 @@ static void do_hold(char **a, int n) {  // ms
     cyw43_arch_lwip_end();
     ops_ok("");
 }
+#endif
 
 #if CYW_NET_HTTP
 static void do_http_serve(char **a, int n) {  // port requests: answers each with its path
@@ -232,6 +255,9 @@ static void do_http_form(char **a, int n) {  // url body
 }
 #endif
 
+#if CYW_NET_BARE
+#define cyw_wifi_free() 0ul  // there is no heap
+#endif
 static void do_memory(char **a, int n) {
     net_health_t h;
     int e = cyw_net_chip_read_health(&h);
@@ -272,12 +298,23 @@ const command_t platform_commands[] = {
     {"ap_address", 2, do_ap_address},
     {"stations", 0, do_stations},
 #endif
+#if CYW_NET_REKEY
+    {"rekey", 1, do_rekey},
+    {"events", 0, do_events},
+#endif
 #if CYW_NET_HTTP
     {"http_serve", 2, do_http_serve},
     {"http_get", 1, do_http_get},
     {"http_form", 2, do_http_form},
 #endif
+#if CYW_NET_MQTT
+    {"mqtt", 1, mqtt_command},
+#endif
+#if CYW_NET_BARE
+    {"radio", 0, do_radio},
+#else
     {"hold", 1, do_hold},
+#endif
     {"memory", 0, do_memory},
     {"loss", 1, do_loss},
     {"restart", 0, do_restart},

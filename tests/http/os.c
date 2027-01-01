@@ -38,15 +38,19 @@ int os_accept(int fd) {
     return r < 0 ? OS_LATER : prepare(r);
 }
 
-int os_connect(const char *host, uint16_t port) {
+int os_resolve(const char *host, uint32_t *ip) {
     struct addrinfo hints = {.ai_family = AF_INET, .ai_socktype = SOCK_STREAM}, *found;
-    char text[8];
-    snprintf(text, sizeof text, "%u", port);
-    if (getaddrinfo(host, text, &hints, &found))
+    if (getaddrinfo(host, NULL, &hints, &found))
         return OS_BROKEN;
-    int fd = prepare(socket(AF_INET, SOCK_STREAM, 0));
-    connect(fd, found->ai_addr, found->ai_addrlen);
+    *ip = ((struct sockaddr_in *)found->ai_addr)->sin_addr.s_addr;
     freeaddrinfo(found);
+    return 0;
+}
+
+int os_connect(uint32_t ip, uint16_t port) {
+    struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = ip};
+    int fd = prepare(socket(AF_INET, SOCK_STREAM, 0));
+    connect(fd, (struct sockaddr *)&a, sizeof a);
     return fd;
 }
 

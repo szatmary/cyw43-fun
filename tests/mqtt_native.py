@@ -127,6 +127,11 @@ class Peer:
         self.s.close()
 
 
+def listens(port):
+    with socket.socket() as s:
+        return not s.connect_ex(("127.0.0.1", port))
+
+
 def matches(filter, topic):
     f, t = filter.split("/"), topic.split("/")
     for i, part in enumerate(f):
@@ -664,7 +669,7 @@ class Together(Test):
         self.assertEqual(set(broker.got), set(sent))
         self.assertGreater(broker.connections, 3)
 
-    @unittest.skipUnless(shutil.which("mosquitto"), "mosquitto is not installed")
+    @unittest.skipUnless(shutil.which("mosquitto"), "mosquitto is not in PATH")
     def test_mosquitto(self):
         with socket.create_server(("127.0.0.1", 0)) as s:
             port = s.getsockname()[1]
@@ -674,7 +679,7 @@ class Together(Test):
         self.addCleanup(broker.wait)
         self.addCleanup(broker.terminate)
         end = time.monotonic() + LIMIT
-        while socket.socket().connect_ex(("127.0.0.1", port)):
+        while not listens(port):
             self.assertLess(time.monotonic(), end)
             time.sleep(0.05)
         e = Engine(port, rx=8192, tx=4096)

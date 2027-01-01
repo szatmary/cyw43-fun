@@ -1,5 +1,5 @@
 cyw_add_program(wmac SOURCES wmac.c HEADERS frame.h INCLUDES ${CYW_ROOT}/modules/wifi_mac RADIO OPTIONS -O3)
-add_executable(wifi_bare main.c wifi.c wpa.c ${CYW_GUARD_SRC})
+add_executable(wifi_bare main.c wifi.c join.c wpa.c ccmp.c ${CYW_GUARD_SRC})
 target_include_directories(wifi_bare PRIVATE .)  # lwipopts.h, mbedtls_config.h
 target_link_libraries(wifi_bare cyw_host wmac pico_unique_id pico_rand pico_mbedtls_crypto
   pico_mbedtls_headers pico_lwip pico_lwip_arch hardware_watchdog hardware_exception)

@@ -5,7 +5,6 @@
 #include <string.h>
 #include "net.h"
 #include "clock.h"
-#include "firmware.h"
 #include "rom.h"
 #include "lwip_hooks.h"
 #include "lwip/dhcp.h"
@@ -47,7 +46,12 @@ static net_control_t seen[CYW_NET_SOCKETS];  // what the last round of the main 
 enum { LINGER_MS = 20000 };  // after close: as long the rest may take
 enum { YOUNG_MS = 1500 };    // the first request of a new connection should be here by then
 
+#if CYW_NET_BARE
+#define PROGRAM_START 0
+#else
 void cyw_start(void);  // the first function of the program
+#define PROGRAM_START ((uint32_t)cyw_start & ~1u)
+#endif
 static struct netif nif;
 struct netif *net_interfaces[2] = {&nif};
 static bool started;
@@ -57,7 +61,7 @@ static uint32_t secret[8], random_state;
 
 __attribute__((noinline)) void net_assert(void) {
     if (!health.lwip_assert)
-        health.lwip_assert = ((uint32_t)__builtin_return_address(0) & ~1u) - 2 - ((uint32_t)cyw_start & ~1u);
+        health.lwip_assert = ((uint32_t)__builtin_return_address(0) & ~1u) - 2 - PROGRAM_START;
 }
 
 static void digest(uint32_t to[4], const uint32_t from[4]) {
@@ -137,13 +141,11 @@ static bool second_answer(const uint8_t *arp, uint32_t interface) {
     return false;
 }
 
-// The network belongs to this program. Only what is no IP goes on to the Pico: events of the firmware and keys.
-bool cyw_wifi_on_packet(const uint8_t *frame, uint32_t bytes) {
+bool net_frame(const uint8_t *frame, uint32_t bytes, uint32_t interface) {
     uint32_t type = frame[12] << 8 | frame[13];
     if (type != 0x0800 && type != 0x0806)
         return type == 0x86dd;
     bool multicast = frame[0] & 1 && frame[0] != 0xff && !wanted_group(frame);
-    uint32_t interface = cyw_wifi_interface();
     struct netif *n = net_interfaces[interface];
     if (!started || !n || multicast || unlucky())
         return true;
@@ -162,27 +164,8 @@ bool cyw_wifi_on_packet(const uint8_t *frame, uint32_t bytes) {
     return true;
 }
 
-// Like cyw_wifi_send_packet(), but collects the parts of the packet
-static err_t link_out(struct netif *n, struct pbuf *p) {
-    if (unlucky())
-        return ERR_OK;
-    uint32_t was = cyw_lock();
-    uint32_t *wl = FW_WL, interface = fw_interface(wl[2], n->num);
-    fw_packet_t *to = interface ? fw_packet_new(((uint32_t *)wl[1])[5], p->tot_len) : NULL;
-    cyw_unlock(was);
-    if (!to) {
-        health.no_send++;
-        return ERR_MEM;  // lwIP sends it again later
-    }
-    pbuf_copy_partial(p, to->data, p->tot_len, 0);
-    was = cyw_lock();
-    int e = fw_packet_send(wl[2], to, interface);
-    cyw_unlock(was);
-    if (e)
-        health.no_send++;
-    else
-        health.frames_out++;
-    return e ? ERR_MEM : ERR_OK;
+static err_t out(struct netif *n, struct pbuf *p) {
+    return unlucky() ? ERR_OK : link_out(n, p);
 }
 
 err_t net_link_init(struct netif *n) {
@@ -192,7 +175,7 @@ err_t net_link_init(struct netif *n) {
     n->mtu = 1500;
     n->flags = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP | NETIF_FLAG_ETHERNET | NETIF_FLAG_IGMP;
     n->output = etharp_output;
-    n->linkoutput = link_out;
+    n->linkoutput = out;
     return ERR_OK;
 }
 
@@ -290,6 +273,14 @@ void net_window(int i, uint32_t room) {
     room = LWIP_MIN(room, TCP_WND);
     if (room > p->rcv_wnd)
         tcp_recved(p, room - p->rcv_wnd);
+    // lwIP tells the other side about new room only when it is a whole segment. If the ring has a part of a message, and
+    // nothing that the Pico could read, no more room comes: the rest of the message needs what there is
+    bool waits = room < TCP_WND && status[i].rx_in == pico[i].rx_out;
+    if (waits && p->rcv_ann_wnd < CYW_NET_MSS && p->rcv_ann_wnd < p->rcv_wnd) {
+        p->rcv_ann_wnd = p->rcv_wnd;
+        tcp_ack_now(p);
+        tcp_output(p);
+    }
 }
 
 uint32_t net_writable(int i) {
@@ -407,8 +398,11 @@ static void use_tcp(int i, struct tcp_pcb *p) {
 
 // How long nobody has used a connection that may go if somebody else needs its socket. 0 = it must stay
 static uint32_t spare_ms(int i) {
-    bool stays = !sockets[i].protocol || sockets[i].owned || sockets[i].unacked;  // the end of a reply is on its way
-    return status[i].state == NET_FREE || stays ? 0 : sockets[i].protocol->spare(i);
+    if (status[i].state == NET_FREE || sockets[i].unacked)  // the end of a reply is on its way
+        return 0;
+    if (sockets[i].protocol)
+        return sockets[i].owned ? 0 : sockets[i].protocol->spare(i);
+    return pico[i].spare && status[i].rx_in == pico[i].rx_out ? cyw_time_ms() - sockets[i].spare_since + 1 : 0;
 }
 
 // For one more client? A new connection is not given up for the next one before its first request can arrive
@@ -434,8 +428,10 @@ static int find_free(void) {
             spare = i;
         }
     }
-    if (spare >= 0)
+    if (spare >= 0) {
+        sockets[spare].owned = false;
         net_give_up(spare, NET_OK);
+    }
     return spare;
 }
 
@@ -446,6 +442,9 @@ static int take_free(int kind) {
         return i;
     uint32_t rx = pico[i].rx_out, tx = pico[i].tx_in;
     status[i] = (net_status_t){.rx_start = rx, .rx_in = rx, .tx_out = tx};
+#ifdef CYW_NET_TLS
+    status[i].rx_ahead = rx;
+#endif
     sockets[i].kind = kind;
     sockets[i].tx_given = tx;
     return i;
@@ -514,7 +513,7 @@ static void step_tcp(int i) {
     uint32_t state = status[i].state;
     if (!p || (state != NET_CONNECTED && state != NET_CLOSING))
         return;
-    uint32_t unread = status[i].rx_in - pico[i].rx_out;
+    uint32_t unread = net_tls(i) ? tls_uncollected(i) : status[i].rx_in - pico[i].rx_out;
     net_window(i, CYW_NET_RX_BYTES - unread);
     if (!net_send(i, pico[i].tx_in))
         return;
@@ -715,10 +714,7 @@ CYW_CALL(int, take, uint32_t i) {
         return NET_E_STATE;
     status[i].parent = 0;
     sockets[i].owned = true;
-    if (sockets[i].protocol)
-        sockets[i].protocol->take(i);
-    else
-        tcp_backlog_accepted(sockets[i].tcp);
+    tcp_backlog_accepted(sockets[i].tcp);
     return NET_OK;
 }
 
@@ -784,6 +780,13 @@ CYW_CALL(int, close, uint32_t i) {
         sockets[i].protocol->close(i);
     else
         status[i].state = NET_CLOSING;  // step_tcp() and step_udp() go on
+    return NET_OK;
+}
+
+CYW_CALL(int, reset, uint32_t i) {  // ends a connection at once. close() has to follow
+    if (!net_used(i) || sockets[i].kind != NET_TCP || status[i].state == NET_LISTENS)
+        return NET_E_STATE;
+    net_give_up(i, NET_E_RESET);
     return NET_OK;
 }
 
@@ -853,7 +856,7 @@ static void count_resent(int i) {
 }
 
 static bool idle(void) {
-    if (busy || queue_in != queue_out || CYW_BOX->seq != CYW_BOX->done || !bt_idle())
+    if (busy || !link_idle() || queue_in != queue_out || CYW_BOX->seq != CYW_BOX->done || !bt_idle())
         return false;
     for (int i = 0; i < CYW_NET_SOCKETS; i++)
         if (status[i].state != NET_FREE && (pico[i].rx_out != seen[i].rx_out || pico[i].tx_in != seen[i].tx_in))
@@ -865,6 +868,7 @@ static bool idle(void) {
 
 void cyw_loop(void) {
     uint32_t start = cyw_time_us();
+    link_round();
     while (queue_in != queue_out) {
         struct pbuf *p = queue[queue_out % QUEUE];
         queue_out++;
@@ -878,6 +882,8 @@ void cyw_loop(void) {
         sys_check_timeouts();
     busy = key_round();
     for (int i = 0; i < CYW_NET_SOCKETS; i++) {
+        if (!pico[i].spare)
+            sockets[i].spare_since = cyw_time_ms();
         seen[i].rx_out = pico[i].rx_out;
         seen[i].tx_in = pico[i].tx_in;
         if (status[i].state == NET_FREE)

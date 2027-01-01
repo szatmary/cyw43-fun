@@ -1,6 +1,6 @@
 # TLS offload
 
-Downloads web pages over HTTPS. HTTP, TLS 1.2, TCP and the check of the certificate run in the Wi-Fi chip alongside its firmware, with [`modules/net`](../../modules/net); the program on the Pico only has a file descriptor with the plain text, see [cyw_http.h](../../modules/net/http/cyw_http.h). For other protocols over TLS use a socket, see [cyw_tls.h](../../modules/net/tls/cyw_tls.h), or [MQTT](../../modules/net/mqtt/cyw_mqtt.h).
+Downloads web pages over HTTPS. TLS 1.2, TCP and the check of the certificate run in the Wi-Fi chip alongside its firmware, with [`modules/net`](../../modules/net); HTTP runs on the Pico, and the program has a file descriptor with the page, see [cyw_http.h](../../modules/net/http/cyw_http.h). For other protocols over TLS use a socket, see [cyw_tls.h](../../modules/net/tls/cyw_tls.h), or [MQTT](../../modules/net/mqtt/cyw_mqtt.h).
 
 ## Building
 

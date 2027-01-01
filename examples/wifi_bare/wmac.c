@@ -22,7 +22,18 @@ enum {
     HEADER = MAC_RX_STATUS_HEADER_M,
 };
 
+#ifdef CYW_NET_BARE  // the frames stay in the chip, see modules/net/bare/link.c
+#include "mac.h"
+#else
 CYW_QUEUE(wmac_frame_t, frames, 24);
+static wmac_frame_t *mac_place(void) {  // for the next frame, NULL = none
+    static wmac_frame_t m;
+    return &m;
+}
+static void mac_take(const wmac_frame_t *m) {  // it is complete
+    cyw_push(frames, m);
+}
+#endif
 CYW_SHARED(wmac_count_t, count);
 static uint8_t me[6], home[6];  // home: the access point, zeros = searching, beacons of everybody
 static uint16_t aes_key[8];
@@ -148,22 +159,40 @@ static int give(const uint8_t *f, uint32_t bytes, bool ours, uint8_t opened, int
         }
         memcpy(last, f + 22, 2);
     }
-    static wmac_frame_t m;
-    m.bytes = bytes, m.dbm = dbm, m.opened = opened;
-    memcpy(m.data, f, bytes);
-    cyw_push(frames, &m);
+    wmac_frame_t *m = mac_place();
+    if (!m)
+        return HEARD;
+    m->bytes = bytes, m->dbm = dbm, m->opened = opened;
+    memcpy(m->data, f, bytes);
+    mac_take(m);
     return HEARD;
 }
 
-// One look. If a frame is on air, it stays until that has ended and is answered
+static bool foreign(const uint8_t *f, bool ours) {  // nobody here wants it
+    if ((f[0] & 0x0c) == 4)
+        return !same(f + 4, me);
+    return searching() ? f[0] != 0x80 : !same(f + 10, home) || !(ours || f[4] & 1);
+}
+
+// One look. If a frame for us is on air, it stays until that has ended and is answered
 static int hear(void) {
+    static bool skips;  // a frame for somebody else is on air
+    static uint32_t since;
     static uint32_t w[ROOM / 4 + 1];
     const uint8_t *b = (const uint8_t *)w, *f = b + HEAD;
-    uint32_t s = REG16(MAC_RX_STATUS), t = cyw_time_us(), i = 0, bytes, c = ~0u;
+    uint32_t s = REG16(MAC_RX_STATUS), t, i = 0, bytes, c = ~0u;
     bool ours = false, asked = false, good, there = true;
     int way = DROP;
+    if (skips) {
+        if (s & SIGNAL && cyw_time_us() - since < 25000)
+            return NOTHING;
+        skips = false;
+        mac_drop();
+        return HEARD;
+    }
     if (!(s & SIGNAL))
         return NOTHING;
+    t = cyw_time_us();
     while ((s & (SIGNAL | HEADER)) == SIGNAL)
         s = REG16(MAC_RX_STATUS);
     if (!(s & SIGNAL))
@@ -200,7 +229,11 @@ static int hear(void) {
         }
         if (i == ASK && !asked) {
             asked = true;
-            ours = wants_answer(f);
+            ours = wants_answer(f) && mac_place();  // without room it must not be acknowledged, then it comes again
+            if (more && foreign(f, ours)) {
+                skips = true, since = t;
+                return HEARD;
+            }
             if (ours)
                 load_ack(b);
             if (HEAD + length(b + 2) > ROOM)
@@ -336,8 +369,15 @@ CYW_CALL(int, send, const uint8_t f[WMAC_MOST], uint32_t bytes, uint32_t fast) {
     return 0;
 }
 
+#ifdef CYW_NET_BARE
+void mac_poll(void) {
+    if (runs)
+        hear();
+}
+#else
 void cyw_loop(void) {
     if (runs)
         for (int i = 0; i < 100; i++)
             hear();
 }
+#endif
