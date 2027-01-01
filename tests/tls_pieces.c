@@ -111,7 +111,7 @@ static void segment(side_t *d, uint32_t n) {  // as data_in() in tcp.c
         memcpy(tip_piece_data(last) + last->bytes, from, n);
         last->bytes += n;
         last->room -= n;
-    } else if (tip_may_hold(d->s)) {
+    } else if (tip_may_hold(d->s, d->s->rcv_nxt)) {
         uint8_t *p = packet_new(), *data = p + BEFORE + HEADERS;
         MUST(p);
         memcpy(data, from, n);
