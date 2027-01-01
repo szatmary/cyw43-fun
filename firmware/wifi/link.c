@@ -209,26 +209,10 @@ bool link_idle(void) {
     return queue_in == queue_out;
 }
 
-enum { STACK_BYTES = 4096, UNUSED = 0x5354414b };  // the first as in firmware/base/chip.ld
-
-static void mark_stack(void) {
-    uint32_t sp;
-    __asm volatile("mov %0, sp" : "=r"(sp));
-    for (volatile uint32_t *p = (uint32_t *)(CYW_RAM_TOP - STACK_BYTES); (uint32_t)p < sp - 256; p++)
-        *p = UNUSED;
-}
-
-uint32_t cyw_stack_left(void) {
-    const volatile uint32_t *p = (uint32_t *)(CYW_RAM_TOP - STACK_BYTES);
-    while (*p == UNUSED)
-        p++;
-    return (uint32_t)p - (CYW_RAM_TOP - STACK_BYTES);
-}
-
 // ---- For the Pico -------------------------------------------------------------------------------
 
 CYW_CALL(int, radio_start, const link_start_t *s) {
-    mark_stack();
+    cyw_stack_mark();
     packets_begin();
     int e = start(s->address, WMAC_DBM);
     join_begin(s->address);
