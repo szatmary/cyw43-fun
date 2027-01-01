@@ -4,7 +4,7 @@
 // get the right text.
 #include <stdio.h>
 #include <stdlib.h>
-#include "../firmware/tls/tls_tight.c"
+#include "../firmware/sockets/tls_tight.c"
 #undef MIN
 #include "pico/stdlib.h"
 #include "cyw/program.h"

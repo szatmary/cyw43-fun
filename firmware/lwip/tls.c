@@ -5,7 +5,7 @@
 #include "../sockets/clock.h"
 #include "lwip/priv/tcp_priv.h"
 #include "tls_record.h"
-#include "../tls/tls_work.h"
+#include "../sockets/tls_work.h"
 
 enum {
     TEXT_BYTES = 1024,     // plain text in a record of ours

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "tls_work.h"
 #include <string.h>
-#include "../sockets/clock.h"
-#include "../sockets/loop.h"
+#include "clock.h"
+#include "loop.h"
 
 CYW_SHARED(net_root_t, root);  // the handshake needs this root
 

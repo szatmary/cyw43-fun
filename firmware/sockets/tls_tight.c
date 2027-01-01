@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 #include "tls_tight.h"
 #include <string.h>
-#include "tls_record.h"
-#include "../sockets/clock.h"
-#include "../sockets/loop.h"
+#include "../tls/tls_record.h"
+#include "clock.h"
+#include "loop.h"
 #include "tls_work.h"
 
 enum {

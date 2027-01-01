@@ -12,8 +12,8 @@
 #endif
 #ifdef CYW_NET_TLS
 #include "clock.h"
-#include "../tls/tls_tight.h"
-#include "../tls/tls_work.h"
+#include "tls_tight.h"
+#include "tls_work.h"
 #endif
 
 _Static_assert(TIP_SOCKETS == CYW_NET_SOCKETS && TIP_SENDING <= NET_TX_PLACES, "");
