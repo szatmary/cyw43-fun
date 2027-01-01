@@ -213,6 +213,7 @@ firmware.
 | TCP/IP | TCP, UDP, DHCP, DNS, ping | board: all with the pool, DNS before it. 1 MB at 195 to 410 KB/s each way, depending on the channel, with lwIP 190 to 290 in one run |
 | sockets | as with the vendor firmware | board: 7 cases of `tests/net.py` with the pool, more before it |
 | TLS | client 1.2, up to three connections | board: all of `tests/tls.py` but MQTT. 1 MB at 110 to 290 KB/s each way in two runs, a handshake in 0.33 s, 0.07 s with an old session. Open: a round of the main loop took up to 175 ms during a transfer |
+| | client 1.3 | PC: the handshake alone, [tls13.md](tls13.md) |
 | HTTP | client, also over TLS, and server | board. Open: of 160 requests by 20 clients at once that keep their connections, 155 or 156 got an answer, with lwIP and the vendor firmware 138 |
 | MQTT | | not yet with our TCP/IP |
 | waiting | signal to the Pico | board: `on_ready`, 300 of 300 signals came |
@@ -257,11 +258,12 @@ has to have in the form that `roots.py` makes. Authorities replace their roots e
 
 ### Goals for later: TLS 1.3 and what builds on it
 
-Not started, and only after the steps above. In the order in which they need each other:
+Only after the steps above. Of TLS 1.3 there is a study and a handshake on the PC, [tls13.md](tls13.md), in no program for the chip yet. In the
+order in which they need each other:
 
 | | needs | why |
 |---|---|---|
-| TLS 1.3, next to 1.2 | its handshake and key schedule. Ciphers, curves and hashes are there, RSA-PSS is to be checked | one round trip less, the certificate is not sent in the clear |
+| TLS 1.3, next to 1.2 | its handshake and key schedule. Ciphers, curves, hashes and RSA-PSS are there. PC: a handshake with OpenSSL, without sessions | one round trip less, the certificate is not sent in the clear |
 | our own code instead of BearSSL | TLS 1.2 and 1.3 in one handshake of ours, and our own check of certificates | BearSSL has no 1.3. About 20 KB of it are in the program (code and constants), our records and the AES and SHA-256 of the ROM already replace parts |
 | DTLS | the same handshake over UDP, with repeats and a window against replays | CoAP and other protocols over UDP |
 | QUIC | TLS 1.3, and streams, repeats and congestion control of its own over UDP | each packet is decrypted alone and fits one block of the pool, so no record of 16 KB has to wait. A connection can survive a new address |

@@ -19,6 +19,8 @@ examples, with `-DCYW_GUARD=1`. Each Python file says at its top how to start it
 | `tests/homekit_ble.py` | HomeKit over Bluetooth LE: the chip program in the emulator, against Bumble. Needs `unicorn`, `bumble` and `cryptography` |
 | `tests/emulate.py` | optional chip tests with Unicorn 2 after building examples with `-DCYW_GUARD=1` |
 | `tests/tls_native.py` | on the PC: the TLS records, cut everywhere, forged and in the wrong order. Needs `BEARSSL_PATH` and the Python package cryptography |
+| `tests/hs_native.py` | on the PC: the handshake of TLS 1.3 ([tls13.md](tls13.md)) against RFC 8448, OpenSSL and a server that breaks rules. Needs `openssl`, `BEARSSL_PATH`, `MICRO_ECC_PATH` and the Python packages cryptography and pyserial. Not in `tools/ci.sh` yet |
+| `tests/hs_chip.py` | size of that handshake on the chip, and its instructions in an emulator. Needs `unicorn` too |
 | `tests/bt_pairing.py` | chip program of `addons/bluetooth` in an emulator, pairing with Bumble |
 | `tests/ccmp_native.py`, `tests/wpa_native.py` | encryption and keys of our own Wi-Fi client on a PC. Need the Python package `cryptography` |
 
