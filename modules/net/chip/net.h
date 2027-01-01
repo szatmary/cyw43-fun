@@ -2,6 +2,7 @@
 // Inside of the chip program: what net.c shares with the protocols on top of TCP (http.c ...).
 #pragma once
 #include "cyw_chip.h"
+#include "lwip/netif.h"
 #include "lwip/tcp.h"
 #include "lwip/udp.h"
 #include "../cyw_net_types.h"
@@ -45,6 +46,9 @@ extern volatile net_control_t *const pico;  // changes at any time
 static inline void publish(void) {
     __asm volatile("dmb" ::: "memory");
 }
+
+extern struct netif *net_interfaces[2];   // by the number of the firmware: station, access point. NULL = off
+err_t net_link_init(struct netif *n);     // for netif_add()
 
 int net_error(err_t e);
 bool net_used(uint32_t i);                // the Pico may use it

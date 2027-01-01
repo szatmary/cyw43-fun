@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: MIT
+// The access point on the Pico: switches the radio with the driver of pico-sdk; the rest is in ../chip/ap.c.
+#include <string.h>
+#include "pico/cyw43_arch.h"
+#include "../socket.h"
+#include "cyw_ap.h"
+
+enum { DEFAULT_CHANNEL = 6, LAST_CHANNEL = 11 };
+
+static uint32_t ip, mask;
+static bool portal, open;
+
+void cyw_net_ap_address(uint32_t new_ip, uint32_t new_mask) {
+    ip = new_ip;
+    mask = new_mask;
+}
+
+void cyw_net_ap_portal(bool on) {
+    portal = on;
+}
+
+static int station_channel(uint32_t *channel) {
+    uint32_t info[3];  // channel in use, wanted, of a scan
+    if (cyw43_ioctl(&cyw43_state, CYW43_IOCTL_GET_CHANNEL, sizeof info, (uint8_t *)info, CYW43_ITF_STA))
+        return net_fail(EIO);
+    *channel = info[0];
+    return 0;
+}
+
+static bool is_open(void) {
+    uint8_t question[8] = {'b', 's', 's', 0, CYW43_ITF_AP};
+    uint32_t on;
+    int e = cyw43_ioctl(&cyw43_state, CYW43_IOCTL_GET_VAR, sizeof question, question, CYW43_ITF_STA);
+    memcpy(&on, question, sizeof on);
+    return !e && on == 1;
+}
+
+int cyw_net_ap_stop(void) {
+    if (!open)
+        return 0;
+    open = false;
+    int e = cyw_net_chip_ap_down();
+    cyw43_wifi_set_up(&cyw43_state, CYW43_ITF_AP, false, cyw43_arch_get_country_code());
+    return e || is_open() ? net_fail(EIO) : 0;
+}
+
+int cyw_net_ap(const char *ssid, const char *password, int channel) {
+    size_t name_bytes = strlen(ssid), key_bytes = password ? strlen(password) : 0;
+    cyw_net_info_t info;
+    if (!name_bytes || name_bytes > 32 || (key_bytes && (key_bytes < 8 || key_bytes > 63)) || channel < 0 ||
+        channel > LAST_CHANNEL)
+        return net_fail(EINVAL);
+    if (cyw_net_info(&info) || cyw_net_ap_stop())
+        return -1;
+    uint32_t on = channel ? channel : DEFAULT_CHANNEL;
+    if (cyw43_wifi_link_status(&cyw43_state, CYW43_ITF_STA) == CYW43_LINK_JOIN && station_channel(&on))
+        return -1;
+    int r = 0, e = cyw_net_chip_ap_up(ip ? ip : htonl(0xc0a80401), ip ? mask : htonl(0xffffff00), portal, &r);
+    if (net_outcome(e, r) < 0)
+        return -1;
+    open = true;
+    cyw43_wifi_ap_set_ssid(&cyw43_state, name_bytes, (const uint8_t *)ssid);
+    cyw43_wifi_ap_set_password(&cyw43_state, key_bytes, (const uint8_t *)password);
+    cyw43_wifi_ap_set_auth(&cyw43_state, key_bytes ? CYW43_AUTH_WPA2_AES_PSK : CYW43_AUTH_OPEN);
+    cyw43_wifi_ap_set_channel(&cyw43_state, on);
+    cyw43_wifi_set_up(&cyw43_state, CYW43_ITF_AP, true, cyw43_arch_get_country_code());
+    if (is_open())
+        return 0;
+    cyw_net_ap_stop();
+    return net_fail(EIO);
+}
+
+int cyw_net_ap_stations(cyw_net_station_t *list, int most) {
+    uint8_t macs[CYW_NET_AP_LEASES][6];
+    cyw_net_info_t info;
+    if (most < 0)
+        return net_fail(EINVAL);
+    if (!open)
+        return cyw_net_info(&info);  // 0, or the error that there is no chip
+    int n = MIN(most, CYW_NET_AP_LEASES);
+    cyw43_wifi_ap_get_stas(&cyw43_state, &n, macs[0]);
+    for (int i = 0; i < n; i++) {
+        uint8_t mac[8] = {0};
+        memcpy(mac, macs[i], 6);
+        memcpy(list[i].mac, macs[i], 6);
+        if (cyw_net_chip_ap_find(mac, &list[i].ip))
+            return net_fail(EIO);
+    }
+    return n;
+}

@@ -14,7 +14,14 @@
 #define MEMP_NUM_PBUF             (CYW_NET_SOCKETS * 6)  // references to the send rings
 #define MEMP_NUM_TCP_PCB          (CYW_NET_SOCKETS + 6)  // also connections in TIME_WAIT
 #define MEMP_NUM_TCP_PCB_LISTEN   CYW_NET_SOCKETS
+#if CYW_NET_AP
+#define MEMP_NUM_UDP_PCB          (CYW_NET_SOCKETS + 4)  // DHCP and DNS, clients and servers
+#define MEMP_NUM_SYS_TIMEOUT      (LWIP_NUM_SYS_TIMEOUT_INTERNAL + 1)
+#define LWIP_HOOK_FILENAME        "route.h"
+#define LWIP_HOOK_IP4_ROUTE_SRC   net_route
+#else
 #define MEMP_NUM_UDP_PCB          (CYW_NET_SOCKETS + 2)  // DHCP and DNS
+#endif
 #define MEMP_NUM_TCP_SEG          (CYW_NET_SOCKETS * 5)
 #define IP_REASSEMBLY             0
 #define IP_FRAG                   0

@@ -73,6 +73,8 @@ static volatile bool key_failed, key_refused;
 void __real_cyw43_cb_process_async_event(void *self, const cyw43_async_event_t *event);
 
 void __wrap_cyw43_cb_process_async_event(void *self, const cyw43_async_event_t *event) {
+    if (event->interface == CYW43_ITF_AP)
+        return;  // the driver would take a device that leaves our access point for the end of our own connection
     __real_cyw43_cb_process_async_event(self, event);
     if (event->event_type != CYW43_EV_PSK_SUP)
         return;

@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: MIT
+// Access point: the board opens a Wi-Fi network of its own, and a DHCP server in the Wi-Fi chip gives an address to
+// everybody who joins. Sockets and HTTP work there as in any network. CMake option CYW_NET_AP.
+//
+//   cyw_net_start();
+//   cyw_net_ap("My lamp", "secret password", 0);   // http://192.168.4.1/
+//
+// cyw_net_join() works at the same time. The radio has only one channel, so the access point moves to the channel of
+// the joined network; devices may lose the connection for a moment and have to join again. Packets are not
+// forwarded between the two networks.
+//
+// Functions return -1 and set errno on failure.
+#pragma once
+#include "ap_config.h"
+#include "cyw_net.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// Opens the network, WPA2. Calling it again starts it anew, with other settings.
+//   ssid      1 to 32 bytes
+//   password  8 to 63 characters. NULL or "" = open network, everybody can join and listen
+//   channel   1 to 11, 0 = the board chooses. While joined to a network, it is always that network's channel
+// EINVAL = a wrong argument or address. EADDRINUSE = a UDP socket has port 67, or 53 with the portal. EIO = the chip
+// has not started it
+int cyw_net_ap(const char *ssid, const char *password, int channel);
+int cyw_net_ap_stop(void);  // also ends the connections with its devices
+
+// These two count from the next cyw_net_ap() on.
+// Address of the board, in network byte order; without this call 192.168.4.1, 255.255.255.0. The devices get the
+// first CYW_NET_AP_LEASES other addresses of the network. Use another one if the board also joins a network with the
+// same addresses, otherwise it does not reach that network's devices
+void cyw_net_ap_address(uint32_t ip, uint32_t mask);
+// For a login page ("captive portal"): the board is also gateway and DNS server of its devices and answers
+// every name with its own address. Together with a web server on port 80 that redirects unknown pages this is what
+// phones look for when they open a login page on their own. Off at first: then devices learn that there is no way to
+// the internet here
+void cyw_net_ap_portal(bool on);
+
+typedef struct {
+    uint8_t mac[6];
+    uint32_t ip;  // in network byte order, 0 = has not asked for one (yet)
+} cyw_net_station_t;
+// Who is there now. Fills at most `most` entries, no more than CYW_NET_AP_LEASES, and returns their number
+int cyw_net_ap_stations(cyw_net_station_t *list, int most);
+
+#ifdef __cplusplus
+}
+#endif
