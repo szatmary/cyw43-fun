@@ -12,6 +12,7 @@
 #include "cyw/host.h"
 #include "cyw/regs.h"
 #include "private.h"
+#include "../chip/unpack.h"
 
 #ifndef CYW_PIN_ON
 #define CYW_PIN_ON   23
@@ -476,6 +477,25 @@ static int wifi_start(const cyw_program_t *p) {
     return cyw_wait_state(CYW_WIFI_CPU, CYW_ALIVE);
 }
 
+#if CYW_FIRMWARE_COMPRESSED
+// The CPU unpacks the program and is then reset to start it. What it needs lies right above the image, so that memory
+// far above the program, for example the rings of the Bluetooth firmware, stays as it is.
+static int unpack(const cyw_program_t *p) {
+    uint32_t top = p->len + p->unpacker->bytes + sizeof(unpack_job_t) + p->packed_len + UNPACK_WORK;
+    uint32_t result, job = cyw_put_unpacker(p, 0, top, UNPACK_HALT);
+    uint32_t vectors[2] = {CYW_RAM_TOP, (job - p->unpacker->bytes) | 1};
+    cyw_write(job + sizeof(unpack_job_t), p->image, p->packed_len);
+    cyw_write(0, vectors, sizeof vectors);
+    core_start(CM3_WRAP);
+    absolute_time_t late = make_timeout_time_ms(1000);
+    do
+        result = cyw_r32(job + offsetof(unpack_job_t, result));
+    while (result == UNPACK_RUNS && !time_reached(late));
+    core_reset(CM3_WRAP);
+    return result == UNPACK_OK ? CYW_OK : CYW_E_DAMAGED;
+}
+#endif
+
 static int start(const cyw_program_t *p) {
     if (p->wifi)
         return CYW_E_MODE;
@@ -487,7 +507,12 @@ static int start(const cyw_program_t *p) {
     if (p->len > CYW_RAM_TOP)
         return CYW_E_TOO_BIG;
     cyw_halt();
-    cyw_write(0, p->image, p->len);
+#if CYW_FIRMWARE_COMPRESSED
+    if (p->unpacker && (e = unpack(p)))
+        return e;
+    if (!p->unpacker)
+#endif
+        cyw_write(0, p->image, p->len);
     return wifi_start(p);
 }
 

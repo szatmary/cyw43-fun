@@ -285,8 +285,13 @@ This lets the chip answer network requests while the Pico is busy or stopped. `t
 - Load large programs before or right after joining a network, because free memory becomes fragmented. 56 KB is reserved for the firmware; if less would remain, `cyw_run()` reports that the program is too big. `cyw_stack_left()` returns the amount of stack never used.
 - The build adds a small loader to a copy of the firmware from your pico-sdk. Only the two versions in pico-sdk 2.3.1 are supported, 7.95.49 and, with Bluetooth, 7.95.61; any other version stops the build. Do not publish the build folder, the firmware has a separate licence.
 - Direct radio access, `cyw_irq()` and `cyw_up()` are not available in this mode.
+- To save flash, set `-DCYW_FIRMWARE_COMPRESSED=ON`, see [Less flash](#less-flash).
 
 **With Bluetooth.** Link `cyw_wifi_bt` instead of `cyw_wifi` and call `cyw_bt_firmware(0)` after `cyw_run()`. The build then takes the Wi-Fi firmware that pico-sdk uses with Bluetooth; it allocates the HCI packet buffers in Wi-Fi RAM, 13 KB. With the station on and no network joined, 231 KB of its heap are free, 251 KB without Bluetooth (measured on a Pico W).
+
+## Less flash
+
+With `-DCYW_FIRMWARE_COMPRESSED=ON`, off by default, the Wi-Fi firmware and the programs for the Wi-Fi CPU are stored packed (LZMA). The chip unpacks them itself before they start, so the Pico needs no RAM for it. `tests/net` takes 258 KB of flash instead of 378 KB; the start of Wi-Fi takes 0.43 s longer, 1.21 s instead of 0.78 s, and the start of a small program 28 ms longer (measured on a Pico W). If the packed bytes in flash are damaged, nothing starts and `cyw_run()` returns `CYW_E_DAMAGED`. Programs for the Bluetooth CPU and the Bluetooth firmware stay as they are. The packed firmware keeps its separate licence.
 
 ## Third-party libraries
 
@@ -440,6 +445,7 @@ To build the examples, set `PICO_SDK_PATH` and run `cmake -S examples -B build -
 | `tests/psm.py` | tests of the assembler and, with a board running the monitor, the PSM |
 | `tests/rx.c` | receiving long Wi-Fi frames by DMA |
 | `tests/elrs.py` | the decoder and hop tracking of `examples/elrs` on a PC, needs gcc |
+| `tests/firmware.py` | starts of the Wi-Fi firmware, packed and damaged, with `tests/firmware` on the board |
 | `tests/beside.py` | test of the `WIFI` mode, with `tests/beside` on the board |
 | `tests/net.py` | sockets of `modules/net`, with `tests/net` on the board and the PC as the peer; `--native` checks the tests with the sockets of a Mac |
 | `tests/api`, `tests/host_log` | host–chip communication tests; `host_log` prints the result on USB |
