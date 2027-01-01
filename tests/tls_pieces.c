@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Received records with CYW_NET_TIGHT, for tests/tls_native.py: tls_pieces rounds seed. The records of two connections come
-// in segments of any size, and the Pico gets places in them from modules/net/chip/tls_tight.c. It must get the right text
+// in segments of any size, and the Pico gets places in them from firmware/sockets/tls_tight.c. It must get the right text
 // in the right order, nothing of a record that somebody has changed or of what follows it, and the text must stay where it
 // is until the Pico has read it. At the end all blocks are free.
-#include "../modules/net/chip/tls_tight.c"
+#include "../firmware/sockets/tls_tight.c"
 #include "tcpip/packets.h"
 
 enum { HEADERS = 54, MOST_BYTES = 60000, CONNECTIONS = 2 };

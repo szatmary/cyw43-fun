@@ -4,7 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "../chip/unpack.c"
+#include "../firmware/base/unpack.c"
 
 static uint32_t work[UNPACK_WORK / 4], seed = 1;
 

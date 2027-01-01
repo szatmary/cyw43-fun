@@ -1,4 +1,4 @@
-"""Tests the ESPHome native API of modules/net/esphome on this PC, without a board: python tests/esphome_native.py.
+"""Tests the ESPHome native API of addons/esphome on this PC, without a board: python tests/esphome_native.py.
 
 Needs a C compiler with AddressSanitizer. Most tests need aioesphomeapi, the client that Home Assistant uses; without
 it they are skipped."""
@@ -33,13 +33,13 @@ def setUpModule():
     global folder, program
     folder = tempfile.TemporaryDirectory()
     program = Path(folder.name) / "esphome_native"
-    engine, crypto = ROOT / "modules/net/esphome", ROOT / "modules/net/crypto"
+    engine, crypto = ROOT / "addons/esphome", ROOT / "firmware/crypto"
     sources = [p for p in engine.glob("*.c") if p.name not in ("esphome.c", "esphome_args.c")]  # for the Pico
     cc = ["cc", "-std=gnu11", "-g", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers", "-fsanitize=address,undefined",
           "-fno-sanitize-recover=all", f"-I{engine}", f"-I{crypto}"]
     subprocess.run([*cc, ROOT / "tests/esphome/main.c", ROOT / "tests/sha256_blocks.c", crypto / "sha256.c",
                     crypto / "crypto_slices.c", crypto / "monocypher-ed25519.c", *sources, "-o", program], check=True)
-    subprocess.run([*cc, f"-I{ROOT / 'modules/net'}", ROOT / "tests/esphome/args.c", engine / "esphome_args.c",
+    subprocess.run([*cc, f"-I{ROOT / 'pico/sockets'}", ROOT / "tests/esphome/args.c", engine / "esphome_args.c",
                     "-o", program.with_name("args")], check=True)
 
 

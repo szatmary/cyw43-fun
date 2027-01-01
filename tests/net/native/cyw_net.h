@@ -1,4 +1,4 @@
-// The functions of modules/net/cyw_net.h with the sockets of the PC, so that ops.c also runs without a board
+// The functions of pico/sockets/cyw_net.h with the sockets of the PC, so that ops.c also runs without a board
 #pragma once
 #include <arpa/inet.h>
 #include <errno.h>

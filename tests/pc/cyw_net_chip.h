@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// The calls of the chip that http.c and mqtt.c use, in driver.c. For the Pico this file is made from chip/net.c.
+// The calls of the chip that http.c and mqtt.c use, in driver.c. For the Pico this file is made from the program in the chip.
 #pragma once
 #include "cyw_net_types.h"
 

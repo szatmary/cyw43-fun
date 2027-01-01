@@ -1,6 +1,6 @@
 # The board in Home Assistant
 
-The Pico W appears in [Home Assistant](https://www.home-assistant.io) like an ESPHome device, and its LED, the temperature of the RP2040 and a button can be used there. The protocol (ESPHome's "native API"), its encryption and the announcement in the network run in the Wi-Fi chip. The program on the Pico has a table and one file descriptor, see [cyw_esphome.h](../../modules/net/esphome/cyw_esphome.h):
+The Pico W appears in [Home Assistant](https://www.home-assistant.io) like an ESPHome device, and its LED, the temperature of the RP2040 and a button can be used there. The protocol (ESPHome's "native API"), its encryption and the announcement in the network run in the Wi-Fi chip. The program on the Pico has a table and one file descriptor, see [cyw_esphome.h](../../addons/esphome/cyw_esphome.h):
 
 ```c
 static const esphome_entity_t entities[] = {

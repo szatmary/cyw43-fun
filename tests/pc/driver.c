@@ -8,7 +8,7 @@
 #include "socket.h"
 #include "driver.h"
 #include "os.h"
-#include "chip/ping.h"
+#include "../../firmware/sockets/ping.h"
 
 enum { EVICT_MS = 400, GRANT = 512 };
 
@@ -79,7 +79,7 @@ static int take_free(int state) {
     return i;
 }
 
-static bool swallows(int i) {  // net_swallows() in chip/net.h
+static bool swallows(int i) {  // net_swallows() in firmware/sockets/ping.h
     return status[i].state == NET_CLOSING && chips[i].ping.every_ms;
 }
 
@@ -138,7 +138,7 @@ static void grant(int i) {
 #endif
 
 #ifdef CYW_NET_MQTT
-static void step_ping(int i) {  // as in chip/net.c
+static void step_ping(int i) {  // as in firmware/lwip/net.c
     net_ping_t *p = &chips[i].ping;
     if (!os_unacked(chips[i].os))
         ping_acknowledged(p, p->left);

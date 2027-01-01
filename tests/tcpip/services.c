@@ -1,4 +1,4 @@
-// DHCP, DNS and SNTP of modules/net/tcpip with a hand-made server. The answers also come damaged and cut off.
+// DHCP, DNS and SNTP of firmware/ip with a hand-made server. The answers also come damaged and cut off.
 #include "peer.h"
 
 enum { SERVER = THEM, SECOND = 0x0300000a, GOT = 0x0700000a };

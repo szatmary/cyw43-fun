@@ -1,5 +1,5 @@
 """Encryption of Wi-Fi frames on the PC:  python tests/ccmp_native.py     needs clang or gcc and the package cryptography
-examples/wifi_bare/ccmp.c as modules/net/bare has it in the chip, with modules/wifi_mac/mac_ccm.h. The AES-CCM of
+firmware/wifi/ccmp.c as firmware/wifi has it in the chip, with firmware/radio/mac_ccm.h. The AES-CCM of
 cryptography makes the frames. Checked: opening, numbers, changed frames, and that a key that comes again starts nothing anew.
 The same for TKIP of tkip.c, with the RC4 of cryptography, and the examples of IEEE 802.11 for the rest."""
 
@@ -128,9 +128,9 @@ void key(const uint8_t k[16], uint32_t number) { mac_keys++, mac_number = number
 ''')
     library = os.path.join(folder, "test.so")
     subprocess.run(["cc", "-shared", "-fPIC", "-Wall", "-Werror", "-DCYW_NET_BARE=1", "-DMAC_AES_OF_TEST",
-                    "-I", ROOT / "modules/wifi_mac", "-I", ROOT / "examples/wifi_bare", stub,
-                    ROOT / "examples/wifi_bare/ccmp.c",
-                    ROOT / "examples/wifi_bare/tkip.c", "-o", library], check=True)
+                    "-I", ROOT / "firmware/radio", "-I", ROOT / "firmware/wifi", stub,
+                    ROOT / "firmware/wifi/ccmp.c",
+                    ROOT / "firmware/wifi/tkip.c", "-o", library], check=True)
     c = ctypes.CDLL(library)
     block = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p)
 

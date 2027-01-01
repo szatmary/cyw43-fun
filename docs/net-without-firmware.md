@@ -1,13 +1,16 @@
-# modules/net without the vendor firmware
+# The network stack without the vendor firmware
 
-A study: can the network stack in the chip ([`modules/net`](../modules/net)) run on the Wi-Fi client of
-[`examples/wifi_bare`](../examples/wifi_bare), which needs neither the vendor firmware nor its microcode? There is a
+**The design as it is now is in [own-firmware.md](own-firmware.md).** This is the study it began with, and keeps the measurements,
+what is missing for daily use, and the security.
+
+A study: can the network stack in the chip run on the Wi-Fi client of
+`wifi_bare`, an example of the [original](https://github.com/MakerClassCZ/cyw43-fun), which needs neither the vendor firmware nor its microcode? There is a
 prototype behind the CMake option `CYW_NET_BARE`. What was measured and what is only expected is kept apart below.
 
 ## Answer
 
 **It works, and it is worth keeping as an experiment, not as a replacement.** The prototype joins a WPA2 network and runs
-the sockets of `modules/net` with the same API. In seven rounds in turns with the normal version it was about as fast:
+the sockets with the same API. In seven rounds in turns with the normal version it was about as fast:
 any difference is within the scatter.
 
 - **Gained:** about 285 KB of free memory in the chip instead of 20, and 195 KB of flash (93 KB if both are packed). No
@@ -19,8 +22,7 @@ any difference is within the scatter.
 
 **For whom:** people who want to see or change all of the Wi-Fi, and devices of one's own that need much memory in the
 chip or much flash, on mains power, next to an access point whose settings one controls. **Not** for products, batteries or
-unknown networks. About 130 KB (calculated) can be saved with the firmware too, with the packet pool of
-`modules/net/TIGHT.md`. That comes first, as it helps everybody, and its interface fits here as well.
+unknown networks. About 130 KB can be saved with the firmware too, with our own TCP/IP ([tcpip.md](tcpip.md)).
 
 ## What the prototype is
 
@@ -29,27 +31,28 @@ table of 462 numbers for tuning the radio still comes from the firmware file, se
 
 | | runs on | |
 |---|---|---|
-| `examples/wifi_bare/wmac.c` | chip, interrupt | looks every 10 us whether a frame is on air, takes and acknowledges it |
-| `modules/net/bare/link.c` | chip, main loop | opens and seals frames, numbers of the frames, hands Ethernet frames to `net.c` |
-| `examples/wifi_bare/ccmp.c` | chip | the keys and the check for repeated frames; short frames with the AES in the ROM |
-| `examples/wifi_bare/join.c`, `wpa.c` | Pico | search, joining, the key messages, with Mbed TLS |
-| `modules/net/bare/wifi.c` | Pico | connects those to `socket.c` |
+| `firmware/radio/wmac.c` | chip, interrupt | looks every 10 us whether a frame is on air, takes and acknowledges it, and sends those that wait |
+| `firmware/wifi/link.c` | chip, main loop | the places for received frames, numbers of the frames, between `join.c` and `net.c` or `tight.c` |
+| `firmware/wifi/ccmp.c` | chip, main loop | the keys and the check for repeated frames; short frames with the AES in the ROM |
+| `firmware/wifi/join.c`, `wpa.c` | chip, main loop | search, joining, coming back, the key messages, with the SHA-1 and AES of the ROM |
+| `pico/sockets/wifi.c` | Pico | gives them the name and the key of the network |
 
-The keys of the frames are made on the Pico and go to the chip over the bus. Everything from `net.c` up is the same code.
+Everything from `net.c` up is the same code. Once it has joined, the chip stays in the network, and comes back into it, without
+the Pico. In the original's example they run on the Pico, with Mbed TLS.
 
 ## 1. Layers
 
-What `modules/net` uses of the radio side, and what there is without the firmware:
+What the network stack uses of the radio side, and what there is without the firmware:
 
 | needed | with the firmware | without | state |
 |---|---|---|---|
-| send an Ethernet frame | `fw_packet_new()`, `fw_packet_send()`: queued | `link_out()`: waits until it is acknowledged, 8 tries | there; must become a queue |
+| send an Ethernet frame | `fw_packet_new()`, `fw_packet_send()`: queued | `mac_send()`: a queue of 8 frames, at most 8 tries or 0.5 s for each | there |
 | receive one | `cyw_wifi_on_packet()` in an interrupt | `net_frame()` from the main loop | there |
 | several senders, no room | the firmware has buffers of its own | no acknowledgement without room, so it comes again | there |
-| link events | `CYW43_EV_LINK`, `CYW43_EV_PSK_SUP` in `wifi.c` | `join_link()` | there |
-| join, leave | `cyw43_arch_wifi_connect_async()`, `cyw43_wifi_leave()` | `join_network()`, `join_leave()` | there, on the Pico; to be moved into the chip |
-| key messages, new group keys | firmware | `wpa.c` | there, on the Pico; to be moved into the chip |
-| key from the password | `chip/key.c` | the same | there, in the chip |
+| link events | `CYW43_EV_LINK`, `CYW43_EV_PSK_SUP` in `wifi_vendor.c` | `join_link()` | there |
+| join, leave | `cyw43_arch_wifi_connect_async()`, `cyw43_wifi_leave()` | `join_network()`, `join_leave()` | there, in the chip |
+| key messages, new group keys | firmware | `wpa.c` | there, in the chip |
+| key from the password | `firmware/wifi/key.c` | the same | there, in the chip |
 | own address | from the chip's OTP | made from the board ID, locally administered | there. Reading the OTP: missing |
 | multicast | a filter that the driver sets | all of the access point arrive, `wanted_group()` chooses | there |
 | reasons why joining failed | events | too few, `EACCES` is a guess | missing |
@@ -58,10 +61,10 @@ What `modules/net` uses of the radio side, and what there is without the firmwar
 | LED and the other two pins | `cyw43_arch_gpio_put()` | `cyw_pin_out()`, in the chip and on the Pico | there, with another name |
 | bus, locking, interrupts on the Pico | `pico_cyw43_arch_none`, `cyw_wifi` | `cyw_host`, no lock, one core | there. Programs that call `cyw43_arch_...()` themselves must change |
 | Bluetooth next to it | the combined firmware arbitrates the antenna | only one of them has it | missing |
-| ESP-NOW next to it | `modules/espnow` | `examples/espnow_bare` is a program of its own | missing |
+| ESP-NOW next to it | `addons/espnow` | the original has `espnow_bare`, a program of its own | missing |
 
-The calls of the driver were all in `socket.c`. They are in `modules/net/wifi.c` now, and those of the firmware in the
-chip in `modules/net/chip/link.c`. `net.c`, HTTP, MQTT, TLS, mDNS, ESPHome and HomeKit are untouched by the choice.
+The calls of the driver were all in `socket.c`. They are in `pico/sockets/wifi_vendor.c` now, and those of the firmware in the
+chip in `firmware/vendor/link.c`. `net.c`, HTTP, MQTT, TLS, mDNS, ESPHome and HomeKit are untouched by the choice.
 
 ## 2. Timing
 
@@ -76,7 +79,7 @@ chip in `modules/net/chip/link.c`. `net.c`, HTTP, MQTT, TLS, mDNS, ESPHome and H
   all 600 pings came back and the longest gap between two looks stayed 21 us. 1 MB went at 370 KB/s to the board and 262
   from it, about half of the 739 and 552 without blocking. TLS itself has not run on the prototype.
 - **The price:** while a frame for us is on air, the interrupt keeps the CPU to itself. Frames for others are left after their
-  header. Sending is worse: the main loop waits until the acknowledgement is there, 91 ms in the worst case seen.
+  header. While one of ours is on air it only looks whether it is over.
 
 ## 3. Memory
 
@@ -90,10 +93,9 @@ Built for a Pico W with `tests/net` and the default sizes of each option set, si
 
 - "Free" is the rest of about 195 KB with the firmware and of 505 KB without, where the loader's limits are.
 - The program itself is 45 to 49 KB larger: 12 KB each for the code of the radio and of CCMP and for 8 received frames, 8 KB for
-  the queue to the Pico, 8 KB of tables that the ROM wants, 4 KB for checksums. 15 KB of that can go away: the received frames
-  can be lwIP's buffers, and the queue to the Pico ends when joining is in the chip.
-- Flash: 195 KB less, 93 to 96 KB less if both are packed (`CYW_FIRMWARE_COMPRESSED`). The Pico's part has become larger by
-  Mbed TLS and joining, about 30 KB. That goes away too when the keys are made in the chip.
+  the queue to the Pico, which is gone since joining is in the chip, 8 KB of tables that the ROM wants, 4 KB for checksums.
+- Flash: 195 KB less, 93 to 96 KB less if both are packed (`CYW_FIRMWARE_COMPRESSED`). Since joining
+  is in the chip, the Pico's part needs no Mbed TLS for it, and the whole is another 33 KB smaller.
 
 What fits, built but not run:
 
@@ -104,9 +106,21 @@ What fits, built but not run:
 
 With the firmware it is 8 sockets without TLS, or 2 TLS connections with 2 sockets and rings of 2 KB.
 
+### Found on a full channel
+
+- **RTS must be answered (measured).** The access point at home on channel 11 asks with RTS before it sends, as it loses frames there.
+  The prototype did not answer with CTS, got nothing more, and was thrown out with reason 34. On the same board in turns:
+  46 of 200 UDP packets came back without CTS, 400 of 400 with it.
+- **Waiting is no try.** The first version counted 50 ms without a free channel as a try and gave up after 400 ms.
+- **The AES unit needs a pause before the frame (measured, cause not known).** About 60 frames for each pause between its start and
+  that of the frame. Acknowledged at the first try: 47 and 50 with 1 us, 25 and 19 with 2 us, 45 and 51 with 3 us, 53 and 48 with
+  5 us; the first number with the pause before the frame is loaded, the second after it. In the run before, with a little less code
+  in between, 1 and 2 us were bad and 3, 4, 6, 8 and 12 us good. The length of the frame made no difference, and no
+  register shows it. `cyw_ccmp_send()` waits for 5 us.
+
 ### Measured
 
-Two Pico W next to each other on channel 6. Board A was the access point (`modules/net` with the vendor firmware), board B had
+(Before there was a queue for sending, and with joining on the Pico.) Two Pico W next to each other on channel 6. Board A was the access point (with the vendor firmware), board B had
 in turns the prototype and the normal version, in the same hour. 7 rounds each, in 3 turns: 1 MB each way over TCP, and UDP
 packets there and back. Median, and the range:
 
@@ -136,7 +150,7 @@ offered for normal use.
 | | today | effort | risk | |
 |---|---|---:|---|---|
 | mixed mode of WPA and WPA2 | **done**: `tkip.c` reads the frames to everybody. TKIP is never used for sending, nor accepted for frames to us alone | | TKIP is weak: somebody near can forge single broadcasts. After two forgeries its key is off | |
-| reconnecting | searches again after 5 s without a beacon or a goodbye | 1 | low. Joining must go on while the Pico does nothing, so it has to be in the chip | **forbids** |
+| reconnecting | **done**: searches again after 5 s without a beacon or after a goodbye, in the chip | | | |
 | roaming | none: stays until the signal is lost | 3 | medium: looking at other channels while connected | later |
 | PMF | refused if required | 4 | medium: AES-CMAC, SHA-256 keys, SA Query. Software only | later; WPA3 needs it |
 | open networks | refused | 0.5 | low | later |
@@ -148,7 +162,7 @@ offered for normal use.
 | region and transmit power | see below | 2, and a laboratory | high: law, not technology | **forbids products** |
 | Bluetooth next to it | one antenna, nobody shares it out | 15 or more | high | the normal version has it |
 | access point | none | 10 | medium: beacons on time, one key for each device, buffers for those that sleep | the normal version has it |
-| receiving while sending | the main loop waits for each acknowledgement | 3 | medium: queue and a state machine in the interrupt | first thing for speed |
+| receiving while sending | **done**: a queue that the interrupt works off | | | |
 
 ### Nobody keeps the limits for the radio
 
@@ -167,17 +181,19 @@ What holds now, by reading the code and by `tests/ccmp_native.py` (the frames ar
   Pieces of frames and frames with several packets in one are not accepted, which were the ways in of FragAttacks.
 - The same key a second time does not start the numbers again (the KRACK attack); messages 3 of the key exchange are checked
   for their counter, and the check value is compared in constant time.
-- All numbers for sending come from one place in the chip, also those for messages that the Pico makes.
+- All numbers for sending come from one place in the chip. A frame that waits keeps the key with which it got its number.
+- `tests/wpa_native.py` runs the key exchange against an access point written in Python, also with changed, old and forged messages.
 
 Open, and to be reviewed by somebody else before daily use:
 
 - **Forged management frames.** Anybody near can end the connection with a forged goodbye, as with every client without PMF.
   Worse than with the firmware: a forged beacon with an older clock also ends it, because `join.c` takes that for a
   restart of the access point.
-- **Keys** go over the bus to the chip in the clear and stay in the RAM of both. Nothing wipes the pairwise key and the key
-  of the network when it is left.
-- **Random numbers** for the key exchange come from `pico_rand`, which [DESIGN.md](../modules/net/DESIGN.md) rejects for TLS. They
-  must come from the generator that TLS uses.
+- **Keys**: that of the network goes over the bus to the chip in the clear. Nothing wipes it there, nor those of the frames,
+  when the network is left.
+- **Random numbers** for the key exchange are the HMAC-SHA1 of a counter, with a key from `pico_rand` at each start. They go over
+  the air in the clear and only must not repeat, so the weakness that [protocols.md](protocols.md) sees in `pico_rand`
+  matters less here than for TLS.
 - **AES in the ROM** uses tables, and its time depends on the data. The firmware uses hardware.
 - **The parsers** for beacons, the answers to join and the key messages take bytes from strangers. They need a fuzz test.
 - **TKIP for broadcasts** is as weak as with every client of such a network. Message 3 of the keys must repeat the security
@@ -186,60 +202,22 @@ Open, and to be reviewed by somebody else before daily use:
 
 ## Pipeline
 
-What control over the radio would give. Efficiency counts more here than top speed: short time on air, few repeated frames, and
-a CPU that sleeps. **Measured** is marked; everything else is
-calculated or estimated, with 1460 bytes of data in a frame of 1552.
-
-### Receiving
-
-Today a packet is copied three times by the CPU before the Pico reads it:
-
-| step | who | time for 1460 bytes | needed? |
-|---|---|---:|---|
-| frame from the air, decrypted on the way | MAC | 258 us at 54 Mb/s, 546 at 24 | yes. The CPU waits all that time |
-| MAC to RAM | DMA | 12 us (from `cyw_rx.h`) | yes |
-| buffer of the DMA to the queue | CPU, interrupt | 10 to 20 us | **no**: each descriptor of the DMA can have a packet of its own |
-| queue to lwIP's packet | CPU | 10 to 20 us | **no**: the packet can be lent |
-| TCP/IP with checksum | CPU | not known | partly |
-| lwIP's packet to the socket's ring | CPU | 10 to 20 us | **no**, if the Pico reads from the packet |
-| RAM to the Pico | the Pico's DMA over the bus | about 370 us at 4 MB/s | yes |
-
-With the vendor firmware the last two copies are the same, and the first does not exist: its DMA writes into a pool of packets.
-
-**One buffer all the way** is possible. The DMA has 16 descriptors, which all point to the same buffer today. With a packet
-behind each of them, the frame stays where the DMA puts it:
-
-- **CCMP:** nothing to do for the CPU, the MAC has done it. Short frames come through the shared memory, are written
-  straight to their packet and opened in place by software: 10 blocks of AES, 125 us, for a TCP acknowledgement, and 0.8 ms for
-  480 bytes. That is more than all copies together.
-- **TCP and TLS** read and decrypt in place. The Pico reads from the packet, and only then it goes back to the DMA.
+How a packet goes through the chip today is in [own-firmware.md](own-firmware.md). This part compares it with the vendor firmware and
+says what more control over the radio could give. Efficiency counts more here than top speed: short time on air, few repeated
+frames, and a CPU that sleeps. **Measured** is marked; everything else is calculated or estimated.
 
 **What can overlap:** the DMA, the bus to the Pico and the next frame on air do not need the CPU, so they can all run at
-once. What prevents it is that the CPU follows each frame from its beginning to its end. Were it only called at the end,
+once. What prevents it is that the CPU follows each received frame from its beginning to its end. Were it only called at the end,
 TCP/IP or TLS could work on the last frame while the next one arrives. At 24 Mb/s on air and 4 MB/s on the bus, the
 radio is the slowest step, then the bus. The CPU need not be one.
 
-### Sending
-
-Now: lwIP's packet is put together as a frame, copied, moved word by word to the memory of the transmitter for each
-try, and then the CPU waits for a free channel, the frame and its acknowledgement.
-
-**The queue needs:** a few places for finished frames; a state for the one that is on its way (waits for the channel, on air, waits
-for the acknowledgement, pause before the next try), moved on by the interrupt; the number of CCMP given when the frame enters the
-queue, never again for other content; `link_out()` that returns at once and says when the queue is full; and frames of the Pico
-in the same queue. The transmitter's memory is separate from that of received frames, so the next frame could wait there
-already. Whether it can be written while another one is on air has to be tried.
-
 **The limit without aggregation:** each frame costs a pause of 28 us, 68 us of backoff on average, 20 us of preamble and the
-acknowledgement, whatever the rate.
+acknowledgement, whatever the rate. With 1460 bytes of data in a frame of 1552:
 
 | | one frame with all this | at most | TCP, one acknowledgement for two segments |
 |---|---:|---:|---:|
 | sending at 24 Mb/s | 686 us | 2080 KB/s | 1820 KB/s |
 | receiving at 54 Mb/s | 414 us | 3450 KB/s | 2740 KB/s |
-
-Today it is 552 KB/s, a third of that. The queue removes the waiting of the main loop, not that of the radio. My guess is 1000 to
-1300 KB/s with rings that are large enough; that would have to be measured.
 
 ### Efficiency compared
 
@@ -249,8 +227,8 @@ Today it is 552 KB/s, a third of that. The queue removes the waiting of the main
 | transmissions to send 1 MB | **834 to 935 (measured)**; 719 segments are the least | not known: the firmware's counters were not read |
 | received twice, as our answer got lost | **about 2 % (measured)**, 175 of 9614 | not known |
 | TCP acknowledgements to receive 1 MB | **600 to 642 transmissions (measured)**. 360 would do | the same lwIP, so probably as many |
-| CPU of the chip, for the radio alone | **13 to 16 % with little traffic, 27 to 34 % while receiving 1 MB, 4 to 7 % while sending (measured)**. Waiting in the main loop while it sends is not in the last | not measured. The PSM acknowledges by itself |
-| CPU and receiver asleep between beacons | no, neither | yes: `modules/net` switches power saving on with a wake time of 200 ms after the last packet |
+| CPU of the chip, for the radio alone | **13 to 16 % with little traffic, 27 to 34 % while receiving 1 MB, 23 to 28 % while sending (measured)**, the last since the interrupt sends too | not measured. The PSM acknowledges by itself |
+| CPU and receiver asleep between beacons | no, neither | yes: the version with it switches power saving on with a wake time of 200 ms after the last packet |
 | AES | hardware for all that is sent and for received frames above 512 bytes, else software | hardware |
 | aggregation | none | yes, if the access point has 802.11n |
 | slow rates for a weak link | 24, 6, 1 Mb/s, always from the top | follows the link |
@@ -275,7 +253,7 @@ time to turn the radio on is not known and decides what it is worth.
 
 ### AES without the firmware
 
-**Yes, the hardware for CCMP can be used, and it is**: `chip/cyw_ccmp.c` drives it, and the registers are in
+**Yes, the hardware for CCMP can be used, and it is**: `firmware/radio/cyw_ccmp.c` drives it, and the registers are in
 [registers.md](registers.md) (`MAC_CRYPTO`, `MAC_KEY`, `MAC_AES_...`). It works on a frame on its way to or from the radio, and takes no
 time of the CPU. What limits it:
 
@@ -286,37 +264,14 @@ time of the CPU. What limits it:
 - It checks neither repeated numbers nor makes new ones. `ccmp.c` does.
 - It knows a header of 24 bytes only. The two more of QoS, and so 802.11n, need another setting, which is not known.
 
-### With the packet pool of TIGHT.md
-
-(`modules/net/TIGHT.md` and `tcpip/`, in the branch `chip-sockets-tight`, not used by anything yet.)
-
-**`tip_input()` can take our frames without a copy**, and fits better here than with the firmware, where it is open how many packets it can
-lend. Here all packets are ours. The interface exists on both sides:
-
-| | |
-|---|---|
-| `mac_place()` of `wmac.c` | gives the next free packet to the DMA, or none: then the frame is not acknowledged and comes again |
-| `mac_take()` | the packet is complete; only its address goes into the queue |
-| `tip_input(net, frame, bytes, room, packet)` | `frame` is the Ethernet header, which `link.c` writes over the end of the Wi-Fi header |
-| `tip_packet_free(packet)` | back to the DMA |
-| `tip_frame_new()`, `tip_frame_send()` | a place of the queue for sending, with the Wi-Fi header already in front |
-
-- The start fits: `tip_input()` wants the Ethernet header 2 bytes before a multiple of 4. The DMA puts the frame at byte 44 of its
-  buffer, so that header begins at byte 70.
-- A packet takes 1.6 KB. 24 of them are 38 KB, and then rings, lwIP's packets and the queue of the prototype can go.
-- To change: `cyw_rx.c` needs a packet for each descriptor instead of one room for all, and must take them back in order.
-  That is the only new piece of hardware use, and the first thing to try.
-
 ## 6. Steps
 
 Each can be tested alone, and the work can stop after each.
 
 1. **Done, the prototype:** frames and their encryption in the chip, an interrupt for the radio, keys from the Pico.
 2. **Done:** broadcasts with TKIP, so that it gets into mixed networks. Now one board and a home network are enough for most tests.
-3. One buffer all the way and a queue for sending, see [Pipeline](#pipeline): the main loop does not wait for the air any more. Test: speed in both
-   directions at once, `longest_us` of the main loop.
-4. Joining and keys into the chip, with the SHA-1 of `wpa_key.c`, the AES of the ROM and the random numbers of TLS. Mbed TLS
-   and the queue to the Pico go away. Test: a Pico that sleeps for an hour, with group keys every minute.
+3. **Done:** a queue for sending, and the DMA writes each long frame where TCP/IP reads it.
+4. **Done:** joining and keys in the chip.
 5. Rate control, and the calibrations repeated with the temperature. Test: days, at the edge of the range, warm and cold.
 6. PMF, then WPA3.
 7. Only if somebody needs it: power saving, 802.11n, access point.

@@ -1,4 +1,4 @@
-// lwIP as an endpoint. It has rings for each socket and uses lwIP as modules/net/chip/net.c does
+// lwIP as an endpoint. It has rings for each socket and uses lwIP as firmware/lwip/net.c does
 #include <stdlib.h>
 #include <string.h>
 #include "endpoint.h"

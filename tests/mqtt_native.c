@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Runs the MQTT engine (modules/net/mqtt) on the PC for mqtt_native.py: plays the Pico and the glue to TCP.
+// Runs the MQTT engine (pico/mqtt) on the PC for mqtt_native.py: plays the Pico and the glue to TCP.
 //   mqtt_native run PORT RX_BYTES TX_BYTES RX_CHUNK TX_CHUNK START   commands from stdin, events to stdout
 //   mqtt_native fuzz SEED ROUNDS                                     random input without a network
 #include <arpa/inet.h>

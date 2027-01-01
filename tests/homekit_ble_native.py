@@ -1,4 +1,4 @@
-"""Tests of HomeKit on Bluetooth LE, modules/net/homekit/hk_ble.c, on a PC without a radio: python
+"""Tests of HomeKit on Bluetooth LE, addons/homekit/hk_ble.c, on a PC without a radio: python
 tests/homekit_ble_native.py. Needs a C compiler with sanitizers and the Python package cryptography.
 
 The engine is the program tests/homekit/program_ble.c. The controller, homekit_ble_controller.py, shares no code with it.
@@ -32,7 +32,7 @@ def setUpModule():
     folder = tempfile.TemporaryDirectory()
     unittest.addModuleCleanup(folder.cleanup)
     build = Path(folder.name)
-    homekit, crypto = ROOT / "modules/net/homekit", ROOT / "modules/net/crypto"
+    homekit, crypto = ROOT / "addons/homekit", ROOT / "firmware/crypto"
     flags = "-DHK_BLE=1 -g -O1 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-sign-compare".split()
     flags += ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
     flags += [f"-I{p}" for p in (homekit, ROOT / "tests/homekit", crypto, ROOT / "tests/mock")]

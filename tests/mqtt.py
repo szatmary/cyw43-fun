@@ -1,4 +1,4 @@
-"""MQTT client of modules/net with Mosquitto:  python tests/mqtt.py PORT [case ...] [--tls]
+"""MQTT client of pico/mqtt with Mosquitto:  python tests/mqtt.py PORT [case ...] [--tls]
 
 The board has the program tests/net, built with CYW_NET_MQTT, for --tls also with CYW_NET_TLS. The PC has to be on the same
 network and needs mosquitto, mosquitto_pub, mosquitto_sub and mosquitto_passwd in PATH; without them nothing is tested. The

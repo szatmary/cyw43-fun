@@ -1,4 +1,4 @@
-"""regs/*.csv -> include/cyw/regs.h, chip/rom.h, docs/registers.md. Run after editing the tables; `--check` only compares."""
+"""regs/*.csv -> include/cyw/regs.h, firmware/base/rom.h, docs/registers.md. Run after editing the tables; `--check` only compares."""
 
 import csv, pathlib, sys
 
@@ -228,7 +228,7 @@ check()
 bad = 0
 for f, t in (
     ("include/cyw/regs.h", header()),
-    ("chip/rom.h", romh()),
+    ("firmware/base/rom.h", romh()),
     ("docs/registers.md", doc()),
 ):
     p = root / f

@@ -1,4 +1,4 @@
-"""Tests multicast DNS of modules/net with lwIP on this PC, without a board: python tests/mdns_native.py.
+"""Tests multicast DNS of addons/mdns with lwIP on this PC, without a board: python tests/mdns_native.py.
 
 Needs a C compiler with AddressSanitizer, and PICO_SDK_PATH for lwIP."""
 
@@ -28,8 +28,8 @@ def setUpModule():
             "ipv4/ip4", "ipv4/ip4_addr")] + [LWIP / "netif/ethernet.c"]
     subprocess.run(["cc", "-std=gnu11", "-g", "-O1", "-Wall", "-Wno-macro-redefined", "-Wno-address", "-fsanitize=address,undefined",
                     "-fno-sanitize-recover=all", "-DCYW_NET_MDNS=1", f"-I{ROOT / 'tests/mdns'}",
-                    f"-I{ROOT / 'modules/net/chip'}", f"-I{ROOT / 'modules/net'}", f"-I{ROOT / 'modules/net/mdns'}",
-                    f"-I{LWIP / 'include'}", ROOT / "tests/mdns/main.c", ROOT / "modules/net/mdns/mdns.c", *lwip,
+                    f"-I{ROOT / 'firmware/lwip'}", f"-I{ROOT / 'pico/sockets'}", f"-I{ROOT / 'addons/mdns'}",
+                    f"-I{LWIP / 'include'}", ROOT / "tests/mdns/main.c", ROOT / "addons/mdns/mdns.c", *lwip,
                     "-o", program], check=True)
 
 
