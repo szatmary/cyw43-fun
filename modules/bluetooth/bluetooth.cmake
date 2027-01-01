@@ -10,9 +10,11 @@ set(stack ${PICO_SDK_PATH}/lib/btstack)
 if(NOT EXISTS ${stack}/src/hci.c)
   message(FATAL_ERROR "Bluetooth needs the submodule lib/btstack of pico-sdk")
 endif()
-set(CYW_BT_SOURCES ${bt_dir}/chip/bt.c ${bt_dir}/chip/port.c ${bt_dir}/chip/pairing.c ${bt_dir}/chip/gatt.c)
+set(CYW_BT_SOURCES ${bt_dir}/chip/bt.c ${bt_dir}/chip/port.c ${bt_dir}/chip/pairing.c ${bt_dir}/chip/gatt.c
+    ${bt_dir}/chip/gatt_pico.c)
 set(CYW_BT_OPTIONS -DENABLE_BLE)
-foreach(v CYW_BT_SOCKETS CYW_BT_SOCKET_BYTES CYW_BT_CHARACTERISTICS CYW_BT_GATT_BYTES)
+foreach(v CYW_BT_SOCKETS CYW_BT_SOCKET_BYTES CYW_BT_CHARACTERISTICS CYW_BT_GATT_BYTES
+    CYW_BT_CHIP_CHARACTERISTICS CYW_BT_DB_BYTES)
   if(${v})
     list(APPEND CYW_BT_OPTIONS -D${v}=${${v}})
   endif()

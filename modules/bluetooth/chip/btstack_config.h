@@ -6,6 +6,7 @@
 void bt_assert(const char *file, int line);
 #define btstack_assert(condition) do { if (!(condition)) bt_assert(__FILE_NAME__, __LINE__); } while (0)
 #define ENABLE_LE_PERIPHERAL
+#define ENABLE_ATT_DELAYED_RESPONSE
 #define ENABLE_LE_SECURE_CONNECTIONS
 #define ENABLE_MICRO_ECC_FOR_LE_SECURE_CONNECTIONS
 #define HAVE_AES128  // in ROM, see port.c
@@ -32,7 +33,10 @@ void bt_assert(const char *file, int line);
 #define MAX_NR_RFCOMM_CHANNELS                    2
 #define MAX_NR_SERVICE_RECORD_ITEMS               2
 #define MAX_NR_GATT_CLIENTS                       0
-#define MAX_ATT_DB_SIZE                           768
+#ifndef CYW_BT_DB_BYTES
+#define CYW_BT_DB_BYTES 768  // about 60 for each characteristic with a 128-bit UUID
+#endif
+#define MAX_ATT_DB_SIZE                           CYW_BT_DB_BYTES
 #define MAX_NR_SM_LOOKUP_ENTRIES                  3
 #define MAX_NR_WHITELIST_ENTRIES                  1
 #define MAX_NR_LE_DEVICE_DB_ENTRIES               4

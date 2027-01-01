@@ -44,9 +44,11 @@ bool bt_port_idle(void);
 void bt_pairing_begin(const bt_setup_t *setup);
 void bt_pairing_step(void);
 
-// gatt.c
-void bt_gatt_begin(const char *name);
+// gatt_pico.c
 void bt_gatt_step(void);
+
+// gatt.c, see also gatt.h
+void bt_gatt_begin(const char *name);
 void bt_gatt_link(hci_con_handle_t handle);  // HCI_CON_HANDLE_INVALID: it has ended
 // The service to advertise: type of the field (0 = none) and its bytes
 uint32_t bt_gatt_first_service(uint8_t to[16], uint8_t *type);

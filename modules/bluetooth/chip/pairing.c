@@ -2,6 +2,7 @@
 // Connections and pairing: what BTstack wants to know from the user goes to the Pico as events in
 // slot 0, the answers come back as calls. Also what others see of the device.
 #include "parts.h"
+#include "gatt.h"
 
 enum { LINKS = MAX_NR_HCI_CONNECTIONS, EVENT_BYTES = 512 };
 _Static_assert(EVENT_BYTES >= CYW_BT_EVENTS * (4 + sizeof(cyw_bt_event_t)), "ring too small");
@@ -21,7 +22,6 @@ static struct {
 static uint32_t failures, failed_ms;
 
 static bt_setup_t own;
-static uint8_t advertising[31], answer[31];
 
 static int link_of(hci_con_handle_t handle) {
     for (int i = 0; i < LINKS; i++)
@@ -314,15 +314,16 @@ static uint8_t field(uint8_t *to, uint8_t at, uint8_t type, const void *data, ui
 }
 
 CYW_CALL(void, bt_advertise, bool on) {
-    uint8_t flags = own.classic ? 0x02 : 0x06, type, service[16], n = field(advertising, 0, 0x01, &flags, 1);
+    if (!on) {
+        gap_advertisements_enable(false);
+        return;
+    }
+    uint8_t data[31], answer[31], flags = own.classic ? 0x02 : 0x06, type, service[16];
+    uint8_t n = field(data, 0, 0x01, &flags, 1);
     uint32_t bytes = bt_gatt_first_service(service, &type);
     if (bytes)
-        n = field(advertising, n, type, service, bytes);
-    gap_advertisements_set_data(n, advertising);
-    gap_scan_response_set_data(field(answer, 0, 0x09, own.name, strlen(own.name)), answer);
-    bd_addr_t nobody = {0};
-    gap_advertisements_set_params(160, 240, 0, 0, nobody, 7, 0);  // 100 to 150 ms
-    gap_advertisements_enable(on);
+        n = field(data, n, type, service, bytes);
+    bt_gatt_advertise(data, n, answer, field(answer, 0, 0x09, own.name, strlen(own.name)), 100);
 }
 
 CYW_CALL(int, bt_discoverable, bool on) {
