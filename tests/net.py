@@ -105,7 +105,7 @@ class Device:
     def fails(d, command, *reasons, limit=30):
         """Checks that a command fails for one of the reasons"""
         r = d.call(command, limit)
-        ok("%s: %s" % (command, " or ".join(reasons)), not r.ok and r.words[0] in reasons, *r.words)
+        ok("%s: %s" % (command, " or ".join(reasons)), not r.ok and r.words[0] in reasons, *r.words, "%.1f ms" % (r.us / 1000))
         return r
 
     def values(d, command):
@@ -234,6 +234,9 @@ class Native(Device):
         d.launch()
         return "native"
 
+    def check(d):
+        """Errors in memory have ended the program already"""
+
     def end(d):
         d.s.close()
         d.process.kill()
@@ -267,6 +270,15 @@ class Board(Device):
     def join(d, name=None, password=None):
         d.start("join", 100, credentials(d.wifi, name, password))
         note("joined in %.1f s" % (d.good().us / 1e6))
+
+    def check(d):
+        """Looks after a case if the program in the chip still works. If not, the board restarts"""
+        r = d.call("memory")
+        alive = r.ok and "lwip_assert=0" in r.words
+        if not alive:
+            ok("the chip works", False, *r.words)
+            d.start("restart")
+            d.recover()
 
     def recover(d):
         """Waits until the board is back after a restart by its watchdog"""
@@ -409,7 +421,7 @@ def tcp_server(d):
         s = d.peer()
         s.connect((d.ip, port))
         fd, address = d.accept(listener)
-        d.start("echo %d %d" % (fd, size % 5000 + 1), 60)
+        d.start("echo %d %d" % (fd, size // 3 % 5000 + 1), 60)
         sent = go(lambda: (s.sendall(pattern(seed, size)), s.shutdown(socket.SHUT_WR)))
         got = read(s, size)
         sent.result()
@@ -1187,6 +1199,7 @@ def run(d, name, f):
             d.clean()
         except Lost as e:
             note("it is back, reset: " + d.recover())
+    d.check()
     note("%.1f s" % (time.time() - t))
 
 
