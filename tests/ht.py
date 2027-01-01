@@ -194,10 +194,10 @@ def parts(a, b, m, sizes):
 
 def seen(b):
     k = struct.unpack("<I", b.read("part_count"))[0]
-    print("  parts seen:", k)
-    for i in range(k):
-        x = b.read("parts", 72 * i, 72)
-        print("   length %d bytes %d status %04x kind %04x" % struct.unpack("<4H", x[:8]), x[8:56].hex())
+    size = len(b.read("parts")) // 8
+    for i in range(min(k, 8)):
+        x = b.read("parts", size * i, size)
+        print("   part %d: length %d bytes %d status %04x checksum %s" % (i, *struct.unpack("<3H", x[:6]), "good" if x[6] else "WRONG"), x[8:].hex())
     lines(b, "status %04x bytes %4d kind %04x part %04x", lambda x: (x[0], x[2], x[3]))
 
 

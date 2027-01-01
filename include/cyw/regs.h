@@ -118,6 +118,11 @@
 #define   MAC_RX_KIND_PARTS_M          0x200u
 #define MAC_RX_LONG              0x18001448u
 #define MAC_RX_SPLIT             0x1800144au
+#define MAC_DELIMITER            0x18001450u
+#define   MAC_DELIMITER_SIGN_M         0xff00u
+#define   MAC_DELIMITER_SIGN_S         8
+#define   MAC_DELIMITER_ONE_M          0x1u
+#define MAC_DELIMITER_MORE       0x18001452u
 #define MAC_RX_EXPECT            0x18001454u
 #define MAC_RX_PART              0x18001456u
 #define   MAC_RX_PART_WAIT_M           0x8000u

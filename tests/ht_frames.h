@@ -23,6 +23,6 @@ typedef struct {
     uint16_t at[PARTS], bytes[PARTS], after_us[PARTS];  // in `frame`, with a PLCP header each; handed over so late
 } send_parts_t;
 typedef struct {
-    uint16_t length, bytes, status, kind;
-    uint8_t raw[64];
+    uint16_t length, bytes, status, good;  // good: the checksum
+    uint8_t raw[32];                       // from its PLCP header on
 } part_t;

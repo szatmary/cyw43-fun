@@ -20,6 +20,7 @@ CYW_SHARED(uint32_t, steps[3 * STEPS]);     // the same: cycles, RX_STATUS and R
 CYW_SHARED(uint32_t, step_count);
 CYW_SHARED(uint32_t, part_count);
 CYW_SHARED(uint32_t, watch);
+CYW_SHARED(uint32_t, undivided);            // an aggregate of so many bytes goes to `frame` as it is
 CYW_SHARED(uint32_t, all);                  // 1 = PLCP header and state of every frame, without its contents
 CYW_SHARED(network_t, network);             // our access point, ht.py writes it at run time
 static uint32_t answer_frame[(ANSWER + 3) / 4], answer_late;
@@ -51,10 +52,12 @@ static uint32_t length(const uint8_t *p, uint32_t kind) {  // with the checksum
     return (p[2] | p[3] << 8) * p[0] / 80 - (p[0] == 110 && p[1] & 0x80);
 }
 
-static void store(void) {
+enum { GO_ON = 0x20c0 };  // MAC_RX_QUEUE: store what follows after RX_EXPECT was reached and changed
+
+static void store(uint32_t expect) {
     REG16(MAC_RX_TO) = BUFFER;
     REG16(MAC_RX_MOST) = ROOM;
-    REG16(MAC_RX_EXPECT) = PLCP;  // first only this; what follows depends on it
+    REG16(MAC_RX_EXPECT) = expect;
     REG16(MAC_RX_QUEUE) = 0x40;
 }
 
@@ -122,33 +125,51 @@ CYW_CALL(void, answer_with, const uint8_t f[36], uint32_t late_us) {  // late_us
 
 // The parts of an aggregate, each up to ROOM bytes
 static void in_parts(bool on, uint32_t t) {
+    static uint32_t w[PARTS][ROOM / 4];
+    uint32_t n = 0, s, l, end;
     if (on)
-        step_count = part_count = 0;
-    for (uint32_t n = 0; cyw_time_us() - t < 6000; n++) {
-        uint32_t s, l;
+        step_count = 0;
+    for (;;) {
         do
             s = note(on);
-        while (REG16(MAC_RX_PART) & 0x8000 && s & SIGNAL && cyw_time_us() - t < 6000);
+        while ((REG16(MAC_RX_BYTES) < PLCP || REG16(MAC_RX_PART) & MAC_RX_PART_WAIT_M) && s & SIGNAL && cyw_time_us() - t < 6000);
+        end = cyw_cycles();
         if (!(s & SIGNAL))
             break;
-        l = REG16(MAC_RX_PART) & 0xfff;
+        l = REG16(MAC_RX_PART) & MAC_RX_PART_LENGTH_M;
         REG16(MAC_RX_EXPECT) = l;
+        REG16(MAC_RX_QUEUE) = GO_ON;
         do
             s = note(on);
-        while (REG16(MAC_RX_BYTES) < l && !(s & 0xc000) && s & SIGNAL && cyw_time_us() - t < 6000);
-        note(on);
-        if (on && n < PARTS) {
-            part_t *p = &parts[n];
-            p->length = l, p->bytes = REG16(MAC_RX_BYTES), p->status = s, p->kind = REG16(MAC_RX_KIND);
-            from_shared((uint32_t *)p->raw, sizeof p->raw);
-            part_count = n + 1;
+        while (REG16(MAC_RX_BYTES) < PLCP + l && s & SIGNAL && cyw_time_us() - t < 6000);
+        end = cyw_cycles();
+        if (on && n < PARTS)
+            parts[n].length = l, parts[n].bytes = REG16(MAC_RX_BYTES), parts[n].status = s;
+        if (!(s & SIGNAL)) {
+            n++;
+            break;
         }
+        if (n < PARTS)
+            from_shared(w[n], HEAD + l < ROOM ? HEAD + l : ROOM);
+        n++;
         mac_drop();
-        REG16(MAC_RX_QUEUE) = 0x40;
+        REG16(MAC_RX_EXPECT) = PLCP;
+        REG16(MAC_RX_QUEUE) = 0x40;  // not MAC_RX_TO, the next part is on its way
     }
     REG16(MAC_RX_EXPECT) = 0;
-    if (on && part_count && for_us(parts[0].raw + HEAD))
-        answer(cyw_cycles());
+    if (!on)
+        return;
+    if (n && n <= PARTS)
+        from_shared(w[n - 1], HEAD + 16);
+    if (n && n <= PARTS && for_us((uint8_t *)w[n - 1] + HEAD))
+        answer(end);
+    if (n && n <= PARTS)
+        from_shared(w[n - 1], ROOM);
+    for (uint32_t i = 0; i < n && i < PARTS; i++) {
+        memcpy(parts[i].raw, w[i], sizeof parts[i].raw);
+        parts[i].good = parts[i].length <= ROOM - HEAD && crc((uint8_t *)w[i] + HEAD, parts[i].length) == 0xdebb20e3;
+    }
+    part_count = n;
 }
 
 static void hear(void) {
@@ -161,7 +182,9 @@ static void hear(void) {
         kinds[14]++;  // no PLCP header came
         return;
     }
-    store();
+    // An HT frame stops after the PLCP header. If it is an aggregate, the MAC then looks for its parts
+    bool ht = (REG16(MAC_RX_KIND) >> 10 & 7) == 2;
+    store(ht ? PLCP : 0);
     while (REG16(MAC_RX_BYTES) < PLCP && REG16(MAC_RX_STATUS) & SIGNAL) {
     }
     from_shared(w, HEAD);
@@ -169,12 +192,24 @@ static void hear(void) {
     memcpy(h.plcp, (uint8_t *)w + 2, 6);
     uint32_t kind = h.kind >> 10 & 7, bytes = length(h.plcp, kind), got;
     if (kind == 2 && h.plcp[3] & 8) {
+        if (undivided == bytes) {  // as it is on air, with the delimiters
+            REG16(MAC_RX_EXPECT) = 0;
+            REG16(MAC_RX_QUEUE) = GO_ON;
+            while (REG16(MAC_RX_STATUS) & SIGNAL) {
+            }
+            from_shared(frame, ROOM);
+            mac_drop();
+            return;
+        }
         in_parts(!watch || watch == bytes, t);
         kinds[2 * kind]++;
         mac_drop();
         return;
     }
-    REG16(MAC_RX_EXPECT) = 0;  // all of it
+    if (ht) {
+        REG16(MAC_RX_EXPECT) = 0;  // all of it
+        REG16(MAC_RX_QUEUE) = GO_ON;
+    }
     bool dma = HEAD + bytes > ROOM && bytes <= MOST;
     while (dma && REG16(MAC_RX_BYTES) < 48 && REG16(MAC_RX_STATUS) & SIGNAL) {
     }
@@ -241,6 +276,8 @@ CYW_CALL(int, start, uint32_t channel, int dbm) {
     cyw_rx_start();
     mac_setup();
     mac_timing();
+    REG16(MAC_DELIMITER) = 0x4e01;  // for aggregates, in both directions
+    REG16(MAC_DELIMITER_MORE) = 0x15b;
     cyw_radio_power(dbm > 10 ? 10 : dbm);
     e = to(channel);
     listens = e >= 0;
