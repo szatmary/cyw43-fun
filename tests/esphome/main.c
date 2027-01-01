@@ -1,4 +1,4 @@
-// The native API of modules/net/esphome on the sockets of a PC: main port encrypted(0|1) small(0|1). The device
+// The native API of addons/esphome on the sockets of a PC: main port encrypted(0|1) small(0|1). The device
 // has one entity of each type and two more lights. Lines on stdin:
 //   state <entity> <on> <value> <red> <green> <blue>    text <entity> <text>    log <level> <text>    bye    hold <0|1>
 //   later <seconds>    the clock of the device goes ahead

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// The engine of modules/net/homekit as a program on a PC, on 127.0.0.1: program <file of the store>
+// The engine of addons/homekit as a program on a PC, on 127.0.0.1: program <file of the store>
 // [bytes] bytes: gives the engine at most so many received bytes at once. Prints its port, and then
 // what happens. Commands:
 //   set <number> <value>   from the application

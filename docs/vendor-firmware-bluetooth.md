@@ -14,7 +14,7 @@ the 4343 design reused in the combo, separate from the Wi-Fi side's 7.95.x.
 
 The patch is a small Intel-HEX-style binary: a length-prefixed version string, a record count, then records of
 `[bytes][16-bit address][type][data]` with type 0 = write, 4 = set the high 16 bits of the address, 1 = end (the format
-read by pico-sdk's `cybt_fw_download`, which the project mirrors in `tools/bt_loader.py` / `chip/bt_loader.S`). Parsing the
+read by pico-sdk's `cybt_fw_download`, which the project mirrors in `tools/bt_loader.py` / `firmware/base/bt_loader.S`). Parsing the
 whole file (private tool `bt_parse.py`) gives **30 write records, 6 746 bytes**, into five ranges of the Bluetooth CPU's
 address space (code; host/Wi-Fi add 0x19000000):
 
@@ -61,8 +61,7 @@ below 0xa0000) and a few calls among themselves, and they read RAM globals at 0x
 (0x318xxx) directly. The sizes and call fan-out vary widely — for example one 336-byte function calls ~21 different ROM
 routines, and one 748-byte function calls ROM routines spread from 0x0fe24 to 0x81f6e — which is the shape of link-layer
 and HCI glue, not a data blob. **Which ROM function each one replaces, and what behaviour it fixes, cannot be named from
-the patch alone** because the ROM has no symbols here; that needs the ROM itself (see the dump attempt under *What is
-unknown*).
+the patch alone** because the ROM has no symbols here; that needs the ROM itself (see *What is unknown*).
 
 ## Memory map of the Bluetooth CPU (measured, registers.md)
 
@@ -95,7 +94,7 @@ Host and controller do not share a UART here; HCI runs through **ring buffers in
   extra framing on the bus beyond SDPCM to reach the registers.
 
 In our project the Bluetooth host stack (BTstack) runs on the **Wi-Fi CPU**, not the RP2040 (see
-[modules/bluetooth](../modules/bluetooth)), so these rings are driven from inside the chip; the controller firmware is the
+[addons/bluetooth](../addons/bluetooth)), so these rings are driven from inside the chip; the controller firmware is the
 same either way.
 
 ## Link-layer scheduling: classic and LE
@@ -108,7 +107,7 @@ firmware adds on top is the timing and policy:
   in the NESN/SN bits and retransmits until acknowledged, and answers a good packet 151 µs later by itself (measured).
   The firmware sets the access address, CRC init, channel (`BT_LE_CHANNEL`) and whitening index, schedules advertising and
   connection events against the native clock, and runs the connection state machine. One LE connection, peripheral role
-  (README of `modules/bluetooth`).
+  (README of `addons/bluetooth`).
 - **Classic.** `BT_BR_COMMAND` (0x318000) runs inquiry/page scans and connections; the baseband hops by the piconet clock
   and LAP by itself, answers inquiries with an FHS packet, and does the role switch (measured, in great detail in
   registers.md). The firmware sets the piconet registers, the AFH map (`BT_BR_AFH_MAP`), the scan windows and the packet
@@ -124,7 +123,7 @@ firmware adds on top is the timing and policy:
   block (`BT_RADIO_WAKE` 0x320028 = 0x200). It encrypts one block in about 13 µs — no faster than table-based software AES
   (measured). The firmware uses it for the link-layer key stream and for Secure Connections crypto.
 - Random numbers come from a hardware RNG at 0x352600 (`BT_RNG_*`, measured), surfaced to the host as HCI LE Rand; our
-  `modules/bluetooth` uses this for pairing (README).
+  `addons/bluetooth` uses this for pairing (README).
 - Pairing itself (LE Secure Connections, classic Secure Simple Pairing) is mostly host-stack work; the controller provides
   the AES, the RNG and the air encryption.
 
@@ -160,14 +159,10 @@ core. Our bare stack has no coexistence at all — only one radio can use the an
 
 - **Which ROM function each of the four patches replaces, and what behaviour it fixes.** The patch code is disassembled
   (structure above), but its ROM call targets and replace points are bare addresses; naming them needs the ROM itself. The
-  Bluetooth ROM is not in our hands. An authorized read-only board dump was attempted — a monitor program (`examples/monitor`)
-  reads any bus-window address, and the single allowed write (`BT_WLAN_PWRUP` 0x640894 = 3) clocks the BT bridge so
-  `c.read(0x19000000 + addr, …)` (python/cyw.py) can read the ROM through the window; the script is
-  `$B/vendorwork/btdump.py`. It did not complete: the shared test boards were saturated (both locked by other jobs, deep
-  queues), and when a board did free, `board.py` aborted because the connected boards' USB serial/location no longer match
-  its `SERIAL`/`PLACE` config, which is shared with other sessions and must not be edited here. So the ROM read is the main
-  piece still missing; with the ROM, the idle loop at 0x5f7ec, the HCI transport, the classic/LE scheduler, sleep and the
-  coexistence signalling could be read directly.
+  Bluetooth ROM is not in our hands. It can be read over the bus window
+  with `tools/monitor`, after one write that connects the Bluetooth core (`BT_WLAN_PWRUP` 0x640894 = 3); that has not been done
+  yet. With the ROM, the idle loop at 0x5f7ec, the HCI transport, the classic/LE scheduler, sleep and the coexistence
+  signalling could be read directly.
 - The grant/priority handshake between the Bluetooth and Wi-Fi cores for the antenna (needs the BT ROM and/or the `btc`
   code in `wb.raw`).
 - The maximum HCI packet size the firmware accepts (the ring is 4 KB per direction; the per-packet cap is not read out).

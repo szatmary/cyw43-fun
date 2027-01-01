@@ -26,7 +26,7 @@ int cyw_hci_recv(uint8_t *type, void *packet,
 // repeated until the next cyw_bt_air_send() or cyw_bt_air_stop(): 1600 times per second up to 36
 // bytes, 800 times at 60 bytes. The radio is half-duplex. mhz: even values from 2402 to 2480. The
 // transmit power is set by the test mode; no way to change it is known. Tested between a Pico W and
-// a PicoPad on one desk, see examples/bt_air.
+// a PicoPad on one desk.
 enum { CYW_BT_AIR_MAX = 250 };  // maximum message size in bytes
 
 int cyw_bt_air_send(uint32_t mhz, uint32_t address, const void *data, size_t len);
@@ -54,7 +54,7 @@ struct cyw_bt_adv {
 // Sends advertisements of kind 2 with a random address; the two highest bits of address[0] are set,
 // as the standard requires. The packet repeats without a pause, much more often than the standard
 // allows. Stop it after a few ms with cyw_bt_air_stop(), continue on the next channel, then pause
-// for at least 20 ms, see examples/bt_adv.
+// for at least 20 ms.
 int cyw_bt_adv_send(uint32_t mhz, const uint8_t address[6], const void *data,
                     size_t len);  // up to 31 bytes
 int cyw_bt_adv_listen(uint32_t mhz);

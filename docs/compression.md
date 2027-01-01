@@ -36,13 +36,13 @@ So in this form it is **worse than LZMA with the memory that the chip has**. The
 
 ## A compression made for this purpose: measured, not built in
 
-The matches stay as in LZMA, but are counted in halfwords. Everything that is not copied is coded as a halfword, from its top bit down, and the model knows if it starts an instruction of 16 or 32 bits, is the second half of one, or a literal. Opcode first, then each field of its operands. Each bit gets 2 to 4 predictions, which are added up with fixed weights. The weights were trained on the Wi-Fi firmware and a program of `modules/net` together, belong to the unpacker, and were then used for all other images too.
+The matches stay as in LZMA, but are counted in halfwords. Everything that is not copied is coded as a halfword, from its top bit down, and the model knows if it starts an instruction of 16 or 32 bits, is the second half of one, or a literal. Opcode first, then each field of its operands. Each bit gets 2 to 4 predictions, which are added up with fixed weights. The weights were trained on the Wi-Fi firmware and a program with the sockets together, belong to the unpacker, and were then used for all other images too.
 
 | | now: LZMA | LZMA with kinds | 2 contexts | 3 contexts | 4 contexts and 2 last halfwords |
 |---|---:|---:|---:|---:|---:|
 | Wi-Fi firmware, 224,190 | 114,484 | 113,003 | 112,667 | 111,704 | 108,110 |
 | the one with Bluetooth, 231,077 | 118,766 | 117,241 | 116,840 | 115,850 | 112,243 |
-| `modules/net`, only sockets, 38,416 | 26,252 | 25,878 | 23,842 | 23,616 | 23,082 |
+| network stack, only sockets, 38,416 | 26,252 | 25,878 | 23,842 | 23,616 | 23,082 |
 | with TLS, HTTP and MQTT, 96,264 | 62,234 | 61,404 | 57,792 | 57,260 | 55,703 |
 | with HomeKit too, 147,724 | 93,989 | 92,556 | 87,668 | 86,811 | 84,291 |
 | with Bluetooth LE, 84,800 | 54,289 | 53,447 | 49,857 | 49,370 | 47,912 |
@@ -66,7 +66,7 @@ Time on a Pico W, without the filter and the CRC (only the TLS program with LZMA
 
 The sizes in the table above need 6 to 9 % more instructions. The variant with 4 contexts was only run in the emulator; by its instructions the firmware alone takes about 4 s.
 
-**Not worth it now.** The start should take about 1 s at most, with the firmware and a program of `modules/net` together. None of these keeps to that, and the larger unpacker eats most of the gain for the firmware: 400 bytes are left with 2 contexts, 1.3 KB with 3. Programs gain more, 7 to 10 % each. The best ratio saves 11.1 KB for the firmware and the TLS program together, but takes far too long. Loops in assembler might save a third of the time, which would still be over 1 s for 2 contexts; not tried.
+**Not worth it now.** The start should take about 1 s at most, with the firmware and a program with the sockets together. None of these keeps to that, and the larger unpacker eats most of the gain for the firmware: 400 bytes are left with 2 contexts, 1.3 KB with 3. Programs gain more, 7 to 10 % each. The best ratio saves 11.1 KB for the firmware and the TLS program together, but takes far too long. Loops in assembler might save a third of the time, which would still be over 1 s for 2 contexts; not tried.
 
 The Pico cannot use it for programs that the chip has no room to unpack: with 16 KB of heap the tables are too small and the TLS program gets 64,675 bytes instead of 63,594. LZMA would have to stay for these.
 
@@ -108,9 +108,9 @@ Packing the pools apart would save only 150 bytes more. Not worth the second str
 
 ## Built in: the Pico unpacks what the chip cannot
 
-To unpack itself, a program needs room for the packed and the unpacked image in its own memory. A large one with few variables has none and used to be stored as it is. Now `tools/chip_build.py` packs it for the Pico (`host/cyw_unpack.c`), which unpacks it in parts of 256 bytes while it loads. It can copy only from the last 4 KB, which costs little:
+To unpack itself, a program needs room for the packed and the unpacked image in its own memory. A large one with few variables has none and used to be stored as it is. Now `tools/chip_build.py` packs it for the Pico (`pico/bus/cyw_unpack.c`), which unpacks it in parts of 256 bytes while it loads. It can copy only from the last 4 KB, which costs little:
 
-| copies from the last | Wi-Fi firmware | program of `modules/net` with nearly all options, 163,128 bytes |
+| copies from the last | Wi-Fi firmware | network program with nearly all options, 163,128 bytes |
 |---|---:|---:|
 | 4 KB | 118,851 | 107,450 |
 | 8 KB | 117,394 | 106,447 |
@@ -123,7 +123,7 @@ The list of moved words is not packed then, because it is needed from the first 
 
 | program | bytes | packed | plain | the chip unpacks it | the Pico unpacks it |
 |---|---:|---:|---:|---:|---:|
-| `modules/net` with TLS, HTTP and MQTT, smallest buffers | 96,568 | 63,836 | 85 | 358 (buffers 6 KB larger) | 603 |
+| network stack with TLS, HTTP and MQTT, smallest buffers | 96,568 | 63,836 | 85 | 358 (buffers 6 KB larger) | 603 |
 | `tests/firmware/large.c`, just below and just above the limit | 87,496 | 57,088 and 55,244 | 67 | 361 | 599 |
 | 334 KB without the Wi-Fi firmware (`cyw_host`) | 333,672 | 227,532 | 114 | no room | 2378 |
 
@@ -131,7 +131,7 @@ It needs 13,012 bytes of heap in one piece. `tests/firmware.py` tests both sides
 
 ## Ideas not measured
 
-- **The ROM of the chip as a dictionary, read by the packer from the board.** The unpacker can copy from the ROM, which costs no flash, and firmware in RAM often contains changed copies of ROM functions. The ROM may differ between revisions of the chip, so the packer reads it from the very board it packs for, through `examples/monitor`. Such an image fits only chips with the same ROM: the unpacker has to compare a CRC of the parts it uses before it starts, and the option has to stay off by default. The revision (`CC_CHIP_ID`, bits 19:16) helps to explain a failure, but does not prove that the ROM is the same. Only for the Wi-Fi firmware, not for programs next to it, because the running firmware patches the ROM. The ROM itself must not be published. `python tools/rom_gain.py PORT` measures what it would save, `tools/rom_dump.py` compares boards. Measured on a Pico W: 98,886 bytes with the ROM as it is, 15,598 less than now, and 95,148 with the code in the ROM filtered too, 19,336 less; both without the larger unpacker. Learning the probabilities from the ROM would add only about 250. Two Pico W had the same ROM (revision 5); a Pico 2 W was not compared.
+- **The ROM of the chip as a dictionary, read by the packer from the board.** The unpacker can copy from the ROM, which costs no flash, and firmware in RAM often contains changed copies of ROM functions. The ROM may differ between revisions of the chip, so the packer reads it from the very board it packs for, through `tools/monitor`. Such an image fits only chips with the same ROM: the unpacker has to compare a CRC of the parts it uses before it starts, and the option has to stay off by default. The revision (`CC_CHIP_ID`, bits 19:16) helps to explain a failure, but does not prove that the ROM is the same. Only for the Wi-Fi firmware, not for programs next to it, because the running firmware patches the ROM. The ROM itself must not be published. `python tools/rom_gain.py PORT` measures what it would save, `tools/rom_dump.py` compares boards. Measured on a Pico W: 98,886 bytes with the ROM as it is, 15,598 less than now, and 95,148 with the code in the ROM filtered too, 19,336 less; both without the larger unpacker. Learning the probabilities from the ROM would add only about 250. Two Pico W had the same ROM (revision 5); a Pico 2 W was not compared.
 - **Starting probabilities fitted to the file.** LZMA starts every probability at one half. Stored starts cost bytes themselves, so only a few are worth it.
 - **A neural predictor** is unlikely to pay: its weights would have to be stored too.
 
@@ -143,4 +143,4 @@ It needs 13,012 bytes of heap in one piece. `tests/firmware.py` tests both sides
 ## To keep in mind
 
 - The unpacker now takes about 23 CPU cycles per bit that comes out (0.43 s at 96 MHz). Mixing several predictions would take several times as long.
-- The host waits for a packed program as long as 1000 CPU cycles for each byte take (`unpack()` in `host/cyw_host.c`). By counting instructions in an emulator, 260 KB of which 200 KB cannot be packed need about 280 for each. A much slower unpacker needs a longer limit.
+- The host waits for a packed program as long as 1000 CPU cycles for each byte take (`unpack()` in `pico/bus/cyw_host.c`). By counting instructions in an emulator, 260 KB of which 200 KB cannot be packed need about 280 for each. A much slower unpacker needs a longer limit.

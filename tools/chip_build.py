@@ -14,7 +14,7 @@ SDK = pathlib.Path(__file__).resolve().parent.parent
 CFLAGS = """-mcpu=cortex-m3 -mthumb -std=gnu11 -O2 -g -gno-statement-frontiers -Wall -ffreestanding --param=min-pagesize=0
     -fno-tree-loop-distribute-patterns -fno-common -ffunction-sections -fdata-sections""".split()
 PICO_UNPACKER = 4096  # bytes of flash to save at least; the unpacker on the Pico takes about half of them
-HOST_ROOM = 0x7E7C0  # RAM up to the stack, as in chip/chip.ld
+HOST_ROOM = 0x7E7C0  # RAM up to the stack, as in firmware/base/chip.ld
 TYPES = {
     "void", "bool", "char", "int", "unsigned", "unsigned int", "long", "unsigned long", "short",
     "unsigned short", "float", "int8_t", "uint8_t", "int16_t", "uint16_t", "int32_t", "uint32_t",
@@ -423,8 +423,8 @@ def main():
     tool = lambda t: re.sub(r"gcc(\.exe)?$", lambda m: t + (m[1] or ""), a.gcc)
     elf, binary = out / f"{name}.elf", out / f"{name}.bin"
 
-    flags = CFLAGS + a.option + ["-I", SDK / "include", "-I", SDK / "chip"]
-    for i in a.include:
+    flags = CFLAGS + a.option
+    for i in [*a.include, *(SDK / d for d in ("include", "firmware/base", "firmware/radio", "firmware/vendor"))]:
         flags += ["-I", pathlib.Path(i).resolve()]
     if a.bt:
         flags.append("-DCYW_BT=1")
@@ -435,14 +435,14 @@ def main():
         build_library(a, out, tool, flags)
         return
     libraries = [pathlib.Path(l).resolve() for l in a.library]
-    files = [SDK / "chip/start.c", SDK / "chip/printf.c"] + sources
+    files = [SDK / "firmware/base/start.c", SDK / "firmware/base/printf.c"] + sources
     if a.radio:
         table = out / "chan_tab.c"
         fw = pathlib.Path(a.radio) / "lib/cyw43-driver/firmware/w43439A0_7_95_49_00_combined.h"
         run([sys.executable, SDK / "tools/chan_tab.py", fw, table])
-        files += [SDK / "chip/cyw_radio.c", SDK / "chip/cyw_rx.c", SDK / "chip/cyw_ccmp.c", table]
+        files += [SDK / "firmware/radio/cyw_radio.c", SDK / "firmware/radio/cyw_rx.c", SDK / "firmware/radio/cyw_ccmp.c", table]
     if a.psm:
-        files.append(SDK / "chip/cyw_psm.c")
+        files.append(SDK / "firmware/base/cyw_psm.c")
         flags += ["-I", out.resolve()]
     for f in map(pathlib.Path, a.psm):
         try:
@@ -482,7 +482,7 @@ def main():
             f"{(out / name).as_posix()}.c: " + " \\\n  ".join(dict.fromkeys(needs)) + "\n"
         )
 
-    script = SDK / ("chip/bt.ld" if a.bt else "chip/wifi.ld" if a.wifi else "chip/chip.ld")
+    script = SDK / ("firmware/base/bt.ld" if a.bt else "firmware/vendor/wifi.ld" if a.wifi else "firmware/base/chip.ld")
     link = ["-nostdlib", "-Wl,--gc-sections,-e,0,--no-warn-rwx-segments", f"-T{script}"]
     # From inside the folder: the linker on Windows cannot open an output path with accents
     objects = [f"{name}_{i}.o" for i, _ in enumerate(sources)]

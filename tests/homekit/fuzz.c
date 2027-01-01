@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Random and spoiled input for the readers and the connections of modules/net/homekit: fuzz <seed>
+// Random and spoiled input for the readers and the connections of addons/homekit: fuzz <seed>
 // <seconds>. The sanitizers find reading and writing out of place, the checks here find wrong
 // results.
 #include <stdio.h>

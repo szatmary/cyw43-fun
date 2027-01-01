@@ -83,7 +83,7 @@ air → PHY → MAC (d11) + microcode → RX DMA → pool buffer → wlc_recv
 1. **On air and in the MAC.** The PHY and the MAC receive the frame. The microcode matches the address, and — this is the
    key point for our use — decrypts CCMP **inline** as the frame streams from the radio to the DMA: `MAC_CRYPTO`
    (0x180017c0) is set to "radio → DMA with AES" and the MIC-valid bit (`MAC_CRYPTO.WRONG`) is left for the CPU to read
-   (measured, [registers.md](registers.md); this is the same path our `chip/cyw_rx.c` and `cyw_ccmp.c` drive). The CPU
+   (measured, [registers.md](registers.md); this is the same path our `firmware/radio/cyw_rx.c` and `cyw_ccmp.c` drive). The CPU
    spends no time on AES for a normal data frame.
 
 2. **RX DMA into a pool buffer.** The MAC's receive DMA (`MAC_RX_DMA` 0x18001220, the `dma64` engine; strings
@@ -103,8 +103,7 @@ air → PHY → MAC (d11) + microcode → RX DMA → pool buffer → wlc_recv
    (code) corrects that — it is a **CPU software loop**: it reads each sub-frame's 16-bit length, adds the 14-byte
    sub-header, rounds up to the 4-byte pad, checks the running total against the frame length, and stops at 100 sub-frames,
    logging on a mismatch. So the CPU *does* walk the sub-frames; the "hw" names the path where the hardware delivered the
-   whole aggregate in one buffer (as opposed to a scattered path), not a hardware splitter. (Detail is 802.11n work; see
-   `docs/80211n.md`.)
+   whole aggregate in one buffer (as opposed to a scattered path), not a hardware splitter.
 
 5. **A-MPDU reorder.** `wlc_ampdu_recvdata` (0x83d854) puts the frame into the per-TID reorder window and releases frames
    in order (`wlc_ampdu_release_ordered`, `..._release_n_ordered`). Out-of-order frames wait; a Block-Ack covers a whole
@@ -129,7 +128,7 @@ air → PHY → MAC (d11) + microcode → RX DMA → pool buffer → wlc_recv
    strings `bdc`, `SDPCMD CDC driver`). The host's DMA reads it over gSPI.
 
 **Who frees what (code + earlier).** The pool buffer is owned by the DMA until `wlc_recv` takes it; after the frame is
-sent up the bus (or tossed) it returns to the pool, and `rxfilltrig` keeps the ring full. The CPU never copies the
+sent up the bus (or tossed) it returns to the pool, and `dma_rxfill` refills the ring below the threshold. The CPU never copies the
 payload between buffers on this path — the frame stays in the one pool buffer from the DMA until the bus reads it. That
 is the property we want and do not have.
 
@@ -169,15 +168,15 @@ host → bus → SDPCM/BDC → dngl → wlc_sendpkt → rate/header → wlc_txfi
    freed. "Total attempts %d succ %d" is logged (code).
 
 **The queue is the point.** The firmware always has the next frame ready in a FIFO while one is on air, and a retry is a
-re-queue, not a re-copy from the host. Our stack copies lwIP's packet into the transmit memory for **each try** and the
-main loop blocks until the acknowledgement (up to 91 ms seen, [net-without-firmware.md](net-without-firmware.md)). Copying
-this model is item 2 on the take-over list.
+re-queue, not a re-copy from the host. Our first client without the vendor firmware copied the packet for each try, and its
+main loop waited for the acknowledgement (up to 91 ms, [net-without-firmware.md](net-without-firmware.md)). Our own
+firmware has a queue now too, see the comparison at the end.
 
 ## The split: CPU, microcode, hardware
 
 | job | who | note |
 |---|---|---|
-| carrier sense, backoff, PLCP, send/receive timing, acknowledge within 10 µs | **microcode + MAC** | the deadline work; the CPU cannot meet 10 µs ([net-without-firmware.md](net-without-firmware.md)) |
+| carrier sense, backoff, PLCP, send/receive timing, acknowledge within 10 µs | **microcode + MAC** | the deadline work; our own firmware does these on the CPU, in an interrupt every 10 µs ([own-firmware.md](own-firmware.md)) |
 | CCMP encrypt/decrypt of data frames, inline with the DMA | **MAC hardware** | `MAC_CRYPTO`; no CPU time |
 | TCP segmentation/offload on transmit | **firmware module** (`tso`) | module present and called; *not* shown to be a MAC-hardware checksum — name-derived |
 | A-MSDU split, A-MPDU burst, Block-Ack bookkeeping | **CPU + MAC** | the CPU walks A-MSDU sub-frames in software (0x83f328, code); the MAC does the on-air burst/Block-Ack timing, CPU keeps the window |
@@ -195,8 +194,8 @@ The 44 KB block at offset 0x2b87c of `w.raw` is the program for the MAC's PSM, t
 **7 bytes, big-endian**, and maps one-to-one onto the fields that function reads (`c = w>>39`, then three 13-bit
 operands). The check that this unpacking is right: read big-endian, **6 297 of 6 512** words decode to a known opcode and
 **every** one of 4 595 jumps lands inside the program; read the other way only 3 % decode. The program is **6 272
-instructions** (to offset 0x363fc); the rest of `init2` is data. The listing is kept in `$B/vendorwork/uc.lst`, never in
-the repository. Below, `L0123` is an instruction index, `sprNNN` a MAC register (the PSM sees the d11 registers at
+instructions** (to offset 0x363fc); the rest of `init2` is data. The listing is not part of the
+repository. Below, `L0123` is an instruction index, `sprNNN` a MAC register (the PSM sees the d11 registers at
 `0x400 + 2·NNN`, so e.g. `spr004` is `MAC_RX_QUEUE`), and `[n]` a word of the shared memory it shares with the CPU. All of
 this is **code** (read at the given indices) unless marked otherwise, for version 7.95.49.
 
@@ -234,7 +233,8 @@ send and receive.
    microcode does not copy it or poke the CPU itself); the PN/replay decision and the MIC-OK confirmation are left to the
    CPU. It then **acknowledges**: it loads the response rate from shared word `[0x11]` into `MAC_TX_RATE`/`MAC_TX_OFDM`,
    builds the response template, and writes `MAC_TX_CONTROL` with START (`L0CC7`–`L0CD5`), which the MAC sends one SIFS
-   (10 µs) after the frame ends — exactly the deadline our own stack cannot meet on the CPU.
+   (10 µs) after the frame ends — the deadline that our own firmware meets with an interrupt every 10 µs, with the answer prepared while the
+   frame is still arriving.
 
 ### Sending
 
@@ -281,7 +281,7 @@ between events. So "the receiver off between beacons" (in "Power saving" below) 
 
 The receive path sets up the hardware to receive aggregated frames and the transmit path builds bursts, but the window
 and Block-Ack bookkeeping are shared with the CPU (`wlc_ampdu_*`). The depth, and the calculated pay-off (54 Mb/s rate
-selection first, then A-MSDU of two, then small A-MPDUs), is in `docs/80211n.md` on branch `chip-sockets-11n`: aggregates
+selection first, then A-MSDU of two, then small A-MPDUs), is studied separately: aggregates
 of four already capture nearly all the air-time gain, and for our traffic fewer TCP acknowledgements save more than large
 aggregates.
 
@@ -320,7 +320,7 @@ The microcode prepends a status block to each frame before the DMA (`MAC_RX_HEAD
 the bmac receive handler (0x84f3f8, which takes the buffer off the RX DMA object at `wlc_hw+0x140` and passes it up). The
 fields we have confirmed it carries: the **signal strength** (`MAC_RX_RSSI`, measured), the **decrypt result** (the MIC-OK
 bit of `MAC_CRYPTO`, measured), the frame length, and the 6-byte **PLCP** header, followed by the 802.11 frame. The full
-byte layout matches the public `d11rxhdr`; only these fields were re-derived here. Our own `chip/cyw_rx.c` uses the same
+byte layout matches the public `d11rxhdr`; only these fields were re-derived here. Our own `firmware/radio/cyw_rx.c` uses the same
 prepend mechanism with 12 header words.
 
 ### The DMA rings
@@ -329,7 +329,7 @@ The d11 uses the `dma64` engine (strings `dma64_*`). Each descriptor is **4 word
 bit), byte count, buffer address low, address high (0) — measured in [registers.md](registers.md) (`MAC_RX_DMA_RING`).
 
 - **Receive:** one ring (`MAC_RX_DMA`, 0x18001220). `OFFSET` leaves headroom so the 802.11 header lands aligned; the ring
-  is fed from the guaranteed pool and auto-refilled (`rxfilltrig`). The CPU takes each finished buffer in the DPC and the
+  is fed from the guaranteed pool and refilled by `dma_rxfill` below the threshold `rxfilltrig`. The CPU takes each finished buffer in the DPC and the
   pool hands it back after it goes up the bus.
 - **Transmit:** several rings, one per traffic class / FIFO (the QoS categories plus broadcast); `MAC_DMA0` (0x18001200)
   is queue 0, the only one our own code drives. The CPU queues a frame to the matching ring; the microcode drains the FIFO
@@ -357,8 +357,8 @@ array) was not separately confirmed.
 - **Retries (code).** A failed frame is retried by the MAC from the transmit descriptor; `wlc_bmac_txstatus` reads the try
   count. The retry does not go back to the host.
 - **Rate control (code).** The `ratesel` module adapts the rate per station from the success/failure feedback, across the
-  802.11b/g/n rate set. Ours starts every frame at 24 Mb/s and steps to 6 then 1 after fixed try counts — it loses four
-  tries on a weak link before stepping down. Matching the feedback loop is item 5.
+  802.11b/g/n rate set. Ours begins each frame at 24 Mb/s and goes down to 6 and 1 after a
+  fixed number of tries. A choice from feedback is item 5.
 
 ## Keys and the crypto hardware
 
@@ -371,8 +371,8 @@ array) was not separately confirmed.
   fast path that writes `MAC_KEY` for one key at a time.
 - **In-firmware supplicant.** `idsup` and `idauth` are **compiled-in modules** (build banner of both 7.95.49 and 7.95.61),
   so the four-way handshake, the PTK/GTK derivation and the group-key renewal run on the chip; the host only sees link
-  events. In our stack this is `wpa.c` on the Pico today, to be moved into the chip (step 4 of
-  [net-without-firmware.md](net-without-firmware.md)).
+  events. In our own firmware the same is done in the chip by
+  `firmware/wifi/wpa.c` and `join.c`.
 
 ## Power saving and sleep
 
@@ -388,7 +388,7 @@ rate below is measured):
 - There is Wake-on-WLAN (`wowl`, `wowl_pkt`, TCP keepalive offload `tko`) and a `deepsleep` path for longer idle.
 
 pico-sdk leaves PM2 on by default, which is why a board in the default mode misses about 1 in 10 broadcasts
-([modules/net/README.md](../modules/net/README.md), measured). Our own stack has **no** sleep — the receiver is always on.
+([api.md](api.md), measured). Our own stack has **no** sleep — the receiver is always on.
 This is the only route to battery operation and is item 4.
 
 ## Joining and roaming
@@ -407,7 +407,7 @@ This is the only route to battery operation and is item 4.
 
 The firmware can be an AP (AP module 0x83fa00, `bsscfg`, MBSS strings): it builds and updates beacon templates
 (`_wlc_bss_update_beacon`), keeps a per-station key, buffers frames for sleeping stations and sets the TIM, and has its
-own authenticator. Our `modules/net/ap` drives this through ioctls. A from-scratch AP of our own would need beacons on
+own authenticator. Our `addons/ap` drives this through ioctls. A from-scratch AP of our own would need beacons on
 time, a key per station, and buffering for sleepers — 10 days of work (estimate, [net-without-firmware.md](net-without-firmware.md)).
 
 ## 802.11n aggregation (overview)
@@ -417,7 +417,7 @@ under one Block-Ack), with a per-TID reorder window on receive and an aggregatio
 `addba`/`delba`, `ampdu_tx_density`). This is the largest single efficiency gap for air time: a 1 MB send at 65 Mb/s with
 ten frames per burst is about 145 ms on air, calculated, against ~450 ms for our single frames
 ([net-without-firmware.md](net-without-firmware.md)). The depth — how the PHY sends HT frames, the exact window and
-density handling — is studied on branch `chip-sockets-11n` and will be written up in `docs/80211n.md`.
+density handling — is studied separately.
 
 ## Calibration and temperature
 
@@ -503,47 +503,36 @@ rate-dependent power, and the HT (802.11n) PHY settings.
 
 ## What the vendor does better, and worse, for our use
 
-**Better (for efficiency).** The "ours" column is no longer the old single-frame, copy-everything client of
-[net-without-firmware.md](net-without-firmware.md): our work has split into two branches that each close part of the gap —
-`chip-sockets-tight` (a pool and our own TCP/IP on top of the vendor firmware, lending its packets;
-`modules/net/tcpip`, `modules/net/TIGHT.md`) and `chip-sockets-bare` (our own chip firmware `wmac.c` replacing the vendor
-microcode; `examples/wifi_bare`, `modules/net/bare`). Neither is merged to the main branch yet.
+**Better (for efficiency).** "Ours" is our own firmware with our own TCP/IP. What of it has run on a board is in
+[own-firmware.md](own-firmware.md).
 
-| | vendor | ours now (by branch) |
+| | vendor | ours |
 |---|---|---|
-| copies on receive | zero (DMA → pool buffer → bus) | **tight: zero/one** — the firmware's packet is lent and read in place (`tip_input`, `pool.c`); was three with lwIP |
-| send path | queue, non-blocking, MAC retries | **tight: data kept in chip blocks, cut per segment** (no per-try host copy); **bare: on-chip retries in `wmac.c`** — the main loop no longer blocks for the ACK |
-| acknowledgements on air | Block-Ack over a burst | **bare: per-frame ACK on our own microcode** (`wmac.c`); still one per frame, no Block-Ack |
-| rate on a weak link | adapts from feedback | **bare: retry-count fallback 24→6→1** (`wmac.c`); not yet feedback-driven |
-| contention | — | **bare: random backoff** added (measured: TX failures 51 %→16–18 %, ~11 % more delivered) |
-| sleep | PM2 between beacons, radio off | never sleeps (neither branch) |
-| air time for bulk | A-MPDU at HT rates (~145 ms/MB calc) | single frames (~450 ms/MB calc); no A-MPDU in either branch |
-| calibration over time | periodic, temperature-tracked, TSSI power | oscillator + DC once at start |
-| legality | CLM country/power limits | none |
+| copies on receive | none: DMA → buffer of the pool → bus | none by the CPU for long frames: DMA → block of the pool → bus |
+| sending | queue, the main loop does not wait, repeats by the MAC | queue of 8 frames, the main loop does not wait, repeats from the interrupt |
+| acknowledgements on air | by the microcode, one Block-Ack for a burst | by the CPU in an interrupt each 10 µs, one for each frame |
+| rate on a weak link | follows the feedback | 24, 6, 1 Mb/s after a fixed number of tries |
+| sleep | radio off between beacons (PM2) | never |
+| air time for bulk | A-MPDU at HT rates, about 145 ms per MB (calculated) | single frames, about 450 ms per MB (calculated) |
+| calibration over time | periodic, with temperature and TSSI (from names) | oscillator and DC offset, once at the start |
+| legality | country and power limits (CLM) | 10 dBm at most, no table of countries |
 
-**Worse (for our use):** it keeps ~130 KB of the chip's RAM that we could use for sockets and buffers (the pool work in
-`TIGHT.md` quantifies the win — e.g. 8 sockets drop from ~170 KB to ~41 KB by lending firmware packets); it carries a
-large feature set we do not need (p2p, fbt, wowl, aoe, the whole supplicant) that we cannot strip; the host cannot see or
-change when a frame is sent or where a received one lands; and it is a black box for debugging. The "only the firmware
-joins a mixed WPA/WPA2 network (TKIP broadcast) until our step 2" caveat is now **out of date**: the `chip-sockets-bare`
-client already reads broadcast TKIP frames in a mixed network (it still refuses AES-less networks and only sends with
-AES), measured against macOS/router/ESP32 APs over hours.
+**Worse (for our use):** it leaves about 195 KB of the chip's RAM for our program, without it there are about 505 KB
+([own-firmware.md](own-firmware.md)). It carries many features that we do not need (p2p, fbt, wowl, aoe). The host neither sees nor
+decides when a frame is sent or where a received one is stored, and it is a black box when something goes wrong.
 
 ### Take over, ordered by use for efficiency
 
-Status reflects the `chip-sockets-tight` and `chip-sockets-bare` branches, neither merged to main yet.
+| # | idea | why | state in our own firmware |
+|---|---|---|---|
+| 1 | one buffer from the DMA to the host | 2 to 3 copies less for each frame | done |
+| 2 | a queue for sending, the main loop does not wait | the main loop is free while the radio works | done |
+| 3 | acknowledge and wait for the channel outside the CPU | no interrupt each 10 µs, so the CPU can sleep | open: it works, but on the CPU. It needs microcode of our own or an interrupt for each frame |
+| 4 | sleep between beacons | the only way to battery use | not started. It needs a clock that runs while asleep |
+| 5 | rate from feedback; calibration with the temperature | fewer repeats, stable for hours | the rate is in work, the calibration not started |
+| 6 | A-MPDU and Block-Ack (802.11n) | least air time for bulk | studied |
 
-| # | idea | why | needs vendor code? | status |
-|---|---|---|---|---|
-| 1 | one pool buffer from the DMA to the host, a buffer per descriptor | removes 2–3 CPU copies per frame; biggest win | no | **done (tight):** `pool.c`, `tip_input` lend/read-in-place |
-| 2 | non-blocking send queue, MAC does the retries, completion frees the buffer | main loop stops waiting for the air | no | **done (tight):** data in chip blocks, cut per segment; on-chip retries in bare's `wmac.c` (bare's send *queue* not yet committed) |
-| 3 | let the MAC/microcode acknowledge and back off; wake the CPU once per frame | frees the 10 µs-deadline work from the CPU | a PSM program (ours) | **done (bare):** `wmac.c` does ACK, retries and random backoff on the chip |
-| 4 | PM2-style sleep between beacons | only path to battery use | no, but needs a clock that runs while asleep | **not started** |
-| 5 | rate control from transmit status; periodic temperature calibration | fewer retransmissions; stable over hours | no | **partial (bare):** retry-count rate fallback done; feedback-driven control and temperature calibration not |
-| 6 | A-MPDU / Block-Ack (802.11n) | least air time for bulk | no; see `docs/80211n.md` | **not started** (studied on `chip-sockets-11n`) |
-
-None of these require running vendor code; they are patterns to copy. Items 1–3 — the first for speed and power, and the
-ones that do not touch the radio — are now substantially built across the two branches; items 4–6 remain.
+None of these needs code of the vendor; they are patterns to copy.
 
 ## What is unknown (Wi-Fi)
 

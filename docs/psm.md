@@ -43,7 +43,7 @@ cyw_psm_start();
 if (cyw_psm_report() != was) ...
 ```
 
-`examples/psm` is a complete example. The assembler has no macros. To generate repeated code or count cycles, pass a `.py` file to `PSM`: the build runs it and assembles its output. `modules/ieee802154/mac.py` does this to detect the start of frames in the sample ring and to transmit frames with cycle-exact timing.
+`tests/psm.c` is an example. The assembler has no macros. To generate repeated code or count cycles, pass a `.py` file to `PSM`: the build runs it and assembles its output.
 
 ## Pausing
 
@@ -109,7 +109,7 @@ The assembler predefines the names used below.
     mov SAMPLE_HIGH, r3         ; bits 31:16
 ```
 
-`NEWEST` is the index written last. The sample format is described in [cyw_radio.h](../chip/cyw_radio.h); values have 13 bits, and `sl v, 3` moves the sign to bit 15. To write a word, set `SAMPLE` to 4 * index, then `SAMPLE_LOW`, then `SAMPLE_HIGH`, which starts the write.
+`NEWEST` is the index written last. The sample format is described in [cyw_radio.h](../firmware/radio/cyw_radio.h); values have 13 bits, and `sl v, 3` moves the sign to bit 15. To write a word, set `SAMPLE` to 4 * index, then `SAMPLE_LOW`, then `SAMPLE_HIGH`, which starts the write.
 
 **Block copy to shared memory**, 256 bytes in 78 cycles, in the background:
 

@@ -148,7 +148,7 @@ Direct access after `cyw_radio_start()`. Before that the core is in reset, and a
 | 0x180011e0 | `MAC_CLOCK` | 1 | REQ | request the fast clock | measured | PicoPad; rom 0x84d57c |
 | 0x180011e0 | `MAC_CLOCK` | 17 | ON | the MAC is running on the fast clock | measured | PicoPad; rom 0x84d57c |
 | 0x18001200 | `MAC_DMA0` |  |  | transmit queue 0, 64-bit descriptors. Control bit 2 = loopback, for memory-to-memory copies without the CPU | measured | PicoPad |
-| 0x18001220 | `MAC_RX_DMA` | 0 | ON | receive queue 0: DMA of long frames to RAM, chip/cyw_rx.c | measured | PicoPad; brcmsmac |
+| 0x18001220 | `MAC_RX_DMA` | 0 | ON | receive queue 0: DMA of long frames to RAM, firmware/radio/cyw_rx.c | measured | PicoPad; brcmsmac |
 | 0x18001220 | `MAC_RX_DMA` | 7:1 | OFFSET | number of bytes left free at the start of the buffer | measured | PicoPad; brcmsmac |
 | 0x18001220 | `MAC_RX_DMA` | 11 | NO_PARITY | disables descriptor parity | measured | PicoPad; brcmsmac |
 | 0x18001224 | `MAC_RX_DMA_STOP` |  |  | address of the descriptor where the DMA stops, lower 16 bits | measured | PicoPad; brcmsmac |
@@ -161,7 +161,7 @@ Direct access after `cyw_radio_start()`. Before that the core is in reset, and a
 | 0x180013fc | `MAC_PHY_ADDR` |  |  | PHY register number | measured | PicoPad; rom 0x86bf78 |
 | 0x180013fe | `MAC_PHY_DATA` |  |  | PHY register value | measured | PicoPad; rom 0x86bf78 |
 | 0x18001402 | `MAC_RX_TO` |  |  | shared memory address for the next Wi-Fi frame, in 16-bit words. The data starts with 2 unused bytes and the 6-byte PLCP header, followed by the frame | measured | PicoPad; Pico 2 W |
-| 0x18001404 | `MAC_RX_MOST` |  |  | maximum number of bytes to store, at most 512. For longer frames see chip/cyw_rx.h | measured | PicoPad; Pico 2 W |
+| 0x18001404 | `MAC_RX_MOST` |  |  | maximum number of bytes to store, at most 512. For longer frames see firmware/radio/cyw_rx.h | measured | PicoPad; Pico 2 W |
 | 0x18001408 | `MAC_RX_QUEUE` |  |  | 0x40 = store the incoming frame. Write it when HEADER is set or later, otherwise reception stops after 2 bytes. 0x14 = discard the frame; done when bit 2 reads 0. 2 = also pass the frame to the DMA; must be written during reception, before the frame ends. 1 = prepend the words of RX_HEADER and start the transfer; data not yet received is cut off | measured | PicoPad; Pico 2 W |
 | 0x1800140e | `MAC_RX_HEADER` |  |  | shared memory address of the words prepended to a frame for the DMA, in 16-bit words | measured | PicoPad |
 | 0x18001410 | `MAC_RX_HEADER_WORDS` |  |  | number of 16-bit words to prepend; tested with 12 | measured | PicoPad |
@@ -209,7 +209,7 @@ Direct access after `cyw_radio_start()`. Before that the core is in reset, and a
 | 0x1800169c | `MAC_BACKOFF_CONTROL` | 0 | ON | enables BACKOFF | measured | Pico 2 W |
 | 0x180016b4 | `MAC_ANT_A` | 1:0 | WIFI | with ANT_B: connects the shared antenna to Wi-Fi. Without it signals are 23 dB weaker | measured | PicoPad |
 | 0x180016b8 | `MAC_ANT_B` | 7:6 | WIFI | see ANT_A | measured | PicoPad |
-| 0x180017c0 | `MAC_CRYPTO` |  |  | data path to the radio (0x100) or from the radio to the DMA (0x8300, chip/cyw_rx.c; with AES chip/cyw_ccmp.c), one at a time. WEP, TKIP and AES for 802.11 frames, up to 0x7d6. Works only on data going to or from the radio, not from memory to memory; use ROM_AES_ENCRYPT for other data | measured | brcmsmac; PicoPad |
+| 0x180017c0 | `MAC_CRYPTO` |  |  | data path to the radio (0x100) or from the radio to the DMA (0x8300, firmware/radio/cyw_rx.c; with AES firmware/radio/cyw_ccmp.c), one at a time. WEP, TKIP and AES for 802.11 frames, up to 0x7d6. Works only on data going to or from the radio, not from memory to memory; use ROM_AES_ENCRYPT for other data | measured | brcmsmac; PicoPad |
 | 0x180017c0 | `MAC_CRYPTO` | 15 | WRONG | after decrypting a frame: the MIC is invalid. Also 0 if AES did not run, check AES_STATE | measured | brcmsmac; PicoPad |
 | 0x180017c2 | `MAC_AES_NUMBER_AT` |  |  | byte offset of the packet number in the frame, including the 6-byte PLCP header | measured | PicoPad |
 | 0x180017c4 | `MAC_KEY` |  |  | key, written as 8 consecutive 16-bit words | measured | PicoPad |

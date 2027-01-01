@@ -2,7 +2,7 @@
 
 This is a reading of the firmware that Infineon (Cypress, Broadcom) ships for the CYW43439, the Wi-Fi and
 Bluetooth chip of the Pico W. We run our own stack on the chip's CPU (see [net-without-firmware.md](net-without-firmware.md)
-and [modules/net](../modules/net)), and we want full control over the packet pipeline. So the question here is not "how do we
+and [own-firmware.md](own-firmware.md)), and we want full control over the packet pipeline. So the question here is not "how do we
 use the driver", but "how does the vendor use the hardware, and what does it do well that we should copy".
 
 Nothing of the vendor's code, microcode or tables is reproduced. What is given are addresses, sizes, the names the vendor's
@@ -22,8 +22,7 @@ The detail is in two companion documents:
 - **[vendor-firmware-bluetooth.md](vendor-firmware-bluetooth.md)** — the Bluetooth ROM patch: how it is loaded, what it
   changes, the HCI transport over the shared bus, and coexistence with Wi-Fi.
 
-802.11n aggregation is only sketched here; it is studied in depth on branch `chip-sockets-11n` and will be written up in
-`docs/80211n.md`.
+802.11n aggregation is only sketched here; it is studied separately.
 
 ## Three processors, one chip
 
@@ -114,27 +113,11 @@ at 0x851800, channels/country at 0x856000–0x859000, events at 0x85b000, key ma
   hardware-interrupt → deferred-work (DPC) split, software timers, and a console. It is not a pre-emptive multitasking OS;
   long work is broken into timer callbacks. Details and the DPC are in the Wi-Fi document.
 
-## What to take over first (summary)
+## What to take over
 
-The full reasoning and a per-item table are in each document. Ordered by use for efficiency (less time on air, fewer
-retransmissions, sleep, fewer copies); the status is from the `chip-sockets-tight` and `chip-sockets-bare` branches,
-neither merged to main yet:
-
-1. **One buffer from the air to the host** — the firmware's RX DMA writes each frame straight into a pool buffer and the
-   hardware has already decrypted it; the CPU does not copy the payload. **Done on `chip-sockets-tight`**: our pool lends
-   the firmware's packet and reads it in place (`tip_input`, `pool.c`), where lwIP copied three times. (Wi-Fi doc,
-   "Receiving".)
-2. **A send queue that does not block the main loop** — the firmware hands a finished frame to the DMA and moves on; a
-   completion interrupt frees it. **Done on `chip-sockets-tight`** (data kept in chip blocks, cut per segment) and on
-   `chip-sockets-bare` (`wmac.c` retries on the chip); bare's send *queue* is not committed yet. (Wi-Fi doc, "Sending".)
-3. **Let the MAC acknowledge and back off** — the microcode answers within the 10 µs deadline and does the random backoff,
-   so the CPU is free during a frame. **Done on `chip-sockets-bare`**: our own `wmac.c` runs on the chip and does the ACK,
-   retries and random backoff (measured). (Wi-Fi doc + [psm.md](psm.md).)
-4. **Sleep between beacons (PM2)** — the firmware tells the AP it sleeps, wakes for the beacon, and shuts the radio off in
-   between. **Not started**; we never sleep. This is the only path to battery use. (Wi-Fi doc, "Power saving".)
-5. **Rate control from transmit feedback**, and **periodic calibration tied to temperature** — the firmware adapts the rate
-   to the link and re-calibrates as the chip warms. **Partial on `chip-sockets-bare`** (retry-count fallback 24→6→1);
-   feedback-driven rate and temperature calibration are not done. (Wi-Fi doc, "Rate" and "Calibration".)
+The list with the state of our own firmware is at the end of [vendor-firmware-wifi.md](vendor-firmware-wifi.md). In short: one buffer from
+the air to the host and a queue for sending are done. Open are acknowledgements without an interrupt each 10 µs, sleep between
+beacons, the rate from feedback, calibration with the temperature, and 802.11n.
 
 ## What stays unknown (summary)
 

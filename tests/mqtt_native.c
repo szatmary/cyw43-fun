@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Runs the MQTT engine (modules/net/mqtt) on the PC for mqtt_native.py: plays the Pico and the glue to TCP.
+// Runs the MQTT engine (pico/mqtt) on the PC for mqtt_native.py: plays the Pico and the glue to TCP.
 //   mqtt_native run PORT RX_BYTES TX_BYTES RX_CHUNK TX_CHUNK START   commands from stdin, events to stdout
 //   mqtt_native fuzz SEED ROUNDS                                     random input without a network
 #include <arpa/inet.h>
@@ -91,12 +91,8 @@ static int open_engine(const mqtt_options_t *o, uint32_t at) {
 
 // ---- TCP ----------------------------------------------------------------------------------------
 
-// Like TCP without copy: bytes are taken from the ring only when they go out, one round later
 enum { HELD = 4096 };
-static struct {
-    const uint8_t *from;  // NULL = own
-    uint8_t own;
-} held[HELD];
+static uint8_t held[HELD];  // goes out one round later
 static uint32_t held_count, held_most = HELD;
 
 static void take_pieces(void) {
@@ -107,10 +103,9 @@ static void take_pieces(void) {
             n = tx_chunk;
         if (n > held_most - held_count)
             n = held_most - held_count;
-        for (uint32_t i = 0; i < n; i++) {
-            held[held_count].from = p.copy ? NULL : p.data + i;
-            held[held_count++].own = p.data[i];
-        }
+        assert(n <= mqtt_conn_left(&c));
+        for (uint32_t i = 0; i < n; i++)
+            held[held_count++] = p.data[i];
         mqtt_conn_tx_done(&c, n);
         if (!n)
             return;
@@ -118,7 +113,7 @@ static void take_pieces(void) {
 }
 
 static mqtt_want_t round_of_engine(void) {
-    mqtt_conn_pico(&c, rx_out, tx_in);
+    mqtt_conn_app(&c, rx_out, tx_in);
     take_pieces();
     mqtt_want_t want = mqtt_conn_poll(&c, now);
     uint32_t out = mqtt_conn_tx_out(&c, held_count);
@@ -155,7 +150,7 @@ static void connect_tcp(int port) {
     held_count = 0;
     window = rx_size;
     rx_out = c.in.out;
-    mqtt_conn_pico(&c, rx_out, tx_in);
+    mqtt_conn_app(&c, rx_out, tx_in);
     mqtt_conn_start(&c, now);
 }
 
@@ -197,7 +192,7 @@ static bool command(const char *line, int port, uint32_t start) {
     } else if (!strcmp(line, "status")) {
         printf("status %d %d %u %u\n", c.connected, c.error, (unsigned)mqtt_conn_room(&c), (unsigned)(tx_in - tx_out));
     } else if (!strcmp(line, "close")) {
-        mqtt_conn_pico(&c, rx_out, tx_in);
+        mqtt_conn_app(&c, rx_out, tx_in);
         reads = 0;
         mqtt_conn_close(&c);
     } else {
@@ -208,10 +203,7 @@ static bool command(const char *line, int port, uint32_t start) {
 }
 
 static void send_held(void) {
-    uint8_t out[HELD];
-    for (uint32_t i = 0; i < held_count; i++)
-        out[i] = held[i].from ? *held[i].from : held[i].own;
-    ssize_t n = held_count ? write(net, out, held_count) : 0;
+    ssize_t n = held_count ? write(net, held, held_count) : 0;
     if (n <= 0)
         return;  // the receiving side tells about a broken connection
     held_count -= n;
@@ -304,8 +296,7 @@ static uint32_t make_packet(uint8_t *to, bool first) {
         memcpy(p, (uint8_t[]){0x20, 2, 0, 0}, 4);
         return 4;
     }
-    bool is_ours = c.head[0] >> 4 != MQTT_PUBACK && c.head[0] >> 4 != MQTT_PINGREQ;  // has a number of ours
-    bool sends = is_ours && (c.own_left || c.topic_left || c.after_left || c.data_left);
+    bool sends = c.head[0] >> 4 != MQTT_PUBACK && mqtt_conn_left(&c);  // with a number of ours
     int i = dice(MQTT_INFLIGHT);
     if (first && i < c.slots_sent - sends && !c.slots[i].answered) {
         mqtt_slot_t s = c.slots[i];
@@ -344,7 +335,7 @@ static void fuzz_connection(void) {
     held_count = 0;
     window = rx_size;
     rx_out = c.in.out;
-    mqtt_conn_pico(&c, rx_out, tx_in);
+    mqtt_conn_app(&c, rx_out, tx_in);
     mqtt_conn_start(&c, now);
     for (int steps = 20 + dice(600); steps; steps--) {
         uint32_t n = have < 2048 ? make_packet(stream + have, !have) : 0;
@@ -379,7 +370,7 @@ static void fuzz_connection(void) {
         if (want != MQTT_GO)
             return;
         if (!dice(400) && !c.closing) {
-            mqtt_conn_pico(&c, rx_out, tx_in);
+            mqtt_conn_app(&c, rx_out, tx_in);
             mqtt_conn_close(&c);
         }
     }

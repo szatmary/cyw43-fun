@@ -1,5 +1,5 @@
 # Only pico-sdk with its Wi-Fi firmware, nothing of this library
-set(module ${CMAKE_CURRENT_LIST_DIR}/../../modules/espnow)
+set(module ${CMAKE_CURRENT_LIST_DIR}/../../addons/espnow)
 add_executable(espnow main.c ${module}/espnow.c)
 target_link_libraries(espnow pico_stdlib pico_cyw43_arch_lwip_threadsafe_background pico_rand)
 target_include_directories(espnow PRIVATE ${CMAKE_CURRENT_LIST_DIR} ${module})
