@@ -69,6 +69,10 @@ bool tip_datagram(const tip_ends_t *e, const uint8_t *data, uint32_t bytes) {
     return false;
 }
 
+void tip_leased(const tip_lease_t *lease) {
+    (void)lease;
+}
+
 static void start(const host_t *h) {
     host = *h;
     random_state = h->seed;

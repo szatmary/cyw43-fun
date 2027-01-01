@@ -3,6 +3,14 @@
 #include <string.h>
 #include "invariants.h"
 
+static void same(const char *what, int64_t got, int64_t want, int line) {
+    if (got == want)
+        return;
+    printf("FAIL line %d: %s is %lld and not %lld\n", line, what, (long long)got, (long long)want);
+    exit(1);
+}
+#define SAME(got, want) same(#got, (int64_t)(got), (int64_t)(want), __LINE__)
+
 enum { US = 0x0100000a, THEM = 0x0200000a, MASK = 0x00ffffff, GATEWAY = 0xfe00000a, OUTSIDE = 0x01020304 };
 enum { ROOM = 1920, BEFORE = 6, MOST_SENT = 4096 };
 enum { F = 1, S = 2, R = 4, P = 8, A = 16 };
@@ -75,8 +83,16 @@ tip_socket_t *tip_accepts(tip_socket_t *listener) {
 }
 
 bool tip_datagram(const tip_ends_t *e, const uint8_t *data, uint32_t bytes) {
-    (void)data, (void)bytes;
-    return e->port == 68;
+    return tip_dhcp_in(e, data, bytes) || tip_dns_in(e, data, bytes) || e->port == 68;
+}
+
+static tip_lease_t leased;
+static uint32_t leases;
+
+void tip_leased(const tip_lease_t *lease) {
+    leased = *lease;
+    leases++;
+    tip_address(0, lease->ip, lease->mask, lease->gateway);
 }
 
 static void receive(const uint8_t *bytes, uint32_t n) {
@@ -138,6 +154,20 @@ static uint32_t make_tcp(uint8_t *f, const seg_t *g) {
     tip_ends_t e = {.ip = g->to, .to_ip = g->from};
     h->sum = tip_sum_end(tip_sum(tip_sum_ends(&e, IP_TCP, n), h, n));
     return make_ip(f, g->from, g->to, IP_TCP, n);
+}
+
+static uint32_t datagram(uint8_t *f, const void *data, uint32_t from, uint32_t to,
+                         uint16_t from_port, uint16_t port, uint32_t bytes) {
+    uint8_t *h = f + 34;
+    uint32_t n = 8 + bytes;
+    const uint16_t ports[4] = {swap16(from_port), swap16(port), swap16(n), 0};
+    memcpy(h, ports, 8);
+    for (uint32_t i = 0; i < bytes; i++)
+        h[8 + i] = data ? ((const uint8_t *)data)[i] : i;
+    tip_ends_t e = {.ip = to, .to_ip = from};
+    uint16_t sum = tip_sum_end(tip_sum(tip_sum_ends(&e, IP_UDP, n), h, n));
+    memcpy(h + 6, &sum, 2);
+    return make_ip(f, from, to, IP_UDP, n);
 }
 
 static void send_segment(seg_t g) {

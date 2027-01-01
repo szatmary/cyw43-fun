@@ -122,40 +122,55 @@ void tip_read_datagram(tip_socket_t *s) {
 
 // ---- Blocks with data to send --------------------------------------------------------------------
 
-static bool may_send(const tip_socket_t *s) {
+bool tip_may_send(const tip_socket_t *s, uint32_t blocks) {
     int32_t spare = TIP_BLOCKS;
     for (const tip_socket_t *k = tip.sockets; k < tip.sockets + TIP_SOCKETS; k++)
         spare -= most(k->sending, k->state == TIP_LISTENS ? 0 : TIP_SHARE_BLOCKS);
-    return s->sending < TIP_SENDING && more(s->sending, TIP_SHARE_BLOCKS, spare) && tip.free_blocks;
+    return s->sending + blocks <= TIP_SENDING && more(s->sending, TIP_SHARE_BLOCKS, spare) >= blocks;
 }
 
-static tip_block_t *last_block(const tip_socket_t *s) {
+static uint32_t room_in(const tip_block_t *b) {
+    return TIP_BLOCK - b->start - b->bytes;
+}
+
+// The first block with room: after it there are only empty ones
+static tip_block_t *to_fill(const tip_socket_t *s) {
     tip_block_t *b = s->tx;
-    while (b && b->next)
+    while (b && !room_in(b))
         b = b->next;
     return b;
 }
 
+uint8_t *tip_grant(tip_socket_t *s) {
+    if (!tip_may_send(s, 1))
+        return NULL;
+    tip_block_t *b = tip.free_blocks, **end = &s->tx;
+    tip.free_blocks = b->next;
+    b->next = NULL;
+    b->start = b->bytes = 0;
+    s->sending++;
+    while (*end)
+        end = &(*end)->next;
+    *end = b;
+    return b->data;
+}
+
 uint8_t *tip_space(tip_socket_t *s, uint32_t *bytes) {
-    tip_block_t *last = last_block(s), *b = last;
     *bytes = 0;
-    if (!b || b->start + b->bytes == TIP_BLOCK) {
-        if (!may_send(s))
-            return NULL;
-        b = tip.free_blocks;
-        tip.free_blocks = b->next;
-        b->next = NULL;
-        b->start = b->bytes = 0;
-        s->sending++;
-        *(last ? &last->next : &s->tx) = b;
-    }
-    *bytes = TIP_BLOCK - b->start - b->bytes;
+    if (!to_fill(s) && !tip_grant(s))
+        return NULL;
+    tip_block_t *b = to_fill(s);
+    *bytes = room_in(b);
     return b->data + b->start + b->bytes;
 }
 
 void tip_written(tip_socket_t *s, uint32_t bytes) {
-    last_block(s)->bytes += bytes;
     s->ready += bytes;
+    for (tip_block_t *b = to_fill(s); bytes; b = b->next) {
+        uint32_t n = least(bytes, room_in(b));
+        b->bytes += n;
+        bytes -= n;
+    }
 }
 
 void tip_copy_out(const tip_socket_t *s, uint32_t at, uint8_t *to, uint32_t bytes) {
@@ -178,13 +193,14 @@ static void free_block(tip_socket_t *s) {
 }
 
 void tip_sent_bytes(tip_socket_t *s, uint32_t bytes) {
-    while (s->tx && bytes >= s->tx->bytes) {
-        bytes -= s->tx->bytes;
+    for (tip_block_t *b; (b = s->tx);) {
+        uint32_t n = least(bytes, b->bytes);
+        b->start += n;
+        b->bytes -= n;
+        bytes -= n;
+        if (b->bytes || (s->lent && b->start < TIP_BLOCK))
+            break;
         free_block(s);
-    }
-    if (bytes) {
-        s->tx->start += bytes;
-        s->tx->bytes -= bytes;
     }
 }
 

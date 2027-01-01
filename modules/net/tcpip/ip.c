@@ -340,12 +340,13 @@ bool tip_input(uint32_t net, uint8_t *frame, uint32_t bytes, uint32_t room, void
 
 // ---- Sockets -------------------------------------------------------------------------------------
 
-bool tip_port_used(uint16_t port, bool udp) {
+bool tip_port_used(uint16_t port, bool udp, bool reuse) {
     for (const tip_socket_t *s = tip.sockets; s < tip.sockets + TIP_SOCKETS; s++)
-        if (s->state > TIP_FREE && s->state < TIP_OVER && s->ends.port == port && (s->state == TIP_DATAGRAMS) == udp)
+        if (s->state > TIP_FREE && s->state < TIP_OVER && s->ends.port == port && (s->state == TIP_DATAGRAMS) == udp &&
+            !(reuse && (udp || s->state > TIP_LISTENS)))
             return true;
     for (const tip_wait_t *w = tip.waits; w < tip.waits + TIP_WAITS; w++)
-        if (!udp && w->ends.to_port && w->ends.port == port)
+        if (!udp && !reuse && w->ends.to_port && w->ends.port == port)
             return true;
     return false;
 }
@@ -354,8 +355,8 @@ bool tip_reserve(tip_socket_t *s, uint32_t ip, uint16_t port, bool udp, bool reu
     if (!port)
         do  // random, RFC 6056
             port = net_random() % (65536 - FIRST_PORT) + FIRST_PORT;
-        while (tip_port_used(port, udp));
-    else if (!reuse && tip_port_used(port, udp))
+        while (tip_port_used(port, udp, false));
+    else if (tip_port_used(port, udp, reuse))
         return false;
     s->state = udp ? TIP_DATAGRAMS : TIP_RESERVED;
     s->ends = (tip_ends_t){.ip = ip, .port = port};

@@ -172,7 +172,7 @@ static void over(tip_socket_t *s, tip_error_t error) {
         return;
     }
     tip_forget_later(s);
-    while (s->tx)
+    while (s->tx && (s->tx->bytes || !s->lent))  // whoever writes into the others does not know yet
         tip_sent_bytes(s, s->tx->bytes);
     s->counts = false;
     s->state = TIP_OVER;

@@ -3,6 +3,8 @@
 // their socket in every round of the main loop. All of it runs in the main loop, nothing in an interrupt.
 //   ip.c    Ethernet, ARP, IPv4, ICMP echo, UDP
 //   tcp.c   TCP
+//   dhcp.c  asks for an address
+//   dns.c   asks for the address of a name
 //   pool.c  who gets how much of the shared memory
 // Received data stays in the packet in which it came. ../TIGHT.md has the design, and where this differs from the RFCs.
 #pragma once
@@ -119,6 +121,7 @@ typedef struct {
     bool probed : 1;       // the last segment was sent once more, before the timer
     bool counts : 1;       // `timer` counts
     bool first_end : 1;    // we ended before they did: TIME-WAIT is ours
+    bool lent : 1;         // somebody knows where the free rest of the blocks is, and will write there
     uint8_t dup_acks, tries;
     // Sending. una <= nxt <= max; una <= ready
     uint32_t una, nxt, max;  // max: the end of everything that was ever sent
@@ -195,7 +198,7 @@ void tip_round(void);
 bool tip_input(uint32_t net, uint8_t *frame, uint32_t bytes, uint32_t room, void *packet);
 void tip_address(uint32_t net, uint32_t ip, uint32_t mask, uint32_t gateway);  // ip 0 = the network is gone
 
-// For a free socket. Port 0 = any
+// For a free socket. Port 0 = any. reuse: also a port with connections, but not one on which another socket listens
 bool tip_reserve(tip_socket_t *s, uint32_t ip, uint16_t port, bool udp, bool reuse);  // false = port in use
 void tip_listen(tip_socket_t *s);
 bool tip_connect(tip_socket_t *s, uint32_t ip, uint16_t port);  // false = no such address
@@ -209,6 +212,9 @@ void tip_read_datagram(tip_socket_t *s);  // the first one
 // Data to send: where the next bytes go, and how many fit there. 0 = not now
 uint8_t *tip_space(tip_socket_t *s, uint32_t *bytes);
 void tip_written(tip_socket_t *s, uint32_t bytes);  // so many of them are there
+// Or one more empty block of TIP_BLOCK bytes, before the last one is full. NULL = not now. The data goes in this order
+uint8_t *tip_grant(tip_socket_t *s);
+bool tip_may_send(const tip_socket_t *s, uint32_t blocks);  // so many calls of tip_grant() will work
 
 typedef enum { TIP_SENT, TIP_LATER, TIP_NO_HOST } tip_sent_t;
 // The first `bytes` in the blocks of s as one datagram. TIP_LATER: ask again in the next round
@@ -217,7 +223,28 @@ tip_sent_t tip_send_datagram(tip_socket_t *s, uint32_t ip, uint16_t port, uint32
 uint8_t *tip_datagram_new(const tip_ends_t *e, uint32_t bytes, tip_sent_t *why);
 bool tip_datagram_go(const tip_ends_t *e, uint32_t bytes, uint32_t ttl);
 
+// ---- Services (dhcp.c, dns.c) --------------------------------------------------------------------
+
+typedef struct {
+    uint32_t ip, mask, gateway, dns[2];  // 0 = none
+} tip_lease_t;
+
+// Address of the network 0. The functions with _in get what tip_datagram() gets. True = it was for them
+void tip_dhcp_start(const char *name);  // name of this device for the router
+void tip_dhcp_stop(void);
+void tip_dhcp_round(void);
+bool tip_dhcp_in(const tip_ends_t *e, const uint8_t *data, uint32_t bytes);
+
+typedef enum { TIP_NAME_IDLE, TIP_NAME_WAITS, TIP_NAME_FOUND, TIP_NAME_UNKNOWN, TIP_NAME_NO_ANSWER } tip_name_t;
+void tip_dns_servers(const uint32_t ip[2]);
+void tip_dns_ask(const char *name);  // one at a time: the last one counts. At most 127 letters, with .local by multicast
+tip_name_t tip_dns_answer(uint32_t *ip);
+void tip_dns_round(void);
+bool tip_dns_in(const tip_ends_t *e, const uint8_t *data, uint32_t bytes);
+
 // ---- What the platform has -----------------------------------------------------------------------
+
+void tip_leased(const tip_lease_t *lease);  // by tip_dhcp_round() and tip_dhcp_in(). ip 0 = it is not ours any more
 
 uint8_t *tip_frame_new(uint32_t bytes);   // one at a time, 2 bytes before a multiple of 4. NULL = not now
 bool tip_frame_send(uint32_t net);        // the one from tip_frame_new(). False = it got lost
@@ -280,7 +307,7 @@ bool tip_ip_send(const tip_ends_t *e, const uint8_t *mac, uint32_t protocol, uin
 tip_sent_t tip_mac(uint32_t net, uint32_t ip, const uint8_t **mac);  // where packets for it go. TIP_LATER: has asked
 void tip_mac_learn(uint32_t net, uint32_t ip, const uint8_t *mac);   // from somebody who has proved that it gets there
 uint32_t tip_net_for(uint32_t ip);
-bool tip_port_used(uint16_t port, bool udp);
+bool tip_port_used(uint16_t port, bool udp, bool reuse);
 void tip_forget_later(tip_socket_t *s);  // what has come after a gap
 void tip_forget(tip_socket_t *s);   // frees its memory and the socket
 

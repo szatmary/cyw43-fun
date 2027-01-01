@@ -8,14 +8,6 @@ enum { HIS = 5000 };  // his first number; ours is `isn`
 
 static tip_socket_t *const one = &tip.sockets[0];
 
-static void same(const char *what, int64_t got, int64_t want, int line) {
-    if (got == want)
-        return;
-    printf("FAIL line %d: %s is %lld and not %lld\n", line, what, (long long)got, (long long)want);
-    exit(1);
-}
-#define SAME(got, want) same(#got, (int64_t)(got), (int64_t)(want), __LINE__)
-
 static seg_t in(uint32_t seq, uint32_t ack, uint32_t flags, uint32_t bytes) {  // to the connection of open_()
     return (seg_t){.from_port = 4000, .to_port = 80, .seq = seq, .ack = ack, .flags = flags, .window = 8000, .bytes = bytes};
 }
@@ -481,7 +473,7 @@ static void waits(void) {
         pass(1);
         SAME(one->state, TIP_FREE);
     }
-    SAME(tip_port_used(80, false), true);
+    SAME(tip_port_used(80, false, false), true);
     forget_sent();
     for (uint32_t i = 0; i < TIP_WAITS + 5; i++) {
         seg_t g = in(HIS + 1, isn + 2, F | A, 0);
@@ -926,6 +918,36 @@ static void share(void) {  // nobody reads in the other connections, and one sti
 
 // ---- Below TCP -----------------------------------------------------------------------------------
 
+static void lent_blocks(void) {  // somebody else writes into them, and may do so at any time
+    open_();
+    one->lent = true;
+    uint8_t *first = tip_grant(one), *second = tip_grant(one);
+    SAME(tip_may_send(one, TIP_BLOCKS), false);
+    memset(first, 'a', TIP_BLOCK);
+    memset(second, 'b', 10);
+    tip_written(one, TIP_BLOCK + 10);
+    rounds();
+    SAME(segment(-1).bytes, TIP_BLOCK + 10);
+    SAME(segment(-1).data[TIP_BLOCK - 1], 'a');
+    SAME(segment(-1).data[TIP_BLOCK], 'b');
+    send_segment(in(HIS + 1, isn + 1 + TIP_BLOCK + 10, A, 0));
+    SAME(one->sending, 1);  // the second one still has room
+    uint32_t n;
+    SAME(tip_space(one, &n) == second + 10, true);
+    SAME(n, TIP_BLOCK - 10);
+    forget_sent();
+    memset(second + 10, 'c', 50);
+    tip_written(one, 50);
+    rounds();
+    SAME(segment(-1).bytes, 50);
+    SAME(segment(-1).data[0], 'c');
+    send_segment(in(HIS + 1, isn + 1 + TIP_BLOCK + 150, R, 0));
+    SAME(one->state, TIP_OVER);
+    SAME(one->sending, 1);  // nobody else gets it before the writer knows
+    tip_close(one);
+    SAME(one->sending, 0);
+}
+
 static void fair(void) {  // what one, two and all sockets get of the blocks
     listen_();
     uint32_t n, rest = TIP_BLOCKS - (TIP_SOCKETS - 1) * TIP_SHARE_BLOCKS;
@@ -970,28 +992,15 @@ static uint32_t word(const uint8_t *p) {
     return w;
 }
 
-static uint32_t datagram(uint8_t *f, uint32_t from, uint32_t to, uint16_t from_port, uint16_t port, uint32_t bytes) {
-    uint8_t *h = f + 34;
-    uint32_t n = 8 + bytes;
-    const uint16_t ports[4] = {swap16(from_port), swap16(port), swap16(n), 0};
-    memcpy(h, ports, 8);
-    for (uint32_t i = 0; i < bytes; i++)
-        h[8 + i] = i;
-    tip_ends_t e = {.ip = to, .to_ip = from};
-    uint16_t sum = tip_sum_end(tip_sum(tip_sum_ends(&e, IP_UDP, n), h, n));
-    memcpy(h + 6, &sum, 2);
-    return make_ip(f, from, to, IP_UDP, n);
-}
-
 static void udp(void) {
     begin_test();
     uint8_t f[1600], *to;
     tip_reserve(one, 0, 700, true, false);
     SAME(tip_reserve(&tip.sockets[1], 0, 700, true, false), false);
-    receive(f, datagram(f, THEM, US, 9, 700, 100));
-    receive(f, datagram(f, THEM, 0xffffffff, 10, 700, 0));
-    receive(f, datagram(f, THEM, 0xff00000a, 11, 700, 1472));
-    receive(f, datagram(f, THEM, US, 9, 701, 100));
+    receive(f, datagram(f, NULL, THEM, US, 9, 700, 100));
+    receive(f, datagram(f, NULL, THEM, 0xffffffff, 10, 700, 0));
+    receive(f, datagram(f, NULL, THEM, 0xff00000a, 11, 700, 1472));
+    receive(f, datagram(f, NULL, THEM, US, 9, 701, 100));
     SAME(one->held, 1);  // all in the packet of the first
     SAME(one->rx->ip, THEM);
     SAME(one->rx->port, 9);
@@ -1001,7 +1010,7 @@ static void udp(void) {
     SAME(one->rx->bytes, 0);
     SAME(one->rx->next->bytes, 1472);
     for (uint32_t i = 0; i < 100; i++)
-        receive(f, datagram(f, THEM, US, 9, 700, 100));
+        receive(f, datagram(f, NULL, THEM, US, 9, 700, 100));
     SAME(one->held <= TIP_PACKETS, true);
     SAME(tip.no_room > 0, true);
 
@@ -1052,22 +1061,22 @@ static void udp_filters(void) {
     tip_reserve(two, 0, 700, true, true);
     two->ends.to_ip = THEM;  // connected
     two->ends.to_port = 9;
-    receive(f, datagram(f, THEM, US, 9, 700, 10));
+    receive(f, datagram(f, NULL, THEM, US, 9, 700, 10));
     SAME(waiting(two), 1);
-    receive(f, datagram(f, THEM, US, 10, 700, 10));
-    receive(f, datagram(f, THEM + (1 << 24), US, 9, 700, 10));
+    receive(f, datagram(f, NULL, THEM, US, 10, 700, 10));
+    receive(f, datagram(f, NULL, THEM + (1 << 24), US, 9, 700, 10));
     SAME(waiting(one), 2);
-    receive(f, datagram(f, THEM, US + (7 << 24), 9, 700, 10));  // not for us
-    receive(f, datagram(f, THEM, 0xff01000a, 9, 700, 10));
-    receive(f, datagram(f, THEM, US, 0, 700, 10));
+    receive(f, datagram(f, NULL, THEM, US + (7 << 24), 9, 700, 10));  // not for us
+    receive(f, datagram(f, NULL, THEM, 0xff01000a, 9, 700, 10));
+    receive(f, datagram(f, NULL, THEM, US, 0, 700, 10));
     for (uint32_t bytes = 0; bytes < 40; bytes++) {  // its length is wrong
-        uint32_t n = datagram(f, THEM, US, 9, 700, 10);
+        uint32_t n = datagram(f, NULL, THEM, US, 9, 700, 10);
         f[39] = bytes;
         memset(f + 40, 0, 2);  // no checksum
         if (bytes < 8 || bytes > 18)
             receive(f, n);
     }
-    uint32_t n = datagram(f, THEM, US, 9, 700, 10);
+    uint32_t n = datagram(f, NULL, THEM, US, 9, 700, 10);
     f[50] ^= 1;
     receive(f, n);
     SAME(waiting(one) + waiting(two), 3);
@@ -1075,7 +1084,7 @@ static void udp_filters(void) {
     receive(f, n);
     SAME(waiting(two), 2);
     tip_address(0, 0, 0, 0);  // without an address, as DHCP needs it
-    receive(f, datagram(f, THEM, US, 10, 700, 10));
+    receive(f, datagram(f, NULL, THEM, US, 10, 700, 10));
     SAME(waiting(one), 3);
 }
 
@@ -1087,7 +1096,7 @@ static void small_datagrams(void) {  // share packets, and do not take those tha
     uint32_t taken = 0, read = 0;
     for (uint32_t i = 0; i < 3000; i++) {
         uint32_t was = tip.no_room, n = i % 97;
-        receive(f, datagram(f, THEM, US, 1000 + i, 700, n));
+        receive(f, datagram(f, NULL, THEM, US, 1000 + i, 700, n));
         if (tip.no_room != was)
             break;
         taken++;
@@ -1107,7 +1116,7 @@ static void small_datagrams(void) {  // share packets, and do not take those tha
         if (k > 1)
             tip_reserve(&tip.sockets[k], 0, 699 + k, true, false);
         for (uint32_t i = 0; i < TIP_PACKETS; i++)
-            receive(f, datagram(f, THEM, US, 9, 699 + k, 1472));
+            receive(f, datagram(f, NULL, THEM, US, 9, 699 + k, 1472));
         SAME(tip.sockets[k].held >= TIP_SHARE_PACKETS, true);
     }
     uint32_t seq = HIS + 1, was = tip.no_room, end = one->rcv_adv;
@@ -1291,7 +1300,7 @@ static const struct {
              {"all_segments", all_segments}, {"no_connection", no_connection}, {"half_open", half_open}, {"flood", flood},
              {"waits", waits}, {"aborts", aborts}, {"round_trip", round_trip}, {"order", order}, {"small_ones", small_ones}, {"gap_makes_room", gap_makes_room},
              {"acks", acks}, {"old_numbers", old_numbers}, {"blind", blind}, {"urgent", urgent}, {"window", window}, {"their_window", their_window_},
-             {"nagle", nagle}, {"lost", lost}, {"keepalive", keepalive}, {"no_memory", no_memory}, {"share", share}, {"fair", fair},
+             {"nagle", nagle}, {"lost", lost}, {"keepalive", keepalive}, {"no_memory", no_memory}, {"share", share}, {"fair", fair}, {"lent_blocks", lent_blocks},
              {"last_block", last_block}, {"small_datagrams", small_datagrams},
              {"udp", udp}, {"udp_filters", udp_filters}, {"nets", nets}, {"arp", arp}, {"below", below}, {"address", address}};
 
