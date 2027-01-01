@@ -4,22 +4,14 @@
 #include "net.h"
 #include "clock.h"
 #include "lwip/priv/tcp_priv.h"
-#include "tls_client.h"
 #include "tls_record.h"
-
-CYW_SHARED(net_root_t, root);  // the handshake needs this root
+#include "tls_work.h"
 
 enum {
-    TIME_MS = 5000,        // for the time server, after TCP has connected
-    HANDSHAKE_MS = 15000,  // without the wait for the handshake of another connection
-    SLICE_US = 5000,       // then others get a turn
     TEXT_BYTES = 1024,     // plain text in a record of ours
-    HELLO_BYTES = 512 + 325,  // in a handshake BearSSL reads records in pieces. This is the least that it takes
     WINDOW = 4 * TCP_MSS,  // the other side may send ahead. More than the small rings let TCP_WND be
     QUEUE_MOST = 4,        // small packets must not take the whole pool
     RECORDS = 4,
-    WORK_STACK = 4608,
-    UNUSED = 0x5354414b,
 };
 
 typedef enum {
@@ -58,94 +50,10 @@ typedef struct net_tls {
 } link_t;
 static link_t links[CYW_NET_TLS_CONNECTIONS];
 
-static br_hmac_drbg_context chance;
-static bool seeded;
-
-// ---- Work ---------------------------------------------------------------------------------------
-// The engine of BearSSL checks certificates and keys inside of one call, and asks for roots there. In a
-// handshake these calls run on a stack of their own, so that the main loop goes on meanwhile. All of this, 9 KB with the
-// stack, is there once: one handshake runs at a time, and after it a connection only has its keys.
-
-static struct {
-    link_t *link;  // whose handshake it is, NULL = free
-    br_ssl_client_context client;
-    uint8_t in[HELLO_BYTES];
-    void (*run)(br_ssl_engine_context *engine, size_t bytes);  // NULL = done
-    size_t bytes;
-    bool waits;    // for the Pico
-    uint8_t *key;  // where the root goes
-    uint32_t key_bytes;
-    uint32_t since;
-    uint32_t *stack, *main_stack;
-} work;
-static uint32_t work_stack[WORK_STACK / 4] __attribute__((aligned(8)));
-
-__attribute__((naked, noinline)) static void change_stack(uint32_t **from, uint32_t *to) {
-    __asm volatile("push {r4-r11, lr}\n str sp, [r0]\n mov sp, r1\n pop {r4-r11, pc}");
-}
-
-static void leave_work(void) {
-    change_stack(&work.stack, work.main_stack);
-}
-
-static void work_loop(void) {
-    for (;;) {
-        work.run(&work.client.eng, work.bytes);
-        work.run = NULL;
-        leave_work();
-    }
-}
-
-static void go_on(void) {
-    work.since = cyw_time_us();
-    change_stack(&work.main_stack, work.stack);
-    if (work_stack[0] != UNUSED)
-        __builtin_trap();  // WORK_STACK is too small
-}
-
-void tls_pause(void) {
-    if (cyw_time_us() - work.since > SLICE_US)
-        leave_work();
-}
-
-static void begin_work(link_t *l) {
-    for (int k = 0; k < WORK_STACK / 4; k++)  // also erases the secrets of the last one
-        work_stack[k] = UNUSED;
-    work.link = l;
-    work.stack = work_stack + WORK_STACK / 4 - 9;  // what change_stack() takes
-    work.stack[8] = (uint32_t)work_loop | 1;
-}
-
-static void end_work(void) {
-    uint32_t left = 0;
-    while (left < WORK_STACK / 4 && work_stack[left] == UNUSED)
-        left++;
-    health.tls_stack_left = LWIP_MIN(health.tls_stack_left, left * 4);
-    memset(&work, 0, sizeof work);
-}
-
-static uint32_t find_root(const uint8_t name[32], uint32_t index, uint8_t key[TLS_KEY_BYTES]) {
-    memcpy(root.name, name, sizeof root.name);
-    root.index = index;
-    work.key = key;
-    work.waits = true;
-    publish();
-    root.number++;
-    while (work.waits)
-        leave_work();
-    work.since = cyw_time_us();
-    return work.key_bytes;
-}
-
 // ---- Handshake ----------------------------------------------------------------------------------
 
 static link_t *link_of(int i) {
     return sockets[i].tls;
-}
-
-static void run(void (*what)(br_ssl_engine_context *, size_t), size_t bytes) {
-    work.run = what;
-    work.bytes = bytes;
 }
 
 static bool shake_send(int i) {
@@ -155,7 +63,7 @@ static bool shake_send(int i) {
     if (!n || tcp_write(sockets[i].tcp, b, n, TCP_WRITE_FLAG_COPY) != ERR_OK)
         return false;  // again after the next acknowledgement
     link_of(i)->sent += n;
-    run(br_ssl_engine_sendrec_ack, n);
+    work_run(br_ssl_engine_sendrec_ack, n);
     return true;
 }
 
@@ -199,29 +107,15 @@ static bool shake_take(int i) {
     n = LWIP_MIN(n, room);
     memcpy(b, from, n);
     packet_used(i, n);
-    run(br_ssl_engine_recvrec_ack, n);
+    work_run(br_ssl_engine_recvrec_ack, n);
     return true;
-}
-
-static void hello(int i) {
-    link_t *l = link_of(i);
-    uint8_t seed[32];
-    begin_work(l);
-    l->stage = TLS_SHAKES;
-    l->begun = cyw_time_ms();
-    tls_client_setup(&work.client, work.in, sizeof work.in, l->out, sizeof l->out);
-    tls_client_check(&work.client, find_root, clock_now());
-    br_hmac_drbg_generate(&chance, seed, sizeof seed);
-    br_ssl_engine_inject_entropy(&work.client.eng, seed, sizeof seed);
-    l->peer.port = sockets[i].tcp->remote_port;
-    br_ssl_client_reset(&work.client, l->peer.name, tls_client_resume(&work.client, &l->peer, clock_now()));
 }
 
 static void ready(int i) {
     link_t *l = link_of(i);
     tls_client_remember(&work.client, &l->peer);
     tls_record_keys(&l->reader, &l->writer, &work.client.eng);
-    end_work();
+    work_end();
     l->stage = TLS_READY;
     if (status[i].state == NET_CONNECTS)
         status[i].state = NET_CONNECTED;
@@ -354,14 +248,12 @@ static void move(int i) {
                 return;
             continue;
         }
-        if (cyw_time_us() - start > SLICE_US) {
+        if (cyw_time_us() - start > TLS_SLICE_US) {
             l->more = true;
             return;
         }
-        if (work.run && !work.waits)
-            go_on();
-        if (work.run)
-            return;  // goes on in the next round
+        if (work_round())
+            return;
         if (br_ssl_engine_current_state(&work.client.eng) & BR_SSL_SENDAPP)
             ready(i);
         else if (!shake_send(i) && !shake_take(i))
@@ -371,21 +263,8 @@ static void move(int i) {
 
 // ---- Connection ---------------------------------------------------------------------------------
 
-static int error_of(int e) {
-    switch (e) {
-    case BR_ERR_X509_BAD_SERVER_NAME: return NET_E_NAME;
-    case BR_ERR_X509_EXPIRED: return NET_E_DATE;
-    case BR_ERR_X509_NOT_TRUSTED: return NET_E_TRUST;
-    case BR_ERR_BAD_MAC:
-    case BR_ERR_BAD_SIGNATURE:
-    case BR_ERR_BAD_FINISHED: return NET_E_DAMAGED;
-    default: return e > BR_ERR_X509_OK && e < BR_ERR_X509_NOT_TRUSTED ? NET_E_DAMAGED : NET_E_PROTOCOL;
-    }
-}
-
 static void fail(int i, int e) {
-    health.tls_error = e;
-    net_give_up(i, error_of(e));
+    net_give_up(i, work_error(e));
 }
 
 void tls_connected(int i) {
@@ -429,18 +308,12 @@ static bool keeps(const link_t *l) {
 }
 
 static bool handshake_failed(int i) {
-    uint32_t ms = cyw_time_ms() - link_of(i)->begun;
-    if (!work.run && br_ssl_engine_current_state(&work.client.eng) & BR_SSL_CLOSED) {
-        int e = br_ssl_engine_last_error(&work.client.eng);
-        if (e)
-            fail(i, e);
-        else
-            net_give_up(i, NET_E_PROTOCOL);  // a goodbye in the handshake, which anybody can send: there never was a connection
-    } else if (ms > HANDSHAKE_MS)
-        net_give_up(i, NET_E_TIMEOUT);
-    else
-        return false;
-    return true;
+    int error = work_failed();
+    if (!error && cyw_time_ms() - link_of(i)->begun > TLS_HANDSHAKE_MS)
+        error = NET_E_TIMEOUT;
+    if (error)
+        net_give_up(i, error);
+    return error;
 }
 
 void tls_round(int i) {
@@ -449,9 +322,12 @@ void tls_round(int i) {
     if (!p || l->stage == TLS_CONNECTS)
         return;
     if (l->stage == TLS_WAITS) {
-        if (clock_now() && !work.link)
-            hello(i);
-        else if (!clock_now() && cyw_time_ms() - l->begun > TIME_MS)
+        if (clock_now() && !work.owner) {
+            l->stage = TLS_SHAKES;
+            l->begun = cyw_time_ms();
+            l->peer.port = sockets[i].tcp->remote_port;
+            work_begin(l, &l->peer, l->out, sizeof l->out);
+        } else if (!clock_now() && cyw_time_ms() - l->begun > TLS_TIME_MS)
             net_give_up(i, NET_E_TIME);
         if (l->stage != TLS_SHAKES)
             return;
@@ -481,8 +357,8 @@ bool tls_busy(int i) {
     if (!sockets[i].tcp)
         return false;
     if (l->stage == TLS_WAITS)
-        return clock_now() && !work.link;
-    if (work.link == l && work.run)
+        return clock_now() && !work.owner;
+    if (work.owner == l && work.run)
         return !work.waits;
     return l->more || (sockets[i].room && keeps(l));
 }
@@ -538,8 +414,8 @@ void tls_over(int i) {
     tls_peer_t peer = l->peer;
     if (l->queue)
         pbuf_free(l->queue);
-    if (work.link == l)
-        end_work();
+    if (work.owner == l)
+        work_end();
     memset(l, 0, sizeof *l);  // no keys stay
     l->used = true;
     l->peer = peer;
@@ -551,15 +427,9 @@ void tls_free(int i) {
 
 // ---- Calls of the Pico --------------------------------------------------------------------------
 
-CYW_CALL(void, tls_seed, const uint8_t seed[NET_TLS_SEED_BYTES]) {
-    br_hmac_drbg_init(&chance, &br_sha256_vtable, seed, NET_TLS_SEED_BYTES);
-    health.tls_stack_left = WORK_STACK;
-    seeded = true;
-}
-
 // Before connect(). trust: another number for each set of roots
 CYW_CALL(int, tls_name, uint32_t i, const char name[CYW_NET_NAME], uint32_t trust) {
-    if (!seeded || !*name || !net_used(i) || status[i].state != NET_OPEN)
+    if (!work_seeded || !*name || !net_used(i) || status[i].state != NET_OPEN)
         return NET_E_STATE;
     if (sockets[i].kind != NET_TCP)
         return NET_E_UNSUPPORTED;
@@ -575,17 +445,4 @@ CYW_CALL(int, tls_name, uint32_t i, const char name[CYW_NET_NAME], uint32_t trus
     return NET_OK;
 }
 
-// Answers root.number. 0 bytes = there is no such root
-CYW_CALL(void, tls_root, uint32_t number, uint32_t bytes, const uint8_t key[NET_KEY_BYTES]) {
-    if (number != root.number || !work.waits)
-        return;
-    memcpy(work.key, key, NET_KEY_BYTES);
-    work.key_bytes = bytes;
-    work.waits = false;
-}
-
-CYW_CALL(int, tls_time, uint32_t now) {
-    return clock_set(now) ? NET_OK : NET_E_ARGUMENT;
-}
-
-_Static_assert((int)NET_KEY_BYTES == (int)TLS_KEY_BYTES && sizeof links[0].peer.name >= CYW_NET_NAME, "");
+_Static_assert(sizeof links[0].peer.name >= CYW_NET_NAME, "");
