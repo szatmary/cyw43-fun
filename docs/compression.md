@@ -55,7 +55,15 @@ To unpack itself, a program needs room for the packed and the unpacked image in 
 
 The list of moved words is not packed then, because it is needed from the first part on. It is stored as steps of one byte. The code on the Pico takes 2.8 KB of flash, only if a program needs it. This saves flash, not memory in the chip: the program still has to fit there.
 
-Checked with the linked code for the RP2040 in an emulator, not on a board yet.
+`cyw_run()` on a Pico W at 125 MHz, in ms, at least 6 starts each:
+
+| program | bytes | packed | plain | the chip unpacks it | the Pico unpacks it |
+|---|---:|---:|---:|---:|---:|
+| `modules/net` with TLS, HTTP and MQTT, smallest buffers | 96,568 | 63,836 | 85 | 358 (buffers 6 KB larger) | 603 |
+| `tests/firmware/large.c`, just below and just above the limit | 87,496 | 57,088 and 55,244 | 67 | 361 | 599 |
+| 334 KB without the Wi-Fi firmware (`cyw_host`) | 333,672 | 227,532 | 114 | no room | 2378 |
+
+It needs 13,012 bytes of heap in one piece. `tests/firmware.py` tests both sides of the limit, damage and too little heap.
 
 ## Ideas not measured
 
