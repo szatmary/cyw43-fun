@@ -48,7 +48,7 @@ static void transmit(int i) {
         mqtt_piece_t p = mqtt_conn_tx(c);
         if (!p.bytes)
             break;
-        uint32_t n = LWIP_MIN(p.bytes, net_room(i));
+        uint32_t n = LWIP_MIN(p.bytes, net_writable(i));
         if (!n || !net_write(i, p.data, n, p.copy ? TCP_WRITE_FLAG_COPY | TCP_WRITE_FLAG_MORE : 0)) {
             mqtt_conn_tx_done(c, 0);
             break;

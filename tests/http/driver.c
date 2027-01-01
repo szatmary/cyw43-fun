@@ -11,7 +11,7 @@
 #include "http_conn.h"
 #include "os.h"
 
-enum { CONNECTIONS = 4, RX = 4096, TX = 1024, FIRST_FD = 100, LISTEN_FD = 99, EVICT_MS = 100 };
+enum { CONNECTIONS = 4, RX = 4096, TX = 1024, FIRST_FD = 100, LISTEN_FD = 99, EVICT_MS = 400 };
 
 _Static_assert(RX >= HTTP_HEAD_MAX, "a head must fit");
 
@@ -136,8 +136,9 @@ static void round_of(conn_t *c) {
             os_end(c->os);
         c->fin_sent = true;
         break;
-    case HTTP_CLOSE:
-        over(c, 0, false);
+    case HTTP_CLOSE:  // as net_finish() of the chip
+        if (!os_unacked(c->os))
+            over(c, 0, false);
         break;
     case HTTP_RESET:
         over(c, c->http.error ? errno_of(c->http.error) : 0, true);
@@ -150,7 +151,7 @@ static void make_room(void) {  // closes the connection that has waited longest 
     uint32_t now = os_ms();
     for (conn_t *c = conns; c < conns + CONNECTIONS; c++)
         if (c->used && c->os >= 0 && !c->open && http_conn_idle(&c->http) &&
-            now - c->http.since > EVICT_MS &&
+            now - c->http.since > EVICT_MS && !os_unacked(c->os) &&
             (!oldest || now - c->http.since > now - oldest->http.since))
             oldest = c;
     if (oldest)

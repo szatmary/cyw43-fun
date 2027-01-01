@@ -6,13 +6,14 @@
 It needs arm-none-eabi-gcc in the PATH, or its path in --gcc.
 """
 
-import argparse, copy, json, os, pathlib, re, subprocess, sys, struct
+import argparse, copy, json, os, pathlib, re, subprocess, sys, struct, zlib
 from concurrent.futures import ThreadPoolExecutor
-import psm
+import pack, psm
 
 SDK = pathlib.Path(__file__).resolve().parent.parent
 CFLAGS = """-mcpu=cortex-m3 -mthumb -std=gnu11 -O2 -g -gno-statement-frontiers -Wall -ffreestanding --param=min-pagesize=0
     -fno-tree-loop-distribute-patterns -fno-common -ffunction-sections -fdata-sections""".split()
+HOST_ROOM = 0x7E7C0  # RAM up to the stack, as in chip/chip.ld
 TYPES = {
     "void", "bool", "char", "int", "unsigned", "unsigned int", "long", "unsigned long", "short",
     "unsigned short", "float", "int8_t", "uint8_t", "int16_t", "uint16_t", "int32_t", "uint32_t",
@@ -220,7 +221,16 @@ def c_header(name, headers, wifi, calls, shared, buffers, address):
     return "\n".join(o + ["", "#ifdef __cplusplus", "}", "#endif", ""])
 
 
-def c_source(name, bt, wifi, image, calls, shared, address, rows):
+def pack_image(image, moved, room):
+    """The packed image and the CRC-32 of what comes out of it, or None if the chip has no room to unpack it"""
+    plain = image + struct.pack(f"<{len(moved)}H", *moved)
+    packed = pack.pack(plain)
+    packed += bytes(-len(packed) % 4)
+    need = len(plain) + len(packed) + pack.CODE + pack.JOB + pack.WORK
+    return (packed, zlib.crc32(plain)) if len(packed) < len(plain) and need <= room else None
+
+
+def c_source(name, bt, wifi, image, packed, calls, shared, address, rows):
     files = sorted({f for _, f, *_ in rows})
     o = [f'#include "{name}.h"', '#include "cyw/program.h"', ""]
     for v in {
@@ -228,7 +238,7 @@ def c_source(name, bt, wifi, image, calls, shared, address, rows):
     }.values():
         o.append(f'_Static_assert(sizeof({v.type}) == {v.size}, "{v.type} differs between Pico and chip");')
     o.append("static const uint8_t image[] __attribute__((aligned(4))) = {")
-    o += ["    " + ",".join(map(str, image[i : i + 32])) + "," for i in range(0, len(image), 32)]
+    o.append(pack.c_array(packed[0] if packed else image))
     o += [
         "};",
         "",
@@ -241,18 +251,21 @@ def c_source(name, bt, wifi, image, calls, shared, address, rows):
     o += ["};", "static uint32_t timeout_ms = 1000;"]
     if wifi:
         moved = wifi.pop("moved")
-        o.append("static const uint16_t moved[] = {%s};" % ",".join(map(str, moved)))
+        if not packed:
+            o.append("static const uint16_t moved[] = {%s};" % ",".join(map(str, moved)))
     o += ["", f"const cyw_program_t {name} = {{"]
     o.append(
-        f'    .image = image, .len = sizeof image, .bt = {"true" if bt else "false"}, .name = "{name}",'
+        f'    .image = image, .len = {len(image)}, .bt = {"true" if bt else "false"}, .name = "{name}",'
     )
     o.append(
         f"    .timeout_ms = &timeout_ms, .files = files, .lines = lines, .line_count = {len(rows)}, "
         f".line_base = 0x{base:x},"
     )
     if wifi:
-        o.append(f"    .wifi = true, .move_count = {len(moved)}, .moved = moved,")
+        o.append(f"    .wifi = true, .move_count = {len(moved)}, .moved = {'NULL' if packed else 'moved'},")
         o.append("    " + " ".join(f".{k} = {v}," for k, v in wifi.items()))
+    if packed:
+        o.append(f"    .unpacker = &cyw_unpacker, .packed_len = sizeof image, .crc = 0x{packed[1]:x},")
     o.append("};")
     room = address.get("cyw_arguments", 0)
     for ret, fn, args in calls:
@@ -370,6 +383,7 @@ def main():
     p.add_argument(
         "--make-library", action="store_true", help="only compile the sources into libNAME.a"
     )
+    p.add_argument("--pack", action="store_true", help="store it packed, the chip unpacks it; only with --c")
     p.add_argument("--c", action="store_true", help="also write NAME.c and NAME.h for the host")
     a = p.parse_args()
     if a.bt and a.radio:
@@ -538,7 +552,11 @@ def main():
     (out / f"{name}.json").write_text(json.dumps(info))
     if a.c:
         (out / f"{name}.h").write_text(c_header(name, headers, a.wifi, calls, shared, buffers, address))
-        (out / f"{name}.c").write_text(c_source(name, a.bt, wifi, image, calls, shared, address, rows))
+        packed = None
+        if a.pack and not a.bt:
+            packed = pack_image(image, wifi.get("moved", []), wifi["total"] if a.wifi else HOST_ROOM)
+            print(f"{name}: {len(image)} bytes, " + (f"packed {len(packed[0])}" if packed else "not packed, no room to unpack it"))
+        (out / f"{name}.c").write_text(c_source(name, a.bt, wifi, image, packed, calls, shared, address, rows))
     else:
         print(f"{binary}: {len(image)} bytes")
 

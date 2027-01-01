@@ -1,0 +1,11 @@
+# The other side for tests/wifi_bt: BTstack on the Pico with the unchanged firmware, as pico-sdk has it
+cmake_minimum_required(VERSION 3.20)
+include($ENV{PICO_SDK_PATH}/external/pico_sdk_import.cmake)
+project(peer C CXX ASM)
+pico_sdk_init()
+add_executable(peer main.c)
+target_include_directories(peer PRIVATE ${CMAKE_CURRENT_LIST_DIR})
+target_link_libraries(peer pico_stdlib pico_btstack_ble pico_btstack_classic pico_btstack_cyw43 pico_cyw43_arch_none hardware_watchdog)
+pico_enable_stdio_usb(peer 1)
+pico_enable_stdio_uart(peer 0)
+pico_add_extra_outputs(peer)

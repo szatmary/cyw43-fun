@@ -17,6 +17,10 @@ typedef struct {
     void (*close)(int i);                      // the Pico has closed it
     int (*gone)(int i, int error);             // the connection ended. Gives the error for the Pico
     uint32_t (*spare)(int i);                  // may go if somebody else needs the socket: ms without use. 0 = no
+    // These three may be NULL
+    bool (*listens)(int i);                    // round of a listening socket. True = has more to do: no sleep now
+    void (*stop)(int i);                       // the Pico closes it. Connections whose listener this sets to 0 stay
+    void (*unlistens)(int i);                  // the Pico has closed it, and its connections are gone
 } net_protocol_t;
 
 typedef struct {
@@ -57,9 +61,10 @@ void net_ring_put(int i, uint32_t count, const void *data, uint32_t bytes);  // 
 
 // What a protocol uses of a connection, the same with and without TLS
 void net_window(int i, uint32_t room);    // free bytes of the receive ring
-uint32_t net_room(int i);                 // net_write() takes so many bytes now
+uint32_t net_writable(int i);             // net_write() takes so many bytes now
 bool net_write(int i, const void *data, uint32_t bytes, uint8_t flags);  // false = not now
 void net_flush(int i);                    // after the last net_write() for now
+bool net_send(int i, uint32_t to);        // the send ring up to this byte, without a copy. True = all of it
 void net_end(int i);                      // sends our FIN once
 void net_over(int i, int error);          // lwIP has no connection any more
 void net_give_up(int i, int error);       // resets it

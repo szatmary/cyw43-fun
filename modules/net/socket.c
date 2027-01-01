@@ -7,6 +7,14 @@
 #include "cyw/program.h"
 #include "cyw/regs.h"
 #include "socket.h"
+#if CYW_NET_BLUETOOTH  // descriptors from CYW_BT_FD on are not ours
+#include "../bluetooth/cyw_bt.h"
+#define BLUETOOTH_HAS(fd, call)  \
+    if ((fd) >= CYW_BT_FD)       \
+        return call
+#else
+#define BLUETOOTH_HAS(fd, call)
+#endif
 
 enum { POLL_US = 20, CHECK_US = 10000 };
 
@@ -77,8 +85,12 @@ int cyw43_tcpip_link_status(cyw43_t *self, int itf) {
 // session, and goes away with another try. net.cmake puts this function before the driver's.
 static volatile bool key_failed, key_refused;
 void __real_cyw43_cb_process_async_event(void *self, const cyw43_async_event_t *event);
+void espnow_on_event(const cyw43_async_event_t *event);
 
 void __wrap_cyw43_cb_process_async_event(void *self, const cyw43_async_event_t *event) {
+#ifdef CYW_NET_ESPNOW
+    espnow_on_event(event);  // in ../espnow/espnow.c
+#endif
     __real_cyw43_cb_process_async_event(self, event);
     if (event->event_type != CYW43_EV_PSK_SUP)
         return;
@@ -112,6 +124,12 @@ int cyw_net_start(void) {
     int e = cyw_run(&cyw_net_chip);
     if (e)
         return e;
+#if CYW_NET_MDNS
+    static uint8_t groups[2][6] = {{1, 0, 0x5e, 0, 0, 1}, {1, 0, 0x5e, 0, 0, 251}};  // the firmware drops others
+    for (int i = 0; i < 2; i++)
+        if (cyw43_wifi_update_multicast_filter(&cyw43_state, groups[i], true))
+            return CYW_E_NO_CHIP;
+#endif
     net_setup_t setup;
     cyw43_wifi_get_mac(&cyw43_state, CYW43_ITF_STA, mac);
     memcpy(setup.mac, mac, sizeof mac);
@@ -129,6 +147,8 @@ int cyw_net_join(const char *ssid, const char *password, uint32_t timeout_ms) {
     if (password && !*password)
         password = NULL;
     key_failed = false;
+    bool unseen = false;  // the last search found no such network, and there was no link since
+    uint32_t links = 0;
     for (bool ask = true;;) {
         if (ask) {
             key_refused = false;
@@ -139,19 +159,30 @@ int cyw_net_join(const char *ssid, const char *password, uint32_t timeout_ms) {
         if (s == CYW43_LINK_BADAUTH && key_refused)
             return net_fail(EACCES);
         ask = s == CYW43_LINK_BADAUTH || s == CYW43_LINK_FAIL;
+        if (s == CYW43_LINK_NONET) {
+            unseen = true;
+            links = link_changes;
+        } else if (ask || links != link_changes)
+            unseen = false;
         cyw_net_info_t info;
         if (cyw_net_info(&info))
             return -1;
         if (info.up)
             return 0;
         if (time_reached(end))
-            return net_fail(key_failed ? EACCES : s == CYW43_LINK_NONET ? ENOENT : ETIMEDOUT);
+            return net_fail(key_failed ? EACCES : unseen ? ENOENT : ETIMEDOUT);
         ask |= s == CYW43_LINK_NONET;  // one scan can miss it
         sleep_ms(10);
     }
 }
 
 void cyw_net_leave(void) {
+#if CYW_NET_MDNS
+    for (int i = 0; i < 2; i++) {  // multicast frames are not acknowledged, one can get lost
+        cyw_net_chip_mdns_goodbye();
+        sleep_ms(50);
+    }
+#endif
     cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA);
     link_changes++;
     follow_link();
@@ -256,6 +287,10 @@ int net_adopt(int fd, int kind, const net_status_t *s) {
 int cyw_socket(int domain, int type, int protocol) {
     if (!started)
         return net_fail(ENETDOWN);
+#if CYW_NET_BLUETOOTH
+    if (domain == AF_BLUETOOTH)
+        return cyw_bt_socket(type, protocol);
+#endif
     if (domain != AF_INET)
         return net_fail(EAFNOSUPPORT);
     if (type != SOCK_STREAM && type != SOCK_DGRAM)
@@ -283,6 +318,7 @@ static void give_address(struct sockaddr *to, socklen_t *bytes, uint32_t ip, uin
 }
 
 int cyw_bind(int fd, const struct sockaddr *address, socklen_t bytes) {
+    BLUETOOTH_HAS(fd, cyw_bt_bind(fd, address, bytes));
     if (!net_valid(fd))
         return net_fail(EBADF);
     if (check_address(address, bytes))
@@ -293,6 +329,7 @@ int cyw_bind(int fd, const struct sockaddr *address, socklen_t bytes) {
 }
 
 int cyw_listen(int fd, int backlog) {
+    BLUETOOTH_HAS(fd, cyw_bt_listen(fd, backlog));
     if (!net_valid(fd))
         return net_fail(EBADF);
     if (net_fds[fd].kind != NET_TCP)
@@ -310,8 +347,11 @@ static int waiting_for(int fd, const net_status_t all[CYW_NET_SOCKETS]) {
 }
 
 int cyw_accept(int fd, struct sockaddr *address, socklen_t *bytes) {
+    BLUETOOTH_HAS(fd, cyw_bt_accept(fd, address, bytes));
     if (!net_valid(fd))
         return net_fail(EBADF);
+    if (net_fds[fd].records)
+        return net_fail(EOPNOTSUPP);
     net_status_t all[CYW_NET_SOCKETS];
     for (net_wait_t w = net_wait_begin(net_fds[fd].rx_timeout_ms);;) {
         if (look(0, CYW_NET_SOCKETS, all))
@@ -411,6 +451,8 @@ static int send_datagram(int fd, const void *data, size_t bytes, int flags, uint
             if (!ip)
                 return net_fail(EDESTADDRREQ);
         }
+        if (ip == INADDR_BROADCAST && !(net_fds[fd].options & 1 << NET_BROADCAST))
+            return net_fail(EACCES);
         if (size <= CYW_NET_TX_BYTES - (net_fds[fd].tx_in - s.tx_out)) {
             net_datagram_t h = {ip, port, bytes};
             net_ring_write(fd, net_fds[fd].tx_in, &h, sizeof h);
@@ -426,9 +468,10 @@ static int send_datagram(int fd, const void *data, size_t bytes, int flags, uint
 }
 
 int cyw_sendto(int fd, const void *data, size_t bytes, int flags, const struct sockaddr *to, socklen_t to_bytes) {
+    BLUETOOTH_HAS(fd, to ? net_fail(EISCONN) : cyw_bt_send(fd, data, bytes, flags));
     if (!net_valid(fd))
         return net_fail(EBADF);
-    if (net_fds[fd].mqtt)
+    if (net_fds[fd].records)
         return net_fail(EOPNOTSUPP);
     if (net_fds[fd].kind == NET_TCP)
         return to ? net_fail(EISCONN) : send_stream(fd, data, bytes, flags);
@@ -464,9 +507,10 @@ static int recv_datagram(int fd, void *data, size_t bytes, int flags, struct soc
 }
 
 int cyw_recvfrom(int fd, void *data, size_t bytes, int flags, struct sockaddr *from, socklen_t *from_bytes) {
+    BLUETOOTH_HAS(fd, cyw_bt_recv(fd, data, bytes, flags));
     if (!net_valid(fd))
         return net_fail(EBADF);
-    if (net_fds[fd].mqtt)
+    if (net_fds[fd].records)
         return net_fail(EOPNOTSUPP);
     bool tcp = net_fds[fd].kind == NET_TCP;
     if (net_fds[fd].read_ended || (tcp && !bytes))
@@ -497,7 +541,7 @@ int cyw_shutdown(int fd, int how) {
         return net_fail(EBADF);
     if (how < SHUT_RD || how > SHUT_RDWR)
         return net_fail(EINVAL);
-    if (net_fds[fd].mqtt)
+    if (net_fds[fd].records)
         return net_fail(EOPNOTSUPP);
     if (net_fds[fd].kind != NET_TCP)
         return net_fail(ENOTCONN);
@@ -513,6 +557,7 @@ int cyw_shutdown(int fd, int how) {
 }
 
 int cyw_closesocket(int fd) {
+    BLUETOOTH_HAS(fd, cyw_bt_close(fd));
     if (!net_valid(fd))
         return net_fail(EBADF);
     net_fds[fd].open = false;
@@ -522,7 +567,17 @@ int cyw_closesocket(int fd) {
 
 // ---- Options and addresses ----------------------------------------------------------------------
 
+// NET_REUSE and so on, or -1
+static int option_of(int level, int option) {
+    return level == IPPROTO_TCP && option == TCP_NODELAY     ? NET_NODELAY
+           : level == SOL_SOCKET && option == SO_REUSEADDR ? NET_REUSE
+           : level == SOL_SOCKET && option == SO_KEEPALIVE ? NET_KEEPALIVE
+           : level == SOL_SOCKET && option == SO_BROADCAST ? NET_BROADCAST
+                                                           : -1;
+}
+
 int cyw_setsockopt(int fd, int level, int option, const void *value, socklen_t bytes) {
+    BLUETOOTH_HAS(fd, cyw_bt_setsockopt(fd, level, option, value, bytes));
     if (!net_valid(fd))
         return net_fail(EBADF);
     if (level == SOL_SOCKET && (option == SO_RCVTIMEO || option == SO_SNDTIMEO)) {
@@ -535,35 +590,42 @@ int cyw_setsockopt(int fd, int level, int option, const void *value, socklen_t b
     }
     if (level == SOL_TLS && option == TLS_HOSTNAME)
         return net_tls_name(fd, value, bytes);
-    int what = level == IPPROTO_TCP && option == TCP_NODELAY     ? NET_NODELAY
-               : level == SOL_SOCKET && option == SO_REUSEADDR ? NET_REUSE
-               : level == SOL_SOCKET && option == SO_KEEPALIVE ? NET_KEEPALIVE
-               : level == SOL_SOCKET && option == SO_BROADCAST ? NET_BROADCAST
-                                                               : -1;
+    int what = option_of(level, option);
     if (what < 0)
         return net_fail(ENOPROTOOPT);
     if (bytes < sizeof(int))
         return net_fail(EINVAL);
-    int r = 0, e = cyw_net_chip_option(fd, what, *(const int *)value != 0, &r);
-    return net_outcome(e, r);
+    bool on = *(const int *)value;
+    int r = 0, e = cyw_net_chip_option(fd, what, on, &r);
+    if (net_outcome(e, r) < 0)
+        return -1;
+    net_fds[fd].options = (net_fds[fd].options & ~(1 << what)) | on << what;
+    return 0;
 }
 
 int cyw_getsockopt(int fd, int level, int option, void *value, socklen_t *bytes) {
     net_status_t s;
     if (!net_valid(fd))
         return net_fail(EBADF);
-    if (level != SOL_SOCKET || option != SO_ERROR)
+    int what = option_of(level, option);
+    if (what < 0 && (level != SOL_SOCKET || option != SO_ERROR))
         return net_fail(ENOPROTOOPT);
     if (*bytes < sizeof(int))
         return net_fail(EINVAL);
+    *bytes = sizeof(int);
+    if (what >= 0) {
+        *(int *)value = net_fds[fd].options >> what & 1;
+        return 0;
+    }
     if (net_look(fd, &s))
         return -1;
-    *(int *)value = s.error ? net_errno(s.error) : 0;
-    *bytes = sizeof(int);
+    *(int *)value = s.error && !net_fds[fd].error_taken ? net_errno(s.error) : 0;
+    net_fds[fd].error_taken = s.error;  // it is told once, as in POSIX
     return 0;
 }
 
 int cyw_getsockname(int fd, struct sockaddr *address, socklen_t *bytes) {
+    BLUETOOTH_HAS(fd, cyw_bt_getsockname(fd, address, bytes));
     net_status_t s;
     if (!net_valid(fd))
         return net_fail(EBADF);
@@ -574,6 +636,7 @@ int cyw_getsockname(int fd, struct sockaddr *address, socklen_t *bytes) {
 }
 
 int cyw_getpeername(int fd, struct sockaddr *address, socklen_t *bytes) {
+    BLUETOOTH_HAS(fd, cyw_bt_getpeername(fd, address, bytes));
     net_status_t s;
     if (!net_valid(fd))
         return net_fail(EBADF);
@@ -586,6 +649,7 @@ int cyw_getpeername(int fd, struct sockaddr *address, socklen_t *bytes) {
 }
 
 int cyw_nonblock(int fd, bool on) {
+    BLUETOOTH_HAS(fd, cyw_bt_nonblock(fd, on));
     if (!net_valid(fd))
         return net_fail(EBADF);
     net_fds[fd].nonblocking = on;
@@ -599,15 +663,23 @@ static short events_of(int fd, const net_status_t all[CYW_NET_SOCKETS]) {
     if (net_fds[fd].kind == NET_UDP)
         return (data ? POLLIN : 0) | (room >= sizeof(net_datagram_t) + CYW_NET_DATAGRAM ? POLLOUT : 0);
     switch (s->state) {
-    case NET_LISTENS: return waiting_for(fd, all) >= 0 ? POLLIN : 0;
+    case NET_LISTENS:
+        if (net_fds[fd].records == NET_ESPHOME)
+            return (data ? POLLIN : 0) | (room >= CYW_NET_TX_BYTES / 2 ? POLLOUT : 0);
+        return (net_fds[fd].records == NET_HOMEKIT ? s->head : waiting_for(fd, all) >= 0) ? POLLIN : 0;
     case NET_CONNECTED:
-        if (net_fds[fd].mqtt)
+        if (net_fds[fd].records)
             return (data ? POLLIN : 0) | (s->head && room >= CYW_NET_TX_BYTES / 2 ? POLLOUT : 0);
         return (data || s->eof || net_fds[fd].read_ended ? POLLIN : 0) |
                (room && !net_fds[fd].write_ended ? POLLOUT : 0);
     case NET_ENDED: return POLLIN | POLLOUT | POLLHUP | (s->error ? POLLERR : 0);
     default: return 0;
     }
+}
+
+static short look_at(int fd, const net_status_t all[CYW_NET_SOCKETS]) {
+    BLUETOOTH_HAS(fd, cyw_bt_ready(fd));
+    return net_valid(fd) ? events_of(fd, all) : POLLNVAL;
 }
 
 int cyw_poll(struct pollfd *fds, uint32_t count, int timeout_ms) {
@@ -622,9 +694,7 @@ int cyw_poll(struct pollfd *fds, uint32_t count, int timeout_ms) {
             fds[i].revents = 0;
             if (fds[i].fd < 0)
                 continue;
-            fds[i].revents = net_valid(fds[i].fd)
-                                 ? events_of(fds[i].fd, all) & (fds[i].events | POLLERR | POLLHUP)
-                                 : POLLNVAL;
+            fds[i].revents = look_at(fds[i].fd, all) & (fds[i].events | POLLERR | POLLHUP | POLLNVAL);
             ready += fds[i].revents != 0;
         }
         if (ready || !timeout_ms)

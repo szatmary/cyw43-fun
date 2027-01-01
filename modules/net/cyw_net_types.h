@@ -3,6 +3,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
+#include "homekit/homekit_record.h"
 #include "mqtt/mqtt_record.h"
 
 #ifdef CYW_NET_TLS
@@ -15,6 +16,9 @@
 #ifndef CYW_NET_RX_BYTES
 #define CYW_NET_RX_BYTES 4096
 #endif
+#ifndef CYW_NET_PACKETS
+#define CYW_NET_PACKETS (4 + CYW_NET_TLS_CONNECTIONS * 4)
+#endif
 #endif
 #ifndef CYW_NET_SOCKETS
 #define CYW_NET_SOCKETS 8     // at a time, also the ones that wait in a backlog or still send after close
@@ -25,7 +29,14 @@
 #ifndef CYW_NET_TX_BYTES
 #define CYW_NET_TX_BYTES 4096  // the same
 #endif
+#ifndef CYW_NET_PACKETS
+#define CYW_NET_PACKETS 12     // received ones that wait for the chip program, at most 15. 1.5 KB each
+#endif
+#if CYW_NET_RX_BYTES < 2 * 1460 || CYW_NET_TX_BYTES < 2 * 1460
+#define CYW_NET_MSS      1024  // TCP needs room for two segments
+#else
 #define CYW_NET_MSS      1460
+#endif
 #define CYW_NET_DATAGRAM 1472  // longest UDP payload, there are no fragments
 #define CYW_NET_NAME     128   // longest host name and its end
 
@@ -78,8 +89,11 @@ typedef struct {
     uint32_t lost;             // UDP datagrams that did not fit
     uint32_t head;             // HTTP: bytes of the head, they come first. 0 = not there yet
                                // MQTT: 0 = not connected, 2 = the broker has the subscriptions
+                               // ESPHome: clients that get the states
+                               // HomeKit: bits HOMEKIT_HAS_...
     int32_t length;            // HTTP: of the body, -1 = not known
     uint32_t reply;            // HTTP: status of the reply. MQTT: subscription << 16 | its answer
+                               // HomeKit: 1 = paired
 } net_status_t;
 
 // Written by the Pico
@@ -95,7 +109,7 @@ typedef struct {
 
 typedef struct {
     uint8_t rx[CYW_NET_RX_BYTES], tx[CYW_NET_TX_BYTES];
-} net_ring_t;
+} __attribute__((aligned(4))) net_ring_t;
 
 typedef struct {
     uint32_t ip, mask, gateway, dns;  // network byte order
@@ -120,7 +134,7 @@ typedef struct {
 
 typedef struct {
     uint32_t frames_in, frames_out, no_room, no_send, lwip_assert, stack_left;
-    uint32_t round_us;  // the longest time that other connections had to wait
+    uint32_t longest_us;  // round of the main loop. The Pico may set it to 0
 #ifdef CYW_NET_TLS
     uint32_t tls_stack_left;
 #endif

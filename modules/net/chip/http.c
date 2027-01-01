@@ -86,7 +86,7 @@ static void transmit(int i) {
             break;
         uint32_t n = p.bytes, at = sockets[i].tx_given % CYW_NET_TX_BYTES;
         if (p.kind != HTTP_PIECE_DROP)
-            n = LWIP_MIN(n, net_room(i));
+            n = LWIP_MIN(n, net_writable(i));
         if (p.kind == HTTP_PIECE_RING)
             n = LWIP_MIN(n, CYW_NET_TX_BYTES - at);
         if (p.kind == HTTP_PIECE_OWN)

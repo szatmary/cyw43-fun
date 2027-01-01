@@ -9,7 +9,7 @@ endforeach()
 cyw_add_library(chip_lwip SOURCES ${lwip_sources} INCLUDES chip ${lwip}/include OPTIONS -Os)
 
 cyw_add_program(tls_chip SOURCES chip/tunnel.c ${CYW_TLS_SOURCES} HEADERS protocol.h WIFI STACK 6800
-  LIBRARIES chip_bearssl chip_ecc chip_lwip INCLUDES ${CYW_TLS_DIR} OPTIONS -Os)
+  LIBRARIES ${CYW_TLS_LIBRARIES} chip_lwip OPTIONS -Os)
 
 add_executable(tls main.c tunnel.c)
 target_include_directories(tls PRIVATE ${CMAKE_CURRENT_LIST_DIR} ${CYW_TLS_DIR})
