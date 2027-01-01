@@ -31,6 +31,7 @@ volatile net_control_t *const pico = control;
 
 net_socket_t sockets[CYW_NET_SOCKETS];
 
+static bool busy;  // a listening socket has more to do
 static net_control_t seen[CYW_NET_SOCKETS];  // what the last round of the main loop worked with
 
 enum { LINGER_MS = 20000 };  // after close: as long the rest may take
@@ -393,18 +394,12 @@ void net_finish(int i, bool reset) {
     }
 }
 
-static void step_tcp(int i) {
-    struct tcp_pcb *p = sockets[i].tcp;
-    uint32_t state = status[i].state;
-    if (!p || (state != NET_CONNECTED && state != NET_CLOSING))
-        return;
-    uint32_t unread = status[i].rx_in - pico[i].rx_out;
-    net_window(i, CYW_NET_RX_BYTES - unread);
+bool net_send(int i, uint32_t to) {
     uint32_t left;
     bool moved = false;
-    while ((left = pico[i].tx_in - sockets[i].tx_given)) {
+    while ((left = to - sockets[i].tx_given)) {
         uint32_t at = sockets[i].tx_given % CYW_NET_TX_BYTES;
-        uint32_t n = LWIP_MIN(LWIP_MIN(left, CYW_NET_TX_BYTES - at), tcp_sndbuf(p));
+        uint32_t n = LWIP_MIN(LWIP_MIN(left, CYW_NET_TX_BYTES - at), tcp_sndbuf(sockets[i].tcp));
         // No copy: the ring keeps the bytes until they are acknowledged
         if (!n || !net_write(i, rings[i].tx + at, n, n < left ? TCP_WRITE_FLAG_MORE : 0))
             break;
@@ -412,8 +407,18 @@ static void step_tcp(int i) {
         moved = true;
     }
     if (moved)
-        tcp_output(p);
-    if (left)
+        tcp_output(sockets[i].tcp);
+    return !left;
+}
+
+static void step_tcp(int i) {
+    struct tcp_pcb *p = sockets[i].tcp;
+    uint32_t state = status[i].state;
+    if (!p || (state != NET_CONNECTED && state != NET_CLOSING))
+        return;
+    uint32_t unread = status[i].rx_in - pico[i].rx_out;
+    net_window(i, CYW_NET_RX_BYTES - unread);
+    if (!net_send(i, pico[i].tx_in))
         return;
     if (sockets[i].end_wanted)
         net_end(i);
@@ -653,6 +658,8 @@ static void close_listener(int i) {
         if (!sockets[k].owned)
             net_give_up(k, NET_OK);
     }
+    if (sockets[i].protocol && sockets[i].protocol->unlistens)
+        sockets[i].protocol->unlistens(i);
     release(i);
 }
 
@@ -719,7 +726,7 @@ void cyw_setup(void) {
 }
 
 static bool idle(void) {
-    if (queue_in != queue_out || CYW_BOX->seq != CYW_BOX->done)
+    if (busy || queue_in != queue_out || CYW_BOX->seq != CYW_BOX->done)
         return false;
     for (int i = 0; i < CYW_NET_SOCKETS; i++)
         if (status[i].state != NET_FREE && (pico[i].rx_out != seen[i].rx_out || pico[i].tx_in != seen[i].tx_in))
@@ -728,6 +735,7 @@ static bool idle(void) {
 }
 
 void cyw_loop(void) {
+    uint32_t start = cyw_time_us();
     while (queue_in != queue_out) {
         struct pbuf *p = queue[queue_out % QUEUE];
         queue_out++;
@@ -736,6 +744,7 @@ void cyw_loop(void) {
     }
     if (started)
         sys_check_timeouts();
+    busy = false;
     for (int i = 0; i < CYW_NET_SOCKETS; i++) {
         seen[i].rx_out = pico[i].rx_out;
         seen[i].tx_in = pico[i].tx_in;
@@ -746,11 +755,12 @@ void cyw_loop(void) {
         else if (sockets[i].protocol && status[i].state == NET_CONNECTED)
             sockets[i].protocol->round(i);
         else if (sockets[i].protocol && sockets[i].protocol->listens && status[i].state == NET_LISTENS)
-            sockets[i].protocol->listens(i);
+            busy |= sockets[i].protocol->listens(i);
         else
             step_tcp(i);
     }
     health.stack_left = cyw_stack_left();
+    health.longest_us = LWIP_MAX(health.longest_us, cyw_time_us() - start);
     uint32_t was = cyw_lock();  // an interrupt from here on ends the sleep at once
     if (idle())
         cyw_sleep();

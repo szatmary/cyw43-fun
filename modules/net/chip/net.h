@@ -9,8 +9,6 @@
 // A protocol between a TCP connection and the rings. All functions run in the main loop.
 typedef struct {
     void (*accepted)(int i);                   // a listening socket with this protocol got connection i
-    void (*listens)(int i);                    // in every round, for the listening socket. May be NULL
-    void (*stop)(int i);                       // the Pico closes the listening socket. May be NULL
     void (*received)(int i, struct pbuf *b);   // copies it; there is room as told with net_window()
     void (*sent)(int i, uint32_t bytes);       // acknowledged
     void (*round)(int i);                      // moves everything that can be moved
@@ -19,6 +17,10 @@ typedef struct {
     void (*close)(int i);                      // the Pico has closed it
     int (*gone)(int i, int error);             // the connection ended. Gives the error for the Pico
     uint32_t (*spare)(int i);                  // may go if somebody else needs the socket: ms without use. 0 = no
+    // These three may be NULL
+    bool (*listens)(int i);                    // round of a listening socket. True = has more to do: no sleep now
+    void (*stop)(int i);                       // the Pico closes it. Connections whose listener this sets to 0 stay
+    void (*unlistens)(int i);                  // the Pico has closed it, and its connections are gone
 } net_protocol_t;
 
 typedef struct {
@@ -52,6 +54,7 @@ int net_error(err_t e);
 bool net_used(uint32_t i);                // the Pico may use it
 void net_window(int i, uint32_t room);    // free bytes of the receive ring
 bool net_write(int i, const void *data, uint32_t bytes, uint8_t flags);  // false = not now
+bool net_send(int i, uint32_t to);        // the send ring up to this byte, without a copy. True = all of it
 void net_end(int i);                      // sends our FIN once
 void net_over(int i, int error);          // lwIP has no connection any more
 void net_give_up(int i, int error);       // resets it

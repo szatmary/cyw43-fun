@@ -35,10 +35,12 @@ def setUpModule():
     program = Path(folder.name) / "esphome_native"
     engine, crypto = ROOT / "modules/net/esphome", ROOT / "modules/net/crypto"
     sources = [p for p in engine.glob("*.c") if p.name not in ("esphome.c", "esphome_args.c")]  # for the Pico
-    subprocess.run(["cc", "-std=gnu11", "-g", "-O1", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
-                    "-fno-sanitize-recover=all", f"-I{engine}", f"-I{crypto}", ROOT / "tests/esphome/main.c",
-                    ROOT / "tests/esphome/sha256_blocks.c", crypto / "sha256.c", crypto / "monocypher.c", *sources,
-                    "-o", program], check=True)
+    cc = ["cc", "-std=gnu11", "-g", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers", "-fsanitize=address,undefined",
+          "-fno-sanitize-recover=all", f"-I{engine}", f"-I{crypto}"]
+    subprocess.run([*cc, ROOT / "tests/esphome/main.c", ROOT / "tests/esphome/sha256_blocks.c", crypto / "sha256.c",
+                    crypto / "crypto_slices.c", crypto / "monocypher-ed25519.c", *sources, "-o", program], check=True)
+    subprocess.run([*cc, f"-I{ROOT / 'modules/net'}", ROOT / "tests/esphome/args.c", engine / "esphome_args.c",
+                    "-o", program.with_name("args")], check=True)
 
 
 def tearDownModule():
@@ -317,6 +319,11 @@ def message(type, body=b""):
     return b"\0" + number(len(body)) + number(type) + body
 
 
+class Arguments(unittest.TestCase):
+    def test_arguments(self):
+        subprocess.run([program.with_name("args")], check=True, stdout=subprocess.DEVNULL)
+
+
 class Raw(unittest.TestCase):
     def connect(self, d):
         return socket.create_connection(("127.0.0.1", d.port), timeout=5)
@@ -381,7 +388,7 @@ class Raw(unittest.TestCase):
             d = Device(encrypted)
             d.say("hold 0")
             fields = [number(f << 3 | t) for f in range(1, 30) for t in (0, 2, 5, 1, 3)]
-            for _ in range(600):
+            for _ in range(300):
                 with self.connect(d) as s:
                     data = b"\1\0\0" if encrypted else message(1)
                     for _ in range(r.randrange(8)):

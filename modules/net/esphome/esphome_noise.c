@@ -49,17 +49,15 @@ bool noise_start(noise_handshake_t *h, const uint8_t psk[32], const uint8_t mess
     return good;
 }
 
-bool noise_finish(noise_handshake_t *h, const uint8_t secret[32], const uint8_t public[32],
+bool noise_finish(noise_handshake_t *h, const uint8_t shared[32], const uint8_t public[32],
                   uint8_t message[NOISE_MESSAGE], noise_way_t *receive, noise_way_t *send) {
     static const uint8_t zero[32];
-    uint8_t shared[32], *mac = message + 32;
+    uint8_t *mac = message + 32;
     memcpy(message, public, 32);
     mix_hash(h, public, 32);
     mix_key(h, public);
-    crypto_x25519(shared, secret, h->theirs);
     bool good = crypto_verify32(shared, zero);  // some keys give 0 with every secret
     mix_key(h, shared);
-    crypto_wipe(shared, sizeof shared);
     crypto_aead_ctx c;
     aead_start(&c, h->key, 0);
     crypto_aead_write(&c, mac, mac, h->hash, sizeof h->hash, NULL, 0);

@@ -24,10 +24,40 @@ void esphome_conn_open(esphome_conn_t *c, uint8_t *rx, uint32_t rx_size, uint8_t
     c->began = c->heard_at = now_ms;
 }
 
-void esphome_device_prepare(esphome_device_t *d, const uint8_t random[32]) {
+// ---- Keys ---------------------------------------------------------------------------------------
+
+static void begin_work(esphome_device_t *d, const void *worker, const uint8_t public[32]) {
+    d->worker = worker;
+    d->worked = false;
+    crypto_slices_x25519(&d->slices, d->secret, public);
+}
+
+static void end_work(esphome_device_t *d) {
+    d->worker = NULL;
+    crypto_wipe(&d->slices, sizeof d->slices);
+}
+
+void esphome_device_make_keys(esphome_device_t *d, const uint8_t random[32]) {
+    static const uint8_t base[32] = {9};
     memcpy(d->secret, random, sizeof d->secret);
-    crypto_x25519_public_key(d->public, d->secret);
-    d->spare = true;
+    begin_work(d, d, base);
+}
+
+bool esphome_device_work(esphome_device_t *d) {
+    if (!d->worker || d->worked)
+        return false;
+    d->worked = crypto_slices_step(&d->slices);
+    if (d->worked && d->worker == d) {
+        memcpy(d->public, d->slices.result, sizeof d->public);
+        d->spare = true;
+        end_work(d);
+    }
+    return true;  // also now: somebody may wait for the result
+}
+
+void esphome_conn_forget(esphome_conn_t *c, esphome_device_t *d) {
+    if (d->worker == c)
+        end_work(d);
 }
 
 // ---- Sending ------------------------------------------------------------------------------------
@@ -270,12 +300,19 @@ static step_t receive(esphome_conn_t *c, esphome_device_t *d, uint32_t now_ms) {
     return encrypted ? encrypted_frame(c, d, now_ms) : plain_frame(c, d, now_ms);
 }
 
+// False = the client has sent a key that is not allowed
 static bool exchange_keys(esphome_conn_t *c, esphome_device_t *d) {
+    if (!d->worker && d->spare) {
+        d->spare = false;  // each pair is for one connection
+        begin_work(d, c, c->handshake.theirs);
+        crypto_wipe(d->secret, sizeof d->secret);
+    }
+    if (d->worker != c || !d->worked || !room(c))
+        return true;
     uint8_t message[NOISE_MESSAGE];
     noise_handshake_t h = c->handshake;  // it shares memory with the keys
-    bool good = noise_finish(&h, d->secret, d->public, message, &c->ways.receive, &c->ways.send);
-    crypto_wipe(d->secret, sizeof d->secret);
-    d->spare = false;
+    bool good = noise_finish(&h, d->slices.result, d->public, message, &c->ways.receive, &c->ways.send);
+    end_work(d);
     if (!good)
         return false;
     send_raw(c, 0, message, sizeof message);
@@ -323,7 +360,7 @@ static void ask(esphome_conn_t *c, const esphome_device_t *d, uint32_t now_ms) {
     }
 }
 
-esphome_want_t esphome_conn_round(esphome_conn_t *c, esphome_device_t *d, uint32_t now_ms, bool *long_work) {
+esphome_want_t esphome_conn_round(esphome_conn_t *c, esphome_device_t *d, uint32_t now_ms) {
     step_t s;
     while ((s = receive(c, d, now_ms)) == DONE) {
         c->heard_at = now_ms;
@@ -331,11 +368,8 @@ esphome_want_t esphome_conn_round(esphome_conn_t *c, esphome_device_t *d, uint32
     }
     if (s == BROKEN)
         return ESPHOME_RESET;
-    if (c->stage == KEYS && d->spare && *long_work && room(c)) {
-        *long_work = false;
-        if (!exchange_keys(c, d))
-            return ESPHOME_RESET;
-    }
+    if (c->stage == KEYS && !exchange_keys(c, d))
+        return ESPHOME_RESET;
     if (c->stage == LAST) {
         c->rx_bytes = 0;  // TCP answers unread bytes with a reset, and the client would not see our last words
         return c->tx_given == c->tx_in ? ESPHOME_CLOSE : ESPHOME_GO;

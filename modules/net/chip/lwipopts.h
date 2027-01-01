@@ -9,7 +9,7 @@
 #define LWIP_RAW                  0
 #define MEM_ALIGNMENT             4
 #define MEM_SIZE                  (4000 + CYW_NET_SOCKETS * 600 + MDNS_MEMORY)  // headers, and whole packets of UDP and DHCP
-#define PBUF_POOL_SIZE            12
+#define PBUF_POOL_SIZE            CYW_NET_PACKETS
 #define PBUF_POOL_BUFSIZE         1536
 #define MEMP_NUM_PBUF             (CYW_NET_SOCKETS * 6)  // references to the send rings
 #define MEMP_NUM_TCP_PCB          (CYW_NET_SOCKETS + 6)  // also connections in TIME_WAIT

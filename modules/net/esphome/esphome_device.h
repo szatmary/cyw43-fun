@@ -2,6 +2,7 @@
 // The device as the clients of the native API see it: who it is, its entities and their states, and the messages
 // about them. No sockets, clock or encryption. Numbers and fields of the messages: api.proto of ESPHome.
 #pragma once
+#include "crypto_slices.h"
 #include "esphome_types.h"
 #include "protobuf.h"
 
@@ -54,9 +55,12 @@ typedef struct {
     uint32_t time, time_at;  // seconds since 1970 when the clock of the chip was time_at. 0 = not known
     uint32_t time_set_at;    // when a client has told it
 
-    // Keys of X25519 for the next connection, made in advance
+    // X25519, one calculation at a time: our keys for the next connection in advance, and the exchange of keys
     uint8_t secret[32], public[32];
-    bool spare;
+    bool spare;          // both are there
+    crypto_slices_t slices;
+    const void *worker;  // who calculates: the device or a connection. NULL = nobody
+    bool worked;         // the result is there
 } esphome_device_t;
 
 void esphome_device_open(esphome_device_t *d, const esphome_setup_t *setup, uint8_t *ring, uint32_t ring_size,

@@ -6,6 +6,7 @@
 #include "../esphome/esphome_conn.h"
 #include "../mdns/net_mdns.h"
 #include "crypto_random.h"
+#include "monocypher.h"
 
 enum { NONE = 0xff };
 _Static_assert(CYW_NET_RX_BYTES % sizeof(esphome_command_t) == 0, "a command must not go over the end of the ring");
@@ -13,7 +14,6 @@ _Static_assert(CYW_NET_RX_BYTES % sizeof(esphome_command_t) == 0, "a command mus
 static esphome_device_t device;
 static crypto_random_t random;
 static int service = -1;
-static bool long_work;  // one long calculation in each round of the main loop
 static esphome_conn_t conns[CYW_NET_ESPHOME_CLIENTS];
 static uint8_t conn_of[CYW_NET_SOCKETS];
 
@@ -30,14 +30,17 @@ static uint32_t spare(int i) {  // who has not said hello yet may go
     return c && !c->greeted ? (cyw_time_ms() - c->began) | 1 : 0;
 }
 
+static bool conn_used(int k) {
+    for (int i = 0; i < CYW_NET_SOCKETS; i++)
+        if (conn(i) == &conns[k])
+            return true;
+    return false;
+}
+
 static int find_conn(void) {
-    for (int k = 0; k < CYW_NET_ESPHOME_CLIENTS; k++) {
-        bool used = false;
-        for (int i = 0; i < CYW_NET_SOCKETS; i++)
-            used |= conn(i) == &conns[k];
-        if (!used)
+    for (int k = 0; k < CYW_NET_ESPHOME_CLIENTS; k++)
+        if (!conn_used(k))
             return k;
-    }
     int oldest = -1;
     for (int i = 0; i < CYW_NET_SOCKETS; i++)
         if (spare(i) && (oldest < 0 || spare(i) > spare(oldest)))
@@ -54,6 +57,7 @@ static void accepted(int i) {
     int k = conn_of[i] = find_conn();
     if (k == NONE)
         return;  // the next round ends it
+    esphome_conn_forget(&conns[k], &device);  // of the last one in this place
     esphome_conn_open(&conns[k], rings[i].rx, CYW_NET_RX_BYTES, rings[i].tx, CYW_NET_TX_BYTES, cyw_time_ms());
     tcp_nagle_disable(sockets[i].tcp);  // a state would wait for the acknowledgement of the last one
 }
@@ -98,7 +102,7 @@ static void go_round(int i) {
     int listener = sockets[i].listener - 1;  // -1 = the device is closed, and the connection says goodbye
     if (listener >= 0)
         device.ring_out = pico[listener].rx_out;
-    esphome_want_t want = esphome_conn_round(c, &device, cyw_time_ms(), &long_work);
+    esphome_want_t want = esphome_conn_round(c, &device, cyw_time_ms());
     if (listener >= 0)
         tell(listener);
     transmit(i);
@@ -128,13 +132,22 @@ static void on_record(const esphome_record_t *r, const uint8_t *data) {
             esphome_conn_log(conn(i), r->level, (const char *)data, r->bytes);
 }
 
-static void listens(int i) {
-    long_work = device.spare;
-    if (!device.spare) {
+// net.c does not tell when a connection of nobody's ends
+static void reap(void) {
+    for (int k = 0; k < CYW_NET_ESPHOME_CLIENTS; k++)
+        if (!conn_used(k))
+            esphome_conn_forget(&conns[k], &device);
+}
+
+static bool listens(int i) {
+    reap();
+    if (device.is.encrypted && esphome_device_needs_keys(&device)) {
         uint8_t secret[32];
         crypto_random(&random, secret, sizeof secret);
-        esphome_device_prepare(&device, secret);
+        esphome_device_make_keys(&device, secret);
+        crypto_wipe(secret, sizeof secret);
     }
+    bool more = esphome_device_work(&device);
     esphome_device_time(&device, cyw_time_ms());
     bool moved = false;
     while (status[i].tx_out != pico[i].tx_in) {
@@ -151,6 +164,7 @@ static void listens(int i) {
         if (conn(k) && status[k].state == NET_CONNECTED)
             go_round(k);
     tell(i);
+    return more;
 }
 
 static void stop(int i) {

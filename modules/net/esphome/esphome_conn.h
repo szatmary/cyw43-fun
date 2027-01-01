@@ -7,9 +7,7 @@
 //   esphome_conn_tx()       gives the next piece for TCP, which stays in place until it is acknowledged;
 //                           esphome_conn_given() says how much of it TCP took, esphome_conn_acked() what has arrived
 //
-// The long calculations are one exchange of keys for each new connection, and a pair of keys for the next one in
-// esphome_device_prepare(). Each takes the chip 36 ms; esphome_conn_round() says when it did one, so that the owner does
-// other work in between.
+// A new connection needs two long calculations. esphome_device_work() does them in slices.
 #pragma once
 #include "esphome_device.h"
 #include "esphome_noise.h"
@@ -54,8 +52,7 @@ static inline uint32_t esphome_conn_room(const esphome_conn_t *c) {
 }
 void esphome_conn_rx(esphome_conn_t *c, const uint8_t *data, uint32_t bytes);
 
-// *long_work: may it do a long calculation? Set to false if it did
-esphome_want_t esphome_conn_round(esphome_conn_t *c, esphome_device_t *d, uint32_t now_ms, bool *long_work);
+esphome_want_t esphome_conn_round(esphome_conn_t *c, esphome_device_t *d, uint32_t now_ms);
 
 uint32_t esphome_conn_tx(const esphome_conn_t *c, const uint8_t **data);  // returns the bytes, 0 = nothing
 static inline void esphome_conn_given(esphome_conn_t *c, uint32_t bytes) {
@@ -72,5 +69,11 @@ static inline void esphome_conn_news(esphome_conn_t *c, uint32_t entity) {
 void esphome_conn_log(esphome_conn_t *c, uint32_t level, const char *text, uint32_t bytes);
 void esphome_conn_bye(esphome_conn_t *c);  // the device goes: tells the client, then ESPHOME_CLOSE
 
-// Keys for the next connection. random: 32 bytes that nobody knows
-void esphome_device_prepare(esphome_device_t *d, const uint8_t random[32]);
+// The connection is gone: nobody calculates for it any more. May be called again
+void esphome_conn_forget(esphome_conn_t *c, esphome_device_t *d);
+
+static inline bool esphome_device_needs_keys(const esphome_device_t *d) {
+    return !d->spare && !d->worker;
+}
+void esphome_device_make_keys(esphome_device_t *d, const uint8_t random[32]);  // 32 bytes that nobody knows
+bool esphome_device_work(esphome_device_t *d);  // in every round, a few ms. True = there is more to do

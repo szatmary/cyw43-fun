@@ -157,7 +157,7 @@ int cyw_net_join(const char *ssid, const char *password, uint32_t timeout_ms) {
 
 void cyw_net_leave(void) {
 #if CYW_NET_MDNS
-    for (int i = 0; i < 2; i++) {  // access points do not repeat multicast packets that get lost
+    for (int i = 0; i < 2; i++) {  // multicast frames are not acknowledged, one can get lost
         cyw_net_chip_mdns_goodbye();
         sleep_ms(50);
     }
@@ -621,9 +621,9 @@ static short events_of(int fd, const net_status_t all[CYW_NET_SOCKETS]) {
         return (data ? POLLIN : 0) | (room >= sizeof(net_datagram_t) + CYW_NET_DATAGRAM ? POLLOUT : 0);
     switch (s->state) {
     case NET_LISTENS:
-        if (net_fds[fd].records)
+        if (net_fds[fd].records == NET_ESPHOME)
             return (data ? POLLIN : 0) | (room >= CYW_NET_TX_BYTES / 2 ? POLLOUT : 0);
-        return waiting_for(fd, all) >= 0 ? POLLIN : 0;
+        return (net_fds[fd].records == NET_HOMEKIT ? s->head : waiting_for(fd, all) >= 0) ? POLLIN : 0;
     case NET_CONNECTED:
         if (net_fds[fd].records)
             return (data ? POLLIN : 0) | (s->head && room >= CYW_NET_TX_BYTES / 2 ? POLLOUT : 0);

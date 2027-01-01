@@ -5,12 +5,12 @@
 #include "cyw_net.h"
 #include "cyw_net_chip.h"  // made from chip/net.c
 
-enum { NET_BYTES, NET_MQTT, NET_ESPHOME };
+enum { NET_BYTES, NET_MQTT, NET_HOMEKIT, NET_ESPHOME };
 
 typedef struct {
     bool open, nonblocking, read_ended, write_ended, error_taken;
     uint8_t kind, options;   // options: a bit for each of NET_REUSE and so on
-    uint8_t records;         // NET_MQTT ...: the rings have records, which only the calls of this protocol know
+    uint8_t records;         // NET_MQTT ...: the rings are not for cyw_send() and cyw_recv()
     bool reconnects;         // for mqtt_reconnect()
     uint32_t rx_out, tx_in;  // as in net_control_t
     uint32_t rx_timeout_ms, tx_timeout_ms;  // 0 = none

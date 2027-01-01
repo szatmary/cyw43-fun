@@ -121,11 +121,12 @@ static void tell(void) {
 }
 
 static void end(int i) {
+    esphome_conn_forget(&clients[i].conn, &device);
     close(clients[i].fd);
     clients[i].fd = -1;
 }
 
-static void serve(int i, bool *long_work, bool small) {
+static void serve(int i, bool small) {
     uint8_t b[RX];
     uint32_t room = esphome_conn_room(&clients[i].conn);
     ssize_t n = room ? recv(clients[i].fd, b, small ? 1 : room, MSG_DONTWAIT) : 1;
@@ -135,7 +136,7 @@ static void serve(int i, bool *long_work, bool small) {
     }
     if (n > 0 && room)
         esphome_conn_rx(&clients[i].conn, b, n);
-    esphome_want_t want = esphome_conn_round(&clients[i].conn, &device, ms(), long_work);
+    esphome_want_t want = esphome_conn_round(&clients[i].conn, &device, ms());
     const uint8_t *data;
     for (uint32_t bytes; (bytes = esphome_conn_tx(&clients[i].conn, &data));) {
         ssize_t sent = send(clients[i].fd, data, small ? 1 : bytes, MSG_DONTWAIT);
@@ -165,9 +166,9 @@ int main(int argc, char **argv) {
     for (int i = 0; i < CLIENTS; i++)
         clients[i].fd = -1;
     printf("ready\n");
-    for (;;) {
+    for (bool busy = false;;) {
         struct pollfd p[2] = {{.fd = 0, .events = POLLIN}, {.fd = listener, .events = POLLIN}};
-        poll(p, 2, 1);
+        poll(p, 2, busy ? 0 : 1);
         if (p[0].revents) {
             char line[1000];
             ssize_t n = 0;
@@ -190,15 +191,15 @@ int main(int argc, char **argv) {
                 esphome_conn_open(&clients[i].conn, clients[i].rx, RX, clients[i].tx, sizeof clients[i].tx, ms());
             }
         }
-        bool long_work = true;
-        for (int i = 0; i < CLIENTS; i++)
-            if (clients[i].fd >= 0)
-                serve(i, &long_work, small);
-        if (!device.spare && long_work) {
+        if (device.is.encrypted && esphome_device_needs_keys(&device)) {
             uint8_t r[32];
             random_bytes(r, sizeof r);
-            esphome_device_prepare(&device, r);
+            esphome_device_make_keys(&device, r);
         }
+        busy = esphome_device_work(&device);
+        for (int i = 0; i < CLIENTS; i++)
+            if (clients[i].fd >= 0)
+                serve(i, small);
         tell();
     }
 }

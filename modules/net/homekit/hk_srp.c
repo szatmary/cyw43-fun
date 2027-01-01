@@ -30,7 +30,19 @@ static const uint32_t prime[N] = {
     0x8a67cc74, 0x29024e08, 0x80dc1cd1, 0xc4c6628b, 0x2168c234, 0xc90fdaa2, 0xffffffff, 0xffffffff,
 };
 
-enum { IDLE, VERIFIER, PUBLIC, COMB, POWER_U, TABLE, POWER_B };  // phase
+enum {
+    IDLE,
+    VERIFIER,
+    PUBLIC,
+    MAKE_K,
+    ADD_K,
+    COMB,
+    POWER_U,
+    ENTER,
+    BASE,
+    TABLE,
+    POWER_B
+};  // phase
 
 // ---- Arithmetic ---------------------------------------------------------------------------------
 
@@ -135,18 +147,6 @@ static void set_one(hk_srp_t *s) {  // a = R mod N = R - N
     s->a[0]++;  // the lowest word of N is not 0, so this has no carry
 }
 
-static void enter(hk_srp_t *s, const uint32_t *x) {  // a = x * R mod N
-    uint32_t *square_of_r = s->table[0];
-    set_one(s);
-    for (int i = 0; i < N; i++)  // 2^96 R
-        add(s, s->a, ~0u);
-    for (int i = 0; i < 5; i++)  // 2^(96 * 32) R = R * R
-        square(s);
-    memcpy(square_of_r, s->a, sizeof s->a);
-    memcpy(s->a, x, sizeof s->a);
-    times(s, square_of_r);
-}
-
 static void leave(hk_srp_t *s) {  // a = a / R
     memset(s->t, 0, sizeof s->t);
     memcpy(s->t, s->a, sizeof s->a);
@@ -185,6 +185,27 @@ static void start_power(hk_srp_t *s, int phase, int bits) {  // the exponent is 
     s->at = bits;
     s->started = false;
     set_one(s);
+}
+
+static void start_enter(hk_srp_t *s) {  // then a = `other` * R mod N
+    set_one(s);
+    s->phase = ENTER;
+    s->at = 0;
+}
+
+static bool enter_step(hk_srp_t *s) {
+    if (s->at < 4) {  // 2^96 R
+        for (int i = 0; i < N / 4; i++)
+            add(s, s->a, ~0u);
+    } else if (s->at < 9) {  // 2^(96 * 32) R = R * R
+        square(s);
+    } else {
+        uint32_t *square_of_r = s->table[0];
+        memcpy(square_of_r, s->a, sizeof s->a);
+        memcpy(s->a, s->other, sizeof s->a);
+        times(s, square_of_r);
+    }
+    return s->at++ == 9;
 }
 
 // a = 5^exponent: each step squares, and multiplies with 5 or not
@@ -315,7 +336,7 @@ void hk_srp_prepare(hk_srp_t *s, const char *user, const char *code,
     start_power(s, VERIFIER, 512);
 }
 
-static void finish_public(hk_srp_t *s) {  // B = k v + 5^b
+static void make_k(hk_srp_t *s) {  // into table[0]. And public = 5^b
     uint32_t *k = s->table[0];
     uint8_t digest[64];
     crypto_sha512_ctx h;
@@ -328,7 +349,10 @@ static void finish_public(hk_srp_t *s) {  // B = k v + 5^b
     from_bytes(k, digest, sizeof digest);
     leave(s);
     memcpy(s->public, s->a, sizeof s->a);
-    memcpy(s->a, k, sizeof s->a);
+}
+
+static void finish_public(hk_srp_t *s) {  // B = k v + 5^b
+    memcpy(s->a, s->table[0], sizeof s->a);
     times(s, s->v);
     add(s, s->public, ~0u);
     memcpy(s->public, s->a, sizeof s->a);
@@ -373,8 +397,14 @@ bool hk_srp_step(hk_srp_t *s) {
         }
         return false;
     case PUBLIC:
-        if (!small_power(s))
-            return false;
+        if (small_power(s))
+            s->phase = MAKE_K;
+        return false;
+    case MAKE_K:
+        make_k(s);
+        s->phase = ADD_K;
+        return false;
+    case ADD_K:
         finish_public(s);
         memcpy(s->a, s->v, sizeof s->a);
         start_table(s, COMB);
@@ -385,12 +415,17 @@ bool hk_srp_step(hk_srp_t *s) {
         break;
     case POWER_U:
         if (comb_power_step(s)) {
-            uint32_t *x = s->table[1];
-            memcpy(x, s->a, sizeof s->a);
-            enter(s, s->other);
-            times(s, x);
-            start_table(s, TABLE);
+            memcpy(s->table[1], s->a, sizeof s->a);
+            start_enter(s);
         }
+        return false;
+    case ENTER:
+        if (enter_step(s))
+            s->phase = BASE;
+        return false;
+    case BASE:  // A v^u
+        times(s, s->table[1]);
+        start_table(s, TABLE);
         return false;
     case TABLE:
         if (table_step(s)) {
