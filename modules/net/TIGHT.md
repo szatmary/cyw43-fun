@@ -129,43 +129,30 @@ it always finds one while it holds fewer. It may hold more while they are free.
 **A ping** is answered in the frame it came in, and needs no block: with `CYW_NET_BARE` that is changed and copied into the
 memory of the radio, with the vendor firmware into a packet to send. If there is no place for it, it is lost.
 
-### Next: TLS records in the pool
+### Records that have to be complete
 
-A decision, not built yet. Another guarantee comes before the rest is shared: the blocks of one record of 16 KB, 13 of them,
-or 11 where everything is copied, as no headers are in between. They cannot be lent for a window in the meantime, because a
-window is never taken back. The defaults are then 56 blocks with `CYW_NET_BARE`, for two records at once, and 21 with the
-vendor firmware.
+Nobody may read a TLS record of up to 16 KB before its tag at the end was right. So all of it waits in blocks, and two
+connections that each hold a half would wait for each other for ever. `tip_expect()` in `pool.c` prevents that. It is tested on
+the PC; `tls_tight.c` does not use it yet, and `CYW_NET_BARE` only.
 
-    bool tip_expect(tip_socket_t *s, uint32_t bytes);  // s->rx will have so many before any can be read: a record
-    void tip_proved(tip_socket_t *s);    // it is complete and genuine. Its blocks go back as they are read
-    bool tip_stalls(const tip_socket_t *s);  // the connection has to end, with ETIMEDOUT
-    bool tip_starves(const tip_socket_t *s); // it waits, and only text that the program does not read has the blocks
+- **`TIP_RECORD` blocks are always kept for one record**: 13, as a record in full segments needs 12, and the first may have only
+  a byte of it. They are not lent for a window in the meantime, because a window is never taken back. More records at
+  once take from the rest. With 56 blocks, the default then, two of the largest fit.
+- **All or nothing, first come first served.** `tip_expect()` is asked in each round until it is true. Only then the window grows
+  to the end of the record. It may be asked when everything before the record was read.
+- The blocks of a record count apart from the share of the socket, so what comes after it is held as always. Its last
+  block counts for both, as it may have the beginning of the next record and stay longer.
+- **Short segments** fill each block before another one is begun, also when a gap is filled. Else 16 KB in segments of
+  500 bytes would take 33 blocks. Segments after a gap that are in the way of the missing one are dropped, as always.
+- **Who is too slow.** `tip_stalls()`: the record is not complete, somebody else waits, and since then no new byte has come for 5 s, or
+  20 s are over. Then the connection has to end, with ETIMEDOUT. Repeated bytes that were refused do not count.
+- **Who does not read.** `tip_starves()`: all memory for records is with complete ones that the program does not read. A call that waits for
+  another connection should return ENOBUFS after 5 s of that. The connection stays.
+- A share that looks large enough is not enough: its promise lapses after a second without data. So a record needs no
+  reservation only if it is there already.
 
-- `tip_expect()` is called when the header of a record has come, and in each round until it is true. All or nothing, first
-  come first served. One reservation at a time may use the guaranteed blocks, others the rest if it is enough. Nothing is
-  taken if the record fits into the share. The window grows by it only after that.
-- `tip_stalls()`: its record is not complete, somebody else waits, and since then no byte has come for 5 s or 20 s are over.
-- After 5 s of `tip_starves()` a call of the program that waits for this connection returns ENOBUFS. The connection stays.
-- `tip_forget()` gives everything back, and its place in the line too.
-
-**With the vendor firmware** packets come from its pool, and only 16 of them may wait. The difference is in one function,
-`tip_keep()`: for a socket with a reservation it copies the segment into blocks and gives the packet back at once. In all
-other cases, and always with `CYW_NET_BARE`, it keeps the packet. So TLS has nothing to copy and does not see it.
-
-Short segments: 16 KB in segments of 500 bytes would take 33 blocks. With a reservation `tip_keep()` therefore fills the last
-block before it begins another one. A record then takes at most 13 blocks (11 where everything is
-copied, as no headers are in between).
-
-The test with random records (`tests/tcpip/pool.c`) has found four traps in this plan, against a stand-in:
-
-- A record is without a reservation only if all of it is there already. A promise lapses after a second without data, and short
-  segments leave packets half empty, so a share that looks large enough may not hold it.
-- Segments after a gap have to be packed too when the gap is filled, or they use up the blocks.
-- "No byte for 5 s" counts new bytes only, not repeated ones that were refused.
-- The reservation ends when the record is read, also if its last block has the beginning of the next one.
-
-So one pool does **not** save memory with TLS: a record in packets needs 13 x 1600 bytes and not 16 KB. What it gives: no
-copy of a record with `CYW_NET_BARE`, and memory that is free can be used for whatever is going on.
+One pool does **not** save memory with TLS: a record in packets needs 13 x 1600 bytes and not 16 KB. What it gives: no
+copy of a record, and memory that is free can be used for whatever is going on. The code for records takes 1 KB.
 
 ## Sending: the chip keeps the data
 

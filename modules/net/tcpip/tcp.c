@@ -76,8 +76,8 @@ static bool transmit(const tip_ends_t *e, const uint8_t *mac, const segment_t *g
 
 // The window only grows, and only in steps that are worth a segment of the other side
 static bool widen(tip_socket_t *s, uint32_t least_step) {
-    uint32_t packets = (s->rcv_adv - s->rcv_nxt + TIP_MSS - 1) / TIP_MSS + tip_may_promise(s);
-    uint32_t end = s->rcv_nxt + packets * TIP_MSS;
+    uint32_t from = tip_record_end(s), now = after(s->rcv_adv, from) > 0 ? s->rcv_adv - from : 0;
+    uint32_t end = from + ((now + TIP_MSS - 1) / TIP_MSS + tip_may_promise(s)) * TIP_MSS;
     if (after(end, s->rcv_adv) < (int32_t)least_step)
         return false;
     s->rcv_adv = end;
@@ -172,6 +172,7 @@ static void over(tip_socket_t *s, tip_error_t error) {
         return;
     }
     tip_forget_later(s);
+    tip_expect_over(s);
     s->inserted = 0;
     while (s->tx && (s->tx->bytes || !s->lent))  // whoever writes into the others does not know yet
         tip_sent_bytes(s, s->tx->bytes);
@@ -388,15 +389,10 @@ static void opened(tip_socket_t *s) {  // una is behind our SYN now
     s->ssthresh = 65535;
 }
 
-// The one that is the last to be needed makes room for data that can be used now
-static bool drop_latest(tip_socket_t *s) {
-    tip_piece_t **p = &s->later;
-    if (!*p)
-        return false;
-    while ((*p)->next)
-        p = &(*p)->next;
-    tip_drop(s, *p);
-    *p = NULL;
+static bool has_room(tip_socket_t *s, uint32_t seq) {
+    while (!tip_may_hold(s, seq))
+        if (!tip_drop_latest(s))
+            return false;
     return true;
 }
 
@@ -404,14 +400,15 @@ static void fills_gap(tip_socket_t *s) {
     for (tip_piece_t *p; (p = s->later) && after(p->seq, s->rcv_nxt) <= 0;) {
         uint32_t old = s->rcv_nxt - p->seq;
         s->later = p->next;
-        if (old >= p->bytes) {
+        if (old >= p->bytes || !tip_may_join(s, s->rcv_nxt)) {
             tip_drop(s, p);
             continue;
         }
         p->start += old;
         p->bytes -= old;
-        s->rcv_nxt += p->bytes;
+        uint32_t bytes = p->bytes;
         tip_join(s, p);
+        s->rcv_nxt += bytes;
     }
 }
 
@@ -421,7 +418,7 @@ static bool after_gap(tip_socket_t *s, uint32_t seq, tip_in_t *in) {
         at = &(*at)->next;
     if (*at && (*at)->seq == seq && (*at)->bytes >= in->bytes)
         return false;
-    if (!tip_may_hold(s)) {
+    if (!tip_may_hold(s, seq)) {
         tip.no_room++;
         return false;
     }
@@ -445,7 +442,7 @@ static bool data_in(tip_socket_t *s, uint32_t seq, tip_in_t *in) {
         memcpy(tip_piece_data(last) + last->bytes, in->data, in->bytes);
         last->bytes += in->bytes;
         last->room -= in->bytes;
-    } else if (tip_may_hold(s) || drop_latest(s)) {
+    } else if (has_room(s, seq)) {
         tip_join(s, tip_keep(s, in));
         kept = true;
     } else {
@@ -454,6 +451,9 @@ static bool data_in(tip_socket_t *s, uint32_t seq, tip_in_t *in) {
         return false;
     }
     s->rcv_nxt += in->bytes;
+#if TIP_RECORD
+    s->new_at = tip.now;
+#endif
     if (s->later)
         s->ack_now = true;
     fills_gap(s);

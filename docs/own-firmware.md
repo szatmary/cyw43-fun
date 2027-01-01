@@ -125,8 +125,8 @@ its program reads. Of the rest, one socket may take three times what stays free.
 
 A ping is answered in the frame it came in, and takes neither a socket nor the Pico.
 
-**Planned:** a received TLS record of up to 16 KB waits in its packets until its tag has proved it. Its 13 blocks are reserved together or
-not at all, as two halves would wait for each other for ever. The default is then 56 blocks.
+**For TLS** (PC, not used by TLS yet): a received record of up to 16 KB waits in its packets until its tag has proved it. Its 13 blocks are
+reserved together or not at all, as two halves would wait for each other for ever. The default is then 56 blocks.
 
 ## Between chip and Pico
 
@@ -202,7 +202,7 @@ firmware.
 | main loop | a round should be short | open: up to 73 ms were measured at home without TLS, the cause is not known |
 | | WPA3, open networks, roaming | missing |
 | pool | received packets and data to send | board: the same run, all blocks came back. Never without a free one |
-| | TLS records | planned |
+| | TLS records | the pool: PC, random tests. TLS does not use it yet |
 | TCP/IP | TCP, UDP, DHCP, DNS, ping | board: TCP, UDP and DHCP with the pool, the others before it |
 | sockets | as with the vendor firmware | board: `udp_echo` of `tests/net.py` with the pool, more cases before it |
 | TLS | | board with the vendor firmware. Without it: open |
