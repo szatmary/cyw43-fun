@@ -11,12 +11,11 @@
 #define MEM_SIZE                  (4000 + CYW_NET_SOCKETS * 600 + MDNS_MEMORY)  // headers, and whole packets of UDP and DHCP
 #define PBUF_POOL_SIZE            CYW_NET_PACKETS
 #define PBUF_POOL_BUFSIZE         1536
-#define MEMP_NUM_PBUF             (MEMP_NUM_TCP_SEG + CYW_NET_SOCKETS)  // references to the send rings
+#define MEMP_NUM_PBUF             (CYW_NET_SOCKETS * 6)  // references to the send rings
 #define MEMP_NUM_TCP_PCB          (CYW_NET_SOCKETS + 6)  // also connections in TIME_WAIT
 #define MEMP_NUM_TCP_PCB_LISTEN   CYW_NET_SOCKETS
 #define MEMP_NUM_UDP_PCB          (CYW_NET_SOCKETS + 2 + MDNS_PCBS)  // DHCP and DNS
-// One socket alone must be able to fill its send ring
-#define MEMP_NUM_TCP_SEG          (CYW_NET_SOCKETS * 5 > TCP_SND_QUEUELEN ? CYW_NET_SOCKETS * 5 : TCP_SND_QUEUELEN)
+#define MEMP_NUM_TCP_SEG          (CYW_NET_SOCKETS * 5)
 #define IP_REASSEMBLY             0
 #define IP_FRAG                   0
 #define LWIP_ICMP                 1
@@ -39,6 +38,12 @@
 #define TCP_WND                   (CYW_NET_RX_BYTES / CYW_NET_MSS * CYW_NET_MSS)  // always fits into the ring
 #define TCP_SND_BUF               CYW_NET_TX_BYTES
 #define TCP_SND_QUEUELEN          (2 * TCP_SND_BUF / TCP_MSS + 3)  // 8 for 4096 bytes
+#if MEMP_NUM_TCP_SEG < TCP_SND_QUEUELEN  // one socket alone must be able to fill its send ring
+#undef MEMP_NUM_TCP_SEG
+#undef MEMP_NUM_PBUF
+#define MEMP_NUM_TCP_SEG          TCP_SND_QUEUELEN
+#define MEMP_NUM_PBUF             (TCP_SND_QUEUELEN + CYW_NET_SOCKETS)
+#endif
 #define TCP_OOSEQ_MAX_PBUFS       4
 #if CYW_NET_MDNS
 #define LWIP_IGMP                 1

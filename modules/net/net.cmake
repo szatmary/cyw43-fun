@@ -1,7 +1,7 @@
 # TCP/IP in the Wi-Fi chip with a POSIX-like API on the Pico, see cyw_net.h. After cyw43_fun.cmake:
 #   include(/path/to/cyw43-fun/modules/net/net.cmake)
 #   target_link_libraries(my_project cyw_net)
-# The sizes below decide how much memory it takes in the chip; the build prints that. Example: -DCYW_NET_SOCKETS=4
+# CYW_NET_SOCKETS, CYW_NET_RX_BYTES, CYW_NET_TX_BYTES and CYW_NET_PACKETS change the size of it, see cyw_net_types.h.
 include_guard(GLOBAL)
 option(CYW_NET_BLUETOOTH "Bluetooth LE in the chip too, see ../bluetooth/cyw_bt.h" OFF)
 option(CYW_NET_MQTT "MQTT client in the chip, see mqtt/cyw_mqtt.h" OFF)
@@ -10,21 +10,13 @@ option(CYW_NET_HOMEKIT "HomeKit accessory in the chip, see homekit/cyw_homekit.h
 option(CYW_NET_MDNS "Names and services for the local network (multicast DNS), see mdns/cyw_mdns.h" OFF)
 option(CYW_NET_ESPHOME "ESPHome native API for Home Assistant, see esphome/cyw_esphome.h; switches CYW_NET_MDNS on" OFF)
 option(CYW_NET_ESPNOW "ESP-NOW messages next to the sockets, see ../espnow/espnow.h" OFF)
-# Empty: the default in cyw_net_types.h, or a smaller one with HomeKit or ESPHome, see below
-foreach(v "SOCKETS;Sockets open at a time, also the ones that listen: 1 to 32" "RX_BYTES;Receive buffer of each socket: 2048, 4096, 8192 or 16384"
-    "TX_BYTES;Send buffer of each socket: 2048, 4096, 8192, 16384 or 32768" "PACKETS;Received packets that can wait for the chip program, 1.5 KB each: 4 to 15")
-  list(GET v 0 name)
-  list(GET v 1 text)
-  if(NOT DEFINED CYW_NET_${name})  # the project may have set it
-    set(CYW_NET_${name} "" CACHE STRING "${text}")
-  endif()
-endforeach()
 set(dir ${CMAKE_CURRENT_LIST_DIR})
 set(chip ${dir}/chip/net.c)             # sources for the chip
 set(headers ${dir}/cyw_net_types.h)     # types that chip and Pico share
 set(libraries cyw_net_lwip)
 set(options -Os)
 set(stack 4096)
+include(${dir}/sizes.cmake)
 set(pico ${dir}/socket.c)               # sources for the Pico
 set(links cyw_wifi)                     # its libraries
 set(definitions)
@@ -94,40 +86,12 @@ if(CYW_NET_ESPNOW)
   list(APPEND pico ${dir}/../espnow/espnow.c)
 endif()
 
-foreach(v "SOCKETS;1;32" "RX_BYTES;2048;16384" "TX_BYTES;2048;32768" "PACKETS;4;15")
-  list(GET v 0 name)
-  list(GET v 1 least)
-  list(GET v 2 most)
-  set(v "${CYW_NET_${name}}")
-  if(v STREQUAL "")
-    continue()
-  endif()
-  if(NOT v MATCHES "^[1-9][0-9]*$" OR v LESS least OR v GREATER most)
-    message(FATAL_ERROR "CYW_NET_${name}=${v}: must be a number from ${least} to ${most}")
-  endif()
-  math(EXPR rest "${v} & (${v} - 1)")
-  if(name MATCHES "BYTES" AND rest)
-    message(FATAL_ERROR "CYW_NET_${name}=${v}: must be a power of two, such as 2048, 4096 or 8192")
-  endif()
-endforeach()
-# The other side may fill a receive buffer at once. The defaults are the ones in cyw_net_types.h
-set(rest ${CYW_NET_RX_BYTES})
-if(NOT rest)
-  set(rest 8192)
-endif()
-set(v ${CYW_NET_PACKETS})
-if(NOT v)
-  set(v 12)
-endif()
-math(EXPR least "(${rest} + 1479) / 1480")
-if(v LESS least)
-  message(FATAL_ERROR "CYW_NET_PACKETS=${v}: must be at least ${least} with a receive buffer of ${rest} bytes")
-endif()
 foreach(v CYW_NET_SOCKETS CYW_NET_RX_BYTES CYW_NET_TX_BYTES CYW_NET_PACKETS CYW_NET_MDNS_SERVICES CYW_NET_ESPHOME_CLIENTS)
   if(${v})
     list(APPEND definitions ${v}=${${v}})
   endif()
 endforeach()
+cyw_net_check_sizes()
 set(lwip)
 foreach(f core/init core/def core/dns core/inet_chksum core/ip core/mem core/memp core/netif core/pbuf core/tcp
     core/tcp_in core/tcp_out core/timeouts core/udp core/ipv4/dhcp core/ipv4/etharp core/ipv4/icmp core/ipv4/ip4
@@ -148,6 +112,6 @@ if(CYW_NET_ESPNOW)
   target_include_directories(cyw_net INTERFACE ${dir}/../espnow)
 endif()
 target_link_options(cyw_net INTERFACE -Wl,--wrap=cyw43_cb_process_async_event)  # see socket.c
-foreach(v name text least most rest dir chip headers libraries options stack pico links definitions igmp lwip sizes)
+foreach(v dir chip headers libraries options stack pico links definitions igmp lwip sizes)
   unset(${v})
 endforeach()
