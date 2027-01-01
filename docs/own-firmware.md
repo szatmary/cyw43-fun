@@ -242,7 +242,7 @@ sign their own certificate.
 
 ### To do: roots that can be changed in the field
 
-Today the ten roots of the web are built in (`pico/tls/tls_roots.h`), and `cyw_tls_roots()` takes another table, which the program
+Today twelve roots of the web are built in (`pico/tls/tls_roots.h`), and `cyw_tls_roots()` takes another table, which the program
 has to have in the form that `roots.py` makes. Authorities replace their roots every few years, so a device in use for long needs:
 
 - **Add and remove.** One root at a time, from a certificate in PEM or DER that the program got at run time, next to those built in or
@@ -254,7 +254,6 @@ has to have in the form that `roots.py` makes. Authorities replace their roots e
   server's. It is updated in the same way, and wins over a trusted root. Sessions kept for such a server are dropped.
 - Not planned: asking the authority for each connection (OCSP) or loading its complete lists (CRL). It costs a second connection or
   much memory, and when it fails the choice is to trust anyway or not to connect.
-- Open: which roots are built in. Those of Amazon, for AWS, are missing.
 
 ### Goals for later: TLS 1.3 and what builds on it
 

@@ -763,6 +763,9 @@ class Test:
         page = subprocess.run(["curl", "-sf", "-m", "30", url], capture_output=True, check=True).stdout
         r = t.b.do("get " + url)
         ok(url + ", the same as with curl", r == 200 and t.b.text[-1] == whole(page), r, t.b.errno, "%d ms" % (t.b.us / 1000), *t.b.text)
+        for host in "good.sca1a.amazontrust.com", "good.sca3a.amazontrust.com":  # Amazon Root CA 1 with RSA, CA 3 with ECDSA
+            r = t.b.do("get https://%s/" % host)
+            ok(host, r > 0, r, t.b.errno)
         r = t.b.do("get https://www.example.com/")
         ok("www.example.com, its root is not in tls_roots.h", r == -1 and t.b.errno == EPERM, r, t.b.errno)
         t.b.do("root " + t.ca.root())
