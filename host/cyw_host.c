@@ -497,6 +497,12 @@ static int unpack(const cyw_program_t *p) {
 }
 #endif
 
+#if CYW_FIRMWARE_COMPRESSED
+static void write_part(const cyw_program_t *p, uint32_t at, uint32_t *part, uint32_t bytes) {
+    cyw_write(at, part, bytes);
+}
+#endif
+
 static int start(const cyw_program_t *p) {
     if (p->wifi)
         return CYW_E_MODE;
@@ -509,9 +515,10 @@ static int start(const cyw_program_t *p) {
         return CYW_E_TOO_BIG;
     cyw_halt();
 #if CYW_FIRMWARE_COMPRESSED
-    if (p->unpacker && (e = unpack(p)))
+    e = p->unpacker ? unpack(p) : p->unpack ? p->unpack(p, write_part) : CYW_OK;
+    if (e)
         return e;
-    if (!p->unpacker)
+    if (!p->unpacker && !p->unpack)
 #endif
         cyw_write(0, p->image, p->len);
     return wifi_start(p);

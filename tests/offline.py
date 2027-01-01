@@ -15,6 +15,7 @@ from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "python"), str(ROOT / "tools")]
+import chip_build
 import pack
 import rom_dump
 import rom_gain
@@ -404,6 +405,31 @@ class Unpack(unittest.TestCase):
                 self.assertEqual(packed, pack.pack(data))
                 file.write_bytes(struct.pack("<3I", len(packed), len(data), zlib.crc32(data)) + packed + data)
                 subprocess.run([exe, file, str(rounds)], check=True)
+
+    def test_unpack_on_pico(self):
+        with tempfile.TemporaryDirectory() as t:
+            exe, file = Path(t) / "unpack_host", Path(t) / "image"
+            subprocess.run([
+                "gcc", "-std=c11", "-O2", "-Wall", "-Werror", "-DCYW_FIRMWARE_COMPRESSED=1", "-Itests/mock", "-Iinclude",
+                "-Ihost", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "tests/unpack_host.c", "-o", exe,
+            ], cwd=ROOT, check=True)
+            small = [(like_code(n), 20) for n in (4, 8, 252, 256, 260, 512, 516, 4096, 4100, 8192)]
+            # instructions of 32 bits over every border of the parts, and a literal over one
+            small.append((struct.pack("<H", 0xBF00) + struct.pack("<2H", 0xF000, 0xF87E) * 200 + bytes(2), 20))
+            small.append((struct.pack("<H", 0xBF00) * 125 + struct.pack("<H", 0x4801) + struct.pack("<2H", 0xF000, 0xF87E) * 9, 20))
+            for data, rounds in [*small, *self.images()]:
+                data += bytes(-len(data) % 4)
+                packed, plain = pack.pack(data, pack.WINDOW), data + b"\x01\0\x07\0"
+                file.write_bytes(struct.pack("<3I", len(packed), len(plain), zlib.crc32(plain)) + packed + plain)
+                subprocess.run([exe, file, str(rounds)], check=True, stdout=None if rounds > 20 else subprocess.DEVNULL)
+
+    def test_who_unpacks(self):
+        image, moved = like_code(40000), [1, 7]
+        packed, crc, who = chip_build.pack_image(image, moved, 100000)
+        self.assertEqual(who, "chip")
+        packed, pico_crc, who = chip_build.pack_image(image, moved, 45000)
+        self.assertEqual((who, pico_crc, len(packed) % 4), ("pico", crc, 0))
+        self.assertIsNone(chip_build.pack_image(like_code(4000), moved, 4500))  # not worth it
 
     def test_literals(self):
         # two loads of literals in order, one of the first again, a BL that is a literal, one that is none

@@ -13,6 +13,7 @@ import pack, psm
 SDK = pathlib.Path(__file__).resolve().parent.parent
 CFLAGS = """-mcpu=cortex-m3 -mthumb -std=gnu11 -O2 -g -gno-statement-frontiers -Wall -ffreestanding --param=min-pagesize=0
     -fno-tree-loop-distribute-patterns -fno-common -ffunction-sections -fdata-sections""".split()
+PICO_UNPACKER = 4096  # bytes of flash to save at least; the unpacker on the Pico takes about half of them
 HOST_ROOM = 0x7E7C0  # RAM up to the stack, as in chip/chip.ld
 TYPES = {
     "void", "bool", "char", "int", "unsigned", "unsigned int", "long", "unsigned long", "short",
@@ -222,12 +223,17 @@ def c_header(name, headers, wifi, calls, shared, buffers, address):
 
 
 def pack_image(image, moved, room):
-    """The packed image and the CRC-32 of what comes out of it, or None if the chip has no room to unpack it"""
+    """-> the packed image, the CRC-32 of the image with the list of moved words, and who unpacks it: "chip", or "pico" if
+    the chip has no room. None: not worth it"""
     plain = image + struct.pack(f"<{len(moved)}H", *moved)
     packed = pack.pack(plain)
     packed += bytes(-len(packed) % 4)
     need = len(plain) + len(packed) + pack.CODE + pack.JOB + pack.WORK
-    return (packed, zlib.crc32(plain)) if len(packed) < len(plain) and need <= room else None
+    if need <= room:
+        return (packed, zlib.crc32(plain), "chip") if len(packed) < len(plain) else None
+    packed = pack.pack(image, pack.WINDOW)
+    packed += bytes(-len(packed) % 4)
+    return (packed, zlib.crc32(plain), "pico") if len(packed) + PICO_UNPACKER <= len(image) else None
 
 
 def c_source(name, bt, wifi, image, packed, calls, shared, address, rows):
@@ -251,7 +257,8 @@ def c_source(name, bt, wifi, image, packed, calls, shared, address, rows):
     o += ["};", "static uint32_t timeout_ms = 1000;"]
     if wifi:
         moved = wifi.pop("moved")
-        if not packed:
+        list_apart = not packed or packed[2] == "pico"
+        if list_apart:
             o.append("static const uint16_t moved[] = {%s};" % ",".join(map(str, moved)))
     o += ["", f"const cyw_program_t {name} = {{"]
     o.append(
@@ -262,10 +269,10 @@ def c_source(name, bt, wifi, image, packed, calls, shared, address, rows):
         f".line_base = 0x{base:x},"
     )
     if wifi:
-        o.append(f"    .wifi = true, .move_count = {len(moved)}, .moved = {'NULL' if packed else 'moved'},")
+        o.append(f"    .wifi = true, .move_count = {len(moved)}, .moved = {'moved' if list_apart else 'NULL'},")
         o.append("    " + " ".join(f".{k} = {v}," for k, v in wifi.items()))
     if packed:
-        o.append(f"    .unpacker = &cyw_unpacker, .packed_len = sizeof image, .crc = 0x{packed[1]:x},")
+        o.append(f"    {'.unpacker = &cyw_unpacker' if packed[2] == 'chip' else '.unpack = cyw_unpack'}, .packed_len = sizeof image, .crc = 0x{packed[1]:x},")
     o.append("};")
     room = address.get("cyw_arguments", 0)
     for ret, fn, args in calls:
@@ -555,7 +562,7 @@ def main():
         packed = None
         if a.pack and not a.bt:
             packed = pack_image(image, wifi.get("moved", []), wifi["total"] if a.wifi else HOST_ROOM)
-            print(f"{name}: {len(image)} bytes, " + (f"packed {len(packed[0])}" if packed else "not packed, no room to unpack it"))
+            print(f"{name}: {len(image)} bytes, " + (f"packed {len(packed[0])}" + ", the Pico unpacks it" * (packed[2] == "pico") if packed else "not packed, it would not save enough"))
         (out / f"{name}.c").write_text(c_source(name, a.bt, wifi, image, packed, calls, shared, address, rows))
     else:
         print(f"{binary}: {len(image)} bytes")

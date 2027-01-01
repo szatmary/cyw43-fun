@@ -245,18 +245,30 @@ static int place(const cyw_program_t *p) {
     return e;
 }
 
-static bool load(const cyw_program_t *p, uint32_t to, uint32_t bytes, uint32_t moves) {
+static uint32_t next_move;  // in moved[], of the program that is being loaded
+
+// Parts come in order, from `at` on
+static void write_part(const cyw_program_t *p, uint32_t at, uint32_t *part, uint32_t bytes) {
+    for (; next_move < p->move_count && p->moved[next_move] < (at + bytes) / 4; next_move++)
+        part[p->moved[next_move] - at / 4] += cyw_wifi_base;
+    cyw_write(cyw_wifi_base + at, part, bytes);
+}
+
+// The image as it lies in flash. `packed`: to that address, without moving any words
+static bool load(const cyw_program_t *p, uint32_t packed, uint32_t bytes) {
     const uint32_t *image = p->image;
-    uint32_t part[64], next = 0;
+    uint32_t part[64];
+    next_move = 0;
     for (uint32_t i = 0; i < bytes / 4; i += 64) {
         uint32_t n = MIN(64, bytes / 4 - i);
         if (!p->read)
             memcpy(part, image + i, n * 4);
         else if (!p->read(part, n * 4))
             return false;
-        for (; next < moves && p->moved[next] < i + n; next++)
-            part[p->moved[next] - i] += cyw_wifi_base;
-        cyw_write(to + i * 4, part, n * 4);
+        if (packed)
+            cyw_write(packed + i * 4, part, n * 4);
+        else
+            write_part(p, i * 4, part, n * 4);
     }
     return true;
 }
@@ -265,7 +277,7 @@ static bool load(const cyw_program_t *p, uint32_t to, uint32_t bytes, uint32_t m
 // Its variables are not in use yet, so there is room for the packed image
 static int load_packed(const cyw_program_t *p) {
     uint32_t result, job = cyw_put_unpacker(p, cyw_wifi_base, cyw_wifi_base + p->total, UNPACK_RETURN);
-    if (!load(p, job + sizeof(unpack_job_t), p->packed_len, 0))
+    if (!load(p, job + sizeof(unpack_job_t), p->packed_len))
         return CYW_E_NO_START;
     ask(FW_CALL, job - p->unpacker->bytes);
     if (!answer(&result, 1000))
@@ -328,13 +340,15 @@ static int start(const cyw_program_t *p) {
     if (e)
         return e;
 #if CYW_FIRMWARE_COMPRESSED
-    if (p->unpacker && (e = load_packed(p))) {
+    next_move = 0;
+    e = p->unpacker ? load_packed(p) : p->unpack ? p->unpack(p, write_part) : CYW_OK;
+    if (e) {
         stop();
         return e;
     }
-    if (!p->unpacker)
+    if (!p->unpacker && !p->unpack)
 #endif
-    if (!load(p, cyw_wifi_base, p->len, p->move_count)) {
+    if (!load(p, 0, p->len)) {
         stop();
         return CYW_E_NO_START;
     }

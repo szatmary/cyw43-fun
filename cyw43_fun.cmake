@@ -49,7 +49,7 @@ option(CYW_FIRMWARE_COMPRESSED "Store the Wi-Fi firmware and the programs for th
 if(CYW_FIRMWARE_COMPRESSED)
   set(CYW_PACK --pack)
   set(CYW_PACK_DEFINITION CYW_FIRMWARE_COMPRESSED=1)
-  set(CYW_PACK_SOURCE ${CYW_ROOT}/host/cyw_packed.c)
+  set(CYW_PACK_SOURCE ${CYW_ROOT}/host/cyw_packed.c ${CYW_ROOT}/host/cyw_unpack.c)
 endif()
 set(CYW_PACK_FILES ${CYW_ROOT}/tools/pack.py ${CYW_ROOT}/chip/unpack.h ${CYW_ROOT}/chip/unpack.c ${CYW_ROOT}/chip/unpack.ld
   ${CYW_ROOT}/chip/unpack_boot.S)
