@@ -1,0 +1,1225 @@
+"""Sockets of modules/net:  python tests/net.py PORT [case ...]     with the program tests/net on the board
+                          python tests/net.py --native [case ...]   the same commands with the sockets of this PC
+The PC is the peer and has to be on the same network. The name of the network is line 1 of ~/.cyw43-test-wifi, the
+password line 2; they only go to the board over USB. --list shows the cases."""
+
+import argparse, array, collections, concurrent.futures, contextlib, functools, os, pathlib, pty, random
+import socket, statistics, struct, subprocess, sys, tempfile, threading, time, zlib
+import serial
+
+HERE = pathlib.Path(__file__).resolve().parent
+POLLIN, POLLOUT, POLLERR, POLLHUP, POLLNVAL = 1, 4, 8, 16, 32
+BLOCK = 32768  # the most bytes in one call of send() or recv()
+MB = 1 << 20
+SIZES = (1, 2, 3, 100, 1459, 1460, 1461, 2920, 4096, 8191, 16384, 32768, 100000)
+
+bad = 0
+pool = concurrent.futures.ThreadPoolExecutor(64)
+go = pool.submit
+
+
+def ok(name, good, *info):
+    global bad
+    bad += not good
+    print("ok  " if good else "FAIL", name, *info, flush=True)
+
+
+def note(*text):
+    print("    ", *text, flush=True)
+
+
+class Failed(Exception):
+    """A command did not end as it should"""
+
+
+class Lost(Exception):
+    """The program does not answer any more"""
+
+
+# ---- The program under test -------------------------------------------------------------------------------------
+
+Reply = collections.namedtuple("Reply", "ok us words")
+
+
+class Device:
+    """Runs the commands of tests/net/ops.h. Remembers the sockets a case opened, to close them after it"""
+
+    def __init__(d):
+        d.fds, d.peers, d.command, d.buffer = set(), [], None, b""
+
+    def open_port(d, path):
+        d.s = serial.Serial(path, 115200, timeout=0.02, write_timeout=5)
+        d.buffer, d.command = b"", None
+        token = "%08x" % random.getrandbits(32)
+        d.s.write(b"\ntext %s\n" % token.encode())
+        end = time.time() + 10
+        while not d.line(end).endswith(token):  # the rest of something before
+            pass
+
+    def line(d, end):
+        while b"\n" not in d.buffer:
+            if time.time() > end:
+                raise Lost("no answer to '%s'" % d.command)
+            try:
+                d.buffer += d.s.read(max(1, d.s.in_waiting))
+            except OSError as e:
+                raise Lost("the port closed during '%s'" % d.command) from e
+        line, d.buffer = d.buffer.split(b"\n", 1)
+        return line.decode(errors="replace").strip()
+
+    def start(d, command, limit=30, secret=b""):
+        """Sends a command. The peer can work until finish()"""
+        assert not d.command, "%s: still at %s" % (command, d.command)
+        d.command, d.deadline = command, time.time() + limit + 5
+        try:
+            d.s.write(b"%d %s\n" % (limit, command.encode()) + secret)
+        except OSError as e:
+            raise Lost("the port closed before '%s'" % command) from e
+
+    def finish(d):
+        while True:
+            line = d.line(d.deadline)
+            words = line.split()
+            if words and words[0] in ("OK", "FAIL"):
+                d.command = None
+                return Reply(words[0] == "OK", int(words[1]), words[2:])
+            if line:
+                note("|", line)
+
+    def call(d, command, limit=30):
+        d.start(command, limit)
+        return d.finish()
+
+    def good(d):
+        """The answer to start(), which must be OK"""
+        what = d.command
+        r = d.finish()
+        if not r.ok:
+            raise Failed("%s: %s" % (what, " ".join(r.words)))
+        return r
+
+    def do(d, command, limit=30):
+        d.start(command, limit)
+        return d.good()
+
+    def fails(d, command, *reasons, limit=30):
+        """Checks that a command fails for one of the reasons"""
+        r = d.call(command, limit)
+        ok("%s: %s" % (command, " or ".join(reasons)), not r.ok and r.words[0] in reasons, *r.words)
+        return r
+
+    def values(d, command):
+        return dict(w.split("=", 1) for w in d.do(command).words)
+
+    # Sockets of the device
+    def open(d, kind="tcp"):
+        fd = int(d.do("socket " + kind).words[0])
+        d.fds.add(fd)
+        return fd
+
+    def close(d, fd):
+        d.fds.discard(fd)
+        d.do("close %d" % fd)
+
+    def bound(d, kind="tcp"):
+        fd = d.open(kind)
+        d.do("bind %d %s 0" % (fd, d.any))  # 0 = any free port
+        return fd, int(d.do("sockname %d" % fd).words[1])
+
+    def listener(d, backlog=4):
+        fd, port = d.bound()
+        d.do("listen %d %d" % (fd, backlog))
+        return fd, port
+
+    def accept(d, fd):
+        r = d.do("accept %d" % fd)
+        d.fds.add(int(r.words[0]))
+        return int(r.words[0]), (r.words[1], int(r.words[2]))
+
+    def room(d):
+        """How many sockets can be opened, and why not one more"""
+        fds = []
+        while (r := d.call("socket tcp")).ok:
+            fds.append(int(r.words[0]))
+        for fd in fds:
+            d.do("close %d" % fd)
+        return len(fds), r.words[0]
+
+    # Sockets of the PC
+    def peer(d, kind=socket.SOCK_STREAM):
+        s = socket.socket(socket.AF_INET, kind)
+        s.settimeout(30)
+        d.peers.append(s)
+        return s
+
+    def server(d, backlog=32):
+        s = d.peer()
+        s.bind((d.pc, 0))
+        s.listen(backlog)
+        return s
+
+    def udp_peer(d):
+        s = d.peer(socket.SOCK_DGRAM)
+        s.bind((d.pc, 0))
+        return s
+
+    def taken(d, server):
+        s, _ = server.accept()
+        s.settimeout(30)
+        d.peers.append(s)
+        return s
+
+    # A connection: the socket of the device and the one of the PC
+    def connect(d, server):
+        fd = d.open()
+        d.start("connect %d %s %d" % (fd, *server.getsockname()))
+        s = d.taken(server)
+        d.good()
+        return fd, s
+
+    def outgoing(d):
+        return d.connect(d.server())
+
+    def incoming(d):
+        listener, port = d.listener()
+        s = d.peer()
+        s.connect((d.ip, port))
+        fd, _ = d.accept(listener)
+        d.close(listener)
+        return fd, s
+
+    def clean(d):
+        for s in d.peers:
+            s.close()
+        d.peers.clear()
+        for fd in sorted(d.fds):
+            d.call("close %d" % fd)
+        d.fds.clear()
+
+    def forget(d):
+        """After a restart nothing is open"""
+        d.fds.clear()
+        d.clean()
+
+
+class Native(Device):
+    """tests/net/ops.c as a program of this PC, behind a pseudo terminal in place of USB. All traffic stays in the PC"""
+
+    native, ip, pc, any = True, "127.0.0.1", "127.0.0.1", "127.0.0.1"
+
+    def __init__(d, wifi):
+        super().__init__()
+        d.folder = tempfile.TemporaryDirectory()
+        d.program = os.path.join(d.folder.name, "net_native")
+        subprocess.run(["clang", "-std=c11", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Werror", "-g", "-O1",
+                        "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-I", HERE / "net/native",
+                        HERE / "net/native/main.c", HERE / "net/ops.c", "-o", d.program], check=True)
+        d.launch()
+        if wifi:
+            d.start("join", secret=credentials(wifi))
+            d.good()
+
+    def launch(d):
+        master, slave = pty.openpty()
+        d.process = subprocess.Popen([d.program], stdin=master, stdout=master)
+        os.close(master)
+        d.open_port(os.ttyname(slave))
+        os.close(slave)
+
+    def recover(d):
+        d.process.kill()
+        d.process.wait()
+        d.s.close()
+        d.forget()
+        d.launch()
+        return "native"
+
+    def end(d):
+        d.s.close()
+        d.process.kill()
+        d.process.wait()
+        d.folder.cleanup()
+
+
+class Board(Device):
+    native, any = False, "0.0.0.0"
+
+    def __init__(d, port, wifi):
+        super().__init__()
+        d.port, d.wifi = port, wifi
+        d.open_port(port)
+        d.attach()
+
+    def attach(d):
+        """Starts the stack and joins the network, if not done yet"""
+        state = d.values("hello")
+        note("board %(board)s, last reset by %(reset)s" % state)
+        if state["started"] == "0":
+            d.do("start")
+        if d.values("info")["up"] == "0":
+            d.join()
+        d.ip = d.values("info")["ip"]
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect((d.ip, 9))  # sends nothing, only looks for the way
+            d.pc = s.getsockname()[0]
+        return state["reset"]
+
+    def join(d, name=None, password=None):
+        d.start("join", 100, credentials(d.wifi, name, password))
+        note("joined in %.1f s" % (d.good().us / 1e6))
+
+    def recover(d):
+        """Waits until the board is back after a restart by its watchdog"""
+        d.s.close()
+        d.forget()
+        end = time.time() + 60
+        while True:
+            time.sleep(1)
+            try:
+                d.open_port(d.port)
+                return d.attach()
+            except (OSError, Lost):
+                if time.time() > end:
+                    raise
+                d.s.close()
+
+    def end(d):
+        d.s.close()
+
+
+def credentials(path, name=None, password=None):
+    """The two lines for the command join. name and password replace those of the file"""
+    lines = [l.rstrip(b"\r") for l in pathlib.Path(path).expanduser().read_bytes().split(b"\n")]
+    if len(lines) < 2 or not 1 <= len(lines[0]) <= 32 or len(lines[1]) > 64:
+        raise SystemExit("%s: line 1 has to be the name of the network, line 2 the password" % path)
+    return (name or lines[0]) + b"\n" + (password or lines[1]) + b"\n"
+
+
+# ---- Data -------------------------------------------------------------------------------------------------------
+
+@functools.lru_cache(64)
+def pattern(seed, size):
+    """The same bytes as pattern() in tests/net/ops.c"""
+    words = array.array("I", ((i * 0x9E3779B1 + seed * 0x85EBCA6B) & 0xFFFFFFFF for i in range(size // 4 + 1)))
+    return words.tobytes()[:size]
+
+
+def crc(data):
+    return "%08x" % zlib.crc32(data)
+
+
+def read(s, size, chunk=65536, wait=0):
+    """Exactly so many bytes, or fewer if the other side ends"""
+    d = bytearray()
+    while len(d) < size and (r := s.recv(min(chunk, size - len(d)))):
+        d += r
+        if wait:
+            time.sleep(wait)
+    return bytes(d)
+
+
+def same(name, got, want, *info):
+    at = next((i for i, (a, b) in enumerate(zip(got, want)) if a != b), min(len(got), len(want)))
+    ok(name, got == want, *(info if got == want else ("%d of %d bytes, right up to %d" % (len(got), len(want), at),)))
+
+
+def reset(s):
+    """Ends a connection with RST"""
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    s.close()
+
+
+def speed(size, us):
+    return "%.0f KB/s" % (size / 1024 / (us / 1e6))
+
+
+# ---- Cases ------------------------------------------------------------------------------------------------------
+
+cases = {}
+
+
+def case(f=None, board=False):
+    """A test. board: it needs the board"""
+    if f is None:
+        return functools.partial(case, board=board)
+    f.board = board
+    cases[f.__name__] = f
+    return f
+
+
+@case
+def errors(d):
+    """errno of calls that cannot work"""
+    d.fails("close 99", "EBADF")
+    d.fails("recv 99 10", "EBADF")
+    fd, port = d.bound()
+    d.fails("recv %d 10" % fd, "ENOTCONN")
+    d.fails("send %d 10 1" % fd, "ENOTCONN", "EPIPE")
+    d.fails("peername %d" % fd, "ENOTCONN")
+    d.fails("accept %d" % fd, "EINVAL")
+    d.fails("bind %d %s 0" % (fd, d.any), "EINVAL")
+    d.do("listen %d 2" % fd)
+    other = d.open()
+    d.fails("bind %d %s %d" % (other, d.any, port), "EADDRINUSE")
+    d.close(fd)
+    d.fails("close %d" % fd, "EBADF")
+    fd, s = d.outgoing()
+    d.fails("connect %d %s %d" % (fd, *s.getsockname()), "EISCONN")
+    udp, port = d.bound("udp")
+    d.fails("listen %d 2" % udp, "EOPNOTSUPP")
+    d.fails("send %d 10 1" % udp, "EDESTADDRREQ", "ENOTCONN")
+    other = d.open("udp")
+    d.fails("bind %d %s %d" % (other, d.any, port), "EADDRINUSE")
+
+
+@case
+def options(d):
+    """setsockopt() and getsockopt()"""
+    for kind, names in (("tcp", ("reuse", "keepalive", "nodelay")), ("udp", ("reuse", "broadcast"))):
+        fd = d.open(kind)
+        for name in names:
+            for value in "10":
+                d.do("option %d %s %s" % (fd, name, value))
+                r = d.call("option %d %s" % (fd, name))
+                ok("%s %s is %s" % (kind, name, value), r.ok and r.words == [value], *r.words)
+
+
+@case
+def tcp_client(d):
+    """The device connects; each size there and back"""
+    fd, s = d.outgoing()
+    me, other = d.do("sockname %d" % fd).words, d.do("peername %d" % fd).words
+    ok("getsockname", (me[0], int(me[1])) == s.getpeername(), *me)
+    ok("getpeername", (other[0], int(other[1])) == s.getsockname(), *other)
+    for seed, size in enumerate(SIZES):
+        d.start("push %d %d %d %d" % (fd, size, seed, size) if size > BLOCK else "send %d %d %d" % (fd, size, seed), 60)
+        got = read(s, size)
+        sent = int(d.good().words[0])
+        back = go(s.sendall, got)
+        d.do("pull %d %d %d %d" % (fd, size, seed, BLOCK), 60)
+        back.result()
+        ok("%d bytes there and back" % size, sent == size and got == pattern(seed, size), "sent", sent, "arrived", len(got))
+
+
+@case
+def tcp_server(d):
+    """The device accepts; each size on its own connection, both sides end it"""
+    listener, port = d.listener()
+    for seed, size in enumerate(SIZES):
+        s = d.peer()
+        s.connect((d.ip, port))
+        fd, address = d.accept(listener)
+        d.start("echo %d %d" % (fd, size % 5000 + 1), 60)
+        sent = go(lambda: (s.sendall(pattern(seed, size)), s.shutdown(socket.SHUT_WR)))
+        got = read(s, size)
+        sent.result()
+        d.good()
+        d.close(fd)
+        ok("%d bytes echoed" % size, got == pattern(seed, size) and s.recv(1) == b"" and address == s.getsockname(), *address)
+
+
+def transfers(d, limit=60, size=MB):
+    """Large transfers: from the device, to it, and both at once"""
+    for chunk in (1460, 8192, BLOCK):
+        fd, s = d.outgoing()
+        d.start("push %d %d 7 %d" % (fd, size, chunk), limit)
+        t = time.perf_counter()
+        got = read(s, size)
+        us = (time.perf_counter() - t) * 1e6
+        d.good()
+        same("%d KB from the device, %d a call" % (size >> 10, chunk), got, pattern(7, size), speed(size, us))
+        sent = go(s.sendall, pattern(8, size))
+        r = d.do("pull %d %d 8 %d" % (fd, size, chunk), limit)
+        sent.result()
+        ok("%d KB to the device, %d a call" % (size >> 10, chunk), True, speed(size, r.us))
+        d.close(fd)
+    fd, s = d.incoming()
+    sent = go(s.sendall, pattern(9, size))
+    d.start("duplex %d %d 9 8192" % (fd, size), limit)
+    got = read(s, size)
+    r = d.good()
+    sent.result()
+    same("%d KB each way at once" % (size >> 10), got, pattern(9, size), speed(2 * size, r.us), "together")
+
+
+@case
+def bulk(d):
+    """1 MB each way, checked, and its speed"""
+    transfers(d)
+
+
+@case
+def latency(d):
+    """Round trips, started by each side"""
+    def echo(s):
+        while r := s.recv(65536):
+            s.sendall(r)
+
+    def echo_udp(s, rounds):
+        for _ in range(rounds):
+            data, address = s.recvfrom(2000)
+            s.sendto(data, address)
+    for size in (1, 64, 1460):
+        fd, s = d.incoming()
+        s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        d.do("option %d nodelay 1" % fd)
+        d.start("echo %d 4096" % fd, 60)
+        times = []
+        for i in range(200):
+            t = time.perf_counter()
+            s.sendall(pattern(i, size))
+            if read(s, size) != pattern(i, size):
+                raise Failed("round trip %d of %d bytes" % (i, size))
+            times.append((time.perf_counter() - t) * 1000)
+        s.shutdown(socket.SHUT_WR)
+        d.good()
+        d.close(fd)
+        times.sort()
+        ok("TCP %d bytes, from the PC" % size, True,
+           "median %.2f ms, 95 %% %.2f ms, most %.2f ms" % (statistics.median(times), times[190], times[-1]))
+
+        fd, s = d.outgoing()
+        s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        d.do("option %d nodelay 1" % fd)
+        done = go(echo, s)
+        r = d.do("ping %d 200 %d" % (fd, size), 60)
+        d.close(fd)
+        done.result()
+        ok("TCP %d bytes, from the device, us" % size, True, *r.words)
+    udp, fd = d.udp_peer(), d.open("udp")
+    d.do("connect %d %s %d" % (fd, *udp.getsockname()))
+    d.do("timeout %d r 2000" % fd)
+    done = go(echo_udp, udp, 50)
+    r = d.do("ping %d 50 64" % fd)
+    done.result()
+    ok("UDP 64 bytes, from the device, us", True, *r.words)
+
+
+@case
+def half_close(d):
+    """One direction ends, the other goes on"""
+    fd, s = d.outgoing()
+    s.sendall(pattern(1, 5000))
+    s.shutdown(socket.SHUT_WR)
+    d.do("pull %d 5000 1 1000" % fd)
+    ok("recv() = 0 after the end", d.do("recv %d 10" % fd).words[0] == "0")
+    ok("and again", d.do("recv %d 10" % fd).words[0] == "0")
+    d.start("push %d 50000 2 4096" % fd)
+    got = read(s, 50000)
+    d.good()
+    same("the device still sends", got, pattern(2, 50000))
+
+    fd, s = d.incoming()
+    d.do("send %d 3000 3" % fd)
+    d.do("shutdown %d w" % fd)
+    same("data before shutdown()", read(s, 3001), pattern(3, 3000))
+    sent = go(s.sendall, pattern(4, 50000))
+    d.do("pull %d 50000 4 4096" % fd)
+    sent.result()
+    ok("the device still receives", True)
+    d.fails("send %d 1 1" % fd, "EPIPE")
+
+    fd, s = d.outgoing()
+    got = go(read, s, 20001)
+    d.do("send %d 20000 5" % fd)
+    d.close(fd)
+    same("data before close()", got.result(), pattern(5, 20000))
+
+
+@case
+def peer_reset(d):
+    """The PC ends a connection with RST"""
+    fd, s = d.outgoing()
+    reset(s)
+    time.sleep(0.3)
+    d.fails("recv %d 10" % fd, "ECONNRESET")
+    d.fails("send %d 10 1" % fd, "EPIPE", "ECONNRESET", "ENOTCONN")
+    fd, s = d.incoming()
+    d.start("recv %d 10" % fd)
+    time.sleep(0.3)
+    reset(s)
+    r = d.finish()
+    ok("while recv() waits", not r.ok and r.words[0] == "ECONNRESET", *r.words)
+
+
+@case
+def closed_peer(d):
+    """send() after the PC has closed its socket"""
+    fd, s = d.outgoing()
+    s.close()
+    end = time.time() + 15
+    while (r := d.call("send %d 100 1" % fd)).ok and time.time() < end:
+        time.sleep(0.05)
+    ok("send() fails", not r.ok and r.words[0] in ("EPIPE", "ECONNRESET"), *r.words)
+
+
+@case
+def refused(d):
+    """connect() to a port nobody listens on"""
+    s = d.udp_peer()  # its number is free in TCP
+    r = d.fails("connect %d %s %d" % (d.open(), *s.getsockname()), "ECONNREFUSED")
+    ok("at once", r.us < 3e6, "%.3f s" % (r.us / 1e6))
+
+
+@case
+def connect_timeout(d):
+    """connect() without any answer. Takes as long as the stack tries"""
+    server = d.server(1)  # its queue gets full, then it does not answer SYN
+    for _ in range(8):
+        s = d.peer()
+        s.setblocking(False)
+        s.connect_ex(server.getsockname())
+    time.sleep(0.5)
+    r = d.fails("connect %d %s %d" % (d.open(), *server.getsockname()), "ETIMEDOUT", limit=300)
+    note("after %.1f s" % (r.us / 1e6))
+
+
+@case
+def many(d):
+    """All sockets in use"""
+    count, why = d.room()
+    ok("sockets at once", count >= 4 and why in ("EMFILE", "ENFILE", "ENOBUFS", "ENOMEM"), count, why)
+    server = d.server()
+    pairs = [d.connect(server) for _ in range(count)]
+    ok("one more", not d.call("socket tcp").ok)
+    for i, (fd, s) in enumerate(pairs):
+        d.do("send %d 1000 %d" % (fd, i))
+        s.sendall(pattern(i + 100, 1000))
+    good = 0
+    for i, (fd, s) in reversed(list(enumerate(pairs))):
+        good += read(s, 1000) == pattern(i, 1000) and d.call("pull %d 1000 %d 1000" % (fd, i + 100)).ok
+    ok("each has its own data", good == count, good)
+    pairs[0][1].close()
+    d.close(pairs[0][0])
+    time.sleep(0.5)
+    ok("a socket again after close()", d.open() >= 0)
+    d.clean()
+    time.sleep(0.5)
+
+    count = min(count - 1, 31)  # one listens; the most of the command serve
+    listener, port = d.listener(count)
+    together = threading.Barrier(count)
+
+    def client(i):
+        with socket.create_connection((d.ip, port), 30) as s:
+            together.wait(30)
+            sent = go(s.sendall, pattern(i, 20000))
+            got = read(s, 20000)
+            sent.result()
+            return got == pattern(i, 20000)
+    clients = [go(client, i) for i in range(count)]
+    r = d.do("serve %d %d" % (listener, count), 90)
+    good = sum(c.result() for c in clients)
+    ok("%d connections to one server" % count, good == count and r.words[1:] == ["errors=0", "most=%d" % count], good, *r.words)
+
+
+@case
+def backlog(d):
+    """Connections before accept()"""
+    listener, port = d.listener(3)
+    s = [d.peer() for _ in range(3)]
+    for i, p in enumerate(s):
+        p.connect((d.ip, port))
+        p.sendall(pattern(i, 500))
+    time.sleep(0.5)
+    good = 0
+    for i, p in enumerate(s):
+        fd, address = d.accept(listener)
+        good += address == p.getsockname() and d.call("pull %d 500 %d 500" % (fd, i)).ok
+    ok("3 wait in order with their data", good == 3, good)
+    d.clean()
+
+    listener, port = d.listener(1)
+
+    def client(i):
+        end = time.time() + 30
+        while time.time() < end:
+            # Without room some systems reset a connection, others let it wait, and macOS sometimes forgets it
+            with contextlib.suppress(ConnectionError, TimeoutError), socket.create_connection((d.ip, port), 30) as s:
+                s.sendall(pattern(i, 500))
+                if got := read(s, 500):
+                    return got == pattern(i, 500)
+            time.sleep(0.3)
+        return False
+    clients = [go(client, i) for i in range(4)]
+    time.sleep(2)
+    while not all(c.done() for c in clients):
+        if d.do("poll 200 %d:1" % listener).words[0] == "1":
+            d.do("serve %d 1" % listener)
+    good = sum(c.result() for c in clients)
+    ok("4 at once with room for 1: all are served in the end", good == 4, good)
+
+    listener, port = d.listener(2)
+    s = d.peer()
+    s.connect((d.ip, port))
+    d.close(listener)
+    try:
+        ended = s.recv(1) == b""
+    except ConnectionResetError:
+        ended = True
+    ok("close() of the listener ends who waits", ended)
+
+
+@case
+def udp_echo(d):
+    """Datagrams of each size there and back"""
+    fd, port = d.bound("udp")
+    s = d.udp_peer()
+    s.settimeout(1)
+    rounds = 50
+    for size in (0, 1, 2, 100, 1471, 1472):
+        d.start("udp_echo %d %d 1500" % (fd, rounds), 90)
+        good = wrong = 0
+        for i in range(rounds):
+            s.sendto(pattern(i, size), (d.ip, port))
+            try:
+                data, address = s.recvfrom(2000)
+            except TimeoutError:
+                continue
+            right = data == pattern(i, size) and address == (d.ip, port)
+            good, wrong = good + right, wrong + (not right)
+        d.good()
+        ok("%d bytes" % size, good >= rounds - 1 and not wrong, "%d of %d, %d wrong" % (good, rounds, wrong))
+
+
+@case
+def udp_address(d):
+    """Addresses, truncation, peek"""
+    fd, s = d.open("udp"), d.udp_peer()
+    d.do("sendto %d %s %d 300 1" % (fd, *s.getsockname()))
+    data, address = s.recvfrom(2000)
+    me = d.do("sockname %d" % fd).words
+    ok("sendto() without bind()", data == pattern(1, 300) and address == (d.ip, int(me[1])), *address)
+    for i, size in enumerate((100, 200, 0, 50)):
+        s.sendto(pattern(i, size), address)
+    time.sleep(0.3)
+    sender = [s.getsockname()[0], str(s.getsockname()[1])]
+    for what, command, i, size in (("peek", "100 p", 0, 100), ("truncated", "10", 0, 10), ("the next one is whole", "2000", 1, 200),
+                                   ("an empty one", "2000", 2, 0), ("after it", "2000", 3, 50)):
+        r = d.do("recvfrom %d %s" % (fd, command))
+        ok(what, r.words == [str(size), crc(pattern(i, size))] + sender, *r.words)
+
+
+@case
+def udp_connected(d):
+    """connect() of a datagram socket"""
+    fd, s, stranger = d.open("udp"), d.udp_peer(), d.udp_peer()
+    d.do("connect %d %s %d" % (fd, *s.getsockname()))
+    other = d.do("peername %d" % fd).words
+    ok("getpeername", (other[0], int(other[1])) == s.getsockname(), *other)
+    d.do("send %d 700 1" % fd)
+    data, address = s.recvfrom(2000)
+    ok("send()", data == pattern(1, 700))
+    stranger.sendto(pattern(2, 60), address)
+    time.sleep(0.2)
+    s.sendto(pattern(3, 70), address)
+    d.do("timeout %d r 3000" % fd)
+    r = d.do("recv %d 2000" % fd)
+    ok("only the peer is heard", r.words == ["70", crc(pattern(3, 70))], *r.words)
+    d.fails("recv %d 2000 d" % fd, "EAGAIN")
+
+
+@case
+def udp_burst(d):
+    """More datagrams than fit: the rest is lost, none is damaged"""
+    fd, port = d.bound("udp")
+    s = d.udp_peer()
+    sent = {crc(pattern(i, 1000)): i for i in range(300)}
+    for i in range(300):
+        s.sendto(pattern(i, 1000), (d.ip, port))
+        time.sleep(0.0005)
+    time.sleep(0.5)
+    got = []
+    while (r := d.call("recvfrom %d 2000 d" % fd)).ok:
+        got.append(sent.get(r.words[1], -1) if r.words[0] == "1000" else -1)
+    ok("whole and in order", got and -1 not in got and got == sorted(set(got)), "%d of 300 kept" % len(got))
+    s.sendto(pattern(5, 333), (d.ip, port))
+    d.do("timeout %d r 3000" % fd)
+    ok("and it goes on", d.do("recvfrom %d 2000" % fd).words[:2] == ["333", crc(pattern(5, 333))])
+
+
+def events(r):
+    """The number in the answer to poll, and {fd: revents}"""
+    return int(r.words[0]), dict(map(int, w.split(":")) for w in r.words[1:])
+
+
+@case
+def poll(d):
+    """poll() with many sockets"""
+    listener, port = d.listener()
+    udp, udp_port = d.bound("udp")
+    (a, pc_a), (b, pc_b), (c, pc_c) = (d.outgoing() for _ in range(3))
+    everything = " ".join("%d:%d" % (fd, POLLIN) for fd in (listener, udp, a, b, c))
+
+    def check(name, command, want):
+        r = d.do("poll " + command)
+        n, seen = events(r)
+        ok(name, n == len(want) and all(seen[fd] & want[fd] if fd in want else not seen[fd] for fd in seen), *r.words)
+        return r
+    r = check("nothing for 300 ms", "300 " + everything, {})
+    ok("the time is right", 290e3 <= r.us <= 400e3, r.us, "us")
+    r = check("no wait", "0 " + everything, {})
+    ok("the time is right", r.us <= 50e3, r.us, "us")
+    r = d.do("poll 200")
+    ok("no sockets, only the wait", 190e3 <= r.us <= 300e3, r.us, "us")
+    check("POLLOUT", "0 %d:4 %d:4 %d:4 %d:4" % (udp, a, b, c), dict.fromkeys((udp, a, b, c), POLLOUT))
+    check("negative numbers are left out", "0 -1:1 %d:4" % a, {a: POLLOUT})
+    check("POLLNVAL", "0 99:1", {99: POLLNVAL})
+
+    pc_b.sendall(b"x")
+    check("a connection", "2000 " + everything, {b: POLLIN})
+    d.peer(socket.SOCK_DGRAM).sendto(b"", (d.ip, udp_port))
+    d.peer().connect((d.ip, port))
+    time.sleep(0.3)
+    check("and an empty datagram and a new connection", "2000 " + everything, dict.fromkeys((b, udp, listener), POLLIN))
+    d.do("recv %d 10" % b)
+    d.do("recvfrom %d 10" % udp)
+    d.accept(listener)
+    check("all taken", "0 " + everything, {})
+    pc_c.close()
+    check("the end of a connection", "2000 " + everything, {c: POLLIN})
+    ok("then recv() = 0", d.do("recv %d 10" % c).words[0] == "0")
+
+    d.start("poll 10000 %d:1" % a)
+    time.sleep(0.4)
+    pc_a.sendall(b"x")
+    r = d.good()
+    ok("woken by data", r.words[0] == "1" and 300e3 < r.us < 800e3, r.us, "us")
+    d.start("poll -1 %d:1" % b)
+    time.sleep(1)
+    pc_b.sendall(b"x")
+    r = d.good()
+    ok("no limit", r.words[0] == "1" and r.us > 900e3, r.us, "us")
+
+
+@case
+def nonblocking(d):
+    """Calls that must not wait"""
+    listener, _ = d.listener()
+    d.do("nonblock %d 1" % listener)
+    d.fails("accept %d" % listener, "EAGAIN")
+    fd, s = d.incoming()
+    d.fails("recv %d 10 d" % fd, "EAGAIN")
+    d.do("nonblock %d 1" % fd)
+    r = d.fails("recv %d 10" % fd, "EAGAIN")
+    ok("at once", r.us < 50e3, r.us, "us")
+    d.do("nonblock %d 0" % fd)
+    d.start("recv %d 10" % fd)
+    time.sleep(0.5)
+    s.sendall(b"x")
+    r = d.good()
+    ok("waits again after nonblock 0", r.us > 400e3, r.us, "us")
+
+    server, fd = d.server(), d.open()
+    d.do("nonblock %d 1" % fd)
+    r = d.fails("connect %d %s %d" % (fd, *server.getsockname()), "EINPROGRESS")
+    ok("at once", r.us < 50e3, r.us, "us")
+    r = d.do("poll 5000 %d:4" % fd)
+    ok("POLLOUT when connected", events(r) == (1, {fd: POLLOUT}), *r.words)
+    ok("SO_ERROR is 0", d.do("error %d" % fd).words == ["0"])
+    s = d.taken(server)
+    d.do("send %d 100 1" % fd)
+    same("and it works", read(s, 100), pattern(1, 100))
+
+    nobody, fd = d.udp_peer(), d.open()
+    d.do("nonblock %d 1" % fd)
+    d.fails("connect %d %s %d" % (fd, *nobody.getsockname()), "EINPROGRESS", "ECONNREFUSED")
+    n, seen = events(d.do("poll 5000 %d:4" % fd))
+    ok("poll() reports a refused one", n == 1 and seen[fd] & (POLLERR | POLLHUP), seen[fd])
+    r = d.do("error %d" % fd)
+    ok("SO_ERROR is ECONNREFUSED", r.words == ["ECONNREFUSED"], *r.words)
+    r = d.do("error %d" % fd)
+    ok("and then 0", r.words == ["0"], *r.words)
+
+
+def small_window(d):
+    """A connection to a server with little room on the PC"""
+    server = d.server()
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8192)
+    return d.connect(server)
+
+
+@case
+def full_ring(d):
+    """The PC does not read until the device cannot send any more"""
+    fd, s = small_window(d)
+    want = b""
+    for seed in range(50):  # the network takes some of it after each
+        n = int(d.do("fill %d %d 1000" % (fd, seed)).words[0]) or int(d.do("fill %d %d 1" % (fd, seed)).words[0])
+        if not n:
+            break
+        want += pattern(seed, n)
+        time.sleep(0.3)
+    r = d.do("poll 300 %d:4" % fd)
+    ok("no POLLOUT when full", r.words[0] == "0", len(want), "bytes", *r.words)
+    d.fails("send %d 10 1 d" % fd, "EAGAIN")
+    d.do("timeout %d w 300" % fd)
+    r = d.fails("send %d 10 1" % fd, "EAGAIN")
+    ok("SO_SNDTIMEO is right", 290e3 <= r.us <= 500e3, r.us, "us")
+    got = go(read, s, len(want))
+    r = d.do("poll 5000 %d:4" % fd)
+    ok("POLLOUT when the PC reads", events(r) == (1, {fd: POLLOUT}), *r.words)
+    same("nothing is lost", got.result(), want)
+
+
+@case
+def timeouts(d):
+    """SO_RCVTIMEO"""
+    fd, s = d.incoming()
+    udp, _ = d.bound("udp")
+    for name, f, command in (("TCP", fd, "recv"), ("UDP", udp, "recvfrom")):
+        for ms in (100, 1500):
+            d.do("timeout %d r %d" % (f, ms))
+            r = d.fails("%s %d 10" % (command, f), "EAGAIN")
+            ok("%s %d ms" % (name, ms), ms * 990 <= r.us <= ms * 1000 + 150e3, r.us, "us")
+    d.do("timeout %d r 0" % fd)
+    d.start("recv %d 10" % fd)
+    time.sleep(2)
+    s.sendall(b"x")
+    r = d.good()
+    ok("0 = no limit", r.us > 1.9e6, r.us, "us")
+
+
+@case
+def peek(d):
+    """MSG_PEEK"""
+    fd, s = d.incoming()
+    s.sendall(pattern(1, 3000))
+    time.sleep(0.3)
+    for what, command, size in (("a part", "10 p", 10), ("all", "4000 p", 3000), ("all again", "4000 p", 3000), ("taken", "4000", 3000)):
+        r = d.do("recv %d %s" % (fd, command))
+        ok(what, r.words == [str(size), crc(pattern(1, size))], *r.words)
+    d.fails("recv %d 10 pd" % fd, "EAGAIN")
+
+
+@case
+def slow_receiver(d):
+    """The window closes and nothing is lost"""
+    fd, s = d.incoming()
+    size = 300000
+    sent = go(s.sendall, pattern(1, size))
+    time.sleep(8)
+    r = d.do("pull %d %d 1 1000 2" % (fd, size), 90)
+    sent.result()
+    ok("the device reads nothing for 8 s, then slowly", True, "%.1f s" % (r.us / 1e6))
+
+    fd, s = small_window(d)
+    d.start("push %d %d 2 4096" % (fd, size), 90)
+    time.sleep(8)
+    got = read(s, size, 1000, 0.002)
+    d.good()
+    same("the PC reads nothing for 8 s, then slowly", got, pattern(2, size))
+
+
+@case
+def names(d):
+    """Names that exist and that do not"""
+    r = d.do("resolve 192.0.2.1")
+    ok("a number", r.words == ["192.0.2.1"], *r.words)
+    if d.native:
+        r = d.do("resolve localhost")
+        ok("localhost", r.words == ["127.0.0.1"], *r.words)
+    else:
+        r = d.do("resolve " + d.name)
+        ok(d.name, True, *r.words, "%.1f ms" % (r.us / 1000))
+        d.fails("resolve nope.invalid", "ENOENT")
+    d.fails("resolve %s.test" % ("x" * 64), "ENOENT", "EINVAL")  # a part of a name has 63 letters at most
+
+
+def unused(d, before):
+    """All sockets are free again, perhaps only after a while"""
+    end = time.time() + 25
+    while (now := d.room()[0]) < before and time.time() < end:
+        time.sleep(0.5)
+    ok("all sockets are back", now == before, now, "of", before)
+
+
+def memory(d, before=None):
+    now = {k: int(v) for k, v in d.values("memory").items()}
+    if before:
+        lost = now["files"] - before["files"] if d.native else before["chip"] - now["chip"]
+        ok("no memory is lost", lost <= (0 if d.native else 4000), lost, *("%s=%d" % i for i in now.items()))
+        if not d.native:
+            ok("nor on the Pico", now["pico_heap_used"] <= before["pico_heap_used"], now["pico_heap_used"])
+            ok("no failed check in lwIP", not now["lwip_assert"])
+    return now
+
+
+@case
+def cycles(d):
+    """200 connections after each other"""
+    room, count = d.room()[0], 200
+    server, (listener, port) = d.server(), d.listener()
+
+    def serve():
+        for _ in range(count):
+            s, _ = server.accept()
+            with s:
+                s.settimeout(30)
+                byte = s.recv(1)
+                s.sendall(byte)
+                if not byte[0] & 1:
+                    s.recv(1)  # the device ends first
+
+    def clients():
+        for i in range(count):
+            with socket.create_connection((d.ip, port), 30) as s:
+                s.sendall(pattern(i, 100))
+                if read(s, 100) != pattern(i, 100):
+                    raise Failed("connection %d" % i)
+
+    def once():
+        served = go(serve)
+        out = d.do("cycles %s %d %d" % (*server.getsockname(), count), 120)
+        served.result()
+        served = go(clients)
+        into = d.do("serve %d %d" % (listener, count), 120)
+        served.result()
+        ok("%d out and %d in" % (count, count), into.words[1] == "errors=0",
+           "%.1f ms and %.1f ms each" % (out.us / count / 1000, into.us / count / 1000), *into.words)
+    once()  # fills what stays allocated
+    before = memory(d)
+    once()
+    memory(d, before)
+    for _ in range(count):
+        d.do("close %s" % d.do("socket tcp").words[0])
+    ok("%d without a connection" % count, True)
+    d.close(listener)
+    unused(d, room)
+    memory(d, before)
+
+
+def soak(d, seconds):
+    """Random work for some time"""
+    seed = random.getrandbits(32)
+    r = random.Random(seed)
+    note("random seed %d" % seed)
+    room, before = d.room()[0], memory(d)
+    end, rounds, moved, told = time.time() + seconds, 0, 0, time.time()
+    while time.time() < end:
+        fd, s = r.choice((d.outgoing, d.incoming))()
+        for _ in range(r.randrange(1, 4)):
+            size, chunk, data = r.randrange(1, 300000), r.randrange(1, BLOCK), r.randrange(1 << 30)
+            what = r.choice(("push", "pull", "duplex"))
+            sent = go(s.sendall, pattern(data, size)) if what != "push" else None
+            d.start("%s %d %d %d %d" % (what, fd, size, data, chunk), 120)
+            if what != "pull" and read(s, size) != pattern(data, size):
+                raise Failed("%s: %d bytes, seed %d, %d a call" % (what, size, data, chunk))
+            d.good()
+            if sent:
+                sent.result()
+            moved += size
+        if r.random() < 0.3:
+            reset(s)
+        d.clean()
+        rounds += 1
+        if time.time() - told > 60:
+            told = time.time()
+            note("%d connections, %.1f MB, %s" % (rounds, moved / MB, memory(d)))
+    ok("%d s" % seconds, rounds > 0, "%d connections, %.1f MB" % (rounds, moved / MB))
+    unused(d, room)
+    memory(d, before)
+
+
+def lossy(d, share, percent):
+    """The transfers while the chip drops frames in both directions"""
+    d.do("loss %d" % share)
+    try:
+        tcp_client(d)
+        tcp_server(d)
+        transfers(d, 300)
+        half_close(d)
+        d.clean()
+        fd, port = d.bound("udp")
+        s = d.udp_peer()
+        s.settimeout(0.5)
+        d.start("udp_echo %d 200 2000" % fd, 150)
+        good = 0
+        for i in range(200):
+            s.sendto(pattern(i, 500), (d.ip, port))
+            with contextlib.suppress(TimeoutError):
+                good += s.recv(2000) == pattern(i, 500)
+        d.good()
+        # Each datagram passes the chip twice. This also shows that frames are really dropped
+        ok("UDP loses about %d %%" % (2 * percent), 200 * (1 - 5 * percent / 100) <= good < 200, good, "of 200")
+    finally:
+        if not d.command:
+            d.do("loss 0")
+
+
+@case(board=True)
+def loss1(d):
+    """The transfers with 1 % of the frames lost in each direction"""
+    lossy(d, 3, 1)
+
+
+@case(board=True)
+def loss5(d):
+    """The transfers with 5 % of the frames lost in each direction"""
+    lossy(d, 13, 5)
+
+
+@case(board=True)
+def broadcast(d):
+    """Datagrams to everyone"""
+    s = d.peer(socket.SOCK_DGRAM)
+    s.bind(("", 0))
+    fd, port = d.open("udp"), s.getsockname()[1]
+    d.fails("sendto %d 255.255.255.255 %d 50 1" % (fd, port), "EACCES")
+    d.do("option %d broadcast 1" % fd)
+    d.do("sendto %d 255.255.255.255 %d 50 1" % (fd, port))
+    s.settimeout(3)
+    data, address = s.recvfrom(2000)
+    ok("arrives", data == pattern(1, 50) and address[0] == d.ip, *address)
+
+
+ANSWERS = {"one.test": ["192.0.2.1"], "two.test": ["192.0.2.2", "192.0.2.3"], "alias.test": ["one.test", "192.0.2.1"],
+           "late.test": ["192.0.2.4"], "empty.test": []}
+
+
+def dns_name(name):
+    return b"".join(bytes([len(p)]) + p.encode() for p in name.split(".")) + b"\0"
+
+
+def dns_answer(query, asked):
+    """Answer to a DNS query from ANSWERS, or None for silence. asked counts the queries for each name"""
+    at, parts = 12, []
+    while query[at]:
+        parts.append(query[at + 1:at + 1 + query[at]].decode())
+        at += 1 + query[at]
+    name = ".".join(parts).lower()
+    asked[name] += 1
+    if name == "silent.test" or name == "late.test" and asked[name] == 1:
+        return None
+    records, owner = b"", b"\xc0\x0c"  # the name in the question
+    values = ANSWERS.get(name, [])
+    for value in values:
+        alias = value in ANSWERS
+        data = dns_name(value) if alias else socket.inet_aton(value)
+        records += owner + struct.pack(">HHIH", 5 if alias else 1, 1, 60, len(data)) + data
+        owner = dns_name(value) if alias else owner
+    flags = 0x8180 if name in ANSWERS else 0x8183  # 3 = no such name
+    return query[:2] + struct.pack(">HHHHH", flags, 1, len(values), 0, 0) + query[12:at + 5] + records
+
+
+def dns_serve(s, asked):
+    with contextlib.suppress(OSError):  # until the socket is closed
+        while True:
+            query, address = s.recvfrom(2000)
+            if answer := dns_answer(query, asked):
+                s.sendto(answer, address)
+
+
+@case(board=True)
+def dns(d):
+    """A fixed address, and a DNS server on the PC with unusual answers"""
+    i = d.values("info")
+    s = d.peer(socket.SOCK_DGRAM)
+    s.bind(("", 53))  # macOS allows this port to everyone only without an address
+    s.settimeout(None)
+    asked = collections.Counter()
+    threading.Thread(target=dns_serve, args=(s, asked), daemon=True).start()
+    d.do("leave")
+    d.do("static %s %s %s %s" % (i["ip"], i["mask"], i["gateway"], d.pc))
+    try:
+        d.join()
+        now = d.values("info")
+        ok("fixed address", (now["ip"], now["dns"]) == (i["ip"], d.pc))
+        for name in ("one.test", "two.test", "alias.test", "late.test", "ONE.test"):
+            r = d.call("resolve " + name)
+            ok(name, r.ok and r.words[0] in ANSWERS[name.lower()], *r.words, "%d queries, %.1f s" % (asked[name.lower()], r.us / 1e6))
+        for name in ("none.test", "empty.test"):
+            d.fails("resolve " + name, "ENOENT")
+        r = d.call("resolve silent.test", 90)
+        ok("no answer: an error, and not that the name does not exist", not r.ok and r.words[0] != "ENOENT", *r.words, "%.1f s" % (r.us / 1e6))
+    finally:
+        d.do("leave")
+        d.do("static 0.0.0.0 0.0.0.0 0.0.0.0 0.0.0.0")
+        d.join()
+        d.ip = d.values("info")["ip"]
+
+
+@case(board=True)
+def joins(d):
+    """Joining fails with the right errno, and works again"""
+    d.do("leave")
+    ok("left", d.values("info")["up"] == "0")
+    for name, password, reason in ((b"no network has this name 7f3a", None, "ENOENT"), (None, b"not the password", "EACCES")):
+        d.start("join", 100, credentials(d.wifi, name, password))
+        r = d.finish()
+        ok("join: " + reason, not r.ok and r.words[0] == reason, *r.words, "%.1f s" % (r.us / 1e6))
+    d.join()
+    d.ip = d.values("info")["ip"]
+    tcp_client(d)
+
+
+@case
+def watchdog(d):
+    """A command over its time limit ends the program, and it comes back"""
+    fd, _ = d.incoming()
+    try:
+        d.call("recv %d 10" % fd, 2)
+        ok("the program ends", False)
+    except Lost:
+        ok("the program ends", True)
+        reason = d.recover()
+        ok("it is back", reason in ("native", "watchdog"), reason)
+
+
+# ---- Run --------------------------------------------------------------------------------------------------------
+
+def run(d, name, f):
+    print("--", name, flush=True)
+    t = time.time()
+    try:
+        f(d)
+        d.clean()
+    except Lost as e:
+        ok(name, False, e)
+        note("it is back, reset: " + d.recover())
+    except (Failed, OSError, threading.BrokenBarrierError) as e:
+        ok(name, False, type(e).__name__, e)
+        try:
+            if d.command:  # it still works on it: now the sockets of the PC close, or the time limit ends it
+                for s in d.peers:
+                    s.close()
+                d.finish()
+            d.clean()
+        except Lost as e:
+            note("it is back, reset: " + d.recover())
+    note("%.1f s" % (time.time() - t))
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("arguments", nargs="*", metavar="PORT case", help="without cases: all")
+    p.add_argument("--native", action="store_true", help="test the sockets of this PC, without a port")
+    p.add_argument("--list", action="store_true", help="show the cases")
+    p.add_argument("--wifi", metavar="FILE", help="in place of ~/.cyw43-test-wifi. With --native only tests the way of it")
+    p.add_argument("--name", default="example.com", help="name for the case names, default %(default)s")
+    p.add_argument("--soak", type=int, metavar="SECONDS", help="random transfers after the cases; alone if none are given")
+    a = p.parse_args()
+    if a.list:
+        for name, f in cases.items():
+            print("%-16s%s%s" % (name, f.__doc__, " (board only)" if f.board else ""))
+        return
+    if not a.native and not a.arguments:
+        p.error("PORT or --native")
+    wanted = a.arguments if a.native else a.arguments[1:]
+    if unknown := set(wanted) - set(cases):
+        p.error("unknown cases: " + " ".join(sorted(unknown)))
+    d = Native(a.wifi) if a.native else Board(a.arguments[0], a.wifi or "~/.cyw43-test-wifi")
+    d.name = a.name
+    for name in wanted or (() if a.soak else cases):
+        if cases[name].board and d.native:
+            print("--", name, "needs the board", flush=True)
+        else:
+            run(d, name, cases[name])
+    if a.soak:
+        run(d, "soak", lambda d: soak(d, a.soak))
+    d.end()
+    print("ALL OK" if not bad else "%d FAILED" % bad)
+    sys.exit(bad > 0)
+
+
+main()
