@@ -206,6 +206,8 @@ firmware.
 | | temperature, power saving | missing |
 | joining | WPA2, mixed WPA/WPA2, in the chip, coming back | board: after 2 and 12 s without the access point, and the Pico did nothing |
 | | new keys for the frames to everybody, and for ours | board: 44 and 27 new keys, one each second, all answered |
+| | | open, PC (`tests/virtual_native.py`, `Faults`): if the access point misses the last of the four messages and repeats the third without encryption, as usual, we ignore it, and are thrown out after some seconds |
+| | | open, PC (there, too): an access point that starts again before we have heard a beacon after joining is not noticed |
 | | WPA3, open networks, roaming | missing |
 | main loop | a round should be short | open: up to 134 ms were measured at home without TLS, 114 of them in the interrupt |
 | pool | received packets and data to send | board: all blocks came back. Never without a free one |
