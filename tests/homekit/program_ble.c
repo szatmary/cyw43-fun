@@ -40,11 +40,13 @@ static void check(bool good, const char *what) {
 }
 
 static void turn(void) {
-    hk_work(&h.hk, now_ms());
-    store_turn(&h.hk, now_ms());
-    if (hk_ble_poll(&h, now_ms())) {
-        hk_ble_link(&h, false, now_ms());
-        gone = true;
+    for (int i = 0; i < 3; i++) {  // some things go on only after saving
+        hk_work(&h.hk, now_ms());
+        store_turn(&h.hk, now_ms());
+        if (hk_ble_poll(&h, now_ms())) {
+            hk_ble_link(&h, false, now_ms());
+            gone = true;
+        }
     }
 }
 

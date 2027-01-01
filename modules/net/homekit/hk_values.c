@@ -94,9 +94,7 @@ bool hk_start(hk_t *hk, const hk_table_t *table, const hk_store_t *store, const 
         s->format = HK_STORE_FORMAT;
         crypto_random(&hk->random, s->seed, sizeof s->seed);
         crypto_random(&hk->random, s->device_id, sizeof s->device_id);
-#if HK_BLE
         memcpy(s->ble.advertising_id, s->device_id, sizeof s->device_id);
-#endif
         hk_store_changed(hk);
     }
     for (int i = 0; i < HK_PAIRINGS; i++)
@@ -104,9 +102,7 @@ bool hk_start(hk_t *hk, const hk_table_t *table, const hk_store_t *store, const 
             return false;
     if (memcmp(hash, s->table, sizeof hash)) {
         memcpy(s->table, hash, sizeof hash);
-#if HK_BLE
         memset(s->ble.interval, 0, sizeof s->ble.interval);  // the places are others now
-#endif
         s->configuration = s->configuration >= 65535 ? 1 : s->configuration + 1;
         hk_store_changed(hk);
     }

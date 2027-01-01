@@ -45,8 +45,9 @@ typedef struct {
 // large, see hk_types.h
 int homekit_open(const homekit_accessory_t *accessory, const homekit_storage_t *storage);
 // Waits for the next event. Of several changes of a value only the last one is told. This is also
-// where changed pairings are saved, so call it again and again, or when cyw_poll() says so: pairing
-// waits for it. An error of the storage comes back from here, and the phone hears that it failed
+// where changed pairings are saved, so call it again and again, or when cyw_poll() says so: the
+// phone waits for it, at most 5 s. An error of the storage comes back from here; then, or when it is too
+// late, the phone hears that it failed, and the pairings stay as they were
 int homekit_read(int fd, homekit_event_t *event);
 // The value has changed here: tells all phones that want to know. Also gives the first value after
 // homekit_open(). EINVAL = no such characteristic, or the value is not allowed

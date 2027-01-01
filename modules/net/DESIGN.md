@@ -151,15 +151,20 @@ chip together with Bluetooth, ESPHome or HomeKit; CMake refuses that.
   HomeKit's own encryption, with the HTTP engine of `http/`; `hk_ble.c` and `hk_ble_air.c` put them into GATT values and
   the advertisement. All of it without sockets and clock; `chip/homekit.c` connects it to lwIP, and
   `../bluetooth/chip/homekit.c` to the GATT server.
-- Over Bluetooth, the state number of the advertisement must never go back, also not after a restart. The store has a
-  limit 64 ahead, so the flash is written once in 64 changes.
+- Over Bluetooth, the state number of the advertisement must never go back, also not after a restart. It is
+  also the nonce of the broadcasts. The store has a limit, 96 ahead when it is set, and the number starts there after a
+  restart. A new limit is saved when 32 are left, so the flash is written once in 64 changes, and the number never
+  passes a limit that is not saved yet.
 - The connections never get to the Pico. Encrypted requests are decrypted in place in the receive ring; replies wait in
   the send ring until they are acknowledged. The Pico has only the listening socket, whose rings carry the description
   of the accessory and the pairings.
 - No calculation runs longer than a few ms at a time: pair-setup needs seconds of big-number arithmetic (SRP with 3072
   bits), done in slices by `hk_work()`, partly before a phone asks. X25519 and Ed25519 are in slices too, see
   `crypto/crypto_slices.h`. Only the check of a signature, which has no secrets, takes a time that depends on the data.
-- The pairings are in the Pico's flash. The phone hears that pairing worked only after they are saved there.
+- The pairings are in the Pico's flash, and the chip only uses what is saved there: a change is prepared next to the
+  ones in use (`hk_change_t`) and counts when the Pico reports success. So nothing has to be undone after an error.
+  After 5 s without an answer it has failed too. The Pico may still save it then, so the chip has the store without
+  the change saved after it.
 
 `tests/homekit_native.py` and `tests/homekit_ble_native.py` test the engine on the PC, `tests/homekit_ble.py` the chip
 program in an emulator, `tests/homekit_board.py` and `tests/homekit_ble_board.py` all of it on a board.

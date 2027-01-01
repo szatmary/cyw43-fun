@@ -441,7 +441,7 @@ int hk_ble_read(hk_ble_t *h, uint32_t i, uint8_t *to, uint32_t size, uint32_t no
 }
 
 void hk_ble_start(hk_ble_t *h, uint32_t now) {
-    h->state = h->hk.store.ble.state_limit ? h->hk.store.ble.state_limit : 1;
+    hk_ble_state_start(h);
     h->fast = true;
     h->fast_until = now + HK_BLE_BOOT_MS;
 }
@@ -493,5 +493,4 @@ int hk_ble_event(const hk_ble_t *h) {
 
 void hk_ble_event_sent(hk_ble_t *h, uint32_t i) {
     h->session.news &= ~(1ull << i);
-    hk_ble_state_up(h);
 }

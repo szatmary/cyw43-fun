@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import unittest
 
+import homekit_native as tcp
 from homekit_ble_controller import (
     CONFIGURE, EXECUTE_WRITE, INVALID, NOT_SECURED, READ, TIMED_WRITE, UNSUPPORTED, VALUE, WRITE,
     WRONG_NUMBER, Link, Status, broadcast, parse_air, regular, resume, session_of,
@@ -22,6 +23,7 @@ CODE = "482-17-593"
 LAMP, LEVEL, HUE, TEMPERATURE, LOCK, LOCK_TARGET, PRESS, MIREDS = range(8)  # accessory.h
 ON, BRIGHTNESS, HUE_TYPE, TEMPERATURE_NOW = (0x43, 0x25), (0x43, 0x08), (0x43, 0x13), (0x8A, 0x11)
 TARGET, IDENTIFY, NAME = (0x45, 0x1E), (0x3E, 0x14), (0x3E, 0x23)
+STORE_BLE = 2 + 2 + 32 + 6 + 64 + 2  # hk_ble_store_t at the end of hk_store_t, which is a multiple of 4
 build = Path()
 
 
@@ -108,9 +110,13 @@ class Case(unittest.TestCase):
         self.p = Program(self.store)
         self.addCleanup(lambda: self.p.stop())
 
-    def restart(self):
+    def restart(self, change=lambda store: store):
         self.p.stop()
+        self.store.write_bytes(change(self.store.read_bytes()))
         self.p = Program(self.store)
+
+    def state(self):
+        return regular(self.p.air()[1])["state"]
 
     def iid(self, name):
         return self.p.numbers[name][1]
@@ -256,6 +262,28 @@ class Storage(Case):
         c = self.connect()
         resume(c, shared, session)
         self.assertEqual(c.read(self.iid(ON)), b"\0")
+
+
+class Transports(Case):
+    def test_other_program_has_the_same_pairings(self):
+        tcp.setUpModule()
+        owner, _ = self.paired()
+        state = self.state()
+        self.p.stop()
+        other = tcp.Program(self.store)
+        try:
+            c = tcp.Connection(other.port)
+            owner.verify(c)
+            guest = Controller(b"guest")
+            add_pairing(c, guest)
+            c.close()
+        finally:
+            other.stop()
+            self.p = Program(self.store)
+        c = self.connect()
+        owner.verify(c)
+        self.assertEqual(set(list_pairings(c)), {owner.name, guest.name})
+        self.assertGreaterEqual(self.state(), state)
 
 
 class Resumes(Case):
@@ -432,9 +460,6 @@ class Events(Case):
         self.changed(LAMP, 0)
         self.assertEqual(self.p.event(), self.iid(ON))
 
-    def state(self):
-        return regular(self.p.air()[1])["state"]
-
     def test_state_number(self):
         self.paired()
         self.p.ask("link 0")
@@ -465,7 +490,50 @@ class Events(Case):
         self.assertLess(int(self.p.ask("saves")) - saved, 6)
         self.restart()
         self.assertGreaterEqual(self.state(), last)
-        self.assertLess(self.state(), last + 70)
+        self.assertLessEqual(self.state(), last + 96)
+
+    def test_state_number_without_flash(self):
+        """It waits, so that no restart can bring an old one back."""
+        owner, _ = self.paired()
+        self.changed(LAMP, 1)
+        self.p.ask("link 0")
+        self.p.ask("air")
+        self.p.ask("store bad")
+        for i in range(200):
+            self.p.ask("link 1")
+            self.p.ask("link 0")
+            self.changed(LAMP, i % 2)
+        last = self.state()
+        self.p.ask("link 1")
+        self.p.ask("link 0")
+        self.changed(LAMP, 1)
+        self.assertEqual(self.state(), last)
+        self.restart()
+        self.assertEqual(self.state(), last)
+        self.changed(LAMP, 1)
+        self.p.ask("air")
+        self.assertEqual(self.state(), last + 1)
+        self.p.ask("store bad")
+        self.restart()
+        self.assertGreater(self.state(), last + 1)
+
+    def test_broadcast_key_ends(self):
+        """Also if the restart leaves out its last number."""
+        _, c = self.paired()
+        level = self.iid(BRIGHTNESS)
+        c.configure_protocol((1, b""))
+        c.configure(level, (1, b"\1\0"), (2, 1))
+        state = self.state()
+
+        def near_end(store):
+            at = len(store) - STORE_BLE
+            return store[:at] + struct.pack("<HH", state + 90, state + 80) + store[at + 4 :]
+
+        self.restart(near_end)
+        self.changed(LEVEL, 42)
+        self.p.ask("air")
+        regular(self.p.air()[1])  # no broadcast
+        self.assertEqual(self.store.read_bytes()[-STORE_BLE + 2 : -STORE_BLE + 36], bytes(34))
 
     def test_broadcasts(self):
         _, c = self.paired()
