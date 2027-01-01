@@ -25,7 +25,7 @@ What you can do with it:
 
 Limits:
 
-- A program running alongside the Wi-Fi firmware cannot use Bluetooth or the radio directly.
+- A program running alongside the Wi-Fi firmware cannot use the radio directly.
 - The Wi-Fi CPU is slower than the Pico: one RP2040 core at 200 MHz is about 1.5 times faster. The bus between them carries about 4 MB/s, so offloading suits work with small inputs and results.
 
 **Experimental and unofficial.** Not made or supported by Infineon or Raspberry Pi. Much of the chip documentation here comes from measurement and reverse engineering, and the API may still change. Tested on a Pico W module (PicoPad) and a Pico 2 W with pico-sdk 2.3.1 and Wi-Fi firmware 7.95.49.
@@ -36,7 +36,7 @@ Limits:
 |---|---|---|---|---|---|
 | none, or `RADIO` | Wi-Fi CPU | no | yes, with the vendor firmware on the Bluetooth CPU | with `RADIO`; shares the antenna with Bluetooth | up to 505 KB |
 | `BT` | Bluetooth CPU | no | no | no | 160 KB |
-| `WIFI` | Wi-Fi CPU, alongside the firmware | yes | no | no | up to about 185 KB |
+| `WIFI` | Wi-Fi CPU, alongside the firmware | yes | with `cyw_wifi_bt` | no | up to about 185 KB, 20 KB less with Bluetooth |
 
 ## Example
 
@@ -283,8 +283,10 @@ This lets the chip answer network requests while the Pico is busy or stopped. `t
 - End `cyw_loop()` with `cyw_sleep()`. Packets, calls and the timer wake it.
 - A program stuck in a call cannot be stopped. `cyw_run()` returns an error until you call `cyw43_arch_deinit()` and `cyw43_arch_init()`.
 - Load large programs before or right after joining a network, because free memory becomes fragmented. 56 KB is reserved for the firmware; if less would remain, `cyw_run()` reports that the program is too big. `cyw_stack_left()` returns the amount of stack never used.
-- The build adds a small loader to a copy of the firmware from your pico-sdk. Only version 7.95.49 is supported; any other version stops the build. Do not publish the build folder, the firmware has a separate licence.
-- Bluetooth, direct radio access, `cyw_irq()` and `cyw_up()` are not available in this mode.
+- The build adds a small loader to a copy of the firmware from your pico-sdk. Only the two versions in pico-sdk 2.3.1 are supported, 7.95.49 and, with Bluetooth, 7.95.61; any other version stops the build. Do not publish the build folder, the firmware has a separate licence.
+- Direct radio access, `cyw_irq()` and `cyw_up()` are not available in this mode.
+
+**With Bluetooth.** Link `cyw_wifi_bt` instead of `cyw_wifi` and call `cyw_bt_firmware(0)` after `cyw_run()`. The build then takes the Wi-Fi firmware that pico-sdk uses with Bluetooth; it allocates the HCI packet buffers in Wi-Fi RAM, 13 KB. With the station on and no network joined, 231 KB of its heap are free, 251 KB without Bluetooth (measured on a Pico W).
 
 ## Third-party libraries
 

@@ -199,7 +199,7 @@ static int get_memory(uint32_t *to, uint32_t bytes) {
 
 // The largest free block; also adds up all of them
 static uint32_t largest(uint32_t *all) {
-    uint32_t best = 0, sum = 0, a = cyw_r32(FW_FREE_LIST);
+    uint32_t best = 0, sum = 0, a = cyw_r32(cyw_r32(MAIL(free_list)));
     for (int i = 0; a && a < CYW_RAM_BYTES && i < 100; i++) {
         uint32_t b[2];
         cyw_read(a, b, 8);
@@ -279,6 +279,7 @@ static int start(const cyw_program_t *p) {
         call_seq = seq;
         running = false;
         block = cyw_wifi_base = 0;
+        cyw_bt_owner = CYW_BT_FREE;  // it lost its power too
         cyw_bus_error();  // forget old ones
     }
     int e = stop();

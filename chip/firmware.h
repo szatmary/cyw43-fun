@@ -1,20 +1,23 @@
-// Addresses in Wi-Fi firmware 7.95.49 (the pico-sdk version without Bluetooth), found by reverse
-// engineering. The loader is built only if the firmware fingerprint matches, see
-// tools/wifi_firmware.py.
+// Addresses in the two Wi-Fi firmwares of pico-sdk, without and with Bluetooth, found by reverse
+// engineering. What is here holds for both. The rest differs, tools/wifi_firmware.py has it next to
+// the fingerprints; the loader writes it into its mailbox, so programs fit both.
 #pragma once
 #include <stdint.h>
 
 #define FW_LOADER      0x1a00u  // the loader and its mailbox replace an unused debug print function
 #define FW_MAILBOX     0x1b40u
 #define FW_LOADER_ON   0x1d1e10adu
-#define FW_FREE_LIST   0x16000u  // heap: address of the first free block { bytes, next }
 #define FW_MHZ         82  // measured 81.6
 
 enum { FW_CALL = 1, FW_MALLOC, FW_FREE };
 
 typedef struct {
     uint32_t magic, seq, done, what, arg, result;
+    uint32_t free_list;  // address of the heap's first free block { bytes, next }
+    uint32_t to_host;    // address of fw_to_host_t, called for every received packet
+    uint32_t wl;         // address of a pointer: [1] -> its word 5 = heap, [2] = wlc
 } fw_mailbox_t;
+#define FW_BOX ((volatile fw_mailbox_t *)FW_MAILBOX)
 
 #define FW_FUNCTION(type, address, ...) ((type (*)(__VA_ARGS__))((address) | 1))
 #define fw_malloc                  FW_FUNCTION(void *, 0x80c0d8, uint32_t)
@@ -30,7 +33,7 @@ typedef struct {
 } fw_packet_t;
 
 typedef int (*fw_to_host_t)(void *from, void *to, fw_packet_t *packet);
-#define FW_TO_HOST      (*(fw_to_host_t volatile *)0x15d0c)  // called for every received packet
+#define FW_TO_HOST      (*(fw_to_host_t volatile *)FW_BOX->to_host)
 #define FW_TO_HOST_ROM  0x80f6e1u
-#define FW_WL           (*(uint32_t *volatile *)0x15dac)  // [1] -> its word 5 = heap, [2] = wlc
+#define FW_WL           (*(uint32_t *volatile *)FW_BOX->wl)
 #define FW_BUS_HEADER   4  // bytes before the Ethernet frame of a received packet
