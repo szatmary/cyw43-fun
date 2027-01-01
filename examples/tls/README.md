@@ -12,5 +12,5 @@ Pass the paths to both libraries: `-DBEARSSL_PATH=/path/to/BearSSL -DMICRO_ECC_P
 
 - **Connections:** two at a time, client only, no TLS 1.3. Local ports 40000 to 40999 of the shared IP address are reserved for it.
 - **Speed**, measured on a PicoPad: 0.6 s for a new connection to api.open-meteo.com, 0.1 s with session resumption. Throughput is 230 to 460 KB/s depending on the cipher.
-- **Memory:** about 171 KB on the chip; 70 KB stays free for the firmware.
-- **Certificates:** the 10 trusted root certificates are in `roots.h`. To add others, edit `roots.py`, which generates it. Validity dates are checked against SNTP time; without it the example downloads nothing.
+- **Memory:** about 161 KB on the chip; 80 KB stays free for the firmware.
+- **Certificates:** the 10 trusted root certificates are in `modules/net/tls/tls_roots.h`. To add others, edit `roots.py` next to it, which generates it. Validity dates are checked against SNTP time; without it the example downloads nothing.
