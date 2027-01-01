@@ -62,6 +62,11 @@ All network and Bluetooth protocol code runs in the chip. The Pico has only the 
   the board, and broadcasts.
 - The driver of pico-sdk takes events of the access point for its own connection, for example a device that leaves.
   `socket.c` keeps them from it.
+- `ap/wpa_key.c` makes the key of name and password on the Pico, once, in 0.6 s. The firmware can do that too, but it
+  does it again for everybody who joins, and the whole chip stands still meanwhile, measured 2.2 s: joining took 5.2 s
+  instead of 3.0 s, and calls of the Pico failed.
+- The firmware needs about 8 KB more with an access point and one device. So the receive rings are smaller with this
+  option, otherwise the program does not fit together with HTTP.
 - `ap/dhcp_server.c` and `ap/dns_server.c` have neither sockets nor a clock, `chip/ap.c` connects them with lwIP. A device
   can only ask for its own MAC, so it cannot use up all addresses. A new address is offered only if nobody answers to ARP.
 - The DHCP server tells of no gateway and no DNS server unless the portal is on. Option 114 (RFC 8910) is not sent, because

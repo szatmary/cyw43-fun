@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Runs the DHCP and DNS server of the access point (modules/net/ap) on the PC for ap_native.py.
+// Runs the DHCP and DNS server of the access point (modules/net/ap) and its WPA2 key on the PC for ap_native.py.
 //   ap_native                     commands from stdin, one answer of several lines to each, "." ends it
 //   ap_native fuzz SEED ROUNDS    random input
 #include <assert.h>
@@ -8,6 +8,7 @@
 #include <string.h>
 #include "dhcp_server.h"
 #include "dns_server.h"
+#include "wpa_key.h"
 
 static dhcp_server_t s;
 static dhcp_reply_t reply;
@@ -54,7 +55,7 @@ static uint8_t *exact(const uint8_t *data, uint32_t n) {
 }
 
 static void commands(void) {
-    static char line[8192], word[16], text[8000], who[16];
+    static char line[8192], word[16], text[8000], who[16], who_name[128], who_password[128];
     static uint8_t data[4096], out[DNS_REPLY_MAX];
     uint8_t mac[6];
     while (fgets(line, sizeof line, stdin)) {
@@ -84,6 +85,13 @@ static void commands(void) {
             uint8_t *p = exact(data, n);
             print(out, dns_server_answer(p, n, a, out));
             free(p);
+        } else if (!strcmp(word, "key") && sscanf(line, "%*s %127s %127s", who_name, who_password) == 2) {
+            uint8_t name[32], password[63];
+            char key[64];
+            a = from_hex(who_name, name, sizeof name);
+            b = from_hex(who_password, password, sizeof password);
+            wpa_key((char *)name, a, (char *)password, b, key);
+            printf("%.64s\n", key);
         } else {
             abort();
         }

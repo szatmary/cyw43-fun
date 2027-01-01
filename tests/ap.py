@@ -141,9 +141,13 @@ def wrong_password(p):
     p.b.do("leave")
     r = p.join("not " + p.password, 15000)
     ok("wrong password", not r.ok and r.words[0] == "EACCES", *r.words, "%.1f s" % (r.us / 1e6))
+    ok("it gets no address", set(p.a.stations().values()) <= {"0.0.0.0"})
+    p.b.do("leave")
     ok("nobody is there", p.wait_stations(0) == {})
     r = p.join()
     ok("right password", r.ok, *r.words, "%.1f s" % (r.us / 1e6))
+    r = p.join("not " + p.password, 15000)
+    ok("wrong password while in the network", not r.ok and r.words[0] == "EACCES", *r.words)
 
 
 @case
@@ -177,7 +181,6 @@ def again(p):
     "A closes its network and opens it again, with the portal and another address"
     p.together()
     p.a.do("ap_stop")
-    time.sleep(1)
     r = p.join(ms=6000)
     ok("closed", not r.ok, *r.words)
     p.a.do("ap_address 10.9.8.1 255.255.0.0")
@@ -201,7 +204,8 @@ def alone(p):
     p.a.start("hold 20000", 40)
     r = p.join(ms=15000)
     ok("joined", r.ok, "%.1f s" % (r.us / 1e6), *r.words)
-    ok("name", p.b.call("resolve example.com").words == [ME])
+    r = p.b.call("resolve alone.example.com")
+    ok("name", r.words == [ME], *r.words)
     ok("A was still at it", not p.a.s.in_waiting)
     p.a.good()
     ok("A has it in its list", len(p.wait_stations(1)) == 1)

@@ -1,10 +1,12 @@
-"""Tests the DHCP and DNS server of the access point (modules/net/ap) on this PC, without a board: python tests/ap_native.py.
+"""Tests the DHCP and DNS server and the WPA2 key of the access point (modules/net/ap) on this PC, without a board: python tests/ap_native.py.
 
 Needs a C compiler with AddressSanitizer. The DHCP client here is written from RFC 2131 and 2132, the DNS client from
 RFC 1035, independent of the servers."""
 
 from ipaddress import IPv4Address
 from pathlib import Path
+import hashlib
+import random
 import struct
 import subprocess
 import tempfile
@@ -26,7 +28,7 @@ def setUpModule():
     engine = ROOT / "modules/net/ap"
     subprocess.run(["cc", "-std=gnu11", "-g", "-O1", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
                     "-fno-sanitize-recover=all", f"-I{engine}", ROOT / "tests/ap_native.c", engine / "dhcp_server.c",
-                    engine / "dns_server.c", "-o", program], check=True)
+                    engine / "dns_server.c", engine / "wpa_key.c", "-o", program], check=True)
 
 
 def tearDownModule():
@@ -392,6 +394,17 @@ class Dns(Test):
             r = self.ask(bad)
             self.assertEqual(r, b"\x12\x34" + struct.pack("!5H", 0x8581, 0, 0, 0, 0))
         self.assertEqual(self.ask(self.question("a", flags=0x2800))[2:], struct.pack("!5H", 0xAC84, 0, 0, 0, 0))
+
+
+class Key(unittest.TestCase):
+    def test_key(self):
+        s = Server()
+        self.addCleanup(s.close)
+        pairs = [(b"IEEE", b"password"), (b"x", b"8 digits"), (b"n" * 32, b"p" * 63)]  # the first: IEEE 802.11, annex J
+        pairs += [(random.randbytes(random.randint(1, 32)), random.randbytes(random.randint(8, 63))) for _ in range(20)]
+        for name, password in pairs:
+            key = hashlib.pbkdf2_hmac("sha1", password, name, 4096, 32).hex()
+            self.assertEqual(s.ask(f"key {name.hex()} {password.hex()}"), [key], (name, password))
 
 
 class Random(unittest.TestCase):

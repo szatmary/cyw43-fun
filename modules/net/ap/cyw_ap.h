@@ -39,7 +39,7 @@ void cyw_net_ap_portal(bool on);
 
 typedef struct {
     uint8_t mac[6];
-    uint32_t ip;  // in network byte order, 0 = has not asked for one (yet)
+    uint32_t ip;  // in network byte order, 0 = has not asked for one (yet), or has a wrong password
 } cyw_net_station_t;
 // Who is there now. Fills at most `most` entries, no more than CYW_NET_AP_LEASES, and returns their number
 int cyw_net_ap_stations(cyw_net_station_t *list, int most);
