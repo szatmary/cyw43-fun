@@ -2,18 +2,15 @@
 // TCP/IP next to the Wi-Fi firmware: lwIP owns the network interface, the Pico has sockets made of
 // ring buffers, see ../DESIGN.md. Packets are only stored in the interrupt of the firmware; lwIP and
 // the calls of the Pico run in the main loop.
-#include "cyw_chip.h"
+#include "net.h"
 #include "firmware.h"
 #include "rom.h"
 #include "lwip/dhcp.h"
 #include "lwip/dns.h"
 #include "lwip/etharp.h"
 #include "lwip/init.h"
-#include "lwip/tcp.h"
 #include "lwip/timeouts.h"
-#include "lwip/udp.h"
 #include "netif/ethernet.h"
-#include "../cyw_net_types.h"
 
 _Static_assert(!(CYW_NET_RX_BYTES & (CYW_NET_RX_BYTES - 1)) && !(CYW_NET_TX_BYTES & (CYW_NET_TX_BYTES - 1)),
                "the rings need a power of two");
@@ -27,20 +24,9 @@ CYW_SHARED(net_name_t, name);
 CYW_SHARED(net_health_t, health);
 CYW_SHARED(volatile uint32_t, loss);  // for tests: drops this many of 256 frames in each direction
 
-static volatile net_control_t *const pico = control;  // changes at any time
+volatile net_control_t *const pico = control;
 
-static struct {
-    uint8_t kind;
-    bool end_wanted, end_sent;   // our FIN
-    bool from_backlog;
-    union {
-        struct tcp_pcb *tcp;
-        struct udp_pcb *udp;
-    };
-    uint32_t rx_told;   // up to here lwIP knows that the ring is free again
-    uint32_t tx_given;  // up to here lwIP has it
-    uint32_t closed_at;
-} sockets[CYW_NET_SOCKETS];
+net_socket_t sockets[CYW_NET_SOCKETS];
 
 static net_control_t seen[CYW_NET_SOCKETS];  // what the last round of the main loop worked with
 
@@ -49,11 +35,6 @@ enum { LINGER_MS = 20000 };  // after close: as long the rest may take
 static struct netif nif;
 static bool started;
 static uint32_t secret[8], random_state;
-
-// What was written before must be there before what is written next: the Pico reads at any time
-static inline void publish(void) {
-    __asm volatile("dmb" ::: "memory");
-}
 
 // ---- Platform of lwIP ---------------------------------------------------------------------------
 
@@ -172,7 +153,7 @@ static void tell_address(struct netif *n) {
 
 // ---- TCP ----------------------------------------------------------------------------------------
 
-static int error_of(err_t e) {
+int net_error(err_t e) {
     switch (e) {
     case ERR_OK: return NET_OK;
     case ERR_USE: return NET_E_IN_USE;
@@ -196,15 +177,18 @@ static void release(int i) {
     status[i].state = NET_FREE;
 }
 
-// lwIP has let the connection go, or must not tell about it any more
-static void ended(int i, int error) {
+void net_over(int i, int error) {
     sockets[i].tcp = NULL;
-    status[i].error = error;
-    status[i].eof = true;
-    if (status[i].state == NET_CLOSING || (error && status[i].parent))  // nobody has it, or not yet
+    if (!sockets[i].owned) {
         release(i);
-    else
-        status[i].state = NET_ENDED;
+        return;
+    }
+    if (sockets[i].protocol)
+        error = sockets[i].protocol->gone(i, error);
+    status[i].error = error;
+    publish();
+    status[i].eof = true;
+    status[i].state = NET_ENDED;
 }
 
 static void forget(struct tcp_pcb *p) {
@@ -214,35 +198,61 @@ static void forget(struct tcp_pcb *p) {
     tcp_err(p, NULL);
 }
 
-static void give_up(int i) {
+void net_give_up(int i, int error) {
     struct tcp_pcb *p = sockets[i].tcp;
     if (p) {
         forget(p);
         tcp_abort(p);
     }
-    release(i);
+    net_over(i, error);
 }
 
 // Both sides have ended and everything is acknowledged: from here lwIP can free the connection without telling us
 static void maybe_over(int i) {
-    struct tcp_pcb *p = sockets[i].tcp;
-    if (status[i].eof && sockets[i].end_sent && status[i].tx_out == sockets[i].tx_given) {
-        forget(p);
-        ended(i, NET_OK);
+    if (sockets[i].end_received && sockets[i].end_sent && !sockets[i].unacked) {
+        forget(sockets[i].tcp);
+        net_over(i, NET_OK);
     }
+}
+
+void net_window(int i, uint32_t room) {
+    struct tcp_pcb *p = sockets[i].tcp;
+    room = LWIP_MIN(room, TCP_WND);
+    if (room > p->rcv_wnd)
+        tcp_recved(p, room - p->rcv_wnd);
+}
+
+bool net_write(int i, const void *data, uint32_t bytes, uint8_t flags) {
+    if (tcp_write(sockets[i].tcp, data, bytes, flags) != ERR_OK)
+        return false;  // again after the next acknowledgement
+    sockets[i].unacked += bytes;
+    return true;
+}
+
+void net_end(int i) {
+    if (sockets[i].end_sent || tcp_shutdown(sockets[i].tcp, 0, 1) != ERR_OK)
+        return;
+    sockets[i].end_sent = true;
+    maybe_over(i);
 }
 
 static err_t on_recv(void *arg, struct tcp_pcb *p, struct pbuf *b, err_t e) {
     int i = index_of(arg);
     if (!b) {
-        publish();
-        status[i].eof = true;
+        sockets[i].end_received = true;
+        if (!sockets[i].protocol)
+            status[i].eof = true;
         maybe_over(i);
+        return ERR_OK;
+    }
+    if (sockets[i].protocol) {
+        sockets[i].protocol->received(i, b);
+        pbuf_free(b);
         return ERR_OK;
     }
     if (status[i].state == NET_CLOSING) {  // nobody will read it: the other side gets a reset
         pbuf_free(b);
-        give_up(i);
+        net_give_up(i, NET_OK);
         return ERR_ABRT;
     }
     uint32_t in = status[i].rx_in, at = in % CYW_NET_RX_BYTES, n = b->tot_len;
@@ -258,15 +268,19 @@ static err_t on_recv(void *arg, struct tcp_pcb *p, struct pbuf *b, err_t e) {
 
 static err_t on_sent(void *arg, struct tcp_pcb *p, u16_t n) {
     int i = index_of(arg);
-    status[i].tx_out += n;
+    sockets[i].unacked -= n;
+    if (sockets[i].protocol)
+        sockets[i].protocol->sent(i, n);
+    else
+        status[i].tx_out += n;
     maybe_over(i);
     return ERR_OK;
 }
 
 static void on_error(void *arg, err_t e) {
     int i = index_of(arg);
-    bool refused = e == ERR_RST && status[i].state == NET_CONNECTS;
-    ended(i, refused ? NET_E_REFUSED : e == ERR_CLSD ? NET_OK : error_of(e));
+    bool refused = e == ERR_RST && !sockets[i].connected;
+    net_over(i, refused ? NET_E_REFUSED : e == ERR_CLSD ? NET_OK : net_error(e));
 }
 
 static void addresses(int i) {
@@ -280,6 +294,7 @@ static void addresses(int i) {
 static err_t on_connect(void *arg, struct tcp_pcb *p, err_t e) {
     int i = index_of(arg);
     addresses(i);
+    sockets[i].connected = true;
     status[i].state = NET_CONNECTED;
     return ERR_OK;
 }
@@ -292,33 +307,74 @@ static void use_tcp(int i, struct tcp_pcb *p) {
     tcp_err(p, on_error);
 }
 
+static int find_free(void) {
+    for (int i = 0; i < CYW_NET_SOCKETS; i++)
+        if (status[i].state == NET_FREE)
+            return i;
+    int spare = NET_E_SOCKETS;
+    uint32_t longest = 0;
+    for (int i = 0; i < CYW_NET_SOCKETS; i++) {
+        uint32_t ms = sockets[i].protocol && !sockets[i].owned ? sockets[i].protocol->spare(i) : 0;
+        if (ms > longest) {
+            longest = ms;
+            spare = i;
+        }
+    }
+    if (spare >= 0)
+        net_give_up(spare, NET_OK);
+    return spare;
+}
+
 // The indexes of the Pico go on from where the last user of the socket stopped; ours start there
 static int take_free(int kind) {
-    for (int i = 0; i < CYW_NET_SOCKETS; i++) {
-        if (status[i].state != NET_FREE)
-            continue;
-        status[i] = (net_status_t){.rx_in = pico[i].rx_out, .tx_out = pico[i].tx_in};
-        sockets[i].kind = kind;
-        sockets[i].rx_told = status[i].rx_in;
-        sockets[i].tx_given = status[i].tx_out;
+    int i = find_free();
+    if (i < 0)
         return i;
-    }
-    return NET_E_SOCKETS;
+    uint32_t rx = pico[i].rx_out, tx = pico[i].tx_in;
+    status[i] = (net_status_t){.rx_start = rx, .rx_in = rx, .tx_out = tx};
+    sockets[i].kind = kind;
+    sockets[i].tx_given = tx;
+    return i;
 }
 
 static err_t on_accept(void *arg, struct tcp_pcb *p, err_t e) {
     if (e != ERR_OK || !p)
         return ERR_VAL;
-    int i = take_free(NET_TCP);
+    int i = take_free(NET_TCP), listener = index_of(arg);
     if (i < 0)
         return ERR_MEM;  // lwIP resets the connection
     use_tcp(i, p);
-    tcp_backlog_delayed(p);
-    sockets[i].from_backlog = true;
     addresses(i);
-    status[i].parent = index_of(arg) + 1;
+    sockets[i].connected = true;
+    sockets[i].listener = listener + 1;
+    sockets[i].protocol = sockets[listener].protocol;
+    if (sockets[i].protocol)
+        sockets[i].protocol->accepted(i);  // tells the Pico when it has something for it
+    else {
+        tcp_backlog_delayed(p);
+        status[i].parent = listener + 1;
+    }
     status[i].state = NET_CONNECTED;
     return ERR_OK;
+}
+
+void net_finish(int i, bool reset) {
+    struct tcp_pcb *p = sockets[i].tcp;
+    uint32_t now = cyw_time_ms();
+    if (!sockets[i].closes_at)
+        sockets[i].closes_at = now | 1;
+    if (sockets[i].unacked) {
+        if (now - sockets[i].closes_at > LINGER_MS)
+            net_give_up(i, NET_E_TIMEOUT);
+    } else if (reset)
+        net_give_up(i, NET_OK);
+    else {
+        forget(p);
+        if (tcp_close(p) == ERR_OK)
+            net_over(i, NET_OK);
+        else
+            use_tcp(i, p);  // no memory for the FIN now
+    }
 }
 
 static void step_tcp(int i) {
@@ -326,38 +382,27 @@ static void step_tcp(int i) {
     uint32_t state = status[i].state;
     if (!p || (state != NET_CONNECTED && state != NET_CLOSING))
         return;
-    uint32_t eaten = pico[i].rx_out - sockets[i].rx_told;
-    if (eaten) {
-        sockets[i].rx_told += eaten;
-        tcp_recved(p, eaten);
-    }
+    uint32_t unread = status[i].rx_in - pico[i].rx_out;
+    net_window(i, CYW_NET_RX_BYTES - unread);
     uint32_t left;
     bool moved = false;
     while ((left = pico[i].tx_in - sockets[i].tx_given)) {
         uint32_t at = sockets[i].tx_given % CYW_NET_TX_BYTES;
         uint32_t n = LWIP_MIN(LWIP_MIN(left, CYW_NET_TX_BYTES - at), tcp_sndbuf(p));
         // No copy: the ring keeps the bytes until they are acknowledged
-        if (!n || tcp_write(p, rings[i].tx + at, n, n < left ? TCP_WRITE_FLAG_MORE : 0) != ERR_OK)
-            break;  // again after the next acknowledgement
+        if (!n || !net_write(i, rings[i].tx + at, n, n < left ? TCP_WRITE_FLAG_MORE : 0))
+            break;
         sockets[i].tx_given += n;
         moved = true;
     }
     if (moved)
         tcp_output(p);
-    if (!left && sockets[i].end_wanted && !sockets[i].end_sent && tcp_shutdown(p, 0, 1) == ERR_OK) {
-        sockets[i].end_sent = true;
-        maybe_over(i);
-    }
-    if (status[i].state != NET_CLOSING)
+    if (left)
         return;
-    if (!left && status[i].tx_out == sockets[i].tx_given) {  // nothing in the ring is needed any more
-        forget(p);
-        if (tcp_close(p) == ERR_OK)
-            release(i);
-        else
-            use_tcp(i, p);  // no memory for the FIN now
-    } else if (cyw_time_ms() - sockets[i].closed_at > LINGER_MS)
-        give_up(i);
+    if (sockets[i].end_wanted)
+        net_end(i);
+    if (status[i].state == NET_CLOSING)
+        net_finish(i, unread);  // a reset tells that not everything was read
 }
 
 // ---- UDP ----------------------------------------------------------------------------------------
@@ -393,7 +438,7 @@ static void step_udp(int i) {
         err_t e = udp_sendto(sockets[i].udp, b, &to, h.port);
         pbuf_free(b);
         if (e != ERR_OK)
-            status[i].error = error_of(e);
+            status[i].error = net_error(e);
         status[i].local_port = sockets[i].udp->local_port;
         publish();
         status[i].tx_out = out + sizeof h + ((h.bytes + 3) & ~3u);
@@ -406,8 +451,8 @@ static void step_udp(int i) {
 
 // ---- Calls of the Pico --------------------------------------------------------------------------
 
-static bool used(uint32_t i) {
-    return i < CYW_NET_SOCKETS && status[i].state != NET_FREE && status[i].state != NET_CLOSING;
+bool net_used(uint32_t i) {
+    return i < CYW_NET_SOCKETS && sockets[i].owned;
 }
 
 CYW_CALL(void, begin, const net_setup_t *setup) {
@@ -436,7 +481,7 @@ CYW_CALL(int, link, bool up, const net_address_t *fixed) {
             dns_setserver(0, &dns);
             netif_set_addr(&nif, &ip, &mask, &gateway);
         } else
-            e = error_of(dhcp_start(&nif));
+            e = net_error(dhcp_start(&nif));
     }
     tell_address(&nif);
     return e;
@@ -458,28 +503,29 @@ CYW_CALL(int, open, uint32_t kind) {
             return NET_E_MEMORY;
         use_tcp(i, p);
     }
+    sockets[i].owned = true;
     status[i].state = NET_OPEN;
     return i;
 }
 
 CYW_CALL(int, bind, uint32_t i, uint32_t ip, uint32_t port) {
-    if (!used(i) || status[i].state != NET_OPEN)
+    if (!net_used(i) || status[i].state != NET_OPEN)
         return NET_E_STATE;
     ip_addr_t a = {ip};
     bool udp = sockets[i].kind == NET_UDP;
     err_t e = udp ? udp_bind(sockets[i].udp, &a, port) : tcp_bind(sockets[i].tcp, &a, port);
     status[i].local_ip = ip;
     status[i].local_port = udp ? sockets[i].udp->local_port : sockets[i].tcp->local_port;
-    return error_of(e);
+    return net_error(e);
 }
 
 CYW_CALL(int, listen, uint32_t i, uint32_t backlog) {
-    if (!used(i) || sockets[i].kind != NET_TCP || status[i].state != NET_OPEN)
+    if (!net_used(i) || sockets[i].kind != NET_TCP || status[i].state != NET_OPEN)
         return NET_E_STATE;
     err_t e;
     struct tcp_pcb *p = tcp_listen_with_backlog_and_err(sockets[i].tcp, LWIP_MIN(LWIP_MAX(backlog, 1), 255), &e);
     if (!p)
-        return error_of(e);
+        return net_error(e);
     sockets[i].tcp = p;
     tcp_accept(p, on_accept);
     status[i].local_port = p->local_port;
@@ -487,39 +533,45 @@ CYW_CALL(int, listen, uint32_t i, uint32_t backlog) {
     return NET_OK;
 }
 
+int net_connect(int i, uint32_t ip, uint32_t port) {
+    ip_addr_t a = {ip};
+    return net_error(tcp_connect(sockets[i].tcp, &a, port, on_connect));
+}
+
 // UDP: only sets the other side. TCP: status tells how it ends
 CYW_CALL(int, connect, uint32_t i, uint32_t ip, uint32_t port) {
-    if (!used(i) || status[i].state != NET_OPEN)
+    if (!net_used(i) || status[i].state != NET_OPEN)
         return NET_E_STATE;
-    ip_addr_t a = {ip};
     if (sockets[i].kind == NET_UDP) {
         struct udp_pcb *u = sockets[i].udp;
+        ip_addr_t a = {ip};
         err_t e = udp_connect(u, &a, port);
         status[i].remote_ip = ip;
         status[i].remote_port = port;
         status[i].local_port = u->local_port;
-        return error_of(e);
+        return net_error(e);
     }
-    status[i].state = NET_CONNECTS;
-    err_t e = tcp_connect(sockets[i].tcp, &a, port, on_connect);
-    if (e != ERR_OK)
-        status[i].state = NET_OPEN;
-    return error_of(e);
+    int e = net_connect(i, ip, port);
+    if (e == NET_OK)
+        status[i].state = NET_CONNECTS;
+    return e;
 }
 
-// accept(): the Pico has found socket i with a parent
+// accept(): the Pico has found socket i with a parent, and has set its rx_out to rx_start
 CYW_CALL(int, take, uint32_t i) {
-    if (!used(i) || !status[i].parent)
+    if (i >= CYW_NET_SOCKETS || !status[i].parent)
         return NET_E_STATE;
     status[i].parent = 0;
-    if (sockets[i].tcp && sockets[i].from_backlog)
+    sockets[i].owned = true;
+    if (sockets[i].protocol)
+        sockets[i].protocol->take(i);
+    else
         tcp_backlog_accepted(sockets[i].tcp);
-    sockets[i].from_backlog = false;
     return NET_OK;
 }
 
 CYW_CALL(int, option, uint32_t i, uint32_t what, bool on) {
-    if (!used(i))
+    if (!net_used(i))
         return NET_E_STATE;
     struct tcp_pcb *p = sockets[i].tcp;  // the options of IP are at the same place in udp_pcb
     uint32_t bit = what == NET_REUSE ? SOF_REUSEADDR : what == NET_KEEPALIVE ? SOF_KEEPALIVE : SOF_BROADCAST;
@@ -540,28 +592,40 @@ CYW_CALL(int, option, uint32_t i, uint32_t what, bool on) {
 }
 
 CYW_CALL(int, end, uint32_t i) {  // shutdown() of the sending side
-    if (!used(i) || sockets[i].kind != NET_TCP || status[i].state != NET_CONNECTED)
+    if (!net_used(i) || sockets[i].kind != NET_TCP || status[i].state != NET_CONNECTED)
         return NET_E_STATE;
-    sockets[i].end_wanted = true;
+    if (sockets[i].protocol)
+        sockets[i].protocol->end(i);
+    else
+        sockets[i].end_wanted = true;
     return NET_OK;
 }
 
+static void close_listener(int i) {
+    tcp_close(sockets[i].tcp);
+    for (int k = 0; k < CYW_NET_SOCKETS; k++) {
+        if (sockets[k].listener != i + 1)
+            continue;
+        sockets[k].listener = 0;
+        if (!sockets[k].owned)
+            net_give_up(k, NET_OK);
+    }
+    release(i);
+}
+
 CYW_CALL(int, close, uint32_t i) {
-    if (!used(i))
+    if (!net_used(i))
         return NET_E_STATE;
     uint32_t state = status[i].state;
-    if (state == NET_LISTENS) {
-        tcp_close(sockets[i].tcp);
-        for (int k = 0; k < CYW_NET_SOCKETS; k++)
-            if (status[k].state != NET_FREE && status[k].parent == i + 1)
-                give_up(k);
-        release(i);
-    } else if (sockets[i].kind == NET_TCP && state != NET_CONNECTED)
-        give_up(i);
-    else {
-        sockets[i].closed_at = cyw_time_ms();
+    sockets[i].owned = false;
+    if (state == NET_LISTENS)
+        close_listener(i);
+    else if (sockets[i].kind == NET_TCP && state != NET_CONNECTED)
+        net_give_up(i, NET_OK);
+    else if (sockets[i].protocol)
+        sockets[i].protocol->close(i);
+    else
         status[i].state = NET_CLOSING;  // step_tcp() and step_udp() go on
-    }
     return NET_OK;
 }
 
@@ -581,7 +645,7 @@ CYW_CALL(int, resolve, const char text[CYW_NET_NAME]) {
     err_t e = dns_gethostbyname(text, &a, on_name, (void *)(uintptr_t)asked);
     if (e == ERR_OK)
         on_name(text, &a, (void *)(uintptr_t)asked);
-    return e == ERR_INPROGRESS ? NET_OK : error_of(e);
+    return e == ERR_INPROGRESS ? NET_OK : net_error(e);
 }
 
 // ---- Main loop ----------------------------------------------------------------------------------
@@ -617,6 +681,8 @@ void cyw_loop(void) {
             continue;
         if (sockets[i].kind == NET_UDP)
             step_udp(i);
+        else if (sockets[i].protocol && status[i].state == NET_CONNECTED)
+            sockets[i].protocol->round(i);
         else
             step_tcp(i);
     }

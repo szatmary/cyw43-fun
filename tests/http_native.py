@@ -37,7 +37,7 @@ def setUpModule():
     flags += ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", *INCLUDES]
     flags += [f"-DHTTP_{name}_MS={ms}" for name, ms in MS.items()]
     test = ROOT / "tests/http"
-    common = [str(p) for p in HTTP.glob("*.c")]
+    common = [str(p) for p in HTTP.glob("*.c") if p.name != "http.c"]  # driver.c stands for that one
 
     def make(name, *files):
         subprocess.run(["cc", *flags, *(str(test / f) for f in files), *common, "-o", str(build / name)], check=True)

@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: MIT
+// Inside of the library on the Pico: what socket.c shares with the APIs of the protocols.
+#pragma once
+#define CYW_NET_NO_POSIX_NAMES
+#include "cyw_net.h"
+#include "cyw_net_chip.h"  // made from chip/net.c
+
+typedef struct {
+    bool open, nonblocking, read_ended, write_ended;
+    uint8_t kind;
+    uint32_t rx_out, tx_in;  // as in net_control_t
+    uint32_t rx_timeout_ms, tx_timeout_ms;  // 0 = none
+} net_fd_t;
+extern net_fd_t net_fds[CYW_NET_SOCKETS];
+
+typedef struct {
+    uint64_t start, checked, limit_us;  // limit 0 = none
+} net_wait_t;
+
+int net_fail(int e);                    // sets errno, gives -1
+int net_errno(int net_error);
+int net_outcome(int bus, int result);   // of a call of the chip: bus = error of the call itself
+bool net_valid(int fd);
+int net_look(int fd, net_status_t *s);
+int net_tell(int fd);                   // rx_out and tx_in to the chip
+int net_adopt(int fd, int kind, const net_status_t *s);
+net_wait_t net_wait_begin(uint32_t ms);
+int net_wait_more(net_wait_t *w, int late);  // before the next look. -1 = no use in waiting, see errno
