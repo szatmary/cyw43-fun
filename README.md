@@ -437,8 +437,11 @@ To build the examples, set `PICO_SDK_PATH` and run `cmake -S examples -B build -
 | `examples/` | the examples above, and `led`, a basic one |
 | `docs/registers.md` | known registers, with a confidence level for each entry |
 | `docs/psm.md` | PSM and its assembler, `tools/psm.py` |
+| `docs/compression.md` | ideas and measurements for packing the Wi-Fi firmware smaller |
 | `regs/` | register tables; `tools/gen_regs.py` generates the headers and the document |
 | `template/` | project template for `new_project.py` |
+| `tools/rom_dump.py` | reads the chip revision and checksums of the ROM through the monitor, and compares boards |
+| `tools/rom_gain.py` | how much smaller the packed Wi-Fi firmware gets with the ROM of a board as a dictionary |
 | `tests/offline.py` | generator, Python API and host tests with a simulated bus, using GCC and arm-none-eabi-gcc |
 | `tests/http_native.py` | HTTP of `modules/net/http` on a PC, with its sockets and with random input. Needs a C compiler with sanitizers |
 | `tests/mqtt_native.py` | MQTT engine of `modules/net` against a broker on the PC, and with random input |
