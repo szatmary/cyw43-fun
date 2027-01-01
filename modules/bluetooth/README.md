@@ -7,6 +7,8 @@ The Bluetooth host stack ([BTstack](https://github.com/bluekitchen/btstack), fro
 | option `CYW_NET_BLUETOOTH` of [modules/net](../net) | yes | no | 171 KB with TCP/IP, 4 sockets with rings of 4 KB |
 | alone | no | with `-DCYW_BT_CLASSIC=ON` | 78 KB of 512 KB, more with classic |
 
+`-DCYW_BT_BONDING=OFF` leaves pairing and bonding out, 23 KB less. `-DCYW_BT_HOMEKIT=ON` adds a [HomeKit accessory](../net/homekit).
+
 ```cmake
 include(/path/to/cyw43-fun/cyw43_fun.cmake)     # after pico_sdk_init()
 include(${CYW_ROOT}/modules/bluetooth/bluetooth.cmake)

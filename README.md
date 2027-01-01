@@ -296,7 +296,7 @@ This lets the chip answer network requests while the Pico is busy or stopped. `t
 
 ### Memory for sockets
 
-With `modules/net`, four CMake settings decide how much memory the sockets take in the chip, for example `cmake -DCYW_NET_SOCKETS=4 -DCYW_NET_RX_BYTES=4096 ...`. They apply to all sockets alike. HomeKit and ESPHome have smaller defaults, in brackets. With TLS the defaults are 3 sockets, 4096 bytes to receive and 8 packets.
+With `modules/net`, four CMake settings decide how much memory the sockets take in the chip, for example `cmake -DCYW_NET_SOCKETS=4 -DCYW_NET_RX_BYTES=4096 ...`. They apply to all sockets alike. HomeKit and ESPHome have smaller defaults, in brackets; with HomeKit over Bluetooth it is 3 sockets and 4 packets. With TLS the defaults are 3 sockets, 4096 bytes to receive and 8 packets.
 
 | Setting | Default | Allowed | |
 |---|---:|---|---|
@@ -396,6 +396,7 @@ The examples below have READMEs with requirements, test results and limitations.
 | [`tls`](examples/tls) | gets web pages over HTTPS. TLS and the check of the certificate run in the chip. Needs `-DCYW_NET_TLS=ON -DCYW_NET_HTTP=ON`, BearSSL and micro-ecc |
 | [`wifi_setup`](examples/wifi_setup) | a new device opens its own network with a page to enter the home network. Needs `-DCYW_NET_HTTP=ON -DCYW_NET_AP=ON` |
 | [`esphome`](examples/esphome) | the board in Home Assistant, like an ESPHome device. The protocol runs in the chip. Needs `-DCYW_NET_ESPHOME=ON` |
+| [`homekit`](examples/homekit) | the LED as a light in HomeKit, over Wi-Fi or Bluetooth LE. The protocol runs in the chip. For devices you make yourself, not certified by Apple. Needs `-DCYW_NET_HOMEKIT=ON` or `-DCYW_BT_HOMEKIT=ON` |
 | [`wifi_bare`](examples/wifi_bare) | WPA2 client without vendor firmware, 1 MB in about 1.4 s. An experiment; for products use the pico-sdk driver |
 
 | Thread and Zigbee | |
@@ -477,6 +478,11 @@ To build the examples, set `PICO_SDK_PATH` and run `cmake -S examples -B build -
 | `tests/ap_native.py` | DHCP and DNS server of the access point of `modules/net` with clients of its own, and with random input. Needs a C compiler with sanitizers |
 | `tests/mdns_native.py` | multicast DNS of `modules/net` with lwIP on a PC. Needs `PICO_SDK_PATH` |
 | `tests/esphome_native.py` | ESPHome native API of `modules/net` against aioesphomeapi on the PC, and with random input |
+| `tests/homekit_native.py` | HomeKit of `modules/net/homekit` on a PC, with a controller of its own, and with random input. Needs the Python package `cryptography` |
+| `tests/homekit_ble_native.py` | the same over Bluetooth LE |
+| `tests/homekit_ble.py` | HomeKit over Bluetooth LE: the chip program in the emulator, against Bumble. Needs `unicorn`, `bumble` and `cryptography` |
+| `tests/homekit_ble_board.py` | HomeKit over Bluetooth LE on a board, with a second one as the radio of the controller |
+| `tests/homekit_board.py` | HomeKit on a board, with `tests/homekit/board.c` on it and the PC as the controller |
 | `tests/emulate.py` | optional chip tests with Unicorn 2 after building examples with `-DCYW_GUARD=1` |
 | `tests/board.py` | board test through the monitor, about a minute |
 | `tests/air.py` | radio test with two boards running the monitor |

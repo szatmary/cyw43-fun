@@ -19,11 +19,12 @@ All network and Bluetooth protocol code runs in the chip. The Pico has only the 
 | `ap/` | access point with a DHCP and a DNS server, with the CMake option `CYW_NET_AP`. Both servers run in the chip |
 | `mdns/` | the device's name and services in the local network (multicast DNS, DNS-SD), with the CMake option `CYW_NET_MDNS`. Runs in the chip, for the Pico (`cyw_mdns.h`) and for protocols in the chip (`net_mdns.h`) |
 | `esphome/` | the device side of ESPHome's native API for Home Assistant, with the CMake option `CYW_NET_ESPHOME`. Runs in the chip; the Pico has one file descriptor for the device |
-| `crypto/` | Monocypher, X25519 in slices, random numbers, and SHA-256 with the chip's ROM |
+| `homekit/` | a HomeKit accessory, with the CMake option `CYW_NET_HOMEKIT`, or over Bluetooth LE with `CYW_BT_HOMEKIT`. Runs in the chip; the Pico has one file descriptor, see its [README](homekit/README.md) |
+| `crypto/` | Monocypher, X25519 and Ed25519 in slices, random numbers, and SHA-256 with the chip's ROM |
 | `net.cmake` | library `cyw_net` |
 
 `chip/net.h` is how a protocol gets between TCP and the rings of a socket; `chip/http.c` does so for HTTP
-(option `CYW_NET_HTTP`), `chip/mqtt.c` for MQTT (`CYW_NET_MQTT`). `chip/ap.c` is the second network interface. Without the options nothing of them is in the program. On the Pico, `socket.h` is the inside of
+(option `CYW_NET_HTTP`), `chip/mqtt.c` for MQTT (`CYW_NET_MQTT`) and `chip/homekit.c` for HomeKit (`CYW_NET_HOMEKIT`). `chip/ap.c` is the second network interface. Without the options nothing of them is in the program. On the Pico, `socket.h` is the inside of
 `socket.c` for such APIs.
 
 ## Data path
@@ -143,6 +144,25 @@ chip together with Bluetooth, ESPHome or HomeKit; CMake refuses that.
 - Multicast DNS only works in the station's network. Devices of the access point get no answer to names with `.local`.
 
 `tests/ap_native.py` tests both servers on the PC, `tests/ap.py` the whole with two boards.
+
+## HomeKit
+
+- `hk_pair.c` (pairing) and `hk_values.c` (the accessory's values) know no transport. `hk_ip.c` puts them on HTTP with
+  HomeKit's own encryption, with the HTTP engine of `http/`; `hk_ble.c` and `hk_ble_air.c` put them into GATT values and
+  the advertisement. All of it without sockets and clock; `chip/homekit.c` connects it to lwIP, and
+  `../bluetooth/chip/homekit.c` to the GATT server.
+- Over Bluetooth, the state number of the advertisement must never go back, also not after a restart. The store has a
+  limit 64 ahead, so the flash is written once in 64 changes.
+- The connections never get to the Pico. Encrypted requests are decrypted in place in the receive ring; replies wait in
+  the send ring until they are acknowledged. The Pico has only the listening socket, whose rings carry the description
+  of the accessory and the pairings.
+- No calculation runs longer than a few ms at a time: pair-setup needs seconds of big-number arithmetic (SRP with 3072
+  bits), done in slices by `hk_work()`, partly before a phone asks. X25519 and Ed25519 are in slices too, see
+  `crypto/crypto_slices.h`. Only the check of a signature, which has no secrets, takes a time that depends on the data.
+- The pairings are in the Pico's flash. The phone hears that pairing worked only after they are saved there.
+
+`tests/homekit_native.py` and `tests/homekit_ble_native.py` test the engine on the PC, `tests/homekit_ble.py` the chip
+program in an emulator, `tests/homekit_board.py` and `tests/homekit_ble_board.py` all of it on a board.
 
 ## Multicast DNS
 
