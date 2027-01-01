@@ -126,6 +126,6 @@ beacons, the rate from feedback, calibration with the temperature, and 802.11n.
   shared-memory words it touches; the meaning of many of its shared-memory words (timers, flags) is still inferred from
   use, not certain.
 - The contents and format of the CLM (country/power) blob beyond its role.
-- Most of the Bluetooth ROM that the patch calls into; we see the patch, not the ROM it extends.
+- What each function of the Bluetooth patch replaces, and how the vendor firmware shares the antenna between both radios.
 
 Per-area unknowns are listed at the end of each document.

@@ -184,7 +184,7 @@ Flash: 195 KB less than with the vendor firmware (both not packed).
 The vendor firmware knows the rules of each country. Ours does not, so it stays well below what is usual:
 
 - it sends only on the channel of the access point that it has heard;
-- 10 dBm at most, and lower where a rate is not clean at that power (planned for 48 and 54 Mb/s);
+- 10 dBm at most;
 - 20 MHz, and it waits for a free channel and a random time before each frame;
 - while it searches it only listens.
 
@@ -201,19 +201,19 @@ firmware.
 | | answer to RTS | board: 400 of 400 datagrams on a full channel, 46 of 200 before |
 | | queue for sending | board. No gain in speed proved |
 | | DMA straight into the block | board: 1 MB and UDP in both directions at home, no frame missing |
-| | choice of the rate | written, not tested |
+| | choice of the rate | tried, no gain, not built in: 24 Mb/s stays, see [the numbers](net-without-firmware.md#a-choice-of-the-rate-that-was-not-worth-it) |
 | | 802.11n | studied. Sending has the right length, receiving does not work |
 | | temperature, power saving | missing |
 | joining | WPA2, mixed WPA/WPA2, in the chip, coming back | board: after 2 and 12 s without the access point, and the Pico did nothing |
-| | new keys for the frames to everybody, and for ours | PC. Board: open since it is in the chip |
+| | new keys for the frames to everybody, and for ours | board: 44 and 27 new keys, one each second, all answered |
 | | WPA3, open networks, roaming | missing |
-| main loop | a round should be short | open: up to 73 ms were measured at home without TLS, the cause is not known |
+| main loop | a round should be short | open: up to 134 ms were measured at home without TLS, 114 of them in the interrupt |
 | pool | received packets and data to send | board: all blocks came back. Never without a free one |
 | | TLS records of 16 KB | board, one connection at a time. Several that wait for memory: PC, random tests |
-| TCP/IP | TCP, UDP, DHCP, DNS, ping | board: all with the pool, DNS before it. 1 MB at 350 to 380 KB/s each way, with lwIP 190 to 290 |
+| TCP/IP | TCP, UDP, DHCP, DNS, ping | board: all with the pool, DNS before it. 1 MB at 195 to 410 KB/s each way, depending on the channel, with lwIP 190 to 290 in one run |
 | sockets | as with the vendor firmware | board: 7 cases of `tests/net.py` with the pool, more before it |
 | TLS | client 1.2 | board: all of `tests/tls.py` but MQTT. 1 MB at 110 to 220 KB/s, a handshake in 0.33 s, 0.07 s with an old session. Open: a round of the main loop took up to 175 ms during a transfer |
-| HTTP | client, also over TLS, and server | board. Open: of 160 requests by 20 clients at once that keep their connections, 155 or 156 got an answer, with lwIP 138 |
+| HTTP | client, also over TLS, and server | board. Open: of 160 requests by 20 clients at once that keep their connections, 155 or 156 got an answer, with lwIP and the vendor firmware 138 |
 | MQTT | | not yet with our TCP/IP |
 | waiting | signal to the Pico | board: `on_ready`, 300 of 300 signals came |
 | | chip sleeps until the next timer | planned. Of no use before the radio has an interrupt for each frame: today one each 10 us wakes it |
@@ -221,9 +221,12 @@ firmware.
 
 ## Next, from the bottom up
 
-1. Choice of the rate; what makes a round of the main loop long.
-2. HTTP and MQTT on all of this.
-3. Later: 802.11n, temperature, power saving between beacons, an interrupt for each frame and not each 10 us, then sleep of the chip.
+1. Less time in the interrupt, which makes a round of the main loop long. The time on air that we reserve, and that others reserve.
+2. MQTT on all of this. Several TLS connections that wait for memory, on a board.
+3. Sleep between beacons, calibration with the temperature.
+4. Later: 802.11n, an interrupt for each frame and not each 10 us, then sleep of the chip between frames.
+
+The reasons for 1, 3 and 4 are in [stock-gaps.md](stock-gaps.md).
 
 ## Decisions
 
@@ -235,6 +238,7 @@ firmware.
 | the chip keeps data until it is acknowledged | it cannot read the RAM of the Pico, and a busy program must not stop repeats |
 | TLS in the chip, HTTP and MQTT on the Pico | keys and checks belong where the data is. The place of HTTP and MQTT is to be compared once this is stable |
 | a look each 10 us, no microcode of our own | works, and was quick to build. It costs CPU time and sleep, see "Later" |
+| the MAC gets what needs microseconds or is the same for each frame, the CPU keeps what is a decision | planned as experiments: a program of a few instructions in the PSM that wakes the CPU for a frame, and the AES of the MAC also for short frames. Retries, ping and TCP stay with the CPU. See [stock-gaps.md](stock-gaps.md) |
 | the standard headers stay | `stdint.h`, `stdbool.h` and `stddef.h` contain no code. Of the C library about 2 KB are in the program (measured), and `memcpy()`, `memset()` and `printf()` are our own |
 | no update over the air | not wanted |
 | Zigbee, Thread with Matter, SDR, and LoRa at 2.4 GHz later, each as a firmware of its own | wanted back, not now. They need the radio, but neither Wi-Fi nor our TCP/IP, so `firmware/radio` must stay usable alone. Their code is in the history, last in commit 284eb92 |
