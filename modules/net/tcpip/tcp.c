@@ -172,6 +172,7 @@ static void over(tip_socket_t *s, tip_error_t error) {
         return;
     }
     tip_forget_later(s);
+    s->inserted = 0;
     while (s->tx && (s->tx->bytes || !s->lent))  // whoever writes into the others does not know yet
         tip_sent_bytes(s, s->tx->bytes);
     s->counts = false;
@@ -188,6 +189,12 @@ void tip_abort(tip_socket_t *s) {
     if (s->state == TIP_OPEN || s->state == TIP_ANSWERS)
         send_reset(s);
     tip_forget(s);
+}
+
+void tip_break(tip_socket_t *s) {
+    if (s->state == TIP_OPEN || s->state == TIP_ANSWERS)
+        send_reset(s);
+    over(s, TIP_RESET);
 }
 
 static void remember(const tip_socket_t *s) {

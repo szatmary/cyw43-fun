@@ -29,7 +29,7 @@ static void invariants(void) {
         if (s->state < TIP_CONNECTS || s->state > TIP_OPEN)
             continue;
         MUST(after(s->nxt, s->una) >= 0 && after(s->max, s->nxt) >= 0);
-        MUST(s->ready - s->una == bytes + (s->state != TIP_OPEN));  // the SYN
+        MUST(s->ready - s->una == bytes + s->inserted + (s->state != TIP_OPEN));  // the SYN
         MUST(after(s->max, s->ready) <= (s->end_wanted && !s->end_acked));
         MUST(after(s->rcv_adv, s->rcv_nxt) >= 0 && s->rcv_adv - s->rcv_nxt <= TIP_WINDOW * TIP_MSS);
         MUST(s->mss >= 64 && s->mss <= TIP_MSS && (s->state != TIP_OPEN || s->cwnd));

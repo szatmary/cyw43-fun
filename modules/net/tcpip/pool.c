@@ -173,7 +173,25 @@ void tip_written(tip_socket_t *s, uint32_t bytes) {
     }
 }
 
-void tip_copy_out(const tip_socket_t *s, uint32_t at, uint8_t *to, uint32_t bytes) {
+uint8_t *tip_ahead(const tip_socket_t *s, uint32_t at, uint32_t *bytes) {
+    tip_block_t *b = to_fill(s);
+    for (; at >= room_in(b); b = b->next)
+        at -= room_in(b);
+    *bytes = room_in(b) - at;
+    return b->data + b->start + b->bytes + at;
+}
+
+bool tip_insert(tip_socket_t *s, const void *data, uint32_t bytes) {
+    if (s->inserted)
+        return false;
+    memcpy(s->insert, data, bytes);
+    s->inserted = bytes;
+    s->insert_at = s->ready;
+    s->ready += bytes;
+    return true;
+}
+
+static void copy_blocks(const tip_socket_t *s, uint32_t at, uint8_t *to, uint32_t bytes) {
     const tip_block_t *b = s->tx;
     for (; bytes; b = b->next) {
         uint32_t n = at < b->bytes ? least(b->bytes - at, bytes) : 0;
@@ -182,6 +200,20 @@ void tip_copy_out(const tip_socket_t *s, uint32_t at, uint8_t *to, uint32_t byte
         to += n;
         bytes -= n;
     }
+}
+
+void tip_copy_out(const tip_socket_t *s, uint32_t at, uint8_t *to, uint32_t bytes) {
+    uint32_t before = s->inserted ? s->insert_at - s->una : ~0u, n = at < before ? least(bytes, before - at) : 0;
+    copy_blocks(s, at, to, n);
+    if (n == bytes)
+        return;
+    at += n;
+    to += n;
+    bytes -= n;
+    n = at - before < s->inserted ? least(bytes, before + s->inserted - at) : 0;
+    if (n)
+        memcpy(to, s->insert + (at - before), n);
+    copy_blocks(s, at + n - s->inserted, to + n, bytes - n);
 }
 
 static void free_block(tip_socket_t *s) {
@@ -193,6 +225,14 @@ static void free_block(tip_socket_t *s) {
 }
 
 void tip_sent_bytes(tip_socket_t *s, uint32_t bytes) {
+    uint32_t before = s->insert_at - s->una;
+    if (s->inserted && bytes > before) {
+        uint32_t n = least(bytes - before, s->inserted);
+        s->insert_at += n;
+        s->inserted -= n;
+        memmove(s->insert, s->insert + n, s->inserted);
+        bytes -= n;
+    }
     for (tip_block_t *b; (b = s->tx);) {
         uint32_t n = least(bytes, b->bytes);
         b->start += n;

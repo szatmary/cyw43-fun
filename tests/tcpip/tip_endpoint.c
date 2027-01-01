@@ -73,6 +73,10 @@ void tip_leased(const tip_lease_t *lease) {
     (void)lease;
 }
 
+void tip_time_is(uint32_t seconds) {
+    (void)seconds;
+}
+
 static void start(const host_t *h) {
     host = *h;
     random_state = h->seed;

@@ -1,6 +1,6 @@
 """Tests the TCP/IP of modules/net/tcpip on this PC, without a board: python tests/tcpip_native.py.
 
-Single segments (tcpip/states.c), DHCP and DNS (tcpip/services.c), random ones (tcpip/fuzz.c), and whole connections through a simulated network, with
+Single segments (tcpip/states.c), DHCP, DNS and the time (tcpip/services.c), random ones (tcpip/fuzz.c), and whole connections through a simulated network, with
 itself and with lwIP on the other side (tcpip/sim.c). Everything random starts from a number, so it can be repeated.
 Needs a C compiler with sanitizers, and PICO_SDK_PATH for lwIP. --long MINUTES runs new random cases for so long."""
 
@@ -37,7 +37,7 @@ def setUpModule():
     temporary = tempfile.TemporaryDirectory()
     folder = Path(temporary.name)
     ours = ["-Wall", "-Wextra", "-Wno-sign-compare", "-Wno-missing-field-initializers", "-Wno-unused-function", "-Werror",
-            f"-I{TCPIP}"]
+            "-DTIP_ASKERS=2", f"-I{TCPIP}"]
     library, sources = ["-shared", "-fPIC"], sorted(TCPIP.glob("*.c"))
     lwip = ["-Wno-macro-redefined", "-Wno-address", *library, f"-I{ROOT / 'modules/net/chip'}", f"-I{ROOT / 'modules/net'}",
             f"-I{LWIP / 'include'}", HERE / "lwip_endpoint.c", LWIP / "netif/ethernet.c",

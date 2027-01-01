@@ -499,12 +499,8 @@ CYW_CALL(int, close, uint32_t i) {
 CYW_CALL(int, reset, uint32_t i) {  // ends a connection at once. close() has to follow
     if (!used(i) || sides[i].kind != NET_TCP || status[i].state == NET_LISTENS)
         return NET_E_STATE;
-    take_read(i);
-    tip_abort(&tip.sockets[i]);
-    status[i].error = NET_E_RESET;
-    publish();
-    status[i].state = NET_ENDED;
-    return NET_OK;
+    tip_break(&tip.sockets[i]);
+    return NET_OK;  // step_tcp() tells it
 }
 
 // A server does not answer a name with an empty part or one longer than 63, and the Pico would wait
@@ -523,7 +519,7 @@ static bool valid_name(const char *text) {
 }
 
 static void tell_name(void) {
-    uint32_t ip, state = tip_dns_answer(&ip);
+    uint32_t ip, state = tip_dns_answer(0, &ip);
     if (name.state != NAME_WAITS || state == NAME_WAITS)
         return;
     name.ip = ip;
@@ -537,7 +533,7 @@ CYW_CALL(int, resolve, const char text[CYW_NET_NAME]) {
         return NET_OK;
     }
     tip.now = cyw_time_ms();
-    tip_dns_ask(text);
+    tip_dns_ask(0, text);
     name.state = NAME_WAITS;
     tell_name();
     return NET_OK;

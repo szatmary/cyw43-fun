@@ -5,6 +5,7 @@
 //   tcp.c   TCP
 //   dhcp.c  asks for an address
 //   dns.c   asks for the address of a name
+//   time.c  asks for the time of day
 //   pool.c  who gets how much of the shared memory
 // Received data stays in the packet in which it came. ../TIGHT.md has the design, and where this differs from the RFCs.
 #pragma once
@@ -42,6 +43,12 @@
 #ifndef TIP_ARP
 #define TIP_ARP       8
 #endif
+#ifndef TIP_SHARE_BLOCKS
+#define TIP_SHARE_BLOCKS 1  // each socket can always have so many, whatever the others do
+#endif
+#ifndef TIP_ASKERS
+#define TIP_ASKERS    1     // who can ask for a name at the same time. time.c needs 2
+#endif
 
 enum {
     TIP_MSS = 1460,
@@ -50,9 +57,9 @@ enum {
     TIP_DATAGRAM = 1472,
     // Each socket can always have so much, whatever the others do
     TIP_SHARE_PACKETS = TIP_PACKETS >= 3 * TIP_SOCKETS ? 2 : 1,
-    TIP_SHARE_BLOCKS = 1,
+    TIP_INSERT = 32,
 };
-_Static_assert(TIP_PACKETS >= TIP_SOCKETS && TIP_BLOCKS >= TIP_SOCKETS, "there must be a share for each socket");
+_Static_assert(TIP_PACKETS >= TIP_SOCKETS && TIP_BLOCKS >= TIP_SOCKETS * TIP_SHARE_BLOCKS, "there must be a share for each socket");
 _Static_assert(TIP_WINDOW >= 2 && TIP_WINDOW <= 44 && TIP_SENDING >= TIP_SHARE_BLOCKS, "");
 
 // Addresses are in network byte order, ports in that of the host. Differences of sequence numbers and times are signed
@@ -138,6 +145,9 @@ typedef struct {
     uint8_t sending;         // blocks in use
     uint8_t held;            // packets in use
     tip_block_t *tx;
+    // From tip_insert(), what is not acknowledged of it. It stands between the bytes of the blocks
+    uint32_t insert_at;
+    uint8_t inserted, insert[TIP_INSERT];
     // Receiving
     uint32_t rcv_nxt, rcv_adv;  // rcv_adv: end of the window we told them
     uint32_t end_at;
@@ -205,6 +215,7 @@ bool tip_connect(tip_socket_t *s, uint32_t ip, uint16_t port);  // false = no su
 void tip_end(tip_socket_t *s);     // no more data to send
 void tip_close(tip_socket_t *s);   // the same, and nobody reads. What is to be sent still goes out
 void tip_abort(tip_socket_t *s);   // resets the connection, and frees the socket
+void tip_break(tip_socket_t *s);   // resets it, and what was received can still be read: TIP_OVER with TIP_RESET
 // The data is in s->rx, with s->rx->bytes at tip_piece_data(). Gives `bytes` of it back
 void tip_read(tip_socket_t *s, uint32_t bytes);
 void tip_read_datagram(tip_socket_t *s);  // the first one
@@ -216,6 +227,13 @@ void tip_written(tip_socket_t *s, uint32_t bytes);  // so many of them are there
 uint8_t *tip_grant(tip_socket_t *s);
 bool tip_may_send(const tip_socket_t *s, uint32_t blocks);  // so many calls of tip_grant() will work
 
+// The byte `at` bytes behind what tip_written() knows, and how many follow it there: for data that is changed in its place
+// before that. Only what was written, or is in granted blocks
+uint8_t *tip_ahead(const tip_socket_t *s, uint32_t at, uint32_t *bytes);
+// At most TIP_INSERT bytes after all that tip_written() knows, also when somebody else writes into the blocks. They are
+// copied. False = the last ones are not acknowledged yet
+bool tip_insert(tip_socket_t *s, const void *data, uint32_t bytes);
+
 typedef enum { TIP_SENT, TIP_LATER, TIP_NO_HOST } tip_sent_t;
 // The first `bytes` in the blocks of s as one datagram. TIP_LATER: ask again in the next round
 tip_sent_t tip_send_datagram(tip_socket_t *s, uint32_t ip, uint16_t port, uint32_t bytes);
@@ -223,7 +241,7 @@ tip_sent_t tip_send_datagram(tip_socket_t *s, uint32_t ip, uint16_t port, uint32
 uint8_t *tip_datagram_new(const tip_ends_t *e, uint32_t bytes, tip_sent_t *why);
 bool tip_datagram_go(const tip_ends_t *e, uint32_t bytes, uint32_t ttl);
 
-// ---- Services (dhcp.c, dns.c) --------------------------------------------------------------------
+// ---- Services (dhcp.c, dns.c, time.c) ------------------------------------------------------------
 
 typedef struct {
     uint32_t ip, mask, gateway, dns[2];  // 0 = none
@@ -237,14 +255,22 @@ bool tip_dhcp_in(const tip_ends_t *e, const uint8_t *data, uint32_t bytes);
 
 typedef enum { TIP_NAME_IDLE, TIP_NAME_WAITS, TIP_NAME_FOUND, TIP_NAME_UNKNOWN, TIP_NAME_NO_ANSWER } tip_name_t;
 void tip_dns_servers(const uint32_t ip[2]);
-void tip_dns_ask(const char *name);  // one at a time: the last one counts. At most 127 letters, with .local by multicast
-tip_name_t tip_dns_answer(uint32_t *ip);
+// who: below TIP_ASKERS, each has one question: the last one. At most 127 letters, with .local by multicast
+void tip_dns_ask(uint32_t who, const char *name);
+tip_name_t tip_dns_answer(uint32_t who, uint32_t *ip);
 void tip_dns_round(void);
 bool tip_dns_in(const tip_ends_t *e, const uint8_t *data, uint32_t bytes);
+
+// SNTP. It asks for its name with tip_dns_ask(1, ...)
+void tip_time_ask(const char *server);  // there is a network: asks now, and then every hour. The name must stay
+void tip_time_round(void);
+bool tip_time_in(const tip_ends_t *e, const uint8_t *data, uint32_t bytes);
 
 // ---- What the platform has -----------------------------------------------------------------------
 
 void tip_leased(const tip_lease_t *lease);  // by tip_dhcp_round() and tip_dhcp_in(). ip 0 = it is not ours any more
+
+void tip_time_is(uint32_t seconds);         // by tip_time_in(): Unix time
 
 uint8_t *tip_frame_new(uint32_t bytes);   // one at a time, 2 bytes before a multiple of 4. NULL = not now
 bool tip_frame_send(uint32_t net);        // the one from tip_frame_new(). False = it got lost

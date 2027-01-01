@@ -954,6 +954,50 @@ static void lent_blocks(void) {  // somebody else writes into them, and may do s
     SAME(one->sending, 0);
 }
 
+// The other bytes are the pattern too. Cut and acknowledged at every place
+static void inserted(void) {
+    enum { BEFORE_ = 20, INSIDE = 31, AFTER = 20, ALL = BEFORE_ + INSIDE + AFTER };
+    for (uint32_t mss = 1; mss <= ALL; mss += 7)
+        for (uint32_t cut = 0; cut <= ALL; cut++) {
+            open_();
+            one->lent = true;
+            one->nodelay = true;
+            uint8_t with[INSIDE], got[ALL];
+            put(one, BEFORE_);
+            for (uint32_t i = 0; i < INSIDE; i++)
+                with[i] = byte_at(one->ready + i);
+            SAME(tip_insert(one, with, INSIDE), true);
+            SAME(tip_insert(one, with, 1), false);
+            put(one, AFTER);
+            for (uint32_t at = 0; at < ALL; at += mss)
+                tip_copy_out(one, at, got + at, least(mss, ALL - at));
+            for (uint32_t i = 0; i < ALL; i++)
+                SAME(got[i], byte_at(isn + 1 + i));
+            rounds();
+            forget_sent();
+            send_segment(in(HIS + 1, isn + 1 + cut, A, 0));
+            tip_copy_out(one, 0, got, ALL - cut);
+            for (uint32_t i = 0; i < ALL - cut; i++)
+                SAME(got[i], byte_at(isn + 1 + cut + i));
+            send_segment(in(HIS + 1, isn + 1 + ALL, A, 0));
+            SAME(one->una == one->ready && !one->inserted, true);
+            SAME(tip_insert(one, with, INSIDE), true);
+            send_segment(in(HIS + 1, isn + 1 + ALL, R | A, 0));
+            SAME(one->state, TIP_OVER);
+        }
+}
+
+static void broken(void) {  // what was received before can still be read
+    open_();
+    send_segment(in(HIS + 1, isn + 1, A, 50));
+    forget_sent();
+    tip_break(one);
+    GIVES(R | A, isn + 1, HIS + 51, 0);
+    SAME(one->state, TIP_OVER);
+    SAME(one->error, TIP_RESET);
+    SAME(take_all(one, HIS + 1), 50);
+}
+
 static void fair(void) {  // what one, two and all sockets get of the blocks
     listen_();
     uint32_t n, rest = TIP_BLOCKS - (TIP_SOCKETS - 1) * TIP_SHARE_BLOCKS;
@@ -1308,7 +1352,7 @@ static const struct {
              {"acks", acks}, {"old_numbers", old_numbers}, {"blind", blind}, {"urgent", urgent}, {"window", window}, {"their_window", their_window_},
              {"nagle", nagle}, {"lost", lost}, {"keepalive", keepalive}, {"no_memory", no_memory}, {"share", share}, {"fair", fair}, {"lent_blocks", lent_blocks},
              {"last_block", last_block}, {"small_datagrams", small_datagrams},
-             {"udp", udp}, {"udp_filters", udp_filters}, {"nets", nets}, {"arp", arp}, {"below", below}, {"address", address}};
+             {"inserted", inserted}, {"broken", broken}, {"udp", udp}, {"udp_filters", udp_filters}, {"nets", nets}, {"arp", arp}, {"below", below}, {"address", address}};
 
 int main(int n, char **a) {
     setvbuf(stdout, NULL, _IOLBF, 0);

@@ -83,7 +83,7 @@ tip_socket_t *tip_accepts(tip_socket_t *listener) {
 }
 
 bool tip_datagram(const tip_ends_t *e, const uint8_t *data, uint32_t bytes) {
-    return tip_dhcp_in(e, data, bytes) || tip_dns_in(e, data, bytes) || e->port == 68;
+    return tip_dhcp_in(e, data, bytes) || tip_dns_in(e, data, bytes) || tip_time_in(e, data, bytes) || e->port == 68;
 }
 
 static tip_lease_t leased;
@@ -93,6 +93,12 @@ void tip_leased(const tip_lease_t *lease) {
     leased = *lease;
     leases++;
     tip_address(0, lease->ip, lease->mask, lease->gateway);
+}
+
+static uint32_t unix_time;
+
+void tip_time_is(uint32_t seconds) {
+    unix_time = seconds;
 }
 
 static void receive(const uint8_t *bytes, uint32_t n) {
