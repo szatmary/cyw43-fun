@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HTTP = ROOT / "pico/http"
 PC = ROOT / "tests/pc"
 INCLUDES = [f"-I{PC}", f"-I{ROOT / 'pico/sockets'}", f"-I{HTTP}"]
-MS = dict(IDLE=2000, REQUEST=3000, STALL=2500, LINGER=300)  # shorter than normal, but enough for a busy PC
+MS = dict(IDLE=2000, REQUEST=3000, STALL=2500, RATE=4000, LINGER=300)  # shorter than normal, but enough for a busy PC
 HEAD_MAX = 2048
 BIG = bytes((i * 7 + i // 251) & 255 for i in range(100000))
 build = Path()
@@ -355,6 +355,26 @@ class Server(unittest.TestCase):
         body = self.connect()
         body.sendall(b"POST /echo HTTP/1.1\r\nHost: h\r\nContent-Length: 9\r\n\r\nabc")
         self.assertIn(b" 408 ", self.timed(body, MS["STALL"], MS["STALL"] + MS["LINGER"]))
+
+    def test_slow_bodies(self):
+        """Each period needs HTTP_RATE_BYTES or the rest of the body, so a few bytes now and then are not enough"""
+        head = b"POST /echo HTTP/1.1\r\nHost: h\r\nConnection: close\r\nContent-Length: %d\r\n\r\n"
+        drip, honest = self.connect(), self.connect()
+        drip.sendall(head % 1000)
+        honest.sendall(head % 4800)
+        start, dripped, sent = time.monotonic(), None, 0
+        while sent < 4800:  # 800 bytes/s, so two periods, the second with less than it would need
+            honest.sendall(bytes(160))
+            sent += 160
+            if not dripped:
+                with contextlib.suppress(OSError):
+                    drip.sendall(b"x")
+                if select.select([drip], [], [], 0)[0]:
+                    dripped = time.monotonic() - start, drip.recv(1000)
+            time.sleep(0.2)
+        self.assertTrue(read_all(honest).endswith(b"\r\n\r\n" + bytes(4800)))
+        self.assertIn(b" 408 ", dripped[1])
+        self.assertTrue(MS["RATE"] - 50 <= dripped[0] * 1000 <= MS["RATE"] + 700, dripped)
 
     def test_busy_server(self):
         """While the program makes no calls the time of its clients does not run. Afterwards it does"""

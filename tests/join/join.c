@@ -21,6 +21,8 @@ static const uint8_t llc[8] = {0xaa, 0xaa, 3, 0, 0, 0, 8, 0}, llc_keys[8] = {0xa
 uint32_t now_us = 1;
 static uint8_t sent[WMAC_MOST], ptk[60], counter[8];
 static uint32_t sent_bytes, packets, links, random_state = 1;
+static uint8_t mac_key[16];
+static uint32_t mac_number;
 static uint64_t number;     // of the last frame that the access point has encrypted
 
 static uint32_t dice(uint32_t n) {
@@ -60,7 +62,7 @@ void back(back_t *b, uint8_t block[16]) {  // the same forwards
 }
 
 void key(const uint8_t k[16], uint32_t n) {
-    (void)k, (void)n;
+    memcpy(mac_key, k, 16), mac_number = n;
 }
 
 void radio_tune(uint32_t channel) {
@@ -192,13 +194,8 @@ static void give_plain(const uint8_t *message, uint32_t n) {
 
 enum { SEARCH, AUTH, ASKED, KEYS_1, KEYS_3, UP };
 
-static void go_to(int state) {  // from the beginning
-    uint8_t f[WMAC_MOST], pmk[32] = {5};
-    join_leave();
-    wpa_pmk(pmk);
-    join_network("net");
-    if (state == SEARCH)
-        return;
+static void climb(int state) {  // from SEARCH
+    uint8_t f[WMAC_MOST];
     do {
         give(f, make_beacon(f, 1000));
         now_us += 150001;
@@ -229,12 +226,38 @@ static void go_to(int state) {  // from the beginning
     MUST(join_up());
 }
 
+static void go_to(int state) {  // from the beginning
+    uint8_t pmk[32] = {5};
+    join_leave();
+    wpa_pmk(pmk);
+    join_network("net");
+    if (state != SEARCH)
+        climb(state);
+}
+
 // ---- The tests ------------------------------------------------------------------------------------
 
 static bool taken(const uint8_t *f, uint32_t bytes) {
     uint32_t before = packets;
     give(f, bytes);
     return packets != before;
+}
+
+static void keys_end(void) {
+    static const uint8_t none[16];
+    uint8_t out[256], m[512];
+    bool new_keys;
+    go_to(UP);
+    MUST(mac_number && !memcmp(mac_key, ptk + 32, 16));
+    now_us += 5000001;
+    join_step();
+    MUST(!join_up());
+    climb(UP);  // it comes back by itself
+    join_leave();
+    MUST(!mac_number && !memcmp(mac_key, none, 16));
+    join_network("net");
+    climb(KEYS_3);
+    MUST(!wpa_message(m, message_3(m), out, &new_keys));  // without the key of the network
 }
 
 static void only_encrypted(void) {
@@ -371,6 +394,7 @@ int main(int n, char **a) {
     random_state = n > 2 ? atoi(a[2]) : 1;
     join_begin(me);
     wpa_seed(seed);
+    keys_end();
     only_encrypted();
     same_key_again();
     out_of_order();

@@ -223,14 +223,17 @@ Open, and to be reviewed by somebody else before daily use:
 - **Forged management frames.** Anybody near can end the connection with a forged goodbye, as with every client without PMF.
   Worse than with the firmware: a forged beacon with an older clock also ends it, because `join.c` takes that for a
   restart of the access point.
-- **Keys**: that of the network goes over the bus to the chip in the clear. Nothing wipes it there, nor those of the frames,
-  when the network is left.
-- **Random numbers** for the key exchange are the HMAC-SHA1 of a counter, with a key from `pico_rand` at each start. They go over
-  the air in the clear and only must not repeat, so the weakness that [protocols.md](protocols.md) sees in `pico_rand`
-  matters less here than for TLS.
+- **Keys**: that of the network goes over the bus to the chip in the clear. `radio_leave()` wipes it there, and those of the
+  frames; a frame that still waits keeps its own copy until it is sent. Coming back by itself needs the key of the network, so
+  losing the network does not wipe it. The registers of the AES in the MAC keep the key of the last frame, until another one is sent.
+- **Random numbers** for the key exchange are the HMAC-SHA1 of a counter, with a key from `cyw_random()` at each start, see
+  [protocols.md](protocols.md).
 - **AES in the ROM** uses tables, and its time depends on the data. The firmware uses hardware.
 - **The parsers** for beacons, the answers to join and the key messages take bytes from strangers. `tests/join_native.py` gives
   them short and random ones.
+- **The key for broadcasts** is known to everybody who has joined. With it a neighbour can make a frame to everybody that carries a
+  packet with our own address, past an access point that keeps its clients apart. Our TCP and ICMP do not take such a packet, UDP
+  does: so an answer of DNS, DHCP or SNTP can come that way too, and has to have the right ports and numbers as always.
 - **TKIP for broadcasts** is as weak as with every client of such a network. Message 3 of the keys must repeat the security
   element of the beacon, so a forged beacon cannot make us take TKIP where the network has AES. Failures are not reported to the
   access point, as IEEE 802.11 wants: the known attacks use this report.

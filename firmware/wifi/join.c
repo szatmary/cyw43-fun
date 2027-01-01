@@ -256,6 +256,7 @@ void join_leave(void) {
         looked = radio_us();  // it goes out before the radio changes the channel
     }
     search();
+    wpa_forget();
     go(OFF);
 }
 

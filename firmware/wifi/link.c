@@ -18,6 +18,7 @@ enum { PACKETS = 8 };
 #include "link.h"
 #include "mac.h"
 #include "radio.h"
+#include "wipe.h"
 #include "wpa.h"
 
 enum { HEAD = 24, LLC = 6, ETHERNET = 12 };  // the last without the type
@@ -247,6 +248,7 @@ CYW_CALL(void, radio_enter, const link_network_t *n) {
     radio_leave();
     wpa_pmk(n->key);
     join_network(n->name);
+    wipe((void *)n, sizeof *n);  // the arguments stay until the next call that has some
 }
 
 CYW_CALL(void, radio_count, wmac_count_t *c) {  // of wmac.c

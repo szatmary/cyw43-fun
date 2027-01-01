@@ -394,6 +394,19 @@ class Mdns(unittest.TestCase):
         self.d.receive(ask[:2] + b"\2" + ask[3:])
         self.assertEqual(len(self.d.packets(3000)), 1)
 
+    def test_known_answers_again_and_again(self):
+        """Each time the answer is due, and then not any more. That must not leave a timer each time: there are only a few"""
+        self.lamp()
+        data = encode("My lamp._hap._tcp.local")
+        known = (struct.pack(">6H", 0, 0, 1, 1, 0, 0) + encode("_hap._tcp.local") + struct.pack(">HH", PTR, 1) +
+                 encode("_hap._tcp.local") + struct.pack(">HHIH", PTR, 1, 4500, len(data)) + data)
+        for _ in range(20):
+            self.d.receive(question("_hap._tcp.local", PTR))
+            self.d.receive(known)
+        self.assertEqual(self.d.packets(3000), [])
+        self.d.receive(question("_hap._tcp.local", PTR))
+        self.assertEqual(len(self.d.packets(3000)), 1)
+
     def test_no_ipv6(self):
         self.lamp()
         self.d.receive(question("lamp.local", 28))

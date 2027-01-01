@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // The calls of cyw_esphome.h on the Pico: hands records to the chip, see esphome_types.h and chip/esphome.c.
 #include <string.h>
-#include "pico/rand.h"
+#include "../../firmware/crypto/monocypher.h"
+#include "../../pico/random/cyw_random.h"
 #include "../../pico/sockets/socket.h"
 #include "cyw_esphome.h"
 #include "esphome_args.h"
@@ -24,15 +25,13 @@ static int set_up(int fd, const esphome_device_info_t *device) {
     if (cyw_net_info(&info))
         return -1;
     memcpy(setup.mac, info.mac, sizeof setup.mac);
-    for (int i = 0; i < 4; i++) {
-        uint64_t random = get_rand_64();
-        memcpy(setup.seed + 8 * i, &random, sizeof random);
-    }
     struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(setup.port)};
     if (cyw_setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on) || cyw_bind(fd, (struct sockaddr *)&a, sizeof a))
         return -1;
+    if (!cyw_random(setup.seed))
+        return net_fail(EIO);
     e = cyw_net_chip_esphome_open(fd, &setup, &r);
-    memset(&setup, 0, sizeof setup);
+    crypto_wipe(&setup, sizeof setup);
     if (net_outcome(e, r) < 0)
         return -1;
     for (count = 0; count < device->count; count++) {

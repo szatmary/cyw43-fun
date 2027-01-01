@@ -76,6 +76,21 @@ static uint32_t crc32(uint32_t crc, const uint8_t *data, uint32_t n) {  // as in
 
 // ---- Connections --------------------------------------------------------------------------------
 
+// What the command "verify" has chosen for the next connections. Prints each time it has to decide
+static struct {
+    int how;            // 0 = nothing, 1 = it returns first_fault, 2 = by the hash of the key
+    uint8_t hash[32];
+    int refusal;        // errno
+} verifier;
+
+static int verify(void *arg, int first_fault, const uint8_t key_hash[32]) {
+    printf("decides %d ", first_fault);
+    for (int i = 0; i < 32; i++)
+        printf("%02x", key_hash[i]);
+    printf("\n");
+    return verifier.how == 1 ? first_fault : memcmp(key_hash, arg, 32) ? verifier.refusal : 0;
+}
+
 static int begin(const char *name, const char *ip, uint32_t port, bool wait) {
     struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(port)};
     inet_pton(AF_INET, ip, &a.sin_addr);
@@ -85,6 +100,7 @@ static int begin(const char *name, const char *ip, uint32_t port, bool wait) {
     cyw_nonblock(fd, !wait);
     bool tls = strcmp(name, "-");
     if ((tls && cyw_setsockopt(fd, SOL_TLS, TLS_HOSTNAME, name, strlen(name))) ||
+        (tls && verifier.how && cyw_tls_on_verify(fd, verify, verifier.hash)) ||
         (cyw_connect(fd, (struct sockaddr *)&a, sizeof a) && errno != EINPROGRESS)) {
         int e = errno;
         cyw_closesocket(fd);
@@ -241,7 +257,8 @@ static int two(const char *name, const char *ip, uint32_t port) {
 #ifdef CYW_NET_MQTT
 static int mqtt(const char *host, uint32_t port, const char *name, uint32_t count) {
     static mqtt_message_t m;
-    int fd = mqtt_open(host, port, &(mqtt_options_t){.user = "u", .password = "right", .tls_name = name});
+    int fd = mqtt_open(host, port, &(mqtt_options_t){.user = "u", .password = "right", .tls_name = name,
+                                                     .tls_verify = verifier.how ? verify : NULL, .tls_arg = verifier.hash});
     if (fd < 0)
         return -1;
     int r = mqtt_subscribe(fd, "test/#", 1);
@@ -332,6 +349,13 @@ static int command(char *line) {
         cyw_tls_roots(roots, count_of(roots));
         return 0;
     }
+    if (IS("verify")) {  // how hash errno
+        verifier.how = v1;
+        verifier.refusal = v3;
+        return from_hex(a[2], verifier.hash, sizeof verifier.hash);
+    }
+    if (IS("late"))  // after connect()
+        return cyw_tls_on_verify(v1, verify, NULL);
     if (IS("open"))
         return begin(a[1], a[2], v3, true);
     if (IS("one"))
@@ -381,7 +405,8 @@ static int command(char *line) {
         char agent[64] = "";
         if (*a[2])
             snprintf(agent, sizeof agent, "User-Agent: %s\r\n", a[2]);
-        int fd = http_open("GET", a[1], agent, 0), status = fd < 0 ? -1 : http_status(fd, NULL), k = 0;
+        int fd = http_open_verify("GET", a[1], agent, 0, verifier.how ? verify : NULL, verifier.hash);
+        int status = fd < 0 ? -1 : http_status(fd, NULL), k = 0;
         uint32_t sum = 0, crc = 0;
         while (status > 0 && (k = cyw_recv(fd, block, BLOCK, 0)) > 0) {
             sum += k;
