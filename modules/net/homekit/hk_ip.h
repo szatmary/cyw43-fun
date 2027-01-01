@@ -10,7 +10,7 @@
 //               before the call, and has to copy them. Again until it gives none
 // hk_ip_poll()  says what to do with the connection, see http_conn.h
 //
-// and hk_ip_close() when it is gone. Between the rounds of all connections call hk_work(&h->hk),
+// and hk_ip_close() when it is gone. Between the rounds of all connections call hk_work(&h->hk, now),
 // see hk.h.
 //
 // Use TCP keepalive: the phones of a home often leave without a word.

@@ -15,6 +15,7 @@ import socket
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 
 from homekit_controller import (
@@ -50,7 +51,7 @@ def setUpModule():
 
     with concurrent.futures.ThreadPoolExecutor() as pool:
         jobs = [
-            pool.submit(make, "program", "program.c"),
+            pool.submit(make, "program", "program.c", "store.c"),
             pool.submit(make, "fuzz", "fuzz.c"),
             pool.submit(make, "vectors", "vectors_main.c", "vectors.c"),
             pool.submit(make, "slices", "slices.c"),
@@ -277,27 +278,6 @@ class Pairing(Case):
         other.name = b"somebody"
         self.refused(AUTHENTICATION, other.verify, self.connect())
 
-    def test_flash_fails(self):
-        self.program.command("store bad")
-        c, owner = self.connect(), Controller()
-        self.refused(1, owner.pair, c, CODE)
-        self.assertEqual(self.records()["sf"], "1")
-        self.program.command("store good")
-        owner.pair(c, CODE)
-
-    def test_waits_for_flash(self):
-        c, owner = self.connect(), Controller()
-        K = owner.setup_prove(c, CODE, *owner.setup_start(c))
-        self.program.command("store waits")
-        c.socket.settimeout(0.5)
-        with self.assertRaises(socket.timeout):
-            owner.setup_exchange(c, K)
-        c.close()
-        for _ in range(3):
-            self.records()  # it has time to notice
-        self.program.command("store good")
-        owner.pair(self.connect(), CODE)  # the first try has left nothing
-
 
 class Pairings(Case):
     def guest(self, owner, name):
@@ -341,6 +321,202 @@ class Pairings(Case):
         self.assertEqual(self.records()["sf"], "1")
         self.refused(AUTHENTICATION, guest.verify, self.connect())
         owner.pair(self.connect(), CODE)
+
+
+class Storage(Case):
+    """The phones, the engine and the flash have to agree on the pairings, also when saving fails."""
+
+    def setUp(self):
+        super().setUp()
+        self.pool = concurrent.futures.ThreadPoolExecutor()
+        self.addCleanup(self.pool.shutdown)
+
+    def store_is(self, how):
+        self.program.command("store " + how)
+
+    def agree(self):
+        """What the phones see is in the flash, if not now then at the next attempt."""
+        self.program.command("skip 10000")
+        end = time.time() + 5
+        while self.program.command("same") != "1":
+            self.assertLess(time.time(), end)
+
+    def begin(self, call, *arguments):
+        """A request that has to wait for the flash."""
+        job = self.pool.submit(call, *arguments)
+        with self.assertRaises(concurrent.futures.TimeoutError):
+            job.result(0.3)
+        return job
+
+    def unchanged(self, owner, before):
+        c = self.secured(owner)
+        self.assertEqual(list_pairings(c), before)
+        self.agree()
+        self.restart()
+        c = self.secured(owner)
+        self.assertEqual(list_pairings(c), before)
+        return c
+
+    def unpaired(self, owner):
+        self.assertEqual(self.records()["sf"], "1")
+        self.agree()
+        self.restart()
+        self.assertEqual(self.records()["sf"], "1")
+        self.assertNotIn(owner.public, self.store.read_bytes())
+
+    def proven(self):
+        """Just before the last step of pair-setup"""
+        owner, c = Controller(), self.connect()
+        return owner, c, owner.setup_prove(c, CODE, *owner.setup_start(c))
+
+    def test_pair_setup_fails(self):
+        for how in "fail 1", "bad":
+            with self.subTest(how):
+                owner = Controller()
+                self.store_is(how)
+                self.refused(1, owner.pair, self.connect(), CODE)
+                self.store_is("good")
+                self.unpaired(owner)
+        self.paired()
+
+    def test_pair_setup_waits(self):
+        owner, c, K = self.proven()
+        self.store_is("slow")
+        job = self.begin(owner.setup_exchange, c, K)
+        self.assertEqual(self.records()["sf"], "1")  # not before it is saved
+        self.store_is("end good")
+        job.result(5)
+        self.assertEqual(self.program.line(), "paired 1")
+        owner.verify(self.connect())
+        self.agree()
+
+    def test_pair_setup_too_late(self):
+        for how in "waits", "slow":
+            with self.subTest(how):
+                owner, c, K = self.proven()
+                self.store_is(how)
+                job = self.begin(self.refused, 1, owner.setup_exchange, c, K)
+                self.program.command("skip 5000")
+                job.result(5)
+                self.store_is("good" if how == "waits" else "end good")
+                self.unpaired(owner)
+
+    def test_phone_leaves(self):
+        for how in "waits", "slow":
+            with self.subTest(how):
+                owner, c, K = self.proven()
+                self.store_is(how)
+                c.socket.settimeout(0.3)
+                with self.assertRaises(socket.timeout):
+                    owner.setup_exchange(c, K)
+                c.close()
+                for _ in range(3):
+                    self.records()  # it has time to notice
+                self.store_is("good" if how == "waits" else "end good")
+                self.unpaired(owner)
+        self.paired()
+
+    def changes(self, owner, guest):
+        """The last one removes all: no administrator is left."""
+        return (add_pairing, Controller(b"other")), (add_pairing, guest, 1), (remove_pairing, guest.name), (remove_pairing, owner.name)
+
+    def with_guest(self):
+        owner, c = self.paired()
+        guest = Controller(b"guest")
+        guest.accessory, guest.accessory_key = owner.accessory, owner.accessory_key
+        add_pairing(c, guest)
+        return owner, guest, c, list_pairings(c)
+
+    def test_changes_fail(self):
+        owner, guest, c, before = self.with_guest()
+        for how in "fail 1", "bad":
+            for call, *arguments in self.changes(owner, guest):
+                with self.subTest(how, call=call.__name__, arguments=arguments):
+                    g = self.secured(guest)
+                    self.store_is(how)
+                    self.refused(1, call, c, *arguments)
+                    self.assertEqual(list_pairings(c), before)
+                    self.assertEqual(g.json("GET", "/accessories")[0], 200)
+                    guest.verify(self.connect())
+                    self.store_is("good")
+                    c = self.unchanged(owner, before)
+
+    def test_changes_too_late(self):
+        owner, guest, c, before = self.with_guest()
+        for how in "waits", "slow":
+            for call, *arguments in self.changes(owner, guest):
+                with self.subTest(how, call=call.__name__, arguments=arguments):
+                    self.store_is(how)
+                    job = self.begin(self.refused, 1, call, c, *arguments)
+                    self.assertEqual(list_pairings(self.secured(owner)), before)
+                    self.program.command("skip 5000")
+                    job.result(5)
+                    self.store_is("good" if how == "waits" else "end good")
+                    c = self.unchanged(owner, before)
+
+    def test_each_save_fails(self):
+        """The same work, and each time another one of its saves fails."""
+        for n in range(1, 7):
+            with self.subTest(n=n):
+                owner, c = self.paired()
+                now = list_pairings(c)
+                guests = [Controller(b"guest%d" % i) for i in range(3)]
+                self.store_is(f"fail {n}")
+                refusals = 0
+                for call, g in [(add_pairing, g) for g in guests] + [(remove_pairing, g.name) for g in guests]:
+                    try:
+                        call(c, g)
+                        if call is add_pairing:
+                            now[g.name] = g.public, 0
+                        else:
+                            now.pop(g, None)
+                    except Refused as e:
+                        self.assertEqual(e.args, (1,))
+                        refusals += 1
+                    self.assertEqual(list_pairings(c), now)
+                self.assertEqual(refusals, 1)
+                c = self.unchanged(owner, now)
+                remove_pairing(c, owner.name)
+                self.assertEqual(self.program.line(), "paired 0")
+
+    def test_two_at_once(self):
+        owner, c = self.paired()
+        d = self.secured(owner)
+        self.store_is("slow")
+        one = self.begin(add_pairing, c, Controller(b"one"))
+        two = self.begin(add_pairing, d, Controller(b"two"))
+        self.store_is("end bad")
+        self.assertEqual(one.exception(5).args, (1,))
+        two.result(5)
+        self.assertEqual(set(list_pairings(c)), {owner.name, b"two"})
+        self.agree()
+
+    def test_who_asked_has_left(self):
+        owner, c = self.paired()
+        self.store_is("slow")
+        c.socket.settimeout(0.3)
+        with self.assertRaises(socket.timeout):
+            add_pairing(c, Controller(b"one"))
+        c.close()
+        self.records()
+        self.store_is("end good")
+        self.agree()
+        self.assertEqual(set(list_pairings(self.secured(owner))), {owner.name, b"one"})
+
+    def test_wrong_code_is_counted(self):
+        self.store_is("fail 1")
+        self.refused(AUTHENTICATION, Controller().pair, self.connect(), "482-17-594")
+        self.agree()
+        self.assertEqual(self.store.read_bytes()[FAILURES], 1)
+
+    def test_rests_after_a_failure(self):
+        self.store_is("fail 1")
+        self.refused(AUTHENTICATION, Controller().pair, self.connect(), "482-17-594")
+        saves = self.program.command("saves")
+        self.program.command("skip 9000")
+        for _ in range(50):
+            self.assertEqual(self.program.command("saves"), saves)
+        self.agree()
 
 
 class Values(Case):

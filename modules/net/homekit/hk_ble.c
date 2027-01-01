@@ -398,7 +398,7 @@ bool hk_ble_write(hk_ble_t *h, uint32_t i, const uint8_t *data, uint32_t bytes, 
         return refuse(h);
     if (h->done == h->bytes) {
         h->stage = WORKS;
-        h->save_target = h->hk.store_saved;
+        h->save_target = h->hk.store_tried;
     }
     return true;
 }
@@ -407,7 +407,7 @@ int hk_ble_read(hk_ble_t *h, uint32_t i, uint8_t *to, uint32_t size, uint32_t no
     uint32_t head = 0, room = size < HK_BLE_VALUE ? size : HK_BLE_VALUE;
     if (!h->connected || h->ending || h->at != i || h->stage < WORKS)
         return HK_BLE_REFUSED;
-    if (h->stage == WORKS || (int32_t)(h->hk.store_saved - h->save_target) < 0)
+    if (h->stage == WORKS || !hk_store_tried(&h->hk, h->save_target))
         return HK_BLE_LATER;
     room -= h->sealed ? TAG : 0;
     if (h->stage == REPLIES) {

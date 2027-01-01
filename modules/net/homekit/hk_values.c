@@ -97,7 +97,7 @@ bool hk_start(hk_t *hk, const hk_table_t *table, const hk_store_t *store, const 
 #if HK_BLE
         memcpy(s->ble.advertising_id, s->device_id, sizeof s->device_id);
 #endif
-        hk->store_wanted++;
+        hk_store_changed(hk);
     }
     for (int i = 0; i < HK_PAIRINGS; i++)
         if (s->pairings[i].id_bytes > sizeof s->pairings[i].id)
@@ -108,7 +108,7 @@ bool hk_start(hk_t *hk, const hk_table_t *table, const hk_store_t *store, const 
         memset(s->ble.interval, 0, sizeof s->ble.interval);  // the places are others now
 #endif
         s->configuration = s->configuration >= 65535 ? 1 : s->configuration + 1;
-        hk->store_wanted++;
+        hk_store_changed(hk);
     }
     crypto_random_add(&hk->random, s->seed,
                       sizeof s->seed);  // helps if `random` was worse than it should be

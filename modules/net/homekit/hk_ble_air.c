@@ -31,11 +31,11 @@ void hk_ble_state_up(hk_ble_t *h) {
     if (h->state == s->key_until) {
         s->key_until = 0;
         crypto_wipe(s->key, sizeof s->key);
-        h->hk.store_wanted++;
+        hk_store_changed(&h->hk);
     }
     if (!s->state_limit || h->state == s->state_limit) {
         s->state_limit = add_state(h->state, STATE_STEP);
-        h->hk.store_wanted++;
+        hk_store_changed(&h->hk);
     }
     h->state = add_state(h->state, 1);
 }
@@ -172,7 +172,7 @@ bool hk_ble_configure(hk_ble_t *h, hk_in_t in, uint32_t i, hk_out_t *o) {
     }
     if (to != *now) {
         *now = to;
-        h->save_target = ++h->hk.store_wanted;
+        h->save_target = hk_store_changed(&h->hk);
     }
     if (to)
         hk_tlv_put_byte(o, INTERVAL, to);
@@ -199,7 +199,7 @@ bool hk_ble_configure_protocol(hk_ble_t *h, hk_in_t in, hk_out_t *o) {
         s->key_until = add_state(h->state, KEY_LASTS - 1);
     }
     if (!make || set > 0)
-        h->save_target = ++h->hk.store_wanted;
+        h->save_target = hk_store_changed(&h->hk);
     if (all)
         return true;
     hk_tlv_put(o, STATE, (uint8_t[2]){h->state, h->state >> 8}, 2);

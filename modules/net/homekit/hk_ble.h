@@ -13,7 +13,7 @@
 // hk_ble_event()  says which characteristic shall send an empty indication
 // hk_ble_advertise()  what to send without a connection
 //
-// and hk_work(&h->hk) between them, see hk.h.
+// and hk_work(&h->hk, now) between them, see hk.h.
 #pragma once
 #include "hk.h"
 #if !HK_BLE
@@ -57,7 +57,7 @@ typedef struct {
     uint32_t started_at, timed_at;
     uint32_t bytes, done;   // of the body, or of the reply
     uint32_t next;          // for hk_pairings()
-    uint32_t save_target;   // the reply waits until this is saved
+    uint32_t save_target;   // the reply waits for this one, see hk_store_tried()
     uint8_t status;
     uint8_t body[HK_BLE_REQUEST], value[HK_BLE_REQUEST];
     hk_out_t out;

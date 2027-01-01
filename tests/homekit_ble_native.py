@@ -36,7 +36,7 @@ def setUpModule():
     flags += [f"-I{p}" for p in (homekit, ROOT / "tests/homekit", crypto, ROOT / "tests/mock")]
     names = "hk_ble hk_ble_air hk_bytes hk_keys hk_pair hk_resume hk_srp hk_values homekit_table".split()
     files = [*(homekit / f"{n}.c" for n in names), *crypto.glob("crypto_*.c"), crypto / "monocypher-ed25519.c"]
-    files += [crypto / "sha256.c", ROOT / "tests/sha256_blocks.c", ROOT / "tests/homekit/program_ble.c"]
+    files += [crypto / "sha256.c", ROOT / "tests/sha256_blocks.c", ROOT / "tests/homekit/program_ble.c", ROOT / "tests/homekit/store.c"]
     subprocess.run(["cc", *flags, *files, "-o", build / "program"], check=True)
 
 
@@ -201,6 +201,61 @@ class Pairings(Case):
         c = self.connect()
         body = tlv((VALUE, tlv((0, 0), (6, 1))))
         self.status(INVALID, c.ask, WRITE, self.iid((0x55, 0x4C)), body)
+
+
+class Storage(Case):
+    """The phone, the engine and the flash have to agree on the pairings, also when saving fails."""
+
+    def agree(self):
+        """What the phones see is in the flash, if not now then at the next attempt."""
+        self.p.ask("skip 10000")
+        for _ in range(3):
+            self.p.ask("air")
+        self.assertEqual(self.p.ask("same"), "1")
+
+    def test_pair_setup(self):
+        for how in "fail 1", "bad", "waits":
+            with self.subTest(how):
+                owner, c = Controller(), self.connect()
+                self.p.ask("store " + how)
+                self.refused(1, owner.pair, c, CODE)
+                self.assertEqual(self.p.take(), [])
+                self.assertEqual(regular(self.p.air()[1])["unpaired"], 1)
+                self.p.ask("store good")
+                self.agree()
+                self.restart()
+                self.assertEqual(regular(self.p.air()[1])["unpaired"], 1)
+                self.assertNotIn(owner.public, self.store.read_bytes())
+        self.paired()
+
+    def test_add_and_remove(self):
+        owner, c = self.paired()
+        guest, other = Controller(b"guest"), Controller(b"other")
+        add_pairing(c, guest)
+        for how in "fail 1", "bad", "waits":
+            for call, argument in (add_pairing, other), (remove_pairing, guest.name), (remove_pairing, owner.name):
+                with self.subTest(how, call=call.__name__):
+                    before = list_pairings(c)
+                    self.p.ask("store " + how)
+                    self.refused(1, call, c, argument)
+                    self.assertEqual(list_pairings(c), before)
+                    self.p.ask("store good")
+                    self.assertEqual(list_pairings(c), before)
+                    self.agree()
+                    self.restart()
+                    c = self.connect()
+                    owner.verify(c)
+                    self.assertEqual(list_pairings(c), before)
+        self.assertEqual(self.p.take(), [])
+
+    def test_resume_after_failed_removal(self):
+        owner, c = self.paired()
+        self.p.ask("store fail 1")
+        self.refused(1, remove_pairing, c, owner.name)
+        session, shared = session_of(c.shared), c.shared
+        c = self.connect()
+        resume(c, shared, session)
+        self.assertEqual(c.read(self.iid(ON)), b"\0")
 
 
 class Resumes(Case):
@@ -400,14 +455,14 @@ class Events(Case):
 
     def test_state_number_only_goes_up(self):
         owner, _ = self.paired()
-        last, saved = self.state(), int(self.p.ask("saved"))
+        last, saved = self.state(), int(self.p.ask("saves"))
         for i in range(200):
             self.p.ask("link 1")
             self.p.ask("link 0")
             self.changed(LAMP, (i + 1) % 2)
             self.assertEqual(self.state(), last + 1)
             last += 1
-        self.assertLess(int(self.p.ask("saved")) - saved, 6)
+        self.assertLess(int(self.p.ask("saves")) - saved, 6)
         self.restart()
         self.assertGreaterEqual(self.state(), last)
         self.assertLess(self.state(), last + 70)
