@@ -174,8 +174,6 @@ void tip_read_datagram(tip_socket_t *s) {
 static bool may_take(const tip_socket_t *s, uint32_t parts) {
     if (s->sending == TIP_SENDING)
         return false;
-    if (s->parts + parts <= TIP_SHARE_PARTS)
-        return true;
     int32_t blocks = TIP_BLOCKS - TIP_RADIO - (int32_t)tip.out - (TIP_LENT ? 0 : to_receive(NULL, true));
     return more(s->parts, TIP_SHARE_PARTS, TIP_PARTS * blocks - missing_parts()) >= parts;
 }

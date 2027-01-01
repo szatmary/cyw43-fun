@@ -1,5 +1,7 @@
 # One tight program in the chip: design
 
+The overview of it without the vendor firmware is [own-firmware.md](../../docs/own-firmware.md).
+
 State: built with `CYW_NET_TIGHT`, with sockets, HTTP and TLS; without that option the chip still runs lwIP as
 [DESIGN.md](DESIGN.md) says. Received TLS records can have 4096 bytes of text until they use the pool. **Measured** numbers are marked so, all others are calculated or estimated.
 
@@ -154,6 +156,14 @@ Short segments: 16 KB in segments of 500 bytes would take 33 blocks. With a rese
 block before it begins another one. A record then takes at most 13 blocks (11 where everything is
 copied, as no headers are in between).
 
+The test with random records (`tests/tcpip/pool.c`) has found four traps in this plan, against a stand-in:
+
+- A record is without a reservation only if all of it is there already. A promise lapses after a second without data, and short
+  segments leave packets half empty, so a share that looks large enough may not hold it.
+- Segments after a gap have to be packed too when the gap is filled, or they use up the blocks.
+- "No byte for 5 s" counts new bytes only, not repeated ones that were refused.
+- The reservation ends when the record is read, also if its last block has the beginning of the next one.
+
 So one pool does **not** save memory with TLS: a record in packets needs 13 x 1600 bytes and not 16 KB. What it gives: no
 copy of a record with `CYW_NET_BARE`, and memory that is free can be used for whatever is going on.
 
@@ -246,10 +256,10 @@ to the program.
 | UDP, with broadcast and multicast | `tcpip/ip.c` |
 | TCP, keepalive | `tcpip/tcp.c` |
 | several interfaces | `TIP_NETS`. No forwarding between them, as today |
-| DHCP client with renewal | to be written with the integration, above `tip_datagram()`. States of RFC 2131 without DHCPINFORM; the address is checked by ARP |
-| DNS | to be written: A records, several questions at once, random ports and numbers |
+| DHCP client with renewal | `tcpip/dhcp.c`, above `tip_datagram()`. States of RFC 2131 without DHCPINFORM; the address is checked by ARP |
+| DNS | `tcpip/dns.c`: A records, one question for each who asks, random ports and numbers |
 | IGMP | to be written: reports for the groups of mDNS and of `IP_ADD_MEMBERSHIP`. Version 2 only |
-| SNTP | stays in `chip/clock.c`, which only needs UDP |
+| SNTP | `tcpip/time.c`, for TLS |
 | IP fragments | dropped, as today. Nothing here sends datagrams above 1472 bytes |
 | ICMP errors, both ways | dropped. A connection that is refused by a router ends after 18 s and not at once |
 | IP options | skipped when received, never sent |
@@ -300,7 +310,7 @@ Code for Cortex-M3 with -Os, in bytes:
 | ARP, IP, ICMP, UDP, checksums, interfaces | 5454 | 2704 |
 | memory, packets, timers | 2968 | 1180 |
 | together | 21592 | 9420 |
-| DHCP and DNS | 5946 | not written |
+| DHCP and DNS | 5946 | 2404 |
 
 **Transfers of 1 MB** through a simulated network: 20 Mbit/s, 5 ms each way, data and ACKs lost alike. The other side is
 lwIP with the buffers of a PC. 16 runs each: KB/s and the longest pause are the middle of them (in brackets the longest
@@ -362,6 +372,6 @@ These numbers compare the two; they do not tell what the radio and the bus allow
 1. `KEEP_FREE` in `host/cyw_wifi.c` leaves 56 KB of the heap to the firmware. Measured by others: 251 KB are free without
    a program, transfers take at most 7 to 9 KB, an open access point 6 to 9 KB. So perhaps 30 KB more could be used. That
    needs measurements with access point and stations, TLS, Bluetooth and long runs first.
-2. DHCP, DNS and IGMP, with the tests of the access point's server as the other side.
-3. Replace lwIP in `chip/net.c`, then the rings in `socket.c`, each with `tests/net.py` on both boards.
-4. TLS and the protocols on pieces and blocks.
+2. TLS records in the pool, then MQTT with `CYW_NET_TIGHT`.
+3. IGMP, and multicast DNS above it.
+4. Take the place of lwIP in the normal build, once it has run long enough on boards against many other sides.

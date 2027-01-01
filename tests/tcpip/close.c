@@ -66,7 +66,7 @@ static void receive(const uint8_t *bytes, uint32_t n) {
 
 // ---- Tests ---------------------------------------------------------------------------------------
 
-static const net_address_t fixed = {US, MASK, GATEWAY, GATEWAY};
+static const net_address_t ours = {US, MASK, GATEWAY, GATEWAY};
 static uint32_t their_seq = 5000;
 
 static int connect_tls(got_t *syn) {  // as a program does. The other side answers
@@ -142,7 +142,7 @@ int main(void) {
     net_setup_t setup = {0};
     memcpy(setup.mac, our_mac, 6);
     chip_begin(&setup);
-    chip_link(true, &fixed);
+    chip_link(true, &ours);
     next_connection();
     data_after_goodbye();
     silent_peer();
