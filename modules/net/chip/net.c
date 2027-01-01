@@ -5,7 +5,6 @@
 #include <string.h>
 #include "net.h"
 #include "clock.h"
-#include "firmware.h"
 #include "rom.h"
 #include "lwip_hooks.h"
 #include "lwip/dhcp.h"
@@ -137,13 +136,11 @@ static bool second_answer(const uint8_t *arp, uint32_t interface) {
     return false;
 }
 
-// The network belongs to this program. Only what is no IP goes on to the Pico: events of the firmware and keys.
-bool cyw_wifi_on_packet(const uint8_t *frame, uint32_t bytes) {
+bool net_frame(const uint8_t *frame, uint32_t bytes, uint32_t interface) {
     uint32_t type = frame[12] << 8 | frame[13];
     if (type != 0x0800 && type != 0x0806)
         return type == 0x86dd;
     bool multicast = frame[0] & 1 && frame[0] != 0xff && !wanted_group(frame);
-    uint32_t interface = cyw_wifi_interface();
     struct netif *n = net_interfaces[interface];
     if (!started || !n || multicast || unlucky())
         return true;
@@ -162,27 +159,8 @@ bool cyw_wifi_on_packet(const uint8_t *frame, uint32_t bytes) {
     return true;
 }
 
-// Like cyw_wifi_send_packet(), but collects the parts of the packet
-static err_t link_out(struct netif *n, struct pbuf *p) {
-    if (unlucky())
-        return ERR_OK;
-    uint32_t was = cyw_lock();
-    uint32_t *wl = FW_WL, interface = fw_interface(wl[2], n->num);
-    fw_packet_t *to = interface ? fw_packet_new(((uint32_t *)wl[1])[5], p->tot_len) : NULL;
-    cyw_unlock(was);
-    if (!to) {
-        health.no_send++;
-        return ERR_MEM;  // lwIP sends it again later
-    }
-    pbuf_copy_partial(p, to->data, p->tot_len, 0);
-    was = cyw_lock();
-    int e = fw_packet_send(wl[2], to, interface);
-    cyw_unlock(was);
-    if (e)
-        health.no_send++;
-    else
-        health.frames_out++;
-    return e ? ERR_MEM : ERR_OK;
+static err_t out(struct netif *n, struct pbuf *p) {
+    return unlucky() ? ERR_OK : link_out(n, p);
 }
 
 err_t net_link_init(struct netif *n) {
@@ -192,7 +170,7 @@ err_t net_link_init(struct netif *n) {
     n->mtu = 1500;
     n->flags = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP | NETIF_FLAG_ETHERNET | NETIF_FLAG_IGMP;
     n->output = etharp_output;
-    n->linkoutput = link_out;
+    n->linkoutput = out;
     return ERR_OK;
 }
 

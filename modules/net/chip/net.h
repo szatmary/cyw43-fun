@@ -62,6 +62,10 @@ bool key_round(void);                     // key.c. True = has more to do: no sl
 extern struct netif *net_interfaces[2];   // by the number of the firmware: station, access point. NULL = off
 err_t net_link_init(struct netif *n);     // for netif_add()
 
+// The radio, link.c
+err_t link_out(struct netif *n, struct pbuf *p);
+bool net_frame(const uint8_t *frame, uint32_t bytes, uint32_t interface);  // one came. True = it was for this program
+
 int net_error(err_t e);
 bool net_used(uint32_t i);                // the Pico may use it
 void net_ring_put(int i, uint32_t count, const void *data, uint32_t bytes);  // into the receive ring

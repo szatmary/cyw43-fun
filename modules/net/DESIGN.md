@@ -13,6 +13,7 @@ All network and Bluetooth protocol code runs in the chip. The Pico has only the 
 | `cyw_net_types.h` | memory shared by both sides |
 | `chip/` | chip program `cyw_net_chip`: lwIP with the raw API, and the socket table |
 | `socket.c` | the API on the Pico |
+| `wifi.c`, `chip/link.c` | everything about the vendor firmware: joining on the Pico, Ethernet frames in the chip |
 | `wpa_key.c` | makes the key of a network's name and password, in `chip/key.c` between everything else: 0.7 s, rounds of the main loop of up to 4 ms. The firmware needs 2.2 s for it, in which the whole chip stands still. Password and key are wiped from the chip program's memory afterwards |
 | `http/` | HTTP/1.1 client and server engine. Runs in the chip; the Pico opens requests as file descriptors |
 | `mqtt/` | MQTT 3.1.1 client engine, with the CMake option `CYW_NET_MQTT`. Runs in the chip; the Pico has a file descriptor for each broker |
@@ -164,7 +165,7 @@ chip together with Bluetooth, ESPHome or HomeKit; CMake refuses that.
 - Frames from one device of the access point to another are forwarded by the firmware. The program sees only what is for
   the board, and broadcasts.
 - The driver of pico-sdk takes events of the access point for its own connection, for example a device that leaves.
-  `socket.c` keeps them from it.
+  `wifi.c` keeps them from it.
 - When the board joins another network, the firmware still hears the devices of the access point, but what it sends does
   not reach them until they join again. Measured with a second Pico W in 8 of 9 tries, also without a change of the
   channel; with power saving switched off in the second one it went on. So `ap/ap.c` signs all devices off then.
@@ -172,7 +173,7 @@ chip together with Bluetooth, ESPHome or HomeKit; CMake refuses that.
   access point open. Its DHCP requests arrive and the offers are sent, but do not reach it. In 2 of 40 tries a
   cyw_net_join() of 10 s ended with ETIMEDOUT because of that; the next one worked.
 - A Pico W that has lost an access point asks for a reassociation when it is back. The firmware of our access point
-  accepts that, but never sends keys. `socket.c` notices that none came, leaves and joins anew.
+  accepts that, but never sends keys. `wifi.c` notices that none came, leaves and joins anew.
 - `cyw_net_ap_stations()` asks the firmware for the devices that have their keys. The list of the driver also has those
   with a wrong password.
 - The firmware needs about 8 KB more with an access point and one device. So the receive rings are smaller with this
