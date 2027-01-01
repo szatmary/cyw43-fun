@@ -83,7 +83,7 @@ typedef struct {
     uint32_t state;
     uint32_t eof;              // the other side has ended
     int32_t error;
-    uint32_t rx_in, tx_out;
+    uint32_t rx_in, tx_out;    // CYW_NET_TIGHT: tx_out is the end of the room that the Pico may fill
     uint32_t parent;           // socket + 1 it came from, while it waits for accept()
     uint32_t local_ip, remote_ip;
     uint16_t local_port, remote_port;  // host byte order
@@ -101,13 +101,53 @@ typedef struct {
 // Written by the Pico
 typedef struct {
     uint32_t rx_out, tx_in;
+#ifdef CYW_NET_TIGHT
+    uint32_t tx_wanted;  // the Pico would like to write up to here
+#endif
 } net_control_t;
+
+#ifdef CYW_NET_TIGHT
+// Without rings: lists of places in the chip where the data is, or where there is room for it. Address | bytes << 19.
+// What is listed covers the bytes up to rx_in and tx_out. Each list is a ring of its own, and a place in it is used again
+// when rx_out or tx_in has gone past its last byte
+enum { NET_RX_PLACES = 8, NET_TX_PLACES = 16, NET_BLOCK = 512 };
+typedef struct {
+    uint32_t rx[NET_RX_PLACES], tx[NET_TX_PLACES];
+} net_places_t;
+
+static inline uint32_t net_place_address(uint32_t place) {
+    return place & 0x7ffff;
+}
+
+static inline uint32_t net_place_bytes(uint32_t place) {
+    return place >> 19;
+}
+
+#endif
 
 // Before each UDP datagram in a ring; the data is filled up to 4 bytes
 typedef struct {
     uint32_t ip;
     uint16_t port, bytes;
 } net_datagram_t;
+
+// What a datagram to send takes, where a received one has its data, and what it takes
+#ifdef CYW_NET_TIGHT
+typedef struct {  // a received one, in one place: this, and from `start` on its data
+    uint32_t unused[2], ip;
+    uint16_t start, bytes, room, port;
+} net_received_t;
+enum { NET_ROOM_FOR_ANY = sizeof(net_datagram_t) + 1 };  // a program that waits for room gets the rest in send()
+static inline uint32_t net_datagram_size(uint32_t bytes) { return sizeof(net_datagram_t) + bytes; }
+static inline uint32_t net_received_start(const net_received_t *h) { return h->start; }
+static inline uint32_t net_received_size(const net_received_t *h) { return h->start + h->bytes; }
+#else
+typedef net_datagram_t net_received_t;
+enum { NET_ROOM_FOR_ANY = sizeof(net_datagram_t) + CYW_NET_DATAGRAM };
+static inline uint32_t net_datagram_size(uint32_t bytes) { return sizeof(net_datagram_t) + ((bytes + 3) & ~3u); }
+static inline uint32_t net_received_start(const net_received_t *h) { return sizeof *h; }
+static inline uint32_t net_received_size(const net_received_t *h) { return net_datagram_size(h->bytes); }
+#endif
 
 typedef struct {
     uint8_t rx[CYW_NET_RX_BYTES], tx[CYW_NET_TX_BYTES];

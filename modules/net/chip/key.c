@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Makes the key of a network for the Pico, which gives it to the firmware. Nothing secret stays here afterwards.
 #include <string.h>
-#include "net.h"
+#include "loop.h"
 #include "../wpa_key.h"
 
 CYW_SHARED(net_key_t, wpa);

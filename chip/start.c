@@ -426,14 +426,42 @@ uint32_t cyw_wifi_interface(void) {
     return (uint32_t)packet_from != FW_STATION;
 }
 
+static fw_packet_t *kept[20];  // by the program
+
+static fw_packet_t **place_of(const fw_packet_t *packet) {  // NULL = a free one
+    for (uint32_t i = 0; i < sizeof kept / sizeof *kept; i++)
+        if (kept[i] == packet)
+            return &kept[i];
+    return 0;
+}
+
+void cyw_wifi_free_packet(void *packet) {
+    uint32_t was = cyw_lock();
+    *place_of(packet) = 0;
+    fw_packet_free(packet);
+    cyw_unlock(was);
+}
+
+static bool keeps(uint8_t *frame, uint32_t bytes, fw_packet_t *packet) {
+    fw_packet_t **place = place_of(0);
+    if (!cyw_wifi_keep_packet || !cyw_wifi_keep_packet(frame, bytes, place ? packet : 0))
+        return false;
+    *place = packet;
+    return true;
+}
+
 static int packet_in(void *from, void *to, fw_packet_t *packet) {
     packet_from = from;
-    if (packet->bytes > FW_BUS_HEADER + 14 &&
-        cyw_wifi_on_packet(packet->data + FW_BUS_HEADER, packet->bytes - FW_BUS_HEADER)) {
-        fw_packet_free(packet);
+    uint8_t *frame = packet->data + FW_BUS_HEADER;
+    uint32_t bytes = packet->bytes - FW_BUS_HEADER;
+    if (packet->bytes <= FW_BUS_HEADER + 14)
+        return to_host(from, to, packet);
+    if (keeps(frame, bytes, packet))
         return 0;
-    }
-    return to_host(from, to, packet);
+    if (!cyw_wifi_on_packet(frame, bytes))
+        return to_host(from, to, packet);
+    fw_packet_free(packet);
+    return 0;
 }
 
 bool cyw_wifi_send_packet(const void *frame, uint32_t bytes) {
@@ -467,6 +495,9 @@ static void let_go(void) {
     if (to_host)
         FW_TO_HOST = to_host;
     to_host = 0;
+    for (uint32_t i = 0; i < sizeof kept / sizeof *kept; i++)
+        if (kept[i])
+            fw_packet_free(kept[i]);
     for (uint32_t i = 0; i < sizeof faults; i++)
         vectors[faults[i]] = old_vectors[faults[i]];
     vectors[15] = old_vectors[15];

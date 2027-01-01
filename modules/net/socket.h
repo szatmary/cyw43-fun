@@ -14,6 +14,14 @@ typedef struct {
     bool reconnects;         // for mqtt_reconnect()
     uint32_t rx_out, tx_in;  // as in net_control_t
     uint32_t rx_timeout_ms, tx_timeout_ms;  // 0 = none
+#ifdef CYW_NET_TIGHT
+    net_places_t places;     // copies of those in the chip that are still of use
+    uint32_t tx_wanted;
+    struct {                 // [0] for receiving, [1] for sending
+        uint32_t first, start;    // the place with the byte rx_out or tx_in, and the count of its first byte
+        uint32_t known, listed;   // up to where `places` is right, and where the list in the chip ends
+    } lists[2];
+#endif
 } net_fd_t;
 extern net_fd_t net_fds[CYW_NET_SOCKETS];
 
@@ -29,8 +37,17 @@ bool net_joined(void);                  // the station is in a network, with or 
 int net_key(const char *name, const char *password, char key[65]);  // for the firmware. "" = open network
 int net_look(int fd, net_status_t *s);  // also answers the chip's questions for roots
 int net_tell(int fd);                   // rx_out and tx_in to the chip
+uint32_t net_room(int fd, const net_status_t *s);  // so many bytes can be written now
+bool net_want(int fd, uint32_t bytes);  // room for so many is needed soon. True = net_tell() has to follow
 void net_ring_read(int fd, uint32_t count, void *to, uint32_t n);
 void net_ring_write(int fd, uint32_t count, const void *from, uint32_t n);
+#ifdef CYW_NET_TIGHT  // places.c: the same functions without rings
+void net_places_begin(int fd);          // rx_out and tx_in are new
+void net_places_used(int fd);           // they have moved
+void net_seen(int first, int count, const net_status_t *s);  // the status of these sockets was read
+#else
+static inline void net_seen(int first, int count, const net_status_t *s) {}
+#endif
 int net_adopt(int fd, int kind, const net_status_t *s);
 net_wait_t net_wait_begin(uint32_t ms);
 int net_wait_more(net_wait_t *w, int late);  // before the next look. -1 = no use in waiting, see errno

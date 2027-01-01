@@ -15,6 +15,7 @@ option(CYW_NET_HOMEKIT "HomeKit accessory in the chip, see homekit/cyw_homekit.h
 option(CYW_NET_MDNS "Names and services for the local network (multicast DNS), see mdns/cyw_mdns.h" OFF)
 option(CYW_NET_ESPHOME "ESPHome native API for Home Assistant, see esphome/cyw_esphome.h; switches CYW_NET_MDNS on" OFF)
 option(CYW_NET_ESPNOW "ESP-NOW messages next to the sockets, see ../espnow/espnow.h" OFF)
+option(CYW_NET_TIGHT "New: TCP/IP of our own in place of lwIP, without a copy of received data, see TIGHT.md. Only for sockets yet" OFF)
 set(dir ${CMAKE_CURRENT_LIST_DIR})
 set(chip ${dir}/chip/net.c ${dir}/chip/key.c ${dir}/wpa_key.c)  # sources for the chip
 set(headers ${dir}/cyw_net_types.h)     # types that chip and Pico share
@@ -27,6 +28,27 @@ set(links cyw_wifi)                     # its libraries
 set(definitions)
 set(lwip_more)                          # of lwIP, for an option
 set(small)                              # sizes, for an option
+if(CYW_NET_TIGHT)
+  foreach(v BLUETOOTH AP MQTT HTTP TLS HOMEKIT MDNS ESPHOME)
+    if(CYW_NET_${v})
+      message(FATAL_ERROR "CYW_NET_TIGHT with CYW_NET_${v}: not done yet. Switch one of them off.")
+    endif()
+  endforeach()
+  list(REMOVE_ITEM chip ${dir}/chip/net.c)
+  foreach(f dhcp dns ip pool tcp)
+    list(APPEND chip ${dir}/tcpip/${f}.c)
+  endforeach()
+  list(APPEND chip ${dir}/chip/tight.c)
+  list(APPEND pico ${dir}/places.c)
+  set(libraries)
+  list(APPEND definitions CYW_NET_TIGHT=1)
+  set(sockets ${CYW_NET_SOCKETS})
+  if(NOT sockets)
+    set(sockets 8)
+  endif()
+  list(APPEND options -DTIP_SOCKETS=${sockets})
+  unset(sockets)
+endif()
 
 if(CYW_NET_HTTP OR CYW_NET_HOMEKIT)
   list(APPEND chip ${dir}/http/http_conn.c ${dir}/http/http_in.c)
@@ -140,7 +162,11 @@ foreach(f core/init core/def core/dns core/inet_chksum core/ip core/mem core/mem
 endforeach()
 list(REMOVE_DUPLICATES libraries)
 list(TRANSFORM definitions PREPEND -D OUTPUT_VARIABLE sizes)
-cyw_add_library(cyw_net_lwip SOURCES ${lwip} INCLUDES ${dir}/chip ${dir} ${PICO_LWIP_PATH}/src/include OPTIONS -Os ${sizes})
+if(libraries)
+  cyw_add_library(cyw_net_lwip SOURCES ${lwip} INCLUDES ${dir}/chip ${dir} ${PICO_LWIP_PATH}/src/include OPTIONS -Os ${sizes})
+else()
+  list(APPEND options ${sizes})
+endif()
 cyw_add_program(cyw_net_chip SOURCES ${chip} HEADERS ${headers} WIFI STACK ${stack}
   LIBRARIES ${libraries} INCLUDES ${CYW_ROOT}/chip OPTIONS ${options})
 target_compile_definitions(cyw_net_chip PUBLIC ${definitions})
