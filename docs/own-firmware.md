@@ -240,6 +240,22 @@ sign their own certificate.
 - A connection that goes on with an old session sees no certificate. It has to be checked too, with the hash kept in the session.
 - HTTP and MQTT need a way to set it, as they open their sockets themselves.
 
+### To do: roots that can be changed in the field
+
+Today the ten roots of the web are built in (`pico/tls/tls_roots.h`), and `cyw_tls_roots()` takes another table, which the program
+has to have in the form that `roots.py` makes. Authorities replace their roots every few years, so a device in use for long needs:
+
+- **Add and remove.** One root at a time, from a certificate in PEM or DER that the program got at run time, next to those built in or
+  in their place. This is also the way to trust a server's own self-signed certificate.
+- **Keep.** The list survives a restart: in the flash of the Pico, written so that a power cut leaves the old or the new one.
+- **Update.** New data only, not new firmware. A new list must be signed with a key of the maker of the device or come from a server
+  that is pinned, and must be newer than the one in use. Else whoever sends it decides whom the device trusts.
+- **Revoke.** A list of refused keys, by their SHA-256, that is checked for each certificate of the chain and not only for the
+  server's. It is updated in the same way, and wins over a trusted root. Sessions kept for such a server are dropped.
+- Not planned: asking the authority for each connection (OCSP) or loading its complete lists (CRL). It costs a second connection or
+  much memory, and when it fails the choice is to trust anyway or not to connect.
+- Open: which roots are built in. Those of Amazon, for AWS, are missing.
+
 ### Goals for later: TLS 1.3 and what builds on it
 
 Not started, and only after the steps above. In the order in which they need each other:
