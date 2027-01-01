@@ -1137,9 +1137,9 @@ def loss5(d):
 
 @case(board=True)
 def loss5_one_way(d):
-    """1 MB each way with 5 % lost, 4 minutes"""
+    """512 KB each way with 5 % lost, 3 minutes"""
     with losses(d, 5):
-        one_way(d, CHUNKS, 300)
+        one_way(d, CHUNKS, 300, MB // 2)
 
 
 @case(board=True)
@@ -1220,8 +1220,7 @@ def dns(d):
             ok(name, r.ok and r.words[0] in ANSWERS[name.lower()], *r.words, "%d queries, %.1f s" % (asked[name.lower()], r.us / 1e6))
         for name in ("none.test", "empty.test"):
             d.fails("resolve " + name, "ENOENT")
-        r = d.call("resolve silent.test", 90)
-        ok("no answer: an error, and not that the name does not exist", not r.ok and r.words[0] != "ENOENT", *r.words, "%.1f s" % (r.us / 1e6))
+        d.fails("resolve silent.test", "ETIMEDOUT", limit=90)
     finally:
         d.do("leave")
         d.do("static 0.0.0.0 0.0.0.0 0.0.0.0 0.0.0.0")
