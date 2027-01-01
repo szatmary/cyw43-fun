@@ -26,8 +26,9 @@ def setUpModule():
     folder = tempfile.TemporaryDirectory()
     program = Path(folder.name) / "mqtt_native"
     engine = ROOT / "modules/net/mqtt"
+    sources = [p for p in engine.glob("*.c") if p.name != "mqtt.c"]  # that one needs the chip
     subprocess.run(["cc", "-std=gnu11", "-g", "-O1", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
-                    "-fno-sanitize-recover=all", f"-I{engine}", ROOT / "tests/mqtt_native.c", *engine.glob("*.c"),
+                    "-fno-sanitize-recover=all", f"-I{engine}", ROOT / "tests/mqtt_native.c", *sources,
                     "-o", program], check=True)
 
 

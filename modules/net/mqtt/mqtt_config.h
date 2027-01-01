@@ -8,6 +8,9 @@
 #ifndef MQTT_CONNECT_MAX
 #define MQTT_CONNECT_MAX 512  // client id, user, password and will together, with 25 bytes around them
 #endif
+#ifndef CYW_NET_MQTT_CLIENTS
+#define CYW_NET_MQTT_CLIENTS 2  // connections to brokers at the same time. Each needs 0.7 KB in the chip
+#endif
 #ifndef MQTT_INFLIGHT
 #define MQTT_INFLIGHT 8  // messages with QoS 1 and subscriptions that wait for the broker's answer
 #endif

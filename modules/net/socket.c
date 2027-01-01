@@ -31,6 +31,7 @@ int net_errno(int net_error) {
     case NET_E_TIMEOUT: return ETIMEDOUT;
     case NET_E_PROTOCOL: return EPROTO;
     case NET_E_TOO_BIG: return EMSGSIZE;
+    case NET_E_ACCESS: return EACCES;
     case NET_E_STATE:
     case NET_E_ARGUMENT: return EINVAL;
     default: return ENOBUFS;
@@ -214,13 +215,13 @@ static uint32_t ring_at(int fd, bool rx) {
     return cyw_net_chip_rings + fd * sizeof(net_ring_t) + (rx ? offsetof(net_ring_t, rx) : offsetof(net_ring_t, tx));
 }
 
-static void ring_read(int fd, uint32_t count, void *to, uint32_t n) {
+void net_ring_read(int fd, uint32_t count, void *to, uint32_t n) {
     uint32_t at = count % CYW_NET_RX_BYTES, first = MIN(n, CYW_NET_RX_BYTES - at);
     cyw_read(ring_at(fd, true) + at, to, first);
     cyw_read(ring_at(fd, true), (uint8_t *)to + first, n - first);
 }
 
-static void ring_write(int fd, uint32_t count, const void *from, uint32_t n) {
+void net_ring_write(int fd, uint32_t count, const void *from, uint32_t n) {
     uint32_t at = count % CYW_NET_TX_BYTES, first = MIN(n, CYW_NET_TX_BYTES - at);
     cyw_write(ring_at(fd, false) + at, from, first);
     cyw_write(ring_at(fd, false), (const uint8_t *)from + first, n - first);
@@ -368,7 +369,7 @@ static int send_stream(int fd, const uint8_t *data, size_t bytes, int flags) {
             return sent ? (int)sent : net_fail(s.error ? net_errno(s.error) : s.state != NET_ENDED ? ENOTCONN : EPIPE);
         uint32_t n = MIN(bytes - sent, CYW_NET_TX_BYTES - (net_fds[fd].tx_in - s.tx_out));
         if (n) {
-            ring_write(fd, net_fds[fd].tx_in, data + sent, n);
+            net_ring_write(fd, net_fds[fd].tx_in, data + sent, n);
             net_fds[fd].tx_in += n;
             if (net_tell(fd))
                 return -1;
@@ -400,8 +401,8 @@ static int send_datagram(int fd, const void *data, size_t bytes, int flags, uint
         }
         if (size <= CYW_NET_TX_BYTES - (net_fds[fd].tx_in - s.tx_out)) {
             net_datagram_t h = {ip, port, bytes};
-            ring_write(fd, net_fds[fd].tx_in, &h, sizeof h);
-            ring_write(fd, net_fds[fd].tx_in + sizeof h, data, bytes);
+            net_ring_write(fd, net_fds[fd].tx_in, &h, sizeof h);
+            net_ring_write(fd, net_fds[fd].tx_in + sizeof h, data, bytes);
             net_fds[fd].tx_in += size;
             return net_tell(fd) ? -1 : (int)bytes;
         }
@@ -415,6 +416,8 @@ static int send_datagram(int fd, const void *data, size_t bytes, int flags, uint
 int cyw_sendto(int fd, const void *data, size_t bytes, int flags, const struct sockaddr *to, socklen_t to_bytes) {
     if (!net_valid(fd))
         return net_fail(EBADF);
+    if (net_fds[fd].mqtt)
+        return net_fail(EOPNOTSUPP);
     if (net_fds[fd].kind == NET_TCP)
         return to ? net_fail(EISCONN) : send_stream(fd, data, bytes, flags);
     if (to && check_address(to, to_bytes))
@@ -429,7 +432,7 @@ int cyw_send(int fd, const void *data, size_t bytes, int flags) {
 
 static int recv_stream(int fd, const net_status_t *s, void *data, size_t bytes, int flags) {
     uint32_t n = MIN(bytes, s->rx_in - net_fds[fd].rx_out);
-    ring_read(fd, net_fds[fd].rx_out, data, n);
+    net_ring_read(fd, net_fds[fd].rx_out, data, n);
     if (flags & MSG_PEEK)
         return n;
     net_fds[fd].rx_out += n;
@@ -438,9 +441,9 @@ static int recv_stream(int fd, const net_status_t *s, void *data, size_t bytes, 
 
 static int recv_datagram(int fd, void *data, size_t bytes, int flags, struct sockaddr *from, socklen_t *from_bytes) {
     net_datagram_t h;
-    ring_read(fd, net_fds[fd].rx_out, &h, sizeof h);
+    net_ring_read(fd, net_fds[fd].rx_out, &h, sizeof h);
     uint32_t n = MIN(bytes, h.bytes);  // the rest of a longer one is lost, as in POSIX
-    ring_read(fd, net_fds[fd].rx_out + sizeof h, data, n);
+    net_ring_read(fd, net_fds[fd].rx_out + sizeof h, data, n);
     give_address(from, from_bytes, h.ip, h.port);
     if (flags & MSG_PEEK)
         return n;
@@ -451,6 +454,8 @@ static int recv_datagram(int fd, void *data, size_t bytes, int flags, struct soc
 int cyw_recvfrom(int fd, void *data, size_t bytes, int flags, struct sockaddr *from, socklen_t *from_bytes) {
     if (!net_valid(fd))
         return net_fail(EBADF);
+    if (net_fds[fd].mqtt)
+        return net_fail(EOPNOTSUPP);
     bool tcp = net_fds[fd].kind == NET_TCP;
     if (net_fds[fd].read_ended || (tcp && !bytes))
         return 0;
@@ -480,6 +485,8 @@ int cyw_shutdown(int fd, int how) {
         return net_fail(EBADF);
     if (how < SHUT_RD || how > SHUT_RDWR)
         return net_fail(EINVAL);
+    if (net_fds[fd].mqtt)
+        return net_fail(EOPNOTSUPP);
     if (net_fds[fd].kind != NET_TCP)
         return net_fail(ENOTCONN);
     if (how != SHUT_WR)
@@ -580,6 +587,8 @@ static short events_of(int fd, const net_status_t all[CYW_NET_SOCKETS]) {
     switch (s->state) {
     case NET_LISTENS: return waiting_for(fd, all) >= 0 ? POLLIN : 0;
     case NET_CONNECTED:
+        if (net_fds[fd].mqtt)
+            return (data ? POLLIN : 0) | (s->head && room >= CYW_NET_TX_BYTES / 2 ? POLLOUT : 0);
         return (data || s->eof || net_fds[fd].read_ended ? POLLIN : 0) |
                (room && !net_fds[fd].write_ended ? POLLOUT : 0);
     case NET_ENDED: return POLLIN | POLLOUT | POLLHUP | (s->error ? POLLERR : 0);

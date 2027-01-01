@@ -17,8 +17,8 @@ All network and Bluetooth protocol code runs in the chip. The Pico has only the 
 | `mqtt/` | MQTT 3.1.1 client engine, with the CMake option `CYW_NET_MQTT`. Runs in the chip; the Pico has a file descriptor for each broker |
 | `net.cmake` | library `cyw_net` |
 
-`chip/net.h` is how a protocol gets between TCP and the rings of a socket; `chip/http.c` does so for HTTP, with the
-option `CYW_NET_HTTP`. Without the option nothing of it is in the program. On the Pico, `socket.h` is the inside of
+`chip/net.h` is how a protocol gets between TCP and the rings of a socket; `chip/http.c` does so for HTTP
+(option `CYW_NET_HTTP`), `chip/mqtt.c` for MQTT (`CYW_NET_MQTT`). Without the options nothing of them is in the program. On the Pico, `socket.h` is the inside of
 `socket.c` for such APIs.
 
 ## Data path
