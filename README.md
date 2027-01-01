@@ -467,6 +467,9 @@ To build the examples, set `PICO_SDK_PATH` and run `cmake -S examples -B build -
 | `examples/` | the examples above, and `led`, a basic one |
 | `docs/registers.md` | known registers, with a confidence level for each entry |
 | `docs/psm.md` | PSM and its assembler, `tools/psm.py` |
+| `docs/vendor-firmware.md` | a reading of the vendor Wi-Fi and Bluetooth firmware, for interoperability: memory map and what it does well |
+| `docs/vendor-firmware-wifi.md` | the vendor Wi-Fi firmware: the packet pipeline, crypto, power saving, radio, and what to take over |
+| `docs/vendor-firmware-bluetooth.md` | the vendor Bluetooth controller firmware: the ROM patch, HCI transport, link layer, coexistence |
 | `docs/net-without-firmware.md` | a study and a prototype: `modules/net` without the vendor firmware |
 | `docs/compression.md` | ideas and measurements for packing the Wi-Fi firmware smaller |
 | `regs/` | register tables; `tools/gen_regs.py` generates the headers and the document |
