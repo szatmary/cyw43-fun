@@ -5,7 +5,9 @@
 #include <CommonCrypto/CommonCryptor.h>
 #include <CommonCrypto/CommonDigest.h>
 #include "cyw_chip.h"
+#include <setjmp.h>
 #include "calls.h"
+#include "second_stack.h"
 
 extern const char data_start __asm("segment$start$__DATA");
 
@@ -36,6 +38,28 @@ uint32_t cyw_stack_left(void) {
 }
 
 void cyw_stack_mark(void) {}
+
+// ---- Second stack --------------------------------------------------------------------------------
+
+static jmp_buf places[2];
+static bool on_second, fresh;
+static void (*second_work)(void);
+
+void change_stack(uint32_t **from, uint32_t *to) {
+    if (_setjmp(places[on_second]))
+        return;
+    on_second = !on_second;
+    if (!on_second || !fresh)
+        _longjmp(places[on_second], 1);
+    fresh = false;
+    vb_run_on(vb_chip_second_stack(), second_work);
+}
+
+uint32_t *new_stack(uint32_t *top, void (*work)(void)) {
+    second_work = work;
+    fresh = true;
+    return top;
+}
 
 // ---- C library -----------------------------------------------------------------------------------
 
@@ -90,9 +114,18 @@ void chip_ROM_SHA1_FINAL(uintptr_t context, void *digest) {
     CC_SHA1_Final(digest, (CC_SHA1_CTX *)context);
 }
 
-// The schedule is only the key here
+void chip_ROM_SHA256_BLOCKS(uintptr_t state, const void *data, uint32_t blocks, uint32_t zero) {
+    CC_SHA256_CTX c;
+    CC_SHA256_Init(&c);
+    memcpy(c.hash, (void *)state, sizeof c.hash);
+    CC_SHA256_Update(&c, data, blocks * 64);
+    memcpy((void *)state, c.hash, sizeof c.hash);
+}
+
+// The schedule begins with the words of the key, as in the ROM, and has nothing else here
 uint32_t chip_ROM_AES_KEY_ENCRYPT(uintptr_t schedule, const void *key, uint32_t bits) {
-    memcpy((void *)schedule, key, bits / 8);
+    for (uint32_t i = 0; i < bits / 32; i++)
+        ((uint32_t *)schedule)[i] = __builtin_bswap32(((const uint32_t *)key)[i]);
     return 6 + bits / 32;
 }
 
@@ -103,7 +136,10 @@ uint32_t chip_ROM_AES_KEY_DECRYPT(uintptr_t schedule, const void *key, uint32_t 
 static void aes(CCOperation what, uintptr_t key, uint32_t rounds, const void *from, void *to) {
     size_t n;
     uint8_t block[16];
-    if (CCCrypt(what, kCCAlgorithmAES, kCCOptionECBMode, (const void *)key, (rounds - 6) * 4, NULL, from, 16, block, 16, &n))
+    uint32_t words[8];
+    for (uint32_t i = 0; i < rounds - 6; i++)
+        words[i] = __builtin_bswap32(((const uint32_t *)key)[i]);
+    if (CCCrypt(what, kCCAlgorithmAES, kCCOptionECBMode, words, (rounds - 6) * 4, NULL, from, 16, block, 16, &n))
         vb_fail("AES");
     memcpy(to, block, sizeof block);
 }

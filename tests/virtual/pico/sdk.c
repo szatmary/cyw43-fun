@@ -117,6 +117,16 @@ uint64_t get_rand_64(void) {
     return v;
 }
 
+rosc_t *sdk_rosc(void) {
+    static uint64_t bits;
+    static uint32_t left;
+    static rosc_t now;
+    if (!left--)
+        bits = get_rand_64(), left = 63;
+    now.randombit = bits >> left & 1;
+    return &now;
+}
+
 void pico_get_unique_board_id(pico_unique_board_id_t *to) {
     *to = (pico_unique_board_id_t){{0, 0, 2, 'b', 'o', 'a', 'r', vb_number()}};
 }

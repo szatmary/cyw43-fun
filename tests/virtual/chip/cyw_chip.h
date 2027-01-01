@@ -37,6 +37,7 @@ void chip_ROM_MD5_FINAL(uintptr_t digest, void *context);
 void chip_ROM_SHA1_INIT(uintptr_t context);
 void chip_ROM_SHA1_UPDATE(uintptr_t context, const void *data, uint32_t bytes);
 void chip_ROM_SHA1_FINAL(uintptr_t context, void *digest);
+void chip_ROM_SHA256_BLOCKS(uintptr_t state, const void *data, uint32_t blocks, uint32_t zero);
 uint32_t chip_ROM_AES_KEY_ENCRYPT(uintptr_t schedule, const void *key, uint32_t bits);
 uint32_t chip_ROM_AES_KEY_DECRYPT(uintptr_t schedule, const void *key, uint32_t bits);
 void chip_ROM_AES_ENCRYPT(uintptr_t schedule, uint32_t rounds, const void *from, void *to);

@@ -3,6 +3,7 @@
 #include <string.h>
 #include "clock.h"
 #include "loop.h"
+#include "second_stack.h"
 
 CYW_SHARED(net_root_t, root);  // the handshake needs this root
 
@@ -26,10 +27,6 @@ static uint32_t work_stack[WORK_STACK / 4] __attribute__((aligned(8)));
 static br_hmac_drbg_context chance;
 
 // ---- Its stack ----------------------------------------------------------------------------------
-
-__attribute__((naked, noinline)) static void change_stack(uint32_t **from, uint32_t *to) {
-    __asm volatile("push {r4-r11, lr}\n str sp, [r0]\n mov sp, r1\n pop {r4-r11, pc}");
-}
 
 static void leave(void) {
     change_stack(&inside.stack, inside.main_stack);
@@ -78,8 +75,7 @@ void work_begin(const void *owner, const tls_peer_t *peer, uint8_t *out, uint32_
     for (int k = 0; k < WORK_STACK / 4; k++)  // also erases the secrets of the last one
         work_stack[k] = UNUSED;
     work.owner = owner;
-    inside.stack = work_stack + WORK_STACK / 4 - 9;  // what change_stack() takes
-    inside.stack[8] = (uint32_t)work_loop | 1;
+    inside.stack = new_stack(work_stack + WORK_STACK / 4, work_loop);
     tls_client_setup(&work.client, inside.in, sizeof inside.in, out, out_bytes);
     tls_client_check(&work.client, find_root, clock_now());
     br_hmac_drbg_generate(&chance, seed, sizeof seed);
