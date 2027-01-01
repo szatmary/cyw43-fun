@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "../tls/tls_verify.h"
 
 // Everything 0 is a good start
 typedef struct {
@@ -18,4 +19,6 @@ typedef struct {
     bool will_retain;
     const char *tls_name;  // not NULL = with TLS, often at port 8883. The name in the broker's certificate, usually
                            // that of the host. Needs the CMake option CYW_NET_TLS, without it ENOPROTOOPT
+    cyw_tls_verify_t tls_verify;  // not NULL = the program decides about the broker, see cyw_tls_on_verify(). Also in
+    void *tls_arg;                // mqtt_reconnect(). Without tls_name EINVAL
 } mqtt_options_t;

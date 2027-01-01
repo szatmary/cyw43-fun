@@ -4,7 +4,7 @@
 #include "clock.h"
 #include "loop.h"
 
-CYW_SHARED(net_root_t, root);  // the handshake needs this root
+CYW_SHARED(net_question_t, question);
 
 enum {
     HELLO_BYTES = 512 + 325,  // in a handshake BearSSL reads records in pieces. This is the least that it takes
@@ -19,6 +19,7 @@ static struct {
     uint8_t in[HELLO_BYTES];
     uint8_t *key;  // where the root goes
     uint32_t key_bytes;
+    int refused;  // the errno of the program, 0 = it has allowed the server
     uint32_t since;
     uint32_t *stack, *main_stack;
 } inside;
@@ -60,17 +61,46 @@ void tls_pause(void) {
 
 // ---- Handshake ----------------------------------------------------------------------------------
 
-static uint32_t find_root(const uint8_t name[32], uint32_t index, uint8_t key[TLS_KEY_BYTES]) {
-    memcpy(root.name, name, sizeof root.name);
-    root.index = index;
-    inside.key = key;
+static int for_pico(int e) {
+    switch (e) {
+    case BR_ERR_X509_BAD_SERVER_NAME: return NET_E_NAME;
+    case BR_ERR_X509_EXPIRED: return NET_E_DATE;
+    case BR_ERR_X509_NOT_TRUSTED: return NET_E_TRUST;
+    case BR_ERR_BAD_MAC:
+    case BR_ERR_BAD_SIGNATURE:
+    case BR_ERR_BAD_FINISHED: return NET_E_DAMAGED;
+    default: return e > BR_ERR_X509_OK && e < BR_ERR_X509_NOT_TRUSTED ? NET_E_DAMAGED : NET_E_PROTOCOL;
+    }
+}
+
+static void ask(uint32_t kind, const uint8_t hash[32]) {
+    question.kind = kind;
+    memcpy(question.hash, hash, sizeof question.hash);
     work.waits = true;
     publish();
-    root.number++;
+    question.number++;
     while (work.waits)
         leave();
     inside.since = cyw_time_us();
+}
+
+static uint32_t find_root(const uint8_t name[32], uint32_t index, uint8_t key[TLS_KEY_BYTES]) {
+    question.index = index;
+    inside.key = key;
+    ask(NET_ASKS_ROOT, name);
     return inside.key_bytes;
+}
+
+static bool decide(const uint8_t key_hash[32], int fault) {
+    question.socket = work.peer->socket;
+    question.fault = fault ? for_pico(fault) : NET_OK;
+    ask(NET_ASKS_DECISION, key_hash);
+    return !inside.refused;
+}
+
+static void begin(br_ssl_engine_context *engine, size_t unused) {
+    tls_client_begin(&work.client, work.peer, find_root, work.peer->decides ? decide : NULL, clock_now());
+    inside.refused = 0;  // an old session: there is a full handshake instead
 }
 
 void work_begin(const void *owner, const tls_peer_t *peer, uint8_t *out, uint32_t out_bytes) {
@@ -78,13 +108,13 @@ void work_begin(const void *owner, const tls_peer_t *peer, uint8_t *out, uint32_
     for (int k = 0; k < WORK_STACK / 4; k++)  // also erases the secrets of the last one
         work_stack[k] = UNUSED;
     work.owner = owner;
+    work.peer = peer;
     inside.stack = work_stack + WORK_STACK / 4 - 9;  // what change_stack() takes
     inside.stack[8] = (uint32_t)work_loop | 1;
     tls_client_setup(&work.client, inside.in, sizeof inside.in, out, out_bytes);
-    tls_client_check(&work.client, find_root, clock_now());
     br_hmac_drbg_generate(&chance, seed, sizeof seed);
     br_ssl_engine_inject_entropy(&work.client.eng, seed, sizeof seed);
-    br_ssl_client_reset(&work.client, peer->name, tls_client_resume(&work.client, peer, clock_now()));
+    work_run(begin, 0);  // not here: the program may have to decide about an old session
 }
 
 void work_run(void (*what)(br_ssl_engine_context *, size_t), size_t bytes) {
@@ -104,21 +134,15 @@ void work_end(void) {
 
 int work_error(int e) {
     health.tls_error = e;
-    switch (e) {
-    case BR_ERR_X509_BAD_SERVER_NAME: return NET_E_NAME;
-    case BR_ERR_X509_EXPIRED: return NET_E_DATE;
-    case BR_ERR_X509_NOT_TRUSTED: return NET_E_TRUST;
-    case BR_ERR_BAD_MAC:
-    case BR_ERR_BAD_SIGNATURE:
-    case BR_ERR_BAD_FINISHED: return NET_E_DAMAGED;
-    default: return e > BR_ERR_X509_OK && e < BR_ERR_X509_NOT_TRUSTED ? NET_E_DAMAGED : NET_E_PROTOCOL;
-    }
+    return for_pico(e);
 }
 
 int work_failed(void) {
     if (work.run || !(br_ssl_engine_current_state(&work.client.eng) & BR_SSL_CLOSED))
         return 0;
     int e = br_ssl_engine_last_error(&work.client.eng);
+    if (inside.refused)
+        return NET_E_ERRNO - inside.refused;
     return e ? work_error(e) : NET_E_PROTOCOL;  // a goodbye, which anybody can send now: there never was a connection
 }
 
@@ -130,12 +154,19 @@ CYW_CALL(void, tls_seed, const uint8_t seed[NET_TLS_SEED_BYTES]) {
     work_seeded = true;
 }
 
-// Answers root.number. 0 bytes = there is no such root
+// Answers question.number. 0 bytes = there is no such root
 CYW_CALL(void, tls_root, uint32_t number, uint32_t bytes, const uint8_t key[NET_KEY_BYTES]) {
-    if (number != root.number || !work.waits)
+    if (number != question.number || !work.waits || question.kind != NET_ASKS_ROOT)
         return;
     memcpy(inside.key, key, NET_KEY_BYTES);
     inside.key_bytes = bytes;
+    work.waits = false;
+}
+
+CYW_CALL(void, tls_decide, uint32_t number, int refused) {  // 0, or the errno for the program
+    if (number != question.number || !work.waits || question.kind != NET_ASKS_DECISION)
+        return;
+    inside.refused = refused;
     work.waits = false;
 }
 

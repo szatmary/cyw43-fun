@@ -1,6 +1,6 @@
-"""Certificates and servers for the tests of TLS. Needs openssl."""
+"""Certificates and servers for the tests of TLS: tls.py (a board) and tls_client_native.py (this PC). Needs openssl."""
 
-import hashlib, pathlib, socket, ssl, subprocess, threading
+import contextlib, hashlib, pathlib, socket, ssl, subprocess, threading
 
 NAME = "board.test"
 
@@ -75,6 +75,12 @@ class Authority:
         return "%s %s" % (hashlib.sha256(name).hexdigest(), key.hex())
 
 
+def key_hash(pem):
+    """What cyw_tls_on_verify() gets"""
+    public = openssl("x509", "-in", pem, "-pubkey", "-noout")
+    return hashlib.sha256(openssl("pkey", "-pubin", "-outform", "DER", data=public)).hexdigest()
+
+
 def context(files, ciphers=None, groups=None):
     c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     c.maximum_version = ssl.TLSVersion.TLSv1_2
@@ -119,3 +125,38 @@ class Listener:
                     l.seen.append("end")
         except (OSError, EOFError) as e:
             l.seen.append(repr(e))
+
+
+def showing(port, chain):
+    """In front of a server with TLS 1.2: in place of its certificate it shows that of `chain`. So the handshake is signed
+    with another key"""
+    end = "-----END CERTIFICATE-----"
+    certificates = [ssl.PEM_cert_to_DER_cert(c + end) for c in chain.read_text().split(end)[:-1]]
+    body = b"".join(len(c).to_bytes(3, "big") + c for c in certificates)
+    message = b"\x0b" + (len(body) + 3).to_bytes(3, "big") + len(body).to_bytes(3, "big") + body
+
+    def up(c, s):
+        with contextlib.suppress(OSError):
+            while d := c.recv(65536):
+                s.sendall(d)
+        with contextlib.suppress(OSError):
+            s.shutdown(socket.SHUT_WR)
+
+    def serve(c, n):
+        with socket.create_connection(("127.0.0.1", port)) as s, s.makefile("rb") as f:
+            threading.Thread(target=up, args=(c, s), daemon=True).start()
+            through, waiting = False, b""
+            while len(head := f.read(5)) == 5:
+                data = f.read(int.from_bytes(head[3:], "big"))
+                through |= head[0] != 22  # encrypted from here on
+                if through:
+                    c.sendall(head + data)
+                    continue
+                waiting += data
+                while len(waiting) >= 4 and len(waiting) >= (size := 4 + int.from_bytes(waiting[1:4], "big")):
+                    one, waiting = waiting[:size], waiting[size:]
+                    one = message if one[0] == 11 else one
+                    c.sendall(b"\x16\3\3" + len(one).to_bytes(2, "big") + one)
+            c.shutdown(socket.SHUT_RDWR)  # close() alone does not end it while up() waits for it
+
+    return Listener(serve)

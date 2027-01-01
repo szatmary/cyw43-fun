@@ -228,18 +228,6 @@ firmware.
 
 The reasons for 1, 3 and 4 are in [stock-gaps.md](stock-gaps.md).
 
-### To do: the program checks a certificate
-
-`cyw_tls_on_verify(fd, check, arg)`, for one connection and before `cyw_connect()`. Wanted for pinning a key, and for devices that
-sign their own certificate.
-
-- It runs on the Pico while the chip waits, as the search for a root does now.
-- It gets the result of our own check (0, `EPERM`, `ESTALE`, `ENXIO` and so on) and the SHA-256 of the server's public key. It returns 0
-  to go on, or the errno for `cyw_connect()`. So it can refuse a good certificate, and accept one that our check refuses.
-- Without it nothing changes: the check stays on. With it the server still has to prove that it has the key.
-- A connection that goes on with an old session sees no certificate. It has to be checked too, with the hash kept in the session.
-- HTTP and MQTT need a way to set it, as they open their sockets themselves.
-
 ### Goals for later: TLS 1.3 and what builds on it
 
 Not started, and only after the steps above. In the order in which they need each other:

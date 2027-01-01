@@ -20,6 +20,7 @@ cmake -S "$root/examples" -B "$out/examples" -G Ninja -DPICO_BOARD=$board -DCYW_
 cmake --build "$out/examples" --target all bt_echo
 if [ -n "${BEARSSL_PATH:-}" ]; then
   python3 "$root/tests/tls_native.py"
+  python3 "$root/tests/tls_client_native.py"
   cmake -S "$root/examples" -B "$out/tls" -G Ninja -DPICO_BOARD=$board -DCYW_GUARD=1 -DCYW_NET_TLS=ON -DCYW_NET_HTTP=ON -DCYW_NET_MQTT=ON \
     -DBEARSSL_PATH="$BEARSSL_PATH" -DMICRO_ECC_PATH="$MICRO_ECC_PATH"
   cmake --build "$out/tls" --target tls tls_test web_server

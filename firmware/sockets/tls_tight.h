@@ -8,6 +8,7 @@
 typedef struct net_tls net_tls_t;
 
 net_tls_t *tls_open(const char *name, uint32_t trust);  // NULL = all are in use
+void tls_asks(net_tls_t *l, uint32_t socket, bool on);  // the program decides about the server
 void tls_close(net_tls_t *l);                           // no keys stay
 
 // The handshake, in every round after TCP has connected. 1 = done, 0 = goes on, less = failed, NET_E_...

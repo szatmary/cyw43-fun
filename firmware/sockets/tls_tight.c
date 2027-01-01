@@ -59,6 +59,11 @@ net_tls_t *tls_open(const char *name, uint32_t trust) {
     return NULL;
 }
 
+void tls_asks(net_tls_t *l, uint32_t socket, bool on) {
+    l->peer.socket = socket;
+    l->peer.decides = on;
+}
+
 void tls_close(net_tls_t *l) {
     if (work.owner == l)
         work_end();

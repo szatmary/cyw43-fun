@@ -8,7 +8,7 @@ built with -DCYW_NET_TIME_SERVER=none.test, "two" for one with -DCYW_NET_TLS_CON
 import contextlib, http.server, os, pathlib, socket, ssl, struct, subprocess, sys, tempfile, threading, time, zlib
 import serial
 
-from tls_server import NAME, Authority, Listener, context, openssl
+from tls_server import NAME, Authority, Listener, context, key_hash, openssl, showing
 import dns_port
 
 MB = 1 << 20
@@ -509,6 +509,69 @@ class Test:
         after = t.b.state()
         ok("30 connections in a row", fine == 30, "%d good, %d to %d ms" % (fine, min(times), max(times)))
         ok("nothing lost", abs(before["free"] - after["free"]) < 3000 and not after["assert"], before["free"], after["free"])
+
+    def case_verify(t):
+        """cyw_tls_on_verify(). All certificates and attacks are in tls_client_native.py"""
+        listen = lambda files: Listener(commands, context(files))
+
+        def decides(how, files, errno=EPERM):
+            t.b.do("verify %d %s %d" % (how, key_hash(files[0]) if files else "00" * 32, errno))
+
+        def result(server, name=NAME, command="one"):
+            r = t.b.do("%s %s %s %d" % (command, name, t.me, server.port))
+            return r if r >= 0 else -t.b.errno, [(int(w[1]), w[2]) for w in map(str.split, t.b.text) if w[:1] == ["decides"]]
+
+        mine, itself = t.ca.server(), Authority.itself(pathlib.Path(t.folder.name) / "verify")
+        pin, own = key_hash(mine[0]), key_hash(itself[0])
+        server, device = listen(mine), listen(itself)
+        t.b.do("root " + t.ca.root())
+        decides(2, mine)
+        ok("right key", (r := result(server)) == (0, [(0, pin)]), r)
+        ok("and with the old session", (r := result(server)) == (0, [(0, pin)]) and server.resumed == 1, r, server.resumed)
+        decides(2, None, ENFILE)
+        ok("good certificate, another key, errno of the program", (r := result(server)) == (-ENFILE, [(0, pin)] * 2), r)
+        decides(2, itself)
+        ok("signed by itself, right key", (r := result(device)) == (0, [(EPERM, own)]), r)
+        decides(0, None)
+        ok("the same server without the program", (r := result(device)) == (-EPERM, []) and not device.resumed, r, device.resumed)
+        decides(1, None)
+        past, old = {"end": "20251231000000Z"}, pathlib.Path(t.folder.name) / "old"
+        for what, s, name, errno in (
+                ("signed by itself", listen(itself), NAME, EPERM),
+                ("signed by itself and too old", listen(Authority.itself(old, **past)), NAME, EPERM),
+                ("too old", listen(t.ca.server(**past)), NAME, ESTALE), ("wrong name", server, "other.test", ENXIO)):
+            r = result(s, name)
+            ok("first_fault, " + what, r[0] == -errno and [f for f, _ in r[1]] == [errno], r)
+        decides(2, mine)
+        result(server)
+        new = t.ca.server()
+        server.tls = context(new)
+        decides(2, new)
+        ok("new key and new hash at once", (r := result(server)) == (0, [(0, pin), (0, key_hash(new[0]))]), r)
+        ok("it shows the key and does not have it", (r := result(showing(listen(t.ca.server()).port, new[0])))[0] == -EBADMSG, r)
+        decides(2, mine)
+        slow = listen(mine)
+        ok("without blocking", t.b.do("beside %s %s %d %d" % (NAME, t.me, slow.port, t.plain.port)) > 0, t.b.errno, *t.b.text[:1])
+        fd = t.open(slow)
+        ok("too late", t.b.do("late %d" % fd) == -1 and t.b.errno == EINVAL, t.b.errno)
+        t.b.do("close %d" % fd)
+        s = Listener(web, context(mine))
+        r = t.b.do("get https://%s:%d/1000" % (NAME, s.port))
+        if r == -1 and t.b.errno == ENOSYS:
+            print("--   no HTTP in this build")
+        else:
+            ok("HTTP", r == 200, t.b.errno)
+            decides(2, new)
+            ok("HTTP, another key", t.b.do("get https://%s:%d/1000" % (NAME, s.port)) == -1 and t.b.errno == EPERM, t.b.errno)
+            decides(2, mine)
+            ok("HTTP without TLS", t.b.do("get http://%s:%d/1000" % (NAME, t.plain.port)) == -1 and t.b.errno == EINVAL, t.b.errno)
+        s = Listener(broker, context(mine))
+        r = t.b.do("mqtt %s %d %s 3" % (t.me, s.port, NAME))
+        if r == -1 and t.b.errno == ENOSYS:
+            print("--   no MQTT in this build")
+        else:
+            ok("MQTT, also after a break", r == 0, t.b.errno, *t.b.text)
+        decides(0, None)
 
     def case_beside(t):
         t.b.do("root " + t.ca.root())

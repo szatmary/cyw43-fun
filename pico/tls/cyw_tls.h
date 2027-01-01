@@ -7,8 +7,8 @@
 //
 // http_open() does the same for https://, and mqtt_open() with the option tls_name.
 //
-// The certificate of the server is always checked: for this name, for its dates, and up to a root that the Pico
-// trusts. cyw_connect(), and the calls of HTTP and MQTT that wait, fail with errno
+// The certificate of the server is always checked: for this name, for its dates, and up to a root that the Pico trusts. Only
+// cyw_tls_on_verify() can allow others. cyw_connect(), and the calls of HTTP and MQTT that wait, fail with errno
 //   ENXIO    the certificate is for another name
 //   ESTALE   it is too old, or not valid yet
 //   EPERM    no root that we trust has signed it. tls_roots.h has ten of the web; roots.py can add others
@@ -29,10 +29,11 @@
 // cyw_recv() and cyw_poll() only know of data that is checked. cyw_recv() gives 0 only after the goodbye of the server. A connection that ends without one fails with
 // ECONNRESET: somebody else may have cut it. cyw_shutdown() cannot end only our side and fails with EOPNOTSUPP.
 //
-// The chip asks the Pico for roots while it connects. Every call that looks at a socket answers, for all
-// sockets. So with cyw_nonblock() call cyw_poll() or others often.
+// The chip asks the Pico for roots, and for the decision of cyw_tls_on_verify(), while it connects. Every call that looks at
+// a socket answers, for all sockets. So with cyw_nonblock() call cyw_poll() or others often.
 #pragma once
 #include "cyw_net.h"
+#include "tls_verify.h"
 #include "tls_root.h"
 #ifdef __cplusplus
 extern "C" {
@@ -41,6 +42,27 @@ extern "C" {
 // Trusts these roots and no others, in place of those of the web in tls_roots.h. For connections from now on.
 // The table must stay; roots.py shows how to make one
 void cyw_tls_roots(const tls_root_t *roots, uint32_t count);
+
+// The program decides about the server of one connection: to accept only a known key, or a device that signs its own
+// certificate. Call it after TLS_HOSTNAME and before cyw_connect(), else EINVAL. NULL = only our own check counts, as without
+// it. http_open_verify() and the option tls_verify of mqtt_open() do the same.
+//
+//   static int only_my_server(void *arg, int first_fault, const uint8_t key_hash[32]) {
+//       return memcmp(key_hash, arg, 32) ? EPERM : 0;
+//   }
+//   cyw_tls_on_verify(fd, only_my_server, (void *)its_key_hash);
+//
+// verify() returns 0 to go on, or the errno for cyw_connect(). It gets
+//   key_hash     SHA-256 of the server's public key. The server has to prove that it has this key, whatever verify() says:
+//                openssl x509 -in server.pem -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256
+//   first_fault  what our own check has found, 0 = nothing: ENXIO, ESTALE, EPERM or EBADMSG, as above. Return it if you only
+//                want to add a condition
+// Never return 0 because of the kind of the fault: each one except ESTALE may hide that nobody trusted has signed.
+//
+// It is called inside of a call that looks at a socket, and must not use sockets itself. The handshake has 15 s for all.
+// Before the chip goes on with an old session it asks too, with what it knew then. If that is refused, there is a full
+// handshake and verify() is called a second time. So a new key and a new hash at the same time work at once
+int cyw_tls_on_verify(int fd, cyw_tls_verify_t verify, void *arg);
 
 // The chip asks pool.ntp.org, or the CMake option CYW_NET_TIME_SERVER, for the time as soon as it has an address, and
 // connections wait for the answer for up to 5 s. Without such a server tell it the Unix time, after cyw_net_start().

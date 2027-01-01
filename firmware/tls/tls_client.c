@@ -11,12 +11,18 @@ static br_x509_trust_anchor anchors[TLS_ROOTS];
 static struct {
     const br_x509_class *vtable;
     tls_find_root_t find;
+    tls_decide_t decide;
     br_ssl_engine_context *engine;
-    uint32_t n, roots;
+    uint32_t n, roots, certificates;
     bool asked;
     uint8_t head[600];  // the beginning of a certificate
     uint8_t names[TLS_ROOTS][256], keys[TLS_ROOTS][TLS_KEY_BYTES];
 } look;
+
+static struct {
+    uint32_t now, until;  // Unix time. until: the session that this handshake makes may be used
+    bool wrong;           // of one certificate. The check goes on all the same, to find other faults
+} dates;
 
 br_prng_seeder br_prng_seeder_system(const char **name) {
     if (name)
@@ -93,6 +99,61 @@ static bool public_key(br_x509_pkey *to, uint8_t *key, uint32_t len) {
     return a || b;
 }
 
+// ---- The key in a certificate --------------------------------------------------------------------
+// BearSSL gives no key when its check has failed. So that the hash and the key that proves the handshake are of the same
+// bytes, both always come from here if the program decides
+
+typedef struct {
+    uint8_t data[TLS_KEY_BYTES];  // the element in work, in the end SubjectPublicKeyInfo
+    uint32_t bytes, skip;
+    uint32_t place;  // in order[]
+} key_finder_t;
+enum { INNER = 2, KEY = 7, FOUND };
+
+static bool find_key(key_finder_t *f, const uint8_t *b, uint32_t len) {  // the next bytes of a certificate. True = it is there
+    // Certificate and TBSCertificate are entered, then: serial number, algorithm, issuer, dates, subject, key
+    static const uint8_t order[] = {0x30, 0x30, 2, 0x30, 0x30, 0x30, 0x30, 0x30};
+    while (len && f->place < FOUND && f->bytes < sizeof f->data) {
+        uint32_t n = len < f->skip ? len : f->skip;
+        f->skip -= n;
+        b += n;
+        len -= n;
+        if (!len)
+            break;
+        f->data[f->bytes++] = *b++;
+        len--;
+        const uint8_t *p = f->data, *end;
+        bool version = f->place == INNER && f->data[0] == 0xa0;
+        if (!der(&p, f->data + f->bytes, version ? 0xa0 : order[f->place], &end))
+            continue;  // its head is not complete. If it never will be, data[] gets full
+        uint32_t all = end - f->data;
+        if (f->place == KEY) {
+            if (f->bytes == all)
+                f->place = FOUND;
+            continue;
+        }
+        f->skip = f->place < INNER ? 0 : all - f->bytes;
+        f->bytes = 0;
+        f->place += !version;
+    }
+    return f->place == FOUND;
+}
+
+static struct {
+    key_finder_t finder;
+    br_x509_pkey key;
+    bool known;
+    uint8_t hash[32];
+    int fault;  // of our own check
+} server;
+
+static void hash(const void *data, uint32_t n, uint8_t to[32]) {
+    br_sha256_context h;
+    br_sha256_init(&h);
+    br_sha256_update(&h, data, n);
+    br_sha256_out(&h, to);
+}
+
 static void look_up(void) {  // as soon as the issuer is in look.head[]
     const uint8_t *p = look.head, *limit = p + look.n, *end;
     if (!der(&p, limit, 0x30, &end) || !der(&p, limit, 0x30, &end))
@@ -114,11 +175,8 @@ static void look_up(void) {  // as soon as the issuer is in look.head[]
             return;
     if (n > sizeof look.names[0])
         return;
-    br_sha256_context h;
     uint8_t sum[32];
-    br_sha256_init(&h);
-    br_sha256_update(&h, name, n);
-    br_sha256_out(&h, sum);
+    hash(name, n, sum);
     for (uint32_t index = 0; look.roots < TLS_ROOTS; index++) {
         uint32_t r = look.roots, len = look.find(sum, index, look.keys[r]);
         if (!len || len > TLS_KEY_BYTES)
@@ -139,6 +197,7 @@ static void x_start_chain(const br_x509_class **c, const char *name) {
 static void x_start_cert(const br_x509_class **c, uint32_t len) {
     look.n = 0;
     look.asked = false;
+    look.certificates++;
     tls_checker.vtable->start_cert(&tls_checker.vtable, len);
 }
 
@@ -149,6 +208,10 @@ static void x_append(const br_x509_class **c, const unsigned char *b, size_t len
         look.n += k;
         look_up();
     }
+    if (look.certificates == 1 && server.finder.place != FOUND && find_key(&server.finder, b, len)) {
+        server.known = public_key(&server.key, server.finder.data, server.finder.bytes);
+        hash(server.finder.data, server.finder.bytes, server.hash);
+    }
     tls_checker.vtable->append(&tls_checker.vtable, b, len);
 }
 
@@ -157,11 +220,24 @@ static void x_end_cert(const br_x509_class **c) {
 }
 
 static unsigned x_end_chain(const br_x509_class **c) {
-    return tls_checker.vtable->end_chain(&tls_checker.vtable);
+    int fault = tls_checker.vtable->end_chain(&tls_checker.vtable);
+    server.fault = fault ? fault : dates.wrong ? BR_ERR_X509_EXPIRED : 0;
+    if (!look.decide || (!server.known && server.fault))
+        return server.fault;
+    if (!server.known)
+        return BR_ERR_BAD_SIGNATURE;  // a kind of key that we cannot use. Without decide() that comes out later
+    if (look.decide(server.hash, server.fault))
+        return 0;
+    return server.fault ? server.fault : BR_ERR_X509_NOT_TRUSTED;
 }
 
 static const br_x509_pkey *x_get_pkey(const br_x509_class *const *c, unsigned *usages) {
-    return tls_checker.vtable->get_pkey(&tls_checker.vtable, usages);
+    const br_x509_pkey *key = tls_checker.vtable->get_pkey(&tls_checker.vtable, usages);
+    if (!look.decide)
+        return key;
+    if (server.fault && usages)  // NULL when it only wants the key
+        *usages = BR_KEYTYPE_SIGN;
+    return &server.key;
 }
 
 static const br_x509_class with_look_up = {sizeof look, x_start_chain, x_start_cert, x_append,
@@ -201,10 +277,6 @@ void tls_client_setup(br_ssl_client_context *c, void *in, size_t in_bytes, void 
 
 // ---- Dates --------------------------------------------------------------------------------------
 
-static struct {
-    uint32_t now, until;  // Unix time. until: the session that this handshake makes may be used
-} dates;
-
 static int compare(uint32_t day, uint32_t second, uint32_t unix_time) {
     uint32_t d = unix_time / 86400 + 719528, s = unix_time % 86400;  // BearSSL counts days from the year 0
     return day != d ? (day > d ? 1 : -1) : second != s ? (second > s ? 1 : -1) : 0;
@@ -213,18 +285,19 @@ static int compare(uint32_t day, uint32_t second, uint32_t unix_time) {
 // BearSSL asks for each certificate
 static int check_dates(void *unused, uint32_t from_day, uint32_t from_second, uint32_t to_day, uint32_t to_second) {
     if (compare(from_day, from_second, dates.now) > 0)
-        return -1;
+        dates.wrong = true;
     if (compare(to_day, to_second, dates.now) < 0)
-        return 1;
+        dates.wrong = true;
     if (compare(to_day, to_second, dates.until) < 0)
         dates.until = (to_day - 719528) * 86400 + to_second;
     return 0;
 }
 
-void tls_client_check(br_ssl_client_context *c, tls_find_root_t find, uint32_t now) {
+static void begin_check(br_ssl_client_context *c, tls_find_root_t find, tls_decide_t decide, uint32_t now) {
     br_x509_minimal_init(&tls_checker, &br_sha256_vtable, anchors, 0);
     dates.now = now;
     dates.until = now + TLS_SESSION_S;
+    dates.wrong = false;
     br_x509_minimal_set_time_callback(&tls_checker, NULL, check_dates);
     br_x509_minimal_set_minrsa(&tls_checker, 256);
     br_x509_minimal_set_rsa(&tls_checker, rsa_verify);
@@ -233,8 +306,10 @@ void tls_client_check(br_ssl_client_context *c, tls_find_root_t find, uint32_t n
         br_x509_minimal_set_hash(&tls_checker, hash_ids[k], hashes[k]);
     look.vtable = &with_look_up;
     look.find = find;
+    look.decide = decide;
     look.engine = &c->eng;
-    look.roots = 0;
+    look.roots = look.certificates = 0;
+    memset(&server, 0, sizeof server);
     uECC_set_rng(ec_rng);
     br_ssl_engine_set_x509(&c->eng, &look.vtable);
 }
@@ -245,6 +320,9 @@ static struct {
     br_ssl_session_parameters p;
     tls_peer_t peer;
     uint32_t until;
+    bool known;         // the next one
+    uint8_t hash[32];   // of the server's key
+    int fault;
 } sessions[TLS_SESSIONS];
 static uint32_t next_session;
 
@@ -258,12 +336,19 @@ static int find_session(const tls_peer_t *peer) {
     return -1;
 }
 
-bool tls_client_resume(br_ssl_client_context *c, const tls_peer_t *peer, uint32_t now) {
+static bool resume(br_ssl_client_context *c, const tls_peer_t *peer, tls_decide_t decide, uint32_t now) {
     int k = find_session(peer);
     if (k < 0 || now > sessions[k].until)
         return false;
+    if (decide ? !sessions[k].known || !decide(sessions[k].hash, sessions[k].fault) : sessions[k].fault)
+        return false;
     br_ssl_engine_set_session_parameters(&c->eng, &sessions[k].p);
     return true;
+}
+
+void tls_client_begin(br_ssl_client_context *c, const tls_peer_t *peer, tls_find_root_t find, tls_decide_t decide, uint32_t now) {
+    begin_check(c, find, decide, now);
+    br_ssl_client_reset(c, peer->name, resume(c, peer, decide, now));
 }
 
 void tls_client_remember(const br_ssl_client_context *c, const tls_peer_t *peer) {
@@ -278,4 +363,7 @@ void tls_client_remember(const br_ssl_client_context *c, const tls_peer_t *peer)
     sessions[k].p = p;
     sessions[k].peer = *peer;
     sessions[k].until = dates.until;
+    sessions[k].known = server.known;
+    memcpy(sessions[k].hash, server.hash, sizeof server.hash);
+    sessions[k].fault = server.fault;
 }

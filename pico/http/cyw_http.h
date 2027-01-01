@@ -22,6 +22,7 @@
 //   cyw_closesocket(fd);
 #pragma once
 #include "cyw_net.h"
+#include "../tls/tls_verify.h"
 #include "http_config.h"
 #ifdef __cplusplus
 extern "C" {
@@ -47,6 +48,9 @@ typedef struct {
 //            cyw_shutdown(fd, SHUT_WR) ends it
 // EINVAL = malformed method, URL or headers
 int http_open(const char *method, const char *url, const char *headers, int32_t length);
+// The same, and the program decides about the server, see cyw_tls_on_verify(). EINVAL = the URL is not https
+int http_open_verify(const char *method, const char *url, const char *headers, int32_t length, cyw_tls_verify_t verify,
+                     void *arg);
 
 // Waits for the reply and returns its status, for example 200. head may be NULL. After this cyw_recv() gives
 // the body, 0 = its end. With cyw_nonblock() -1 and EAGAIN until POLLIN. Redirects are not followed
