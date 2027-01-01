@@ -33,7 +33,8 @@ typedef struct {
 // ---- Client -------------------------------------------------------------------------------------
 
 // Starts a request. Waits for the address of the name only; the chip connects on its own.
-//   url      http://host[:port][/path][?query]. https is refused with EPROTONOSUPPORT
+//   url      http[s]://host[:port][/path][?query]. https needs the CMake option CYW_NET_TLS, without it it is
+//            refused with EPROTONOSUPPORT. http_status() tells if the certificate is wrong, see ../tls/cyw_tls.h
 //   headers  more lines, each "Name: value\r\n", or NULL
 //   length   of the body that follows with cyw_send(). 0 = none, -1 = not known:
 //            cyw_shutdown(fd, SHUT_WR) ends it

@@ -63,6 +63,9 @@ int mqtt_open(const char *host, uint16_t port, const mqtt_options_t *options) {
     int fd = cyw_socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0)
         return -1;
+    if (options && options->tls_name &&
+        cyw_setsockopt(fd, SOL_TLS, TLS_HOSTNAME, options->tls_name, strlen(options->tls_name)))
+        return close_with(fd, errno);
     for (int i = 0; i < MQTT_TEXTS; i++)
         put(fd, texts[i], setup.texts[i]);
     if (net_tell(fd))

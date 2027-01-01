@@ -222,6 +222,8 @@ int http_open(const char *method, const char *url, const char *headers, int32_t 
     http_url_t u;
     char name[256];
     int e = http_url_parse(url, &u);
+    if (!e && u.tls)
+        e = EPROTONOSUPPORT;
     if (e || !http_lines_valid(headers) || u.name_bytes >= sizeof name)
         return fail(e ? e : EINVAL);
     memcpy(name, u.host, u.name_bytes);
