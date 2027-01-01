@@ -168,6 +168,7 @@ before the pool:
 | vendor firmware, our TCP/IP | 42 KB | about 150 KB |
 | own firmware, lwIP | 228 KB | about 275 KB |
 | **own firmware, our TCP/IP** | **112 KB** | **about 390 KB** |
+| the same with the pool of 32 blocks and joining in the chip | 116 KB | about 385 KB |
 
 Flash: 195 KB less than with the vendor firmware (both not packed).
 
@@ -192,16 +193,18 @@ firmware.
 | radio | start, channel, receive, send at 1, 6, 24 Mb/s | board |
 | | answer to RTS | board: 400 of 400 datagrams on a full channel, 46 of 200 before |
 | | queue for sending | board. No gain in speed proved |
-| | DMA straight into the packet | board, with packets of `link.c` |
+| | DMA straight into the block | board: 1 MB and UDP in both directions at home, no frame missing |
 | | choice of the rate | written, not tested |
 | | 802.11n | studied. Sending has the right length, receiving does not work |
 | | temperature, power saving | missing |
-| joining | WPA2, mixed WPA/WPA2, in the chip, coming back | board: after 2 and 12 s without the access point |
+| joining | WPA2, mixed WPA/WPA2, in the chip, coming back | board: after 2 and 12 s without the access point, and the Pico did nothing |
+| | new keys for the frames to everybody, and for ours | PC. Board: open since it is in the chip |
+| main loop | a round should be short | open: up to 73 ms were measured at home without TLS, the cause is not known |
 | | WPA3, open networks, roaming | missing |
-| pool | received packets and data to send | PC. Board: open |
+| pool | received packets and data to send | board: the same run, all blocks came back. Never without a free one |
 | | TLS records | planned |
-| TCP/IP | TCP, UDP, DHCP, DNS, ping | board, before the pool |
-| sockets | as with the vendor firmware | board, before the pool |
+| TCP/IP | TCP, UDP, DHCP, DNS, ping | board: TCP, UDP and DHCP with the pool, the others before it |
+| sockets | as with the vendor firmware | board: `udp_echo` of `tests/net.py` with the pool, more cases before it |
 | TLS | | board with the vendor firmware. Without it: open |
 | HTTP | | board with the vendor firmware. Without it: open |
 | MQTT | | not yet with our TCP/IP |
@@ -210,7 +213,7 @@ firmware.
 
 ## Next, from the bottom up
 
-1. Pool on a board; choice of the rate.
+1. Choice of the rate; what makes a round of the main loop long.
 2. Waiting with a signal, then sleep.
 3. TLS records in the pool.
 4. HTTP and MQTT on all of this.
