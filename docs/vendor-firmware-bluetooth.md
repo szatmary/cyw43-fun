@@ -39,29 +39,63 @@ The sequence the driver follows (code, `cybt_shared_bus_driver.c`):
 4. The host then waits for `CC_BT_CTRL.FW_READY` (bit 24), which the firmware sets about **0.29 s** after start
    (measured). `CC_BT_CTRL.AWAKE` (bit 8) tells whether the controller is awake.
 
-**What it changes, as far as visible.** The Bluetooth CPU is an ARM Cortex-M running Thumb-2, so the code block *can* be
-disassembled with a standard ARM toolchain (`arm-none-eabi-objdump`, Thumb; the first round's "no disassembler" claim was
-wrong). The code is not reproduced; what follows is structure and behaviour in our own words.
+The config blocks (`BRCMcfgS` at 0x21e000, `BRCMcfgD` at 0x21f000) are the standard Broadcom "config download", not code.
+The header carries the version and a board/crystal descriptor (a 37.4 MHz reference, a `wlbga` package, a Raspberry-Pi
+build) and points at the data block; how the data block is actually walked is in *How the patch gets into effect* below.
 
-*The config blocks* (`BRCMcfgS` at 0x21e000, `BRCMcfgD` at 0x21f000) are the standard Broadcom "config download", not
-code. The header carries the version and a board/crystal descriptor string (a 37.4 MHz reference, a `wlbga` package, a
-Raspberry-Pi build) and points at the data block. The data block is mostly a list of `{address, value}` register writes
-into the radio/PMU region (0x6001xx…), i.e. the analogue/board trim the ROM does not know on its own.
+## How the patch gets into effect (read from the ROM)
 
-*The patch-install table* sits at the end of `BRCMcfgD`: **four 20-byte records**, each holding the address of one
-function in the code block — 0x0d02fb, 0x0d07e2, 0x0d09d8, 0x0d0dc4 — alongside a control word, a constant (0x000000fb)
-and two apparently-random words (a checksum or signature, not decoded here). These four are the entry points the ROM's
-apply routine (reached through `BT_HOOK` → 0x5f7ec, with the pointer at 0x2038d4 → the `BRCMcfgS` header) installs; the
-exact redirection mechanism (an FPB/branch table vs. a pointer swap) is not pinned down without the ROM. The other twelve
-functions in the block are helpers these four call.
+With the ROM in hand the mechanism is now traced end to end (addresses are ROM/RAM, **code** unless noted). The first
+round guessed "four entries, FPB or a pointer swap"; both were wrong. The truth is Broadcom's **config-driven ROM patch
+table**, and it does *not* use the Cortex-M FPB unit (there is no reference to the FPB at 0xe0002000 anywhere in the ROM).
 
-*The code block* is 16 functions. Each is a **replacement that does a little extra and then re-calls the original ROM
-helpers** rather than a standalone routine: across the sixteen they make about a hundred distinct calls into the ROM (all
-below 0xa0000) and a few calls among themselves, and they read RAM globals at 0x20xxxx and a handful of baseband registers
-(0x318xxx) directly. The sizes and call fan-out vary widely — for example one 336-byte function calls ~21 different ROM
-routines, and one 748-byte function calls ROM routines spread from 0x0fe24 to 0x81f6e — which is the shape of link-layer
-and HCI glue, not a data blob. **Which ROM function each one replaces, and what behaviour it fixes, cannot be named from
-the patch alone** because the ROM has no symbols here; that needs the ROM itself — which we now have (see below).
+**1. The hook.** The idle loop calls `BT_HOOK` if it is non-zero; the patch points it at the ROM routine **0x5f7ec**. That
+routine reads the config pointer from the context struct at RAM 0x2038cc (`[+8]` = 0x2038d4, which the patch set to
+0x21e000), saves it to a global at RAM 0x200444, clears the watchdog, and **re-enters the boot continuation at 0x220** —
+so the normal init now runs with the config present.
+
+**2. The header.** On that pass, 0x4ca8 reads the saved pointer, `memcmp`s the first 8 bytes against the literal
+`BRCM``cfgS` (via 0x81ed8), and registers the config in a state struct at RAM 0x20062c. The `BRCMcfgS` block is a 0x32-byte
+header that points at the `BRCMcfgD` data block at 0x21f000.
+
+**3. The entries.** `BRCMcfgD` is a stream of typed entries `[u16][u8 type][u32 value]`, walked by the parser at 0x4d44
+(driven from 0x5052 / 0x5304):
+- **type 40 (0x28): 14 records**, one per 251-byte (0xfb) code slot at 0x0d0200, 0x0d02fb, 0x0d03f6, … 0x0d0ebf, each with
+  two trailing words that look like a checksum over the slot (the checksum algorithm was not verified — *guess*). These
+  declare/verify the patch code; they are **not** the "four" the first round reported.
+- **type 1: call-at-init** — the parser `bx`es to the function (e.g. 0x0d03dd, 0x0d0509, 0x0d060d, 0x0d0679, 0x0d08f3,
+  0x0d0c2d, 0x0d0c79, 0x0d0ebd). These run once while the config is applied; e.g. 0x0d03dd walks a connection object and
+  calls the ROM's AFH/channel routines (0x76554, 0x76508, 0x448ba).
+- **types 0/2: register a replacement** — through 0x4b28 → 0x4db2, which looks the entry's 16-bit **id** up in the ROM's
+  patch-point id table at 0x86224 (ids seen: 0x102, 0x112, 0x321, 0x50, 0x100, 0x670, 0x20, 0x02, 0x300, 0x53 …) and
+  stores the patch function pointer into a RAM dispatch table at **0x203dd8** (16-byte slots, up to four pointers each). A
+  patchable ROM call-site consults that table by id at run time; 0x528e is the iterator over the registered ones.
+
+**4. What each slot changes.** The 14 code slots are **shims**: each does a little work, then tail-calls (or falls into)
+the ROM routine it extends. The ROM target of each is concrete even though the ROM has almost no symbols (subsystem names
+are *guesses* from the call neighbourhood):
+
+| slot (patch RAM) | tail-calls ROM | also calls (ROM) |
+|---|---|---|
+| 0x0d0200 | 0x059fc | 0x1b1e6 |
+| 0x0d02fb | 0x6d086 | 0x8216a, 0x444d6, 0x44ed2, 0x4d9d6 (connection lookup) |
+| 0x0d03f6 | 0x72b70 | 0x76554, 0x76508, 0x448ba, 0x50952 (AFH / channel map) |
+| 0x0d04f1 | 0x0b1de | 0x4b588, 0x509cc, 0x6fdc0, 0x71020 |
+| 0x0d05ec | 0x2950e | 0x170ba, 0x67b3a, 0x636a4, 0x0fe24, 0x81f6e |
+| 0x0d06e7 | (returns) | 0x28ea2, 0x67ae0, 0x41972, 0x67c9c |
+| 0x0d07e2 | 0x67c9c | 0x81f6e, 0x28ea2, 0x67ae0, 0x67c02, 0x41972 |
+| 0x0d08dd | 0x37df0 | 0xee4a, 0x37d72, 0x265d6 |
+| 0x0d09d8 | (returns) | 0xac7e, 0x37e80, 0x6bfca, 0x6b820, 0x40456, 0x36038 |
+| 0x0d0ad3 | 0x211da | 0x57106, 0x5eda4, 0x17cf8, 0x0fd6a, 0x7ba6c |
+| 0x0d0bce | 0x26d0e | 0xfbd2, 0xfc2c, 0x5d9b6, 0x26508, 0x08fd0 |
+| 0x0d0cc9 | (returns) | 0x08ea4/08f50/08f58/08fb4/08fd0/08ffc (one helper family) |
+| 0x0d0dc4 | 0x40e52 | 0x81f6e, 0x4dac6, 0x4be6a, 0x411e4 |
+| 0x0d0ebf | 0x16f9c | 0x4674, 0x85f58, 0xae9c, 0xb310, 0x173f4 (the config framework itself) |
+
+So the patch augments link-layer and connection handling (the 0x4xxxx / 0x67xxx / 0x7xxxx clusters — connection setup,
+AFH, encryption start) rather than rewriting the controller. **Naming the exact ROM function behind each tail-call target
+is a per-address tracing job across a symbol-less 590 KB ROM; the targets above are the concrete answer, the subsystem
+labels are guesses.**
 
 ## The ROM at the CPU level: start, interrupts, scheduler, idle
 
