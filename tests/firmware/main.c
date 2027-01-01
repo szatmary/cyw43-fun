@@ -130,6 +130,7 @@ static int run_damaged(void) {
 }
 
 static void start_damaged(uint32_t at) {
+    compare = false;
     damage = cyw_unpacker.code + at;
     int e = cyw43_arch_init();
     cyw43_arch_enable_sta_mode();
