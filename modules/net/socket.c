@@ -398,6 +398,8 @@ static int send_datagram(int fd, const void *data, size_t bytes, int flags, uint
             if (!ip)
                 return net_fail(EDESTADDRREQ);
         }
+        if (ip == INADDR_BROADCAST && !(net_fds[fd].options & 1 << NET_BROADCAST))
+            return net_fail(EACCES);
         if (size <= CYW_NET_TX_BYTES - (net_fds[fd].tx_in - s.tx_out)) {
             net_datagram_t h = {ip, port, bytes};
             ring_write(fd, net_fds[fd].tx_in, &h, sizeof h);
