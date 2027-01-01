@@ -6,6 +6,20 @@
 #include "homekit/homekit_record.h"
 #include "mqtt/mqtt_record.h"
 
+#ifdef CYW_NET_TLS
+#ifndef CYW_NET_TLS_CONNECTIONS
+#define CYW_NET_TLS_CONNECTIONS 1  // at a time, 22 KB of the chip each
+#endif
+#ifndef CYW_NET_SOCKETS
+#define CYW_NET_SOCKETS 3     // TLS needs the room
+#endif
+#ifndef CYW_NET_RX_BYTES
+#define CYW_NET_RX_BYTES 4096
+#endif
+#ifndef CYW_NET_PACKETS
+#define CYW_NET_PACKETS (4 + CYW_NET_TLS_CONNECTIONS * 4)
+#endif
+#endif
 #ifndef CYW_NET_SOCKETS
 #define CYW_NET_SOCKETS 8     // at a time, also the ones that wait in a backlog or still send after close
 #endif
@@ -52,6 +66,12 @@ enum {  // errors, mapped to errno in socket.c
     NET_E_PROTOCOL = -10,   // the other side breaks the rules
     NET_E_TOO_BIG = -11,
     NET_E_ACCESS = -12,
+    NET_E_UNSUPPORTED = -13,
+    NET_E_TIME = -14,       // TLS: the chip does not know the time
+    NET_E_DATE = -15,       // the certificate is too old, or not valid yet
+    NET_E_NAME = -16,       // it is for another name
+    NET_E_TRUST = -17,      // no root that we have has signed it
+    NET_E_DAMAGED = -18,    // a signature or a record is wrong
 };
 
 // Byte counts run freely; the place in the ring is count % size. Each word has one writer.
@@ -115,6 +135,16 @@ typedef struct {
 typedef struct {
     uint32_t frames_in, frames_out, no_room, no_send, lwip_assert, stack_left;
     uint32_t longest_us;  // round of the main loop. The Pico may set it to 0
+#ifdef CYW_NET_TLS
+    uint32_t tls_stack_left;
+#endif
 } net_health_t;
 
 enum { NET_REUSE, NET_KEEPALIVE, NET_BROADCAST, NET_NODELAY };  // options
+
+enum { NET_TLS_SEED_BYTES = 192, NET_KEY_BYTES = 552 };
+typedef struct {  // TLS: the chip wants a root. The Pico answers with tls_root()
+    uint32_t number;    // another one for each question, written last
+    uint32_t index;     // 0 = the first root with this name, 1 = the next one ...
+    uint8_t name[32];   // SHA-256 of its DER name
+} net_root_t;

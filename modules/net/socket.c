@@ -40,6 +40,12 @@ int net_errno(int net_error) {
     case NET_E_PROTOCOL: return EPROTO;
     case NET_E_TOO_BIG: return EMSGSIZE;
     case NET_E_ACCESS: return EACCES;
+    case NET_E_UNSUPPORTED: return EOPNOTSUPP;
+    case NET_E_TIME: return ETIME;
+    case NET_E_DATE: return ESTALE;
+    case NET_E_NAME: return ENXIO;
+    case NET_E_TRUST: return EPERM;
+    case NET_E_DAMAGED: return EBADMSG;
     case NET_E_STATE:
     case NET_E_ARGUMENT: return EINVAL;
     default: return ENOBUFS;
@@ -224,8 +230,14 @@ int net_wait_more(net_wait_t *w, int late) {
     return 0;
 }
 
+static int look(int first, int count, net_status_t *s) {
+    if (net_tls_serve())
+        return -1;
+    return cyw_net_chip_read_status(first, count, s) ? net_fail(EIO) : 0;
+}
+
 int net_look(int fd, net_status_t *s) {
-    return cyw_net_chip_read_status(fd, 1, s) ? net_fail(EIO) : 0;
+    return look(fd, 1, s);
 }
 
 bool net_valid(int fd) {
@@ -342,8 +354,8 @@ int cyw_accept(int fd, struct sockaddr *address, socklen_t *bytes) {
         return net_fail(EOPNOTSUPP);
     net_status_t all[CYW_NET_SOCKETS];
     for (net_wait_t w = net_wait_begin(net_fds[fd].rx_timeout_ms);;) {
-        if (cyw_net_chip_read_status(0, CYW_NET_SOCKETS, all))
-            return net_fail(EIO);
+        if (look(0, CYW_NET_SOCKETS, all))
+            return -1;
         if (all[fd].state != NET_LISTENS)
             return net_fail(EINVAL);
         int i = waiting_for(fd, all);
@@ -576,6 +588,8 @@ int cyw_setsockopt(int fd, int level, int option, const void *value, socklen_t b
         *(option == SO_RCVTIMEO ? &net_fds[fd].rx_timeout_ms : &net_fds[fd].tx_timeout_ms) = ms;
         return 0;
     }
+    if (level == SOL_TLS && option == TLS_HOSTNAME)
+        return net_tls_name(fd, value, bytes);
     int what = option_of(level, option);
     if (what < 0)
         return net_fail(ENOPROTOOPT);
@@ -674,8 +688,8 @@ int cyw_poll(struct pollfd *fds, uint32_t count, int timeout_ms) {
         return net_fail(ENETDOWN);
     for (net_wait_t w = net_wait_begin(MAX(timeout_ms, 0));;) {
         int ready = 0;
-        if (cyw_net_chip_read_status(0, CYW_NET_SOCKETS, all))
-            return net_fail(EIO);
+        if (look(0, CYW_NET_SOCKETS, all))
+            return -1;
         for (uint32_t i = 0; i < count; i++) {
             fds[i].revents = 0;
             if (fds[i].fd < 0)
@@ -715,7 +729,7 @@ int cyw_resolve(const char *text, uint32_t *to) {
             *to = n.ip;
             return 0;
         }
-        if (net_wait_more(&w, ETIMEDOUT))
+        if (net_tls_serve() || net_wait_more(&w, ETIMEDOUT))
             return -1;
     }
 }

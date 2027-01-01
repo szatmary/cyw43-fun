@@ -1,0 +1,407 @@
+// Test program for modules/net/tls, driven by tests/tls.py over USB: one command in a line, and each answer ends with a
+// line "= result errno us". A command over its time limit, a crash and a hang end in a restart by the watchdog.
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "hardware/watchdog.h"
+#include "pico/stdlib.h"
+#include "cyw/program.h"
+#include "cyw_net_chip.h"
+#include "cyw_tls.h"
+#include "tls_roots.h"
+#ifdef CYW_NET_HTTP
+#include "cyw_http.h"
+#endif
+#ifdef CYW_NET_MQTT
+#include "cyw_mqtt.h"
+#endif
+
+enum { LIMIT_S = 60, BLOCK = 4096 };
+
+static volatile uint32_t limit_ms;  // the watchdog is fed until this time
+static uint8_t block[BLOCK + 1], expected[BLOCK];
+
+static bool feed(repeating_timer_t *timer) {
+    if ((int32_t)(limit_ms - to_ms_since_boot(get_absolute_time())) > 0)
+        watchdog_update();
+    return true;
+}
+
+static void new_limit(void) {
+    limit_ms = to_ms_since_boot(get_absolute_time()) + LIMIT_S * 1000;
+}
+
+static void read_line(char *text, uint32_t size) {
+    for (uint32_t n = 0;;) {
+        int c = getchar_timeout_us(1000);
+        new_limit();
+        if (c == '\n') {
+            text[n] = 0;
+            return;
+        }
+        if (c >= ' ' && n < size - 1)
+            text[n++] = c;
+        if (c < 0)
+            cyw_print_log();
+    }
+}
+
+// ---- Data that both sides can make -------------------------------------------------------------
+
+static void pattern(uint8_t *to, uint32_t at, uint32_t n) {
+    for (uint32_t i = 0; i < n; i++, at++)
+        to[i] = at * 7 + (at >> 8) * 13 + (at >> 16);
+}
+
+static bool right(const uint8_t *data, uint32_t at, uint32_t n) {
+    pattern(expected, at, n);
+    return !memcmp(data, expected, n);
+}
+
+// ---- Connections --------------------------------------------------------------------------------
+
+static int begin(const char *name, const char *ip, uint32_t port, bool wait) {
+    struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(port)};
+    inet_pton(AF_INET, ip, &a.sin_addr);
+    int fd = cyw_socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0)
+        return -1;
+    cyw_nonblock(fd, !wait);
+    bool tls = strcmp(name, "-");
+    if ((tls && cyw_setsockopt(fd, SOL_TLS, TLS_HOSTNAME, name, strlen(name))) ||
+        (cyw_connect(fd, (struct sockaddr *)&a, sizeof a) && errno != EINPROGRESS)) {
+        int e = errno;
+        cyw_closesocket(fd);
+        errno = e;
+        return -1;
+    }
+    return fd;
+}
+
+static int send_all(int fd, const void *data, uint32_t n) {
+    return cyw_send(fd, data, n, 0) == (int)n ? 0 : -1;
+}
+
+// Tells the server of tests/tls.py what to do
+static int ask(int fd, const char *what, uint32_t n) {
+    char text[40];
+    return send_all(fd, text, snprintf(text, sizeof text, "%s %lu\n", what, n));
+}
+
+// Receives n bytes. pause_ms after each block
+static int receive(int fd, uint32_t n, uint32_t pause_ms) {
+    for (uint32_t at = 0; at < n;) {
+        int k = cyw_recv(fd, block, MIN(n - at, BLOCK), 0);
+        if (k <= 0) {
+            printf("after %lu bytes\n", at);
+            errno = k ? errno : ENODATA;
+            return -1;
+        }
+        if (!right(block, at, k)) {
+            printf("wrong data after %lu bytes\n", at);
+            errno = EILSEQ;
+            return -1;
+        }
+        at += k;
+        sleep_ms(pause_ms);
+    }
+    return 0;
+}
+
+static int send_pattern(int fd, uint32_t n) {
+    for (uint32_t at = 0; at < n; at += BLOCK) {
+        uint32_t k = MIN(n - at, BLOCK);
+        pattern(block, at, k);
+        if (send_all(fd, block, k))
+            return -1;
+    }
+    return 0;
+}
+
+// Both directions at once. The server sends everything back
+static int echo(int fd, uint32_t n) {
+    uint32_t out = 0, in = 0;
+    if (ask(fd, "echo", n))
+        return -1;
+    while (in < n) {
+        struct pollfd p = {fd, POLLIN | (out < n ? POLLOUT : 0), 0};
+        int r = cyw_poll(&p, 1, 10000);
+        if (r <= 0) {
+            errno = r ? errno : ETIMEDOUT;
+            return -1;
+        }
+        if (p.revents & POLLOUT && out < n) {
+            uint32_t k = MIN(n - out, 1000);
+            pattern(block, out, k);
+            int s = cyw_send(fd, block, k, MSG_DONTWAIT);
+            if (s < 0 && errno != EAGAIN)
+                return -1;
+            out += MAX(s, 0);
+        }
+        if (p.revents & POLLIN) {
+            int k = cyw_recv(fd, block, BLOCK, 0);
+            if (k <= 0 || !right(block, in, k)) {
+                errno = k < 0 ? errno : k ? EILSEQ : ENODATA;
+                return -1;
+            }
+            in += k;
+        }
+    }
+    return 0;
+}
+
+// The server takes n bytes and answers with one
+static int upload(int fd, uint32_t n) {
+    return ask(fd, "take", n) || send_pattern(fd, n) || cyw_recv(fd, block, 1, 0) != 1 ? -1 : 0;
+}
+
+static int one(const char *name, const char *ip, uint32_t port) {
+    int fd = begin(name, ip, port, true);
+    if (fd < 0)
+        return -1;
+    int r = ask(fd, "give", 100) || receive(fd, 100, 0), e = errno;
+    cyw_closesocket(fd);
+    errno = e;
+    return r ? -1 : 0;
+}
+
+// One connection with TLS, without blocking, while a plain one answers small messages. The longest answer in us
+static int beside(const char *name, const char *ip, uint32_t port, uint32_t plain_port) {
+    uint32_t longest = 0, count = 0, sum = 0;
+    int plain = begin("-", ip, plain_port, true), fd = begin(name, ip, port, false);
+    if (plain < 0 || fd < 0 || ask(plain, "echo", 1 << 20))
+        return -1;
+    for (struct pollfd p = {fd, POLLOUT, 0}; !p.revents; count++) {
+        uint32_t t = time_us_32();
+        if (send_all(plain, "0123456789", 10) || cyw_recv(plain, block, 10, 0) != 10 || cyw_poll(&p, 1, 0) < 0)
+            return -1;
+        t = time_us_32() - t;
+        longest = MAX(longest, t);
+        sum += t;
+        if (p.revents & POLLERR)
+            return -1;
+    }
+    printf("%lu answers of a plain connection during the handshake, %lu us each\n", count, sum / count);
+    cyw_closesocket(fd);
+    cyw_closesocket(plain);
+    return longest;
+}
+
+#if CYW_NET_TLS_CONNECTIONS > 1
+static int two(const char *name, const char *ip, uint32_t port) {
+    enum { BYTES = 300000 };
+    int fd[2];
+    uint32_t out[2] = {0}, in[2] = {0};
+    for (int i = 0; i < 2; i++)
+        if ((fd[i] = begin(name, ip, port, false)) < 0)
+            return -1;
+    for (int i = 0; i < 2; i++) {
+        struct pollfd p = {fd[i], POLLOUT, 0};
+        if (cyw_poll(&p, 1, 10000) != 1 || p.revents & POLLERR || cyw_nonblock(fd[i], false) ||
+            ask(fd[i], "echo", BYTES))
+            return -1;
+    }
+    while (in[0] < BYTES || in[1] < BYTES)
+        for (int i = 0; i < 2; i++) {
+            uint32_t k = MIN(BYTES - out[i], 1000);
+            pattern(block, out[i], k);
+            int s = k ? cyw_send(fd[i], block, k, MSG_DONTWAIT) : 0;
+            int r = in[i] < BYTES ? cyw_recv(fd[i], block, BLOCK, MSG_DONTWAIT) : 0;
+            if ((s < 0 || r < 0) && errno != EAGAIN)
+                return -1;
+            if (r > 0 && !right(block, in[i], r)) {
+                errno = EILSEQ;
+                return -1;
+            }
+            out[i] += MAX(s, 0);
+            in[i] += MAX(r, 0);
+        }
+    return cyw_closesocket(fd[0]) | cyw_closesocket(fd[1]);
+}
+#endif
+
+// ---- MQTT ---------------------------------------------------------------------------------------
+
+#ifdef CYW_NET_MQTT
+static int mqtt(const char *host, uint32_t port, const char *name, uint32_t count) {
+    static mqtt_message_t m;
+    int fd = mqtt_open(host, port, &(mqtt_options_t){.user = "u", .password = "right", .tls_name = name});
+    if (fd < 0)
+        return -1;
+    int r = mqtt_subscribe(fd, "test/#", 1);
+    for (uint32_t i = 0; i < count && r >= 0; i++) {
+        uint32_t size = 4 + i * 37 % 1400;
+        pattern(block, i, size);
+        r = mqtt_publish(fd, "test/a", block, size, i & 1, false);
+        int n = r < 0 ? -1 : mqtt_receive(fd, &m, block, sizeof block);
+        if (r >= 0 && (n != (int)size || !right(block, i, size))) {
+            printf("message %lu: %d of %lu bytes\n", i, n, size);
+            r = -1;
+        }
+    }
+    if (r >= 0)
+        r = mqtt_flush(fd);
+    if (r >= 0) {  // the broker drops us
+        mqtt_publish(fd, "cmd/drop", "", 0, 0, false);
+        int e = mqtt_receive(fd, &m, block, sizeof block) < 0 ? errno : 0;
+        r = mqtt_reconnect(fd);
+        printf("dropped with errno %d, again %d\n", e, r);
+    }
+    int e = errno;
+    cyw_closesocket(fd);
+    errno = e;
+    return r;
+}
+
+#endif
+
+// ---- Commands -----------------------------------------------------------------------------------
+
+static uint32_t from_hex(const char *text, uint8_t *to, uint32_t size) {
+    uint32_t n = 0;
+    for (unsigned v; n < size && sscanf(text + 2 * n, "%2x", &v) == 1; n++)
+        to[n] = v;
+    return n;
+}
+
+static int join(void) {
+    char name[33], password[65], ip[16];
+    cyw_net_info_t i;
+    read_line(name, sizeof name);
+    read_line(password, sizeof password);
+    int e = cyw_net_start();
+    if (e) {
+        printf("%s: %lu bytes, free %lu\n", cyw_strerror(e), cyw_net_chip.total, cyw_wifi_free());
+        return -1;
+    }
+    int r = cyw_net_join(name, password, 30000);
+    memset(password, 0, sizeof password);
+    if (r || cyw_net_info(&i))
+        return -1;
+    printf("ip %s, program %lu\n", inet_ntop(AF_INET, &i.ip, ip, sizeof ip), cyw_net_chip.total);
+    return 0;
+}
+
+static int use_dns(const char *ip) {  // the same address, but names come from this server
+    cyw_net_info_t i;
+    uint32_t dns;
+    if (!inet_pton(AF_INET, ip, &dns) || cyw_net_info(&i))
+        return -1;
+    return cyw_net_static(i.ip, i.mask, i.gateway, dns);
+}
+
+static int command(char *line) {
+    static tls_root_t root;
+    static uint8_t key[NET_KEY_BYTES];
+    char *a[6] = {"", "", "", "", "", ""};
+    uint32_t n = 0;
+    for (char *w = strtok(line, " "); w && n < 6; w = strtok(NULL, " "))
+        a[n++] = w;
+    uint32_t v1 = strtoul(a[1], NULL, 0), v2 = strtoul(a[2], NULL, 0), v3 = strtoul(a[3], NULL, 0);
+#define IS(word) !strcmp(a[0], word)
+    if (IS("join"))
+        return join();
+    if (IS("dns"))
+        return use_dns(a[1]);
+    if (IS("time"))
+        return cyw_tls_time(v1);
+    if (IS("root")) {
+        from_hex(a[1], root.name, sizeof root.name);
+        root.bytes = from_hex(a[2], key, sizeof key);
+        root.key = key;
+        cyw_tls_roots(&root, 1);
+        return root.bytes;
+    }
+    if (IS("roots")) {  // those of the web
+        cyw_tls_roots(roots, count_of(roots));
+        return 0;
+    }
+    if (IS("open"))
+        return begin(a[1], a[2], v3, true);
+    if (IS("one"))
+        return one(a[1], a[2], v3);
+    if (IS("close"))
+        return cyw_closesocket(v1);
+    if (IS("shutdown"))
+        return cyw_shutdown(v1, SHUT_WR);
+    if (IS("listen"))
+        return cyw_listen(v1, 1);
+    if (IS("name"))
+        return cyw_setsockopt(v1, SOL_TLS, TLS_HOSTNAME, a[2], strlen(a[2]));
+    if (IS("socket"))
+        return cyw_socket(AF_INET, SOCK_STREAM, 0);
+    if (IS("echo"))
+        return echo(v1, v2);
+    if (IS("give"))
+        return ask(v1, "give", v2) ? -1 : receive(v1, v2, v3);
+    if (IS("take"))
+        return upload(v1, v2);
+    if (IS("ask"))
+        return ask(v1, a[2], v3);
+    if (IS("recv"))
+        return cyw_recv(v1, block, BLOCK, 0);
+    if (IS("send"))
+        return send_pattern(v1, v2);
+    if (IS("beside"))
+        return beside(a[1], a[2], v3, strtoul(a[4], NULL, 0));
+#if CYW_NET_TLS_CONNECTIONS > 1
+    if (IS("two"))
+        return two(a[1], a[2], v3);
+#endif
+#ifdef CYW_NET_MQTT
+    if (IS("mqtt"))
+        return mqtt(a[1], v2, a[3], strtoul(a[4], NULL, 0));
+#endif
+#ifdef CYW_NET_HTTP
+    if (IS("get")) {
+        int fd = http_open("GET", a[1], NULL, 0), status = fd < 0 ? -1 : http_status(fd, NULL), k = 0;
+        uint32_t sum = 0;
+        while (status > 0 && (k = cyw_recv(fd, block, BLOCK, 0)) > 0)
+            sum += k;
+        int e = errno;
+        if (fd >= 0)
+            cyw_closesocket(fd);
+        printf("%lu bytes\n", sum);
+        errno = e;
+        return k < 0 ? -1 : status;
+    }
+    if (IS("post")) {  // the server answers with what it got
+        int fd = http_open("POST", a[1], NULL, v2), r = -1;
+        if (fd >= 0 && !send_pattern(fd, v2) && http_status(fd, NULL) == 200)
+            r = receive(fd, v2, 0);
+        int e = errno;
+        if (fd >= 0)
+            cyw_closesocket(fd);
+        errno = e;
+        return r;
+    }
+#endif
+    if (IS("state")) {
+        net_health_t h;
+        cyw_net_chip_read_health(&h);
+        printf("free %lu stack %lu tls_stack %lu longest_us %lu assert %lu no_room %lu no_send %lu\n", cyw_wifi_free(),
+               h.stack_left, h.tls_stack_left, h.longest_us, h.lwip_assert, h.no_room, h.no_send);
+        h.longest_us = 0;
+        cyw_net_chip_write_health(&h);
+        return 0;
+    }
+    errno = ENOSYS;
+    return -1;
+}
+
+int main(void) {
+    static repeating_timer_t timer;
+    static char line[1600];
+    stdio_init_all();
+    new_limit();
+    add_repeating_timer_ms(250, feed, NULL, &timer);
+    watchdog_enable(3000, true);
+    for (;;) {
+        read_line(line, sizeof line);
+        uint32_t start = time_us_32();
+        int r = command(line), e = r < 0 ? errno : 0;
+        start = time_us_32() - start;
+        cyw_print_log();
+        printf("= %d %d %lu\n", r, e, start);
+    }
+}

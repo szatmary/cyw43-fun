@@ -1,4 +1,4 @@
-"""Makes roots.h, the roots of the web that the example trusts: python roots.py. Needs certifi and cryptography."""
+"""Makes tls_roots.h, the roots of the web that are trusted unless the program brings its own: python roots.py. Needs certifi and cryptography."""
 import hashlib
 from pathlib import Path
 import certifi
@@ -26,15 +26,11 @@ for i, name in enumerate(WANTED):
     keys += "static const uint8_t root_%d[] = {  // %s\n%s\n};\n" % (i, name, numbers(key))
     digest = hashlib.sha256(found[name].subject.public_bytes()).digest()
     table += "    {{\n%s\n    }, sizeof root_%d, root_%d},\n" % (numbers(digest), i, i)
-Path(__file__).with_name("roots.h").write_text("""// Made by roots.py from the list of Mozilla in certifi %s
+Path(__file__).with_name("tls_roots.h").write_text("""// Made by roots.py from the list of Mozilla in certifi %s
 #pragma once
-#include <stdint.h>
+#include "tls_root.h"
 
 %s
-static const struct {
-    uint8_t name[32];  // SHA-256 of the DER name
-    uint16_t bytes;
-    const uint8_t *key;  // SubjectPublicKeyInfo in DER
-} roots[] = {
+static const tls_root_t roots[] = {
 %s};
 """ % (certifi.__version__, keys, table), newline="\n")

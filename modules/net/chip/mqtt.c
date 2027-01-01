@@ -34,9 +34,8 @@ static void tell(int i) {
     status[i].rx_in = c->in.out;
 }
 
-static void received(int i, struct pbuf *b) {
-    for (; b; b = b->next)
-        mqtt_conn_rx(&brokers[broker_of[i]].conn, b->payload, b->len);
+static void received(int i, const uint8_t *data, uint32_t bytes) {
+    mqtt_conn_rx(&brokers[broker_of[i]].conn, data, bytes);
 }
 
 static void sent(int i, uint32_t bytes) {  // go_round() looks at sockets[i].unacked
@@ -49,7 +48,7 @@ static void transmit(int i) {
         mqtt_piece_t p = mqtt_conn_tx(c);
         if (!p.bytes)
             break;
-        uint32_t n = LWIP_MIN(p.bytes, tcp_sndbuf(sockets[i].tcp));
+        uint32_t n = LWIP_MIN(p.bytes, net_writable(i));
         if (!n || !net_write(i, p.data, n, p.copy ? TCP_WRITE_FLAG_COPY | TCP_WRITE_FLAG_MORE : 0)) {
             mqtt_conn_tx_done(c, 0);
             break;
@@ -58,7 +57,7 @@ static void transmit(int i) {
         moved = true;
     }
     if (moved)
-        tcp_output(sockets[i].tcp);
+        net_flush(i);
 }
 
 static void go_round(int i) {

@@ -38,10 +38,11 @@ int cyw_net_static(uint32_t ip, uint32_t mask, uint32_t gateway, uint32_t dns);
 enum { AF_UNSPEC = 0, AF_INET = 2 };
 enum { SOCK_STREAM = 1, SOCK_DGRAM = 2 };
 enum { IPPROTO_IP = 0, IPPROTO_TCP = 6, IPPROTO_UDP = 17 };
-enum { SOL_SOCKET = 0xfff };
+enum { SOL_SOCKET = 0xfff, SOL_TLS = 282 };
 enum { SO_REUSEADDR = 4, SO_KEEPALIVE = 8, SO_BROADCAST = 0x20, SO_SNDTIMEO = 0x1005, SO_RCVTIMEO = 0x1006,
        SO_ERROR = 0x1007 };
 enum { TCP_NODELAY = 1 };
+enum { TLS_HOSTNAME = 2 };  // the connection uses TLS, and the certificate must be for this name. See tls/cyw_tls.h
 enum { SHUT_RD, SHUT_WR, SHUT_RDWR };
 enum { MSG_PEEK = 1, MSG_DONTWAIT = 8 };
 #define INADDR_ANY       0u

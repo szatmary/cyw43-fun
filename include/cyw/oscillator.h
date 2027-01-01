@@ -8,7 +8,7 @@
 #if PICO_RP2350
 #include "hardware/structs/trng.h"
 
-static bool oscillator(uint32_t *to, uint32_t bits) {
+static inline bool oscillator(uint32_t *to, uint32_t bits) {
     trng_hw->trng_debug_control = 0;  // all checks on
     for (uint32_t i = 0; i < bits / 32; i += 6) {
         trng_hw->trng_sw_reset = 1;
@@ -30,7 +30,7 @@ static bool oscillator(uint32_t *to, uint32_t bits) {
 #else
 #include "hardware/structs/rosc.h"
 
-static bool oscillator(uint32_t *to, uint32_t bits) {
+static inline bool oscillator(uint32_t *to, uint32_t bits) {
     uint32_t last = 2, same = 0;
     for (uint32_t i = 0; i < bits; i++) {
         busy_wait_us(10);

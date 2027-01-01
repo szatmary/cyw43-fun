@@ -4,6 +4,7 @@
 // the calls of the Pico run in the main loop.
 #include <string.h>
 #include "net.h"
+#include "clock.h"
 #include "firmware.h"
 #include "rom.h"
 #include "lwip_hooks.h"
@@ -173,6 +174,12 @@ static void tell_address(struct netif *n) {
     address.gateway = n->gw.addr;
     address.dns = dns_getserver(0)->addr;
     address.ip = netif_is_link_up(n) ? n->ip_addr.addr : 0;
+#ifdef CYW_NET_TLS
+    static uint32_t asked_as;
+    if (address.ip && address.ip != asked_as)
+        clock_ask();
+    asked_as = address.ip;
+#endif
 #if CYW_NET_MDNS
     net_mdns_address(address.ip);
 #endif
@@ -200,12 +207,16 @@ static int index_of(void *arg) {
 }
 
 static void release(int i) {
+    if (net_tls(i))
+        tls_free(i);
     memset(&sockets[i], 0, sizeof sockets[i]);
     status[i].state = NET_FREE;
 }
 
 void net_over(int i, int error) {
     sockets[i].tcp = NULL;
+    if (net_tls(i))
+        tls_over(i);
     if (!sockets[i].owned) {
         release(i);
         return;
@@ -244,16 +255,32 @@ static void maybe_over(int i) {
 
 void net_window(int i, uint32_t room) {
     struct tcp_pcb *p = sockets[i].tcp;
+    if (net_tls(i)) {
+        tls_window(i, room);
+        return;
+    }
     room = LWIP_MIN(room, TCP_WND);
     if (room > p->rcv_wnd)
         tcp_recved(p, room - p->rcv_wnd);
 }
 
+uint32_t net_writable(int i) {
+    return net_tls(i) ? tls_room(i) : tcp_sndbuf(sockets[i].tcp);
+}
+
 bool net_write(int i, const void *data, uint32_t bytes, uint8_t flags) {
-    if (tcp_write(sockets[i].tcp, data, bytes, flags) != ERR_OK)
+    if (net_tls(i))
+        tls_write(i, data, bytes);
+    else if (tcp_write(sockets[i].tcp, data, bytes, flags) != ERR_OK)
         return false;  // again after the next acknowledgement
     sockets[i].unacked += bytes;
     return true;
+}
+
+void net_flush(int i) {
+    if (net_tls(i))
+        tls_flush(i);
+    tcp_output(sockets[i].tcp);
 }
 
 void net_end(int i) {
@@ -263,18 +290,35 @@ void net_end(int i) {
     maybe_over(i);
 }
 
+void net_ring_put(int i, uint32_t count, const void *data, uint32_t bytes) {
+    uint32_t at = count % CYW_NET_RX_BYTES, first = LWIP_MIN(bytes, CYW_NET_RX_BYTES - at);
+    memcpy(rings[i].rx + at, data, first);
+    memcpy(rings[i].rx, (const uint8_t *)data + first, bytes - first);
+}
+
+void net_received(int i, const uint8_t *data, uint32_t bytes) {
+    if (sockets[i].protocol) {
+        sockets[i].protocol->received(i, data, bytes);
+        return;
+    }
+    net_ring_put(i, status[i].rx_in, data, bytes);  // it fits, TCP_WND is not larger than the ring
+    publish();
+    status[i].rx_in += bytes;
+}
+
+void net_ended(int i) {
+    sockets[i].end_received = true;
+    if (!sockets[i].protocol)
+        status[i].eof = true;
+    maybe_over(i);
+}
+
 static err_t on_recv(void *arg, struct tcp_pcb *p, struct pbuf *b, err_t e) {
     int i = index_of(arg);
+    if (net_tls(i))
+        return tls_received(i, b);
     if (!b) {
-        sockets[i].end_received = true;
-        if (!sockets[i].protocol)
-            status[i].eof = true;
-        maybe_over(i);
-        return ERR_OK;
-    }
-    if (sockets[i].protocol) {
-        sockets[i].protocol->received(i, b);
-        pbuf_free(b);
+        net_ended(i);
         return ERR_OK;
     }
     if (status[i].state == NET_CLOSING) {  // nobody will read it: the other side gets a reset
@@ -282,19 +326,15 @@ static err_t on_recv(void *arg, struct tcp_pcb *p, struct pbuf *b, err_t e) {
         net_give_up(i, NET_OK);
         return ERR_ABRT;
     }
-    uint32_t in = status[i].rx_in, at = in % CYW_NET_RX_BYTES, n = b->tot_len;
-    uint32_t first = LWIP_MIN(n, CYW_NET_RX_BYTES - at);
-    pbuf_copy_partial(b, rings[i].rx + at, first, 0);  // it fits, TCP_WND is not larger than the ring
-    if (n > first)
-        pbuf_copy_partial(b, rings[i].rx, n - first, first);
+    for (const struct pbuf *part = b; part; part = part->next)
+        net_received(i, part->payload, part->len);
     pbuf_free(b);
-    publish();
-    status[i].rx_in = in + n;
     return ERR_OK;
 }
 
-static err_t on_sent(void *arg, struct tcp_pcb *p, u16_t n) {
+static err_t on_sent(void *arg, struct tcp_pcb *p, u16_t bytes) {
     int i = index_of(arg);
+    uint32_t n = net_tls(i) ? tls_acknowledged(i, bytes) : bytes;
     sockets[i].unacked -= n;
     if (sockets[i].protocol)
         sockets[i].protocol->sent(i, n);
@@ -322,7 +362,10 @@ static err_t on_connect(void *arg, struct tcp_pcb *p, err_t e) {
     int i = index_of(arg);
     addresses(i);
     sockets[i].connected = true;
-    status[i].state = NET_CONNECTED;
+    if (net_tls(i))
+        tls_connected(i);
+    else
+        status[i].state = NET_CONNECTED;
     return ERR_OK;
 }
 
@@ -406,7 +449,7 @@ void net_finish(int i, bool reset) {
     uint32_t now = cyw_time_ms();
     if (!sockets[i].closes_at)
         sockets[i].closes_at = now | 1;
-    if (sockets[i].unacked) {
+    if (net_tls(i) ? !tls_goodbye(i) : sockets[i].unacked) {  // the records of TLS are copies
         if ((int32_t)(now - sockets[i].closes_at) > LINGER_MS)  // closes_at can be 1 ms ahead
             net_give_up(i, NET_E_TIMEOUT);
     } else if (reset)
@@ -426,7 +469,7 @@ bool net_send(int i, uint32_t to) {
     bool moved = false;
     while ((left = to - sockets[i].tx_given)) {
         uint32_t at = sockets[i].tx_given % CYW_NET_TX_BYTES;
-        uint32_t n = LWIP_MIN(LWIP_MIN(left, CYW_NET_TX_BYTES - at), tcp_sndbuf(sockets[i].tcp));
+        uint32_t n = LWIP_MIN(LWIP_MIN(left, CYW_NET_TX_BYTES - at), net_writable(i));
         // No copy: the ring keeps the bytes until they are acknowledged
         if (!n || !net_write(i, rings[i].tx + at, n, n < left ? TCP_WRITE_FLAG_MORE : 0))
             break;
@@ -434,7 +477,7 @@ bool net_send(int i, uint32_t to) {
         moved = true;
     }
     if (moved)
-        tcp_output(sockets[i].tcp);
+        net_flush(i);
     return !left;
 }
 
@@ -584,6 +627,8 @@ CYW_CALL(int, bind, uint32_t i, uint32_t ip, uint32_t port) {
 CYW_CALL(int, listen, uint32_t i, uint32_t backlog) {
     if (!net_used(i) || sockets[i].kind != NET_TCP || status[i].state != NET_OPEN)
         return NET_E_STATE;
+    if (net_tls(i))
+        return NET_E_UNSUPPORTED;
     err_t e;
     struct tcp_pcb *p = tcp_listen_with_backlog_and_err(sockets[i].tcp, LWIP_MIN(LWIP_MAX(backlog, 1), 255), &e);
     if (!p)
@@ -604,7 +649,11 @@ int net_renew(int i) {
     struct tcp_pcb *p = tcp_new();
     if (!p)
         return NET_E_MEMORY;
-    sockets[i] = (net_socket_t){.kind = NET_TCP, .owned = true, .protocol = sockets[i].protocol};
+    net_socket_t *s = &sockets[i], was = *s;
+    *s = (net_socket_t){.kind = NET_TCP, .owned = true, .protocol = was.protocol};
+#ifdef CYW_NET_TLS
+    s->tls = was.tls;
+#endif
     use_tcp(i, p);
     status[i].error = NET_OK;
     status[i].eof = false;
@@ -669,6 +718,8 @@ CYW_CALL(int, end, uint32_t i) {  // shutdown() of the sending side
         return NET_E_STATE;
     if (sockets[i].protocol)
         sockets[i].protocol->end(i);
+    else if (net_tls(i))
+        return NET_E_UNSUPPORTED;  // TLS 1.2 can only end both directions
     else
         sockets[i].end_wanted = true;
     return NET_OK;
@@ -763,6 +814,8 @@ static bool idle(void) {
     for (int i = 0; i < CYW_NET_SOCKETS; i++)
         if (status[i].state != NET_FREE && (pico[i].rx_out != seen[i].rx_out || pico[i].tx_in != seen[i].tx_in))
             return false;
+        else if (net_tls(i) && tls_busy(i))
+            return false;
     return true;
 }
 
@@ -784,6 +837,8 @@ void cyw_loop(void) {
         seen[i].tx_in = pico[i].tx_in;
         if (status[i].state == NET_FREE)
             continue;
+        if (net_tls(i))
+            tls_round(i);
         if (sockets[i].kind == NET_UDP)
             step_udp(i);
         else if (sockets[i].protocol && status[i].state == NET_CONNECTED)
