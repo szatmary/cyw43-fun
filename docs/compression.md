@@ -129,6 +129,23 @@ The list of moved words is not packed then, because it is needed from the first 
 
 It needs 13,012 bytes of heap in one piece. `tests/firmware.py` tests both sides of the limit, damage and too little heap.
 
+## Planned: DEFLATE for our own firmware, shared with HTTP
+
+DEFLATE is the method of gzip, which nearly all web servers can send. With it, the unpacker for the chip's program could also unpack
+answers of HTTP. It has to run where HTTP runs, which is the Pico now, so the Pico would unpack the program while it loads.
+
+Sizes in bytes, all after the filter for code, measured on a PC, without the unpacker:
+
+| | plain | LZMA, now | DEFLATE, `zopfli` | DEFLATE, `zlib`, copies from the last 4 KB |
+|---|---:|---:|---:|---:|
+| our firmware with TCP/IP and TLS | 89,636 | 57,803 | 62,931 | 64,733 |
+| lwIP and TLS next to the vendor firmware | 88,672 | 57,061 | 62,256 | 64,201 |
+| vendor firmware | 224,188 | 114,483 | 128,376 | 134,826 |
+
+LZMA stays for the vendor firmware, where DEFLATE would cost 14 KB. A server may copy from the last 32 KB, and the client cannot ask
+for less. So a compressed answer needs 32 KB of RAM while it is received: an option, for one answer at a time. Our server can send
+pages that were packed when the program was built, which needs no unpacker. The speed and the size of the unpacker are not measured.
+
 ## Ideas not measured
 
 - **The ROM of the chip as a dictionary, read by the packer from the board.** The unpacker can copy from the ROM, which costs no flash, and firmware in RAM often contains changed copies of ROM functions. The ROM may differ between revisions of the chip, so the packer reads it from the very board it packs for, through `tools/monitor`. Such an image fits only chips with the same ROM: the unpacker has to compare a CRC of the parts it uses before it starts, and the option has to stay off by default. The revision (`CC_CHIP_ID`, bits 19:16) helps to explain a failure, but does not prove that the ROM is the same. Only for the Wi-Fi firmware, not for programs next to it, because the running firmware patches the ROM. The ROM itself must not be published. `python tools/rom_gain.py PORT` measures what it would save, `tools/rom_dump.py` compares boards. Measured on a Pico W: 98,886 bytes with the ROM as it is, 15,598 less than now, and 95,148 with the code in the ROM filtered too, 19,336 less; both without the larger unpacker. Learning the probabilities from the ROM would add only about 250. Two Pico W had the same ROM (revision 5); a Pico 2 W was not compared.
