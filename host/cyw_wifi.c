@@ -9,6 +9,7 @@
 #include "cyw/host.h"
 #include "cyw/regs.h"
 #include "../chip/firmware.h"
+#include "../chip/unpack.h"
 #include "private.h"
 
 enum { ALIGN = 256 };  // the stack begins at such an address
@@ -39,12 +40,35 @@ static uint32_t at(uint32_t a) {
     return a & 0x7fff;
 }
 
+static uint32_t read_word(uint32_t a) {
+    return cyw43_read_reg_u32(driver(), BACKPLANE_FUNCTION, at(a) | LONG_ACCESS);
+}
+
 static bool bus_errors(void) {
     uint32_t f = cyw43_read_reg_u16(driver(), BUS_FUNCTION, SPI_INTERRUPT_REGISTER) & BUS_ERRORS;
     if (f)
         cyw43_write_reg_u16(driver(), BUS_FUNCTION, SPI_INTERRUPT_REGISTER, f);
     return f;
 }
+
+#if CYW_FIRMWARE_COMPRESSED
+// The packed firmware unpacks itself before it starts. If it is damaged, the driver only sees that it does not start.
+// The driver also keeps its PIO and DMA then and takes new ones for the next start, so that is cleaned up here.
+static bool firmware_damaged;
+int __real_cyw43_ll_bus_init(cyw43_ll_t *ll, const uint8_t *mac);
+
+int __wrap_cyw43_ll_bus_init(cyw43_ll_t *ll, const uint8_t *mac) {
+    int e = __real_cyw43_ll_bus_init(ll, mac);
+    firmware_damaged = false;
+    if (!e || !driver()->bus_data)
+        return e;
+    uint32_t result = read_word(cyw_unpacker.firmware_job + offsetof(unpack_job_t, result));
+    firmware_damaged = result == UNPACK_RUNS || result == UNPACK_BAD_DATA || result == UNPACK_BAD_CRC;
+    cyw43_ll_deinit(ll);
+    driver()->cur_backplane_window = 0;  // unknown after the next power-up, as in cyw43_ll_init()
+    return e;
+}
+#endif
 
 // cyw43_arch_init() alone is not enough, the chip comes on with the station or access point mode
 static bool chip_on(void) {
@@ -74,7 +98,7 @@ bool cyw_bus_failed(void) {
         return early;
     bool f = bus_errors();
     if (f) {
-        cyw43_read_reg_u32(driver(), BACKPLANE_FUNCTION, at(CHIPCOMMON) | LONG_ACCESS);
+        read_word(CHIPCOMMON);
         f = bus_errors();
     }
     end();
@@ -88,7 +112,7 @@ bool cyw_chip_reset(void) {
 uint32_t cyw_r32(uint32_t a) {
     if (!begin())
         return 0;
-    uint32_t v = cyw43_read_reg_u32(driver(), BACKPLANE_FUNCTION, at(a) | LONG_ACCESS);
+    uint32_t v = read_word(a);
     end();
     return v;
 }
@@ -154,7 +178,7 @@ void cyw_bus_write(uint32_t a, const void *from, size_t len) {
             if (n >= 4)
                 n &= ~3u;
             else  // the last 1 to 3 bytes: keep their neighbours
-                buf[0] = cyw43_read_reg_u32(driver(), BACKPLANE_FUNCTION, at(a) | LONG_ACCESS);
+                buf[0] = read_word(a);
             memcpy(buf, p, n);
             cyw43_write_bytes(driver(), BACKPLANE_FUNCTION, at(a) | LONG_ACCESS, (n + 3) & ~3u,
                               (const uint8_t *)buf);
@@ -221,21 +245,34 @@ static int place(const cyw_program_t *p) {
     return e;
 }
 
-static bool load(const cyw_program_t *p) {
+static bool load(const cyw_program_t *p, uint32_t to, uint32_t bytes, uint32_t moves) {
     const uint32_t *image = p->image;
     uint32_t part[64], next = 0;
-    for (uint32_t i = 0; i < p->len / 4; i += 64) {
-        uint32_t n = MIN(64, p->len / 4 - i);
+    for (uint32_t i = 0; i < bytes / 4; i += 64) {
+        uint32_t n = MIN(64, bytes / 4 - i);
         if (!p->read)
             memcpy(part, image + i, n * 4);
         else if (!p->read(part, n * 4))
             return false;
-        for (; next < p->move_count && p->moved[next] < i + n; next++)
+        for (; next < moves && p->moved[next] < i + n; next++)
             part[p->moved[next] - i] += cyw_wifi_base;
-        cyw_write(cyw_wifi_base + i * 4, part, n * 4);
+        cyw_write(to + i * 4, part, n * 4);
     }
     return true;
 }
+
+#if CYW_FIRMWARE_COMPRESSED
+// Its variables are not in use yet, so there is room for the packed image
+static int load_packed(const cyw_program_t *p) {
+    uint32_t result, job = cyw_put_unpacker(p, cyw_wifi_base, cyw_wifi_base + p->total, UNPACK_RETURN);
+    if (!load(p, job + sizeof(unpack_job_t), p->packed_len, 0))
+        return CYW_E_NO_START;
+    ask(FW_CALL, job - p->unpacker->bytes);
+    if (!answer(&result, 1000))
+        return CYW_E_TIMEOUT;
+    return result == UNPACK_OK ? CYW_OK : CYW_E_DAMAGED;
+}
+#endif
 
 uint32_t cyw_wifi_free(void) {
     uint32_t all;
@@ -272,6 +309,10 @@ int cyw_stop(const cyw_program_t *p) {
 static int start(const cyw_program_t *p) {
     if (!p->wifi)
         return CYW_E_MODE;
+#if CYW_FIRMWARE_COMPRESSED
+    if (!chip_on() && firmware_damaged)
+        return CYW_E_DAMAGED;
+#endif
     if (!chip_on() || cyw_r32(MAIL(magic)) != FW_LOADER_ON)
         return CYW_E_NO_WIFI;
     uint32_t seq = cyw_r32(MAIL(seq));
@@ -286,7 +327,14 @@ static int start(const cyw_program_t *p) {
     e = e ? e : place(p);
     if (e)
         return e;
-    if (!load(p)) {
+#if CYW_FIRMWARE_COMPRESSED
+    if (p->unpacker && (e = load_packed(p))) {
+        stop();
+        return e;
+    }
+    if (!p->unpacker)
+#endif
+    if (!load(p, cyw_wifi_base, p->len, p->move_count)) {
         stop();
         return CYW_E_NO_START;
     }

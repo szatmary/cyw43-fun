@@ -45,11 +45,33 @@ else()
 endif()
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
+option(CYW_FIRMWARE_COMPRESSED "Store the Wi-Fi firmware and the programs for the Wi-Fi CPU packed; the chip unpacks them" OFF)
+if(CYW_FIRMWARE_COMPRESSED)
+  set(CYW_PACK --pack)
+  set(CYW_PACK_DEFINITION CYW_FIRMWARE_COMPRESSED=1)
+  set(CYW_PACK_SOURCE ${CYW_ROOT}/host/cyw_packed.c)
+endif()
+set(CYW_PACK_FILES ${CYW_ROOT}/tools/pack.py ${CYW_ROOT}/chip/unpack.h ${CYW_ROOT}/chip/unpack.c ${CYW_ROOT}/chip/unpack.ld
+  ${CYW_ROOT}/chip/unpack_boot.S)
+
 add_library(cyw_host INTERFACE)
-target_sources(cyw_host INTERFACE ${CYW_ROOT}/host/cyw_host.c ${CYW_ROOT}/host/cyw_program.c ${CYW_ROOT}/host/cyw_log.c)
+target_sources(cyw_host INTERFACE ${CYW_ROOT}/host/cyw_host.c ${CYW_ROOT}/host/cyw_program.c ${CYW_ROOT}/host/cyw_log.c ${CYW_PACK_SOURCE})
 target_include_directories(cyw_host INTERFACE ${CYW_ROOT}/include)
+target_compile_definitions(cyw_host INTERFACE ${CYW_PACK_DEFINITION})
 target_link_libraries(cyw_host INTERFACE pico_stdlib hardware_pio hardware_dma hardware_clocks)
 pico_generate_pio_header(cyw_host ${CYW_ROOT}/host/cyw_gspi.pio)
+if(CYW_FIRMWARE_COMPRESSED)
+  set(to ${CMAKE_CURRENT_BINARY_DIR}/cyw_unpacker/cyw_unpacker.c)
+  add_custom_command(OUTPUT ${to}
+    DEPENDS ${CYW_PACK_FILES}
+    COMMAND ${Python3_EXECUTABLE} ${CYW_ROOT}/tools/pack.py ${to} --gcc ${CYW_GCC}
+    COMMENT "Unpacker for the chip" VERBATIM)
+  add_library(cyw_unpacker STATIC ${to})
+  target_include_directories(cyw_unpacker PRIVATE ${CYW_ROOT}/include)
+  target_compile_definitions(cyw_unpacker PRIVATE ${CYW_PACK_DEFINITION})
+  target_link_libraries(cyw_host INTERFACE cyw_unpacker)
+  unset(to)
+endif()
 
 # Programs next to the Wi-Fi firmware. Link one of these together with one of the pico_cyw43_arch libraries. The firmware
 # comes from your pico-sdk; tools/wifi_firmware.py puts a small loader into a copy of it in the build folder.
@@ -61,15 +83,19 @@ function(cyw_add_wifi NAME IMAGE)
   set(to ${CMAKE_CURRENT_BINARY_DIR}/${NAME}_firmware/cyw_wifi_firmware.h)
   add_custom_command(OUTPUT ${to}
     DEPENDS ${from} ${CYW_ROOT}/tools/wifi_firmware.py ${CYW_ROOT}/chip/loader.c ${CYW_ROOT}/chip/loader.ld ${CYW_ROOT}/chip/firmware.h
-    COMMAND ${Python3_EXECUTABLE} ${CYW_ROOT}/tools/wifi_firmware.py ${from} ${to} --gcc ${CYW_GCC}
+      ${CYW_PACK_FILES}
+    COMMAND ${Python3_EXECUTABLE} ${CYW_ROOT}/tools/wifi_firmware.py ${from} ${to} --gcc ${CYW_GCC} ${CYW_PACK}
     COMMENT "Wi-Fi firmware with the loader for ${NAME}" VERBATIM)
   add_custom_target(${NAME}_firmware DEPENDS ${to})
   add_library(${NAME} INTERFACE)
   add_dependencies(${NAME} ${NAME}_firmware)
-  target_sources(${NAME} INTERFACE ${CYW_ROOT}/host/cyw_wifi.c ${CYW_ROOT}/host/cyw_program.c ${CYW_ROOT}/host/cyw_log.c)
+  target_sources(${NAME} INTERFACE ${CYW_ROOT}/host/cyw_wifi.c ${CYW_ROOT}/host/cyw_program.c ${CYW_ROOT}/host/cyw_log.c ${CYW_PACK_SOURCE})
   target_include_directories(${NAME} INTERFACE ${CYW_ROOT}/include)
-  target_compile_definitions(${NAME} INTERFACE CYW43_CHIPSET_FIRMWARE_INCLUDE_FILE="${to}")
+  target_compile_definitions(${NAME} INTERFACE CYW43_CHIPSET_FIRMWARE_INCLUDE_FILE="${to}" ${CYW_PACK_DEFINITION})
   target_link_libraries(${NAME} INTERFACE pico_stdlib)
+  if(CYW_FIRMWARE_COMPRESSED)
+    target_link_options(${NAME} INTERFACE -Wl,--wrap=cyw43_ll_bus_init)  # see cyw_wifi.c
+  endif()
 endfunction()
 cyw_add_wifi(cyw_wifi w43439A0_7_95_49_00_combined.h)
 
@@ -131,7 +157,7 @@ function(cyw_add_program NAME)
     message(FATAL_ERROR "cyw_add_program(${NAME} SOURCES a.c ... [BT] [RADIO] [OPTIONS ...]): ${A_UNPARSED_ARGUMENTS}")
   endif()
   set(dir ${CMAKE_CURRENT_BINARY_DIR}/${NAME}_chip)
-  set(args --c --name ${NAME} --out ${dir} --gcc ${CYW_GCC})
+  set(args --c --name ${NAME} --out ${dir} --gcc ${CYW_GCC} ${CYW_PACK})
   if(A_BT)
     list(APPEND args --bt)
   endif()
@@ -167,7 +193,7 @@ function(cyw_add_program NAME)
     list(APPEND args --psm ${p})
     list(APPEND headers ${p})
   endforeach()
-  file(GLOB own ${CYW_ROOT}/chip/* ${CYW_ROOT}/include/cyw/*.h ${CYW_ROOT}/tools/ch*.py ${CYW_ROOT}/tools/psm.py)
+  file(GLOB own ${CYW_ROOT}/chip/* ${CYW_ROOT}/include/cyw/*.h ${CYW_ROOT}/tools/ch*.py ${CYW_ROOT}/tools/p*.py)
   if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.20)
     cmake_policy(SET CMP0116 NEW)
     set(depfile DEPFILE ${dir}/${NAME}.d)         # headers of the sources
@@ -178,4 +204,5 @@ function(cyw_add_program NAME)
     COMMENT "Chip program ${NAME}" VERBATIM)
   add_library(${NAME} STATIC ${dir}/${NAME}.c ${dir}/${NAME}.h)
   target_include_directories(${NAME} PUBLIC ${dir} ${CYW_ROOT}/include ${header_dirs})
+  target_compile_definitions(${NAME} PUBLIC ${CYW_PACK_DEFINITION})
 endfunction()

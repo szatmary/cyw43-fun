@@ -314,7 +314,8 @@ static int find_free(void) {
     int spare = NET_E_SOCKETS;
     uint32_t longest = 0;
     for (int i = 0; i < CYW_NET_SOCKETS; i++) {
-        uint32_t ms = sockets[i].protocol && !sockets[i].owned ? sockets[i].protocol->spare(i) : 0;
+        bool busy = !sockets[i].protocol || sockets[i].owned || sockets[i].unacked;  // the end of a reply is on its way
+        uint32_t ms = busy ? 0 : sockets[i].protocol->spare(i);
         if (ms > longest) {
             longest = ms;
             spare = i;
