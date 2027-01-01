@@ -1,7 +1,9 @@
 """Run without a board: python tests/offline.py. Needs GCC and arm-none-eabi-gcc."""
 
+import json
 import os
 from pathlib import Path
+import random
 import re
 import struct
 import subprocess
@@ -11,9 +13,93 @@ import unittest
 from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "python"))
+sys.path[:0] = [str(ROOT / "python"), str(ROOT / "tools")]
+import rom_dump
 with patch.dict(sys.modules, serial=Mock()):
     from cyw import Chip, Program, CywError, ERR
+
+
+class FakeChip(Chip):
+    """A chip with a ROM, its patches and the batches of the monitor"""
+
+    def __init__(self, rom, chip_id=0x1595A9AF, hole=None):
+        self.rom_bytes, self.chip_id, self.hole = rom, chip_id, hole
+        self.regs = {self.addr("SOCSRAM_PATCH_CONTROL"): 0x80000003, 0xE000ED00: 0x412FC230}
+
+    def r32(self, a):
+        return self.chip_id if a == "CC_CHIP_ID" else None
+
+    def rom_hash(self):
+        return 0x09A90C09
+
+    def ops(self, l):
+        assert len(l) <= 1024
+        self.faults, out = 0, []
+        for op, a, v in l:
+            a = self.addr(a)
+            if op == 1:
+                self.regs[a] = v
+            elif a in self.regs:
+                v = self.regs[a]
+            elif self.hole and a >= self.hole:
+                self.faults += 1
+                v = 0xDEADDEAD
+            else:
+                patched = self.regs[self.addr("SOCSRAM_PATCH_CONTROL")] >> 31
+                i = a - rom_dump.START
+                v = 0 if patched else int.from_bytes(self.rom_bytes[i : i + 4], "little")
+            out.append(v)
+        return out
+
+
+class Rom(unittest.TestCase):
+    ROM = random.Random(1).randbytes(rom_dump.SIZE)
+
+    def read(self, *a, **k):
+        with patch.dict(sys.modules, serial=Mock()):
+            return rom_dump.read_rom(FakeChip(*a, **k))
+
+    def test_read(self):
+        report, rom = self.read(self.ROM)
+        self.assertEqual(rom, self.ROM)  # without the patches
+        self.assertEqual((report["chip"], report["revision"], len(report["crc32"])), (43439, 5, 160))
+        self.assertNotIn(None, report["crc32"])
+
+    def test_nothing_answers(self):
+        report, rom = self.read(self.ROM, hole=0x89F004)
+        self.assertEqual(report["crc32"].count(None), 1)
+        self.assertIsNone(report["crc32"][-1])
+        self.assertEqual(rom[:-4096], self.ROM[:-4096])
+
+    def test_unsteady(self):
+        c = FakeChip(self.ROM)
+        with patch.dict(sys.modules, serial=Mock()), patch.object(rom_dump, "read_block", side_effect=[b"a", b"b"]):
+            with self.assertRaises(SystemExit):
+                rom_dump.read_rom(c)
+
+    def test_compare(self):
+        other = bytearray(self.ROM)
+        for i in 0x1000, 0x2FFF, 0x9FFFF:
+            other[i] ^= 1
+        a, b = self.read(self.ROM)[0], self.read(bytes(other))[0]
+        self.assertEqual(rom_dump.differences(a, a), [])
+        self.assertEqual(rom_dump.differences(a, b), [(0x801000, 0x803000), (0x89F000, 0x8A0000)])
+
+    def test_command(self):
+        tool = [sys.executable, str(ROOT / "tools/rom_dump.py")]
+        with tempfile.TemporaryDirectory() as t:
+            other = bytes([self.ROM[0] ^ 1]) + self.ROM[1:]
+            for name, rom in ("a", self.ROM), ("b", self.ROM), ("c", other):
+                (Path(t) / name).write_text(json.dumps(self.read(rom)[0]))
+            run = lambda *a: subprocess.run([*tool, *a], cwd=t, capture_output=True, text=True)
+            self.assertEqual(run("compare", "a", "b").returncode, 0)
+            r = run("compare", "a", "b", "c")
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("0x800000 to 0x800fff", r.stdout)
+            self.assertIn("revision alone", r.stdout)
+            r = run("read", "no port", "r.json", "--dump", str(ROOT / "rom.bin"))
+            self.assertEqual(r.returncode, 2)
+            self.assertIn("outside of this repository", r.stderr)
 
 
 class Monitor(unittest.TestCase):
