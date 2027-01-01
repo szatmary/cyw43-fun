@@ -95,6 +95,7 @@ Hold BOOTSEL while plugging the board in, then copy `build/web_server/web_server
 | [vendor-firmware.md](docs/vendor-firmware.md) | how the vendor firmware works, Wi-Fi and Bluetooth, and what we can learn from it |
 | [chip-programs.md](docs/chip-programs.md) | programs of your own for the chip, direct use of the radio, Python |
 | [registers.md](docs/registers.md), [psm.md](docs/psm.md) | the hardware |
+| [80211n.md](docs/80211n.md) | how the chip sends and receives 802.11n, and what it is worth |
 | [compression.md](docs/compression.md) | packing the vendor firmware |
 | [tests.md](docs/tests.md) | all tests |
 

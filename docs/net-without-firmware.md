@@ -118,6 +118,32 @@ With the firmware it is 8 sockets without TLS, or 2 TLS connections with 2 socke
   in between, 1 and 2 us were bad and 3, 4, 6, 8 and 12 us good. The length of the frame made no difference, and no
   register shows it. `cyw_ccmp_send()` waits for 5 us.
 
+### A choice of the rate that was not worth it
+
+Tried: the sender counts which tries are acknowledged and takes the rate with the least time on air for a frame, with the repeats. Each 16th
+frame tries another rate. 48 and 54 Mb/s had 8 dBm, all others 10. Against the fixed 24 Mb/s in turns in the same job, 1 MB in each
+direction, at home on channel 11, where the access point was heard at -46 to -53 dBm:
+
+| time on air of our frames, without acknowledgements | fixed 24 Mb/s | chosen |
+|---|---:|---:|
+| first version, board a, 1 MB from the board | 700, 689, 633, 629 ms | 795, 757, 421, 374 ms |
+| second version, board b, 1 MB from the board | 597, 584, 569, 665, 725, 743 ms | 597, 747, 690, 698, 597, 700 ms |
+| the same, 1 MB to the board | 120, 103, 112, 101, 99, 95 ms | 95, 97, 113, 120, 117, 98 ms |
+
+The second version counted short and long frames apart and did not change at once after a few collisions. It was not better, so 24 Mb/s
+stays. Acknowledged at the first try, board a on channel 6, -53 dBm:
+
+| | 10 dBm | 8 dBm | 6 dBm |
+|---|---:|---:|---:|
+| 36 Mb/s, about 1550 bytes | 51 of 64 | 59 of 66 | 53 of 64 |
+| 48 Mb/s | 1 of 64 | 46 of 66 | 55 of 64 |
+| 54 Mb/s | 0 of 64 | 51 of 66 | 52 of 64 |
+
+- So 10 dBm is too much for 48 and 54 Mb/s. With less, the higher rates work on a good channel: the 421 and 374 ms above came with 54 Mb/s.
+- On board b about half of the frames at 36 Mb/s got lost and nearly all at 48 and 54, at a similar signal. Whether that is the board,
+  its place or the channel is not known.
+- TCP acknowledgements, about 90 bytes, got lost at 48 and 54 Mb/s at each power: 10 of 332 were acknowledged. Cause not known.
+
 ### Measured
 
 (Before there was a queue for sending, and with joining on the Pico.) Two Pico W next to each other on channel 6. Board A was the access point (with the vendor firmware), board B had
@@ -138,8 +164,9 @@ packets there and back. Median, and the range:
 
 - Speed: no difference that these numbers could prove. Round trips of small packets were shorter without the firmware in
   all 7 rounds, by 0.7 ms.
-- Only one access point, at a distance of some centimetres, was tried. Long runs, weak signals, several clients and new group
-  keys were not tried with the prototype; `wifi_bare` itself has done the last, see its README.
+- Only one access point, at a distance of some centimetres, was tried. Long runs, weak signals and several clients were
+  not tried. New keys were, later: 44 for the group and 27 for the pair, one each second, all answered, with lwIP and with our TCP/IP.
+  Of 300 UDP packets each that went there and back meanwhile, 300 and 297 came back.
 - **The home network**, a mixed one of WPA and WPA2: joined since `tkip.c` is there, with an address from DHCP. Before, it was refused.
 
 ## 4. What is missing for daily use
@@ -156,7 +183,7 @@ offered for normal use.
 | open networks | refused | 0.5 | low | later |
 | WPA3 | none | 8 | high: SAE with P-256 in constant time, in slices | later. Networks with only WPA3 stay out |
 | 802.11n | none: no MCS, no aggregation, no QoS | 20 or more | high: how the PHY sends HT frames is not known here | later. Routers set to "n only" or newer refuse the client |
-| rate control | starts each frame at 24 Mb/s, after 4 tries 6, then 1 | 2 | low | **forbids**: a weak link loses 4 tries of each frame |
+| rate control | starts each frame at 24 Mb/s, after 4 tries 6, then 1 | 2 | low. Tried, no gain near the access point; at the edge of the range not tried | **forbids**: a weak link loses 4 tries of each frame |
 | power saving | the receiver is always on | 8 | high: sleep between beacons, wake-up of the radio, clocks | later. Forbids battery devices |
 | temperature | the oscillator is calibrated when the radio is tuned, the zero once at the start | 3 | medium: needs tests with cold and heat; 3 h 50 min at room temperature is all there is | **forbids** |
 | region and transmit power | see below | 2, and a laboratory | high: law, not technology | **forbids products** |
@@ -273,7 +300,7 @@ Each can be tested alone, and the work can stop after each.
 2. **Done:** broadcasts with TKIP, so that it gets into mixed networks. Now one board and a home network are enough for most tests.
 3. **Done:** a queue for sending, and the DMA writes each long frame where TCP/IP reads it.
 4. **Done:** joining and keys in the chip.
-5. Rate control, and the calibrations repeated with the temperature. Test: days, at the edge of the range, warm and cold.
+5. The calibrations repeated with the temperature. Test: days, at the edge of the range, warm and cold.
 6. PMF, then WPA3.
 7. Only if somebody needs it: power saving, 802.11n, access point.
 

@@ -32,6 +32,7 @@ examples, with `-DCYW_GUARD=1`. Each Python file says at its top how to start it
 | `tests/board.py` | board test through the monitor, about a minute |
 | `tests/air.py` | radio test with two boards running the monitor |
 | `tests/psm.py` | tests of the assembler and, with a board running the monitor, the PSM |
+| `tests/ht.py` | 802.11n frames between two boards running the monitor, on the channel of our own access point |
 | `tests/rx.c` | receiving long Wi-Fi frames by DMA |
 | `tests/firmware.py` | starts of the Wi-Fi firmware and of two large programs, which the chip or the Pico unpacks: packed, damaged and with too little heap; with `tests/firmware` on the board |
 | `tests/beside.py` | test of the `WIFI` mode, with `tests/beside` on the board |
@@ -45,3 +46,5 @@ examples, with `-DCYW_GUARD=1`. Each Python file says at its top how to start it
 | `tests/wifi_bt` | `addons/bluetooth` on a board; `pair.py` pairs it with a second one that runs `peer` |
 | `tests/bt_mac.py` | pairs a Mac with `tests/wifi_bt`. Not run yet |
 | `tests/bt.py` | connects from a Windows PC to `tests/bt_echo` |
+
+`tests/net.py` and `tests/tls.py` answer names themselves on port 53 of the PC. Only one of them can have it, the other waits.

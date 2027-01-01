@@ -6,6 +6,7 @@ password line 2; they only go to the board over USB. --list shows the cases."""
 import argparse, array, collections, concurrent.futures, contextlib, functools, ipaddress, os, pathlib, pty, random
 import socket, statistics, struct, subprocess, sys, tempfile, threading, time, zlib
 import serial
+import dns_port
 
 HERE = pathlib.Path(__file__).resolve().parent
 POLLIN, POLLOUT, POLLERR, POLLHUP, POLLNVAL = 1, 4, 8, 16, 32
@@ -1342,9 +1343,9 @@ def dns_server(d, server):
 
 @case(board=True)
 def dns(d):
-    """A DNS server on the PC with unusual answers. Its port 53 must be free"""
+    """A DNS server on the PC with unusual answers"""
     s = d.peer(socket.SOCK_DGRAM)
-    s.bind(("", 53))  # macOS allows this port to everyone only without an address
+    dns_port.bind(s)
     s.settimeout(None)
     asked = collections.Counter()
     threading.Thread(target=dns_serve, args=(s, asked), daemon=True).start()
