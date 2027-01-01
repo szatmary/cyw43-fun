@@ -74,7 +74,7 @@ static const char page[] =
     "input,select,button{font:inherit;width:100%;box-sizing:border-box;margin:.3em 0 1em;padding:.4em}</style>"
     "<h1>Wi-Fi setup</h1><form id=f><label>Network<select id=n><option value=''>searching...</select></label>"
     "<label>or its name<input name=name id=t maxlength=32 required></label>"
-    "<label>Password<input name=password type=password maxlength=63></label><button>Join</button></form><p id=s></p>"
+    "<label>Password<input name=password type=password maxlength=64></label><button>Join</button></form><p id=s></p>"
     "<script>"
     "wait=ms=>new Promise(r=>setTimeout(r,ms));"
     "get=async u=>{for(;;)try{return await(await fetch(u)).json()}catch(e){await wait(1000)}};"
@@ -159,7 +159,7 @@ static bool join_home(void) {
     joined = !cyw_net_join(home.name, home.password, JOIN_MS) && !cyw_net_info(&info);
     if (!joined) {
         const char *why = errno == EACCES      ? "wrong password"
-                          : errno == EINVAL    ? "a password has 8 to 63 characters"
+                          : errno == EINVAL    ? "a password has 8 to 63 characters, a key 64 hexadecimal digits"
                           : errno == ENOENT    ? "the network is not there"
                           : errno == ETIMEDOUT ? "no answer in time, perhaps the password is wrong"
                                                : strerror(errno);

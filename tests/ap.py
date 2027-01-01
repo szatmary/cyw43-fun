@@ -5,7 +5,7 @@ password, B joins it. Both stop at the end. The PC only sends commands over USB,
 joins the network of ~/.cyw43-test-wifi (name and password in two lines), and the PC has to be in it.
 The case `leases` needs a build with a short CYW_NET_AP_LEASE_S, see --lease, and only runs when asked for."""
 
-import argparse, secrets, signal, socket, sys, time
+import argparse, hashlib, secrets, signal, socket, sys, time
 import net
 from net import Device, Failed, Lost, credentials, note, ok, speed
 
@@ -190,6 +190,23 @@ def without_password(p):
         ok("A has it in its list", list(p.a.stations().values()) == [i["ip"]])
     p.a.clean()
     p.b.clean()
+    p.b.do("leave")
+    p.open()
+
+
+@case
+def finished_key(p):
+    "64 hexadecimal digits instead of the password, on either side"
+    key = hashlib.pbkdf2_hmac("sha1", p.password.encode(), p.name.encode(), 4096, 32).hex()
+    for side, network, device in ("B", p.password, key), ("A", key, p.password), ("both", key.upper(), key):
+        p.b.do("leave")
+        p.open(password=network)
+        r = p.join(password=device)
+        ok("key for " + side, r.ok and answers(p), "%.1f s" % (r.us / 1e6), *r.words)
+        p.a.clean()
+        p.b.clean()
+    for r in p.join(password=key[:-1] + "g"), p.a.with_secret("ap 0 0", p.name, key[:-1] + "g"):
+        ok("64 characters that are no key", not r.ok and r.words[0] == "EINVAL", *r.words)
     p.b.do("leave")
     p.open()
 
