@@ -1,0 +1,17 @@
+// The encryption of the frames of WPA2: the keys, the numbers of the frames, and what the MAC does not do: it opens
+// only long ones. Runs on the Pico with Mbed TLS, in modules/net/bare in the chip
+#pragma once
+#include <stdint.h>
+
+enum { CCMP_HEAD = 8, CCMP_PROOF = 8 };      // bytes a frame gets before and after its content
+enum { CCMP_PAIR, CCMP_GROUP, CCMP_KEYS = CCMP_GROUP + 4 };  // the keys: with the access point, and four to everybody
+extern uint32_t ccmp_wrong, ccmp_old;        // frames thrown away: wrong proof, a number that was there
+
+void ccmp_forget(void);  // all keys
+void ccmp_key(uint32_t which, const uint8_t key[16], uint64_t last);  // last: number of the last frame that used it
+// f: a frame with 24 bytes of header, room for CCMP_HEAD and n bytes of content. Makes it ready for
+// the chip, which encrypts it, and returns all its bytes
+uint32_t ccmp_seal(uint8_t *f, uint32_t n);
+// opened: the MAC did it with the key of this number, and the number of the frame is left to look at; 0 = it did not.
+// Returns the bytes of the content, which begins at f + 24 + CCMP_HEAD, or -1
+int ccmp_open(uint8_t *f, uint32_t bytes, uint32_t opened);

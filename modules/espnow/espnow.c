@@ -83,7 +83,7 @@ void espnow_on_event(const cyw43_async_event_t *ev) {
     }
 }
 
-#ifndef CYW_NET_ESPNOW  // with modules/net its socket.c does this
+#ifndef CYW_NET_ESPNOW  // with modules/net its wifi.c does this
 void __real_cyw43_cb_process_async_event(void *self, const cyw43_async_event_t *ev);
 void __wrap_cyw43_cb_process_async_event(void *self, const cyw43_async_event_t *ev) {
     espnow_on_event(ev);

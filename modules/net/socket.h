@@ -3,6 +3,7 @@
 #pragma once
 #define CYW_NET_NO_POSIX_NAMES
 #include "cyw_net.h"
+#include "pico/time.h"
 #include "cyw_net_chip.h"  // made from chip/net.c
 
 enum { NET_BYTES, NET_MQTT, NET_HOMEKIT, NET_ESPHOME };
@@ -32,7 +33,6 @@ int net_fail(int e);                    // sets errno, gives -1
 int net_errno(int net_error);
 int net_outcome(int bus, int result);   // of a call of the chip: bus = error of the call itself
 bool net_valid(int fd);
-bool net_joined(void);                  // the station is in a network, with or without an address
 int net_key(const char *name, const char *password, char key[65]);  // for the firmware. "" = open network
 // What the chip knows of sockets. Also does what has to be done meanwhile for TLS and HTTP
 int net_look(int fd, net_status_t *s);
@@ -45,6 +45,19 @@ void net_ring_write(int fd, uint32_t count, const void *from, uint32_t n);
 int net_adopt(int fd, int kind, const net_status_t *s);
 net_wait_t net_wait_begin(uint32_t ms);
 int net_wait_more(net_wait_t *w, int late);  // before the next look. -1 = no use in waiting, see errno
+
+// The station: wifi.c with the vendor firmware, bare/wifi.c without
+bool net_joined(void);                   // in a network, with or without an address
+int net_wifi_start(uint8_t mac[6]);      // the chip and the program in it. Gives our address, returns CYW_OK or an error
+int net_wifi_join(const char *ssid, const char *key, absolute_time_t end);  // key: from net_key()
+int net_wifi_leave(void);
+extern volatile uint32_t net_link_changes;  // it counts every change of net_joined()
+int net_follow_link(void);               // tells the chip of them
+#if CYW_NET_BARE
+void net_wifi_poll(void);                // a part of joining, in all calls
+#else
+static inline void net_wifi_poll(void) {}
+#endif
 
 // TLS, tls/tls.c
 #ifdef CYW_NET_TLS

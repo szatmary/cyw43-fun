@@ -62,6 +62,18 @@ bool key_round(void);                     // key.c. True = has more to do: no sl
 extern struct netif *net_interfaces[2];   // by the number of the firmware: station, access point. NULL = off
 err_t net_link_init(struct netif *n);     // for netif_add()
 
+// The radio: link.c with the vendor firmware, ../bare/link.c without
+err_t link_out(struct netif *n, struct pbuf *p);
+bool net_frame(const uint8_t *frame, uint32_t bytes, uint32_t interface);  // one came. True = it was for this program
+#if CYW_NET_BARE
+void link_round(void);                    // work of the main loop, before that for the packets
+bool link_idle(void);
+uint32_t cyw_stack_left(void);            // of the 4 KB that are sure; more is free below them
+#else
+static inline void link_round(void) {}
+static inline bool link_idle(void) { return true; }
+#endif
+
 int net_error(err_t e);
 bool net_used(uint32_t i);                // the Pico may use it
 void net_ring_put(int i, uint32_t count, const void *data, uint32_t bytes);  // into the receive ring

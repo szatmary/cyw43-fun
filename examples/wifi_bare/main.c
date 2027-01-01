@@ -8,6 +8,7 @@
 //   l                       leaves the network
 #include <stdio.h>
 #include <string.h>
+#include "ccmp.h"
 #include "cyw/host.h"
 #include "lwip/dns.h"
 #include "lwip/icmp.h"
@@ -17,7 +18,6 @@
 #include "lwip/tcp.h"
 #include "pico/stdlib.h"
 #include "wifi.h"
-#include "wpa.h"
 
 // ---- ping --------------------------------------------------------------------------------------
 
@@ -157,10 +157,10 @@ static void show(void) {
     wmac_count_t c;
     cyw_check(wmac_read_count(&c));
     printf("%s, channel %d, %d dBm\n", wifi_up() ? ip4addr_ntoa(netif_ip4_addr(&wifi_if)) : "not in a network",
-           wifi_channel, wifi_dbm);
+           join_channel, join_dbm);
     printf("frames heard: %lu good, %lu broken, %lu did not come; acknowledged %lu, %lu came again; "
            "sent %lu; wrong proof %lu, old number %lu\n",
-           c.good, c.bad, c.missing, c.acknowledged, c.again, c.sent, wpa_wrong, wpa_old);
+           c.good, c.bad, c.missing, c.acknowledged, c.again, c.sent, ccmp_wrong, ccmp_old);
 }
 
 static void command(char *in) {
