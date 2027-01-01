@@ -29,13 +29,14 @@ table of 462 numbers for tuning the radio still comes from the firmware file, se
 
 | | runs on | |
 |---|---|---|
-| `examples/wifi_bare/wmac.c` | chip, interrupt | looks every 10 us whether a frame is on air, takes and acknowledges it |
-| `modules/net/bare/link.c` | chip, main loop | opens and seals frames, numbers of the frames, hands Ethernet frames to `net.c` |
-| `examples/wifi_bare/ccmp.c` | chip | the keys and the check for repeated frames; short frames with the AES in the ROM |
-| `examples/wifi_bare/join.c`, `wpa.c` | Pico | search, joining, the key messages, with Mbed TLS |
-| `modules/net/bare/wifi.c` | Pico | connects those to `socket.c` |
+| `examples/wifi_bare/wmac.c` | chip, interrupt | looks every 10 us whether a frame is on air, takes and acknowledges it, and sends those that wait |
+| `modules/net/bare/link.c` | chip, main loop | the places for received frames, numbers of the frames, between `join.c` and `net.c` or `tight.c` |
+| `examples/wifi_bare/ccmp.c` | chip, main loop | the keys and the check for repeated frames; short frames with the AES in the ROM |
+| `examples/wifi_bare/join.c`, `wpa.c` | chip, main loop | search, joining, coming back, the key messages, with the SHA-1 and AES of the ROM |
+| `modules/net/bare/wifi.c` | Pico | gives them the name and the key of the network |
 
-The keys of the frames are made on the Pico and go to the chip over the bus. Everything from `net.c` up is the same code.
+Everything from `net.c` up is the same code. Once it has joined, the chip stays in the network, and comes back into it, without
+the Pico. In `examples/wifi_bare` the last three run on the Pico instead, with Mbed TLS.
 
 ## 1. Layers
 
@@ -43,12 +44,12 @@ What `modules/net` uses of the radio side, and what there is without the firmwar
 
 | needed | with the firmware | without | state |
 |---|---|---|---|
-| send an Ethernet frame | `fw_packet_new()`, `fw_packet_send()`: queued | `link_out()`: waits until it is acknowledged, 8 tries | there; must become a queue |
+| send an Ethernet frame | `fw_packet_new()`, `fw_packet_send()`: queued | `mac_send()`: a queue of 8 frames, at most 8 tries or 0.5 s for each | there |
 | receive one | `cyw_wifi_on_packet()` in an interrupt | `net_frame()` from the main loop | there |
 | several senders, no room | the firmware has buffers of its own | no acknowledgement without room, so it comes again | there |
 | link events | `CYW43_EV_LINK`, `CYW43_EV_PSK_SUP` in `wifi.c` | `join_link()` | there |
-| join, leave | `cyw43_arch_wifi_connect_async()`, `cyw43_wifi_leave()` | `join_network()`, `join_leave()` | there, on the Pico; to be moved into the chip |
-| key messages, new group keys | firmware | `wpa.c` | there, on the Pico; to be moved into the chip |
+| join, leave | `cyw43_arch_wifi_connect_async()`, `cyw43_wifi_leave()` | `join_network()`, `join_leave()` | there, in the chip |
+| key messages, new group keys | firmware | `wpa.c` | there, in the chip |
 | key from the password | `chip/key.c` | the same | there, in the chip |
 | own address | from the chip's OTP | made from the board ID, locally administered | there. Reading the OTP: missing |
 | multicast | a filter that the driver sets | all of the access point arrive, `wanted_group()` chooses | there |
@@ -76,7 +77,7 @@ chip in `modules/net/chip/link.c`. `net.c`, HTTP, MQTT, TLS, mDNS, ESPHome and H
   all 600 pings came back and the longest gap between two looks stayed 21 us. 1 MB went at 370 KB/s to the board and 262
   from it, about half of the 739 and 552 without blocking. TLS itself has not run on the prototype.
 - **The price:** while a frame for us is on air, the interrupt keeps the CPU to itself. Frames for others are left after their
-  header. Sending is worse: the main loop waits until the acknowledgement is there, 91 ms in the worst case seen.
+  header. While one of ours is on air it only looks whether it is over.
 
 ## 3. Memory
 
@@ -104,9 +105,21 @@ What fits, built but not run:
 
 With the firmware it is 8 sockets without TLS, or 2 TLS connections with 2 sockets and rings of 2 KB.
 
+### Found on a full channel
+
+- **RTS must be answered (measured).** The access point at home on channel 11 asks with RTS before it sends, as it loses frames there.
+  The prototype did not answer with CTS, got nothing more, and was thrown out with reason 34. On the same board in turns:
+  46 of 200 UDP packets came back without CTS, 400 of 400 with it.
+- **Waiting is no try.** The first version counted 50 ms without a free channel as a try and gave up after 400 ms.
+- **The AES unit needs a pause before the frame (measured, cause not known).** About 60 frames for each pause between its start and
+  that of the frame. Acknowledged at the first try: 47 and 50 with 1 us, 25 and 19 with 2 us, 45 and 51 with 3 us, 53 and 48 with
+  5 us; the first number with the pause before the frame is loaded, the second after it. In the run before, with a little less code
+  in between, 1 and 2 us were bad and 3, 4, 6, 8 and 12 us good. The length of the frame made no difference, and no
+  register shows it. `cyw_ccmp_send()` waits for 5 us.
+
 ### Measured
 
-Two Pico W next to each other on channel 6. Board A was the access point (`modules/net` with the vendor firmware), board B had
+(Before there was a queue for sending, and with joining on the Pico.) Two Pico W next to each other on channel 6. Board A was the access point (`modules/net` with the vendor firmware), board B had
 in turns the prototype and the normal version, in the same hour. 7 rounds each, in 3 turns: 1 MB each way over TCP, and UDP
 packets there and back. Median, and the range:
 
@@ -136,7 +149,7 @@ offered for normal use.
 | | today | effort | risk | |
 |---|---|---:|---|---|
 | mixed mode of WPA and WPA2 | **done**: `tkip.c` reads the frames to everybody. TKIP is never used for sending, nor accepted for frames to us alone | | TKIP is weak: somebody near can forge single broadcasts. After two forgeries its key is off | |
-| reconnecting | searches again after 5 s without a beacon or a goodbye | 1 | low. Joining must go on while the Pico does nothing, so it has to be in the chip | **forbids** |
+| reconnecting | **done**: searches again after 5 s without a beacon or after a goodbye, in the chip | | | |
 | roaming | none: stays until the signal is lost | 3 | medium: looking at other channels while connected | later |
 | PMF | refused if required | 4 | medium: AES-CMAC, SHA-256 keys, SA Query. Software only | later; WPA3 needs it |
 | open networks | refused | 0.5 | low | later |
@@ -148,7 +161,7 @@ offered for normal use.
 | region and transmit power | see below | 2, and a laboratory | high: law, not technology | **forbids products** |
 | Bluetooth next to it | one antenna, nobody shares it out | 15 or more | high | the normal version has it |
 | access point | none | 10 | medium: beacons on time, one key for each device, buffers for those that sleep | the normal version has it |
-| receiving while sending | the main loop waits for each acknowledgement | 3 | medium: queue and a state machine in the interrupt | first thing for speed |
+| receiving while sending | **done**: a queue that the interrupt works off | | | |
 
 ### Nobody keeps the limits for the radio
 
@@ -167,17 +180,19 @@ What holds now, by reading the code and by `tests/ccmp_native.py` (the frames ar
   Pieces of frames and frames with several packets in one are not accepted, which were the ways in of FragAttacks.
 - The same key a second time does not start the numbers again (the KRACK attack); messages 3 of the key exchange are checked
   for their counter, and the check value is compared in constant time.
-- All numbers for sending come from one place in the chip, also those for messages that the Pico makes.
+- All numbers for sending come from one place in the chip. A frame that waits keeps the key with which it got its number.
+- `tests/wpa_native.py` runs the key exchange against an access point written in Python, also with changed, old and forged messages.
 
 Open, and to be reviewed by somebody else before daily use:
 
 - **Forged management frames.** Anybody near can end the connection with a forged goodbye, as with every client without PMF.
   Worse than with the firmware: a forged beacon with an older clock also ends it, because `join.c` takes that for a
   restart of the access point.
-- **Keys** go over the bus to the chip in the clear and stay in the RAM of both. Nothing wipes the pairwise key and the key
-  of the network when it is left.
-- **Random numbers** for the key exchange come from `pico_rand`, which [DESIGN.md](../modules/net/DESIGN.md) rejects for TLS. They
-  must come from the generator that TLS uses.
+- **Keys**: that of the network goes over the bus to the chip in the clear. Nothing wipes it there, nor those of the frames,
+  when the network is left.
+- **Random numbers** for the key exchange are the HMAC-SHA1 of a counter, with a key from `pico_rand` at each start. They go over
+  the air in the clear and only must not repeat, so the weakness that [DESIGN.md](../modules/net/DESIGN.md) sees in `pico_rand`
+  matters less here than for TLS.
 - **AES in the ROM** uses tables, and its time depends on the data. The firmware uses hardware.
 - **The parsers** for beacons, the answers to join and the key messages take bytes from strangers. They need a fuzz test.
 - **TKIP for broadcasts** is as weak as with every client of such a network. Message 3 of the keys must repeat the security
