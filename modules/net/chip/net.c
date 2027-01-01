@@ -561,7 +561,7 @@ CYW_CALL(int, connect, uint32_t i, uint32_t ip, uint32_t port) {
 
 // accept(): the Pico has found socket i with a parent, and has set its rx_out to rx_start
 CYW_CALL(int, take, uint32_t i) {
-    if (i >= CYW_NET_SOCKETS || !status[i].parent)
+    if (i >= CYW_NET_SOCKETS || status[i].state == NET_FREE || !status[i].parent)  // free: it was reset just now
         return NET_E_STATE;
     status[i].parent = 0;
     sockets[i].owned = true;
