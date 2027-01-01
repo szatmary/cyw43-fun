@@ -6,8 +6,9 @@
 
 void wpa_password(const char *network, const char *password);  // takes up to 1 s
 void wpa_pmk(const uint8_t key[32]);     // the same, if it was made elsewhere
-// Before every try to join. rsn: what we ask for, the same as in the request to join
-void wpa_begin(const uint8_t ap[6], const uint8_t me[6], const uint8_t rsn[22]);
+// Before every try to join. rsn: what we ask for, the same as in the request to join. offer: the same element of its
+// beacons. Message 3 has to repeat it: a beacon can be forged, this message not
+void wpa_begin(const uint8_t ap[6], const uint8_t me[6], const uint8_t rsn[22], const uint8_t *offer);
 extern bool wpa_ready;  // the keys are there
 
 // A message about keys, from the version on. Puts the answer into out (room for 256 bytes) and

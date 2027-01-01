@@ -185,8 +185,10 @@ CYW_CALL(void, radio_forget) {
 }
 
 CYW_CALL(void, radio_key, const link_key_t *k) {
+    if (k->bytes > sizeof k->key)
+        return;
     take_radio();
-    ccmp_key(k->which, k->key, k->last);
+    ccmp_key(k->which, k->key, k->bytes, k->last);
     keyed |= k->which == CCMP_PAIR;
     give_radio();
 }

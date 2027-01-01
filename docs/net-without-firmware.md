@@ -12,10 +12,8 @@ any difference is within the scatter.
 
 - **Gained:** about 285 KB of free memory in the chip instead of 20, and 195 KB of flash (93 KB if both are packed). No
   vendor code runs on the Wi-Fi CPU, and we decide when a frame is sent and where a received one is put.
-- **Lost:** much of what makes a normal Wi-Fi device: power saving, 802.11n with its aggregation, WPA3 and PMF, mixed
-  networks, the access point, Bluetooth next to it, and somebody who keeps the radio within the law.
-- **It did not get into the home network of these tests**, a mixed one of WPA and WPA2. Every other network in this
-  mode is refused too.
+- **Lost:** much of what makes a normal Wi-Fi device: power saving, 802.11n with its aggregation, WPA3 and PMF,
+  the access point, Bluetooth next to it, and somebody who keeps the radio within the law.
 - **For efficiency the vendor firmware is the better one today**, see [Pipeline](#pipeline): it can sleep between beacons, and
   it can send more data in less time on air. What we could do better is memory and copies.
 
@@ -128,7 +126,7 @@ packets there and back. Median, and the range:
   all 7 rounds, by 0.7 ms.
 - Only one access point, at a distance of some centimetres, was tried. Long runs, weak signals, several clients and new group
   keys were not tried with the prototype; `wifi_bare` itself has done the last, see its README.
-- **The home network: not joined.** Its beacon names TKIP for the frames to everybody. The firmware joins it.
+- **The home network**, a mixed one of WPA and WPA2: joined since `tkip.c` is there, with an address from DHCP. Before, it was refused.
 
 ## 4. What is missing for daily use
 
@@ -137,7 +135,7 @@ offered for normal use.
 
 | | today | effort | risk | |
 |---|---|---:|---|---|
-| mixed mode of WPA and WPA2 | refused. Many older home routers, and the one of these tests, send frames to everybody with TKIP | 3 to 4 | low: RC4 and Michael in software, only for those frames | **forbids** |
+| mixed mode of WPA and WPA2 | **done**: `tkip.c` reads the frames to everybody. TKIP is never used for sending, nor accepted for frames to us alone | | TKIP is weak: somebody near can forge single broadcasts. After two forgeries its key is off | |
 | reconnecting | searches again after 5 s without a beacon or a goodbye | 1 | low. Joining must go on while the Pico does nothing, so it has to be in the chip | **forbids** |
 | roaming | none: stays until the signal is lost | 3 | medium: looking at other channels while connected | later |
 | PMF | refused if required | 4 | medium: AES-CMAC, SHA-256 keys, SA Query. Software only | later; WPA3 needs it |
@@ -182,8 +180,9 @@ Open, and to be reviewed by somebody else before daily use:
   must come from the generator that TLS uses.
 - **AES in the ROM** uses tables, and its time depends on the data. The firmware uses hardware.
 - **The parsers** for beacons, the answers to join and the key messages take bytes from strangers. They need a fuzz test.
-- **The reply to message 3** does not compare the network's security element with the one of the beacon. The client only takes
-  AES, so there is nothing to step down to; with TKIP for broadcasts or WPA3 that changes.
+- **TKIP for broadcasts** is as weak as with every client of such a network. Message 3 of the keys must repeat the security
+  element of the beacon, so a forged beacon cannot make us take TKIP where the network has AES. Failures are not reported to the
+  access point, as IEEE 802.11 wants: the known attacks use this report.
 
 ## Pipeline
 
@@ -313,8 +312,7 @@ lend. Here all packets are ours. The interface exists on both sides:
 Each can be tested alone, and the work can stop after each.
 
 1. **Done, the prototype:** frames and their encryption in the chip, an interrupt for the radio, keys from the Pico.
-2. Broadcasts with TKIP, so that it gets into mixed networks. Test: `tests/net.py` in such a network. This is the next step:
-   afterwards one board and the home network are enough for all further tests.
+2. **Done:** broadcasts with TKIP, so that it gets into mixed networks. Now one board and a home network are enough for most tests.
 3. One buffer all the way and a queue for sending, see [Pipeline](#pipeline): the main loop does not wait for the air any more. Test: speed in both
    directions at once, `longest_us` of the main loop.
 4. Joining and keys into the chip, with the SHA-1 of `wpa_key.c`, the AES of the ROM and the random numbers of TLS. Mbed TLS

@@ -14,7 +14,7 @@ The example requires the pico-sdk submodule `lib/mbedtls` or `PICO_MBEDTLS_PATH`
 
 ## Limitations
 
-- No networks in the mixed mode for WPA and WPA2: there the frames to everybody use TKIP, and only AES is supported. The message is "the network is there, but not with ...".
+- In networks for WPA and WPA2 at once, TKIP is only used to read the frames to everybody. It is never used for sending or for frames to this client alone: a network without AES is refused.
 - No open networks, WPA3, required protected management frames (PMF), 802.11n, power saving or access point mode.
 - As with any WPA2 client without PMF, a nearby attacker can disconnect it with forged frames, but cannot read or change the data.
 - Behaviour over weeks or with other routers has not been tested.

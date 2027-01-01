@@ -13,9 +13,11 @@ enum { NAME = 0, CHANNEL = 3, RSN = 48 };          // parts of a beacon
 
 static const uint8_t none[6], snap[SNAP] = {0xaa, 0xaa, 3};
 static const uint8_t aes[4] = {0, 0x0f, 0xac, 4}, psk[4] = {0, 0x0f, 0xac, 2};
-// What we want: WPA2, everything with AES, a password
-static const uint8_t rsn[22] = {RSN, 20,   1,    0, 0, 0x0f, 0xac, 4, 1,    0,    0,
-                                0x0f, 0xac, 4, 1, 0, 0,    0x0f, 0xac, 2};
+// What we want: WPA2, AES, a password. The frames to everybody have what the access point uses, AES or TKIP
+enum { AES = 4, TKIP = 2, GROUP_CIPHER = 7 };
+static uint8_t rsn[22] = {RSN, 20, 1, 0, 0, 0x0f, 0xac, AES, 1, 0, 0,
+                          0x0f, 0xac, AES, 1, 0, 0, 0x0f, 0xac, 2};
+static uint8_t offer[2 + 255];  // the same of the access point
 
 int join_channel, join_dbm;
 static enum { OFF, SEARCH, WAIT_AUTH, WAIT_JOIN, WAIT_KEYS, UP } state;
@@ -76,8 +78,9 @@ static void ask_to_join(void) {
     *p++ = NAME, *p++ = strlen(name);
     memcpy(p, name, strlen(name)), p += strlen(name);
     memcpy(p, rates, sizeof rates), p += sizeof rates;
+    rsn[GROUP_CIPHER] = offer[GROUP_CIPHER];
     memcpy(p, rsn, sizeof rsn), p += sizeof rsn;
-    wpa_begin(home, me, rsn);
+    wpa_begin(home, me, rsn, offer);
     go(WAIT_JOIN);
     send(f, p - f, false);
 }
@@ -98,10 +101,9 @@ static void about_keys(const uint8_t *in, uint32_t bytes) {
     }
 }
 
-// Does the network take what we want? It may offer more. The frames to everybody have to use AES,
-// too, and it must not insist on protected management frames
+// Does the network take what we want? It may offer more, and it must not insist on protected management frames
 static bool fits(const uint8_t *p, uint32_t n) {
-    if (n < 8 || memcmp(p + 2, aes, 4))
+    if (n < 8 || memcmp(p + 2, aes, 3) || (p[5] != AES && p[5] != TKIP))
         return false;
     uint32_t at = 6;
     for (int k = 0; k < 2; k++) {
@@ -121,8 +123,8 @@ static bool fits(const uint8_t *p, uint32_t n) {
 }
 
 static void beacon(const wmac_frame_t *m) {
-    const uint8_t *p = m->data + HEAD + 12, *end = m->data + m->bytes;
-    bool ours = false, ok = false;
+    const uint8_t *p = m->data + HEAD + 12, *end = m->data + m->bytes, *security = NULL;
+    bool ours = false;
     int channel = 0;
     uint64_t clock;
     memcpy(&clock, m->data + HEAD, 8);
@@ -146,13 +148,17 @@ static void beacon(const wmac_frame_t *m) {
         else if (p[0] == CHANNEL && p[1] == 1)
             channel = p[2];
         else if (p[0] == RSN)
-            ok = fits(p + 2, p[1]);
+            security = p;
     if (!ours || channel < 1 || channel > CHANNELS)
         return;
-    if (!ok && !told)
-        told = true, printf("the network is there, but not with a password, WPA2 and AES for all frames\n");
-    if (ok && m->dbm > join_dbm)
-        join_dbm = m->dbm, join_channel = channel, memcpy(home, m->data + 10, 6);
+    if (!security || !fits(security + 2, security[1])) {
+        if (!told)
+            printf("the network is there, but not with a password, WPA2 and AES\n");
+        told = true;
+    } else if (m->dbm > join_dbm) {
+        join_dbm = m->dbm, join_channel = channel;
+        memcpy(home, m->data + 10, 6), memcpy(offer, security, 2 + security[1]);
+    }
 }
 
 static void step(void) {

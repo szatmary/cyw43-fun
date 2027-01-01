@@ -1,8 +1,10 @@
 #include "ccmp.h"
 #include <stdbool.h>
 #include <string.h>
+#include "tkip.h"
 
-enum { HEAD = 24 };  // of a frame
+enum { HEAD = 24 };    // of a frame
+enum { FORGERIES = 2 };  // with TKIP, then its key is not used any more
 
 #ifdef CYW_NET_BARE
 #include "mac_ccm.h"
@@ -51,8 +53,9 @@ static void tell_mac(const uint8_t k[16], uint32_t number) {
 
 static struct {
     cipher_t cipher;
-    uint8_t key[16];
-    uint64_t last;  // number of the last frame
+    uint8_t key[TKIP_KEY], bytes;
+    uint8_t forged;  // frames with TKIP that somebody has changed
+    uint64_t last;   // number of the last frame
     bool on;
 } keys[CCMP_KEYS];
 static uint64_t sent;       // number of our last frame
@@ -64,12 +67,15 @@ void ccmp_forget(void) {
         keys[i].on = false;
 }
 
-void ccmp_key(uint32_t i, const uint8_t k[16], uint64_t last) {
-    if (keys[i].on && !memcmp(keys[i].key, k, 16))  // the same once more must not start the numbers again
+void ccmp_key(uint32_t i, const uint8_t *k, uint32_t bytes, uint64_t last) {
+    if (bytes != 16 && (bytes != TKIP_KEY || i == CCMP_PAIR))
         return;
-    prepare(&keys[i].cipher, k);
-    memcpy(keys[i].key, k, 16);
-    keys[i].last = last, keys[i].on = true;
+    if (keys[i].on && keys[i].bytes == bytes && !memcmp(keys[i].key, k, bytes))  // the same once more must not start the numbers again
+        return;
+    if (bytes == 16)
+        prepare(&keys[i].cipher, k);
+    memcpy(keys[i].key, k, bytes);
+    keys[i].bytes = bytes, keys[i].forged = 0, keys[i].last = last, keys[i].on = true;
     if (i == CCMP_PAIR) {
         sent = 0;
         mac_number = mac_number % 255 + 1;
@@ -90,19 +96,28 @@ uint32_t ccmp_seal(uint8_t *f, uint32_t n) {
 
 int ccmp_open(uint8_t *f, uint32_t bytes, uint32_t opened) {
     uint8_t *h = f + HEAD;
-    if (bytes < HEAD + CCMP_HEAD + CCMP_PROOF || !(h[3] & 0x20))
+    if (bytes < HEAD + CCMP_HEAD || !(h[3] & 0x20))
         return -1;
     if (opened && opened != mac_number)  // it waited while the key was changed
         return -1;
-    uint32_t n = bytes - HEAD - CCMP_HEAD - CCMP_PROOF, i = f[4] & 1 ? CCMP_GROUP + (h[3] >> 6) : CCMP_PAIR;
-    uint64_t number = h[0] | h[1] << 8 | (uint64_t)(h[4] | h[5] << 8 | h[6] << 16 | (uint32_t)h[7] << 24) << 16;
-    if (!keys[i].on)
+    uint32_t i = f[4] & 1 ? CCMP_GROUP + (h[3] >> 6) : CCMP_PAIR;
+    bool tkip = keys[i].bytes == TKIP_KEY;
+    int n = bytes - HEAD - CCMP_HEAD - (tkip ? TKIP_PROOF : CCMP_PROOF);
+    uint64_t number = (tkip ? h[2] | h[0] << 8 : h[0] | h[1] << 8) | (uint64_t)(h[4] | h[5] << 8 | h[6] << 16 | (uint32_t)h[7] << 24) << 16;
+    if (!keys[i].on || n < 0)
         return -1;
     if (number <= keys[i].last) {
         ccmp_old++;
         return -1;
     }
-    if (!opened && !open(&keys[i].cipher, f, n)) {
+    if (tkip) {
+        tkip_t t = tkip_open(keys[i].key, f, n);
+        // Nobody can make such a frame by chance, so somebody tries to find the key for it
+        if (t == TKIP_FORGED && ++keys[i].forged == FORGERIES)
+            keys[i].on = false;
+        opened = t == TKIP_OK;
+    }
+    if (!opened && (tkip || !open(&keys[i].cipher, f, n))) {
         ccmp_wrong++;
         return -1;
     }
