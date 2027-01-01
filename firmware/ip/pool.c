@@ -170,8 +170,13 @@ bool tip_may_join(const tip_socket_t *s, uint32_t seq) {
 bool tip_may_hold(const tip_socket_t *s, uint32_t seq) {
 #if TIP_RECORD
     bool more;
-    if (s->record && after(s->record_end, seq) > 0)
-        return in_record(s, &more) < s->record;
+    if (s->record && after(s->record_end, seq) > 0) {
+        if (in_record(s, &more) < s->record)
+            return true;
+        // The end of the record can go into the last block. Then only what comes after it needs this one
+        if (seq != s->rcv_nxt || !s->rx || tip_last(s)->room < s->record_end - seq)
+            return false;
+    }
 #else
     (void)seq;
 #endif
@@ -203,6 +208,11 @@ static void fill(tip_piece_t *last, tip_piece_t *p, uint32_t bytes) {
     last->room -= n;
     p->start += n;
     p->bytes -= n;
+    if (p->bytes && p->bytes + p->room < TIP_MSS) {  // else the room at its start is lost, and a record needs more blocks
+        memmove(p + 1, tip_piece_data(p), p->bytes);
+        p->room += p->start - sizeof *p;
+        p->start = sizeof *p;
+    }
 }
 
 void tip_join(tip_socket_t *s, tip_piece_t *p) {
