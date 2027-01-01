@@ -12,7 +12,7 @@ static int close_with(int fd, int e) {
 }
 
 static int check(int fd) {
-    return net_valid(fd) && net_fds[fd].mqtt ? 0 : net_fail(EBADF);
+    return net_valid(fd) && net_fds[fd].records == NET_MQTT ? 0 : net_fail(EBADF);
 }
 
 static int over(const net_status_t *s) {
@@ -70,7 +70,7 @@ int mqtt_open(const char *host, uint16_t port, const mqtt_options_t *options) {
     e = cyw_net_chip_mqtt_open(fd, ip, port, &setup, &r);
     if (net_outcome(e, r) < 0)
         return close_with(fd, errno);
-    net_fds[fd].mqtt = true;
+    net_fds[fd].records = NET_MQTT;
     return wait_connected(fd) < 0 ? close_with(fd, errno) : fd;
 }
 

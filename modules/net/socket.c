@@ -110,6 +110,12 @@ int cyw_net_start(void) {
     int e = cyw_run(&cyw_net_chip);
     if (e)
         return e;
+#if CYW_NET_MDNS
+    static uint8_t groups[2][6] = {{1, 0, 0x5e, 0, 0, 1}, {1, 0, 0x5e, 0, 0, 251}};  // the firmware drops others
+    for (int i = 0; i < 2; i++)
+        if (cyw43_wifi_update_multicast_filter(&cyw43_state, groups[i], true))
+            return CYW_E_NO_CHIP;
+#endif
     net_setup_t setup;
     cyw43_wifi_get_mac(&cyw43_state, CYW43_ITF_STA, mac);
     memcpy(setup.mac, mac, sizeof mac);
@@ -150,6 +156,12 @@ int cyw_net_join(const char *ssid, const char *password, uint32_t timeout_ms) {
 }
 
 void cyw_net_leave(void) {
+#if CYW_NET_MDNS
+    for (int i = 0; i < 2; i++) {  // multicast frames are not acknowledged, one can get lost
+        cyw_net_chip_mdns_goodbye();
+        sleep_ms(50);
+    }
+#endif
     cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA);
     link_changes++;
     follow_link();
@@ -304,6 +316,8 @@ static int waiting_for(int fd, const net_status_t all[CYW_NET_SOCKETS]) {
 int cyw_accept(int fd, struct sockaddr *address, socklen_t *bytes) {
     if (!net_valid(fd))
         return net_fail(EBADF);
+    if (net_fds[fd].records)
+        return net_fail(EOPNOTSUPP);
     net_status_t all[CYW_NET_SOCKETS];
     for (net_wait_t w = net_wait_begin(net_fds[fd].rx_timeout_ms);;) {
         if (cyw_net_chip_read_status(0, CYW_NET_SOCKETS, all))
@@ -422,7 +436,7 @@ static int send_datagram(int fd, const void *data, size_t bytes, int flags, uint
 int cyw_sendto(int fd, const void *data, size_t bytes, int flags, const struct sockaddr *to, socklen_t to_bytes) {
     if (!net_valid(fd))
         return net_fail(EBADF);
-    if (net_fds[fd].mqtt)
+    if (net_fds[fd].records)
         return net_fail(EOPNOTSUPP);
     if (net_fds[fd].kind == NET_TCP)
         return to ? net_fail(EISCONN) : send_stream(fd, data, bytes, flags);
@@ -460,7 +474,7 @@ static int recv_datagram(int fd, void *data, size_t bytes, int flags, struct soc
 int cyw_recvfrom(int fd, void *data, size_t bytes, int flags, struct sockaddr *from, socklen_t *from_bytes) {
     if (!net_valid(fd))
         return net_fail(EBADF);
-    if (net_fds[fd].mqtt)
+    if (net_fds[fd].records)
         return net_fail(EOPNOTSUPP);
     bool tcp = net_fds[fd].kind == NET_TCP;
     if (net_fds[fd].read_ended || (tcp && !bytes))
@@ -491,7 +505,7 @@ int cyw_shutdown(int fd, int how) {
         return net_fail(EBADF);
     if (how < SHUT_RD || how > SHUT_RDWR)
         return net_fail(EINVAL);
-    if (net_fds[fd].mqtt)
+    if (net_fds[fd].records)
         return net_fail(EOPNOTSUPP);
     if (net_fds[fd].kind != NET_TCP)
         return net_fail(ENOTCONN);
@@ -606,9 +620,12 @@ static short events_of(int fd, const net_status_t all[CYW_NET_SOCKETS]) {
     if (net_fds[fd].kind == NET_UDP)
         return (data ? POLLIN : 0) | (room >= sizeof(net_datagram_t) + CYW_NET_DATAGRAM ? POLLOUT : 0);
     switch (s->state) {
-    case NET_LISTENS: return waiting_for(fd, all) >= 0 ? POLLIN : 0;
+    case NET_LISTENS:
+        if (net_fds[fd].records == NET_ESPHOME)
+            return (data ? POLLIN : 0) | (room >= CYW_NET_TX_BYTES / 2 ? POLLOUT : 0);
+        return (net_fds[fd].records == NET_HOMEKIT ? s->head : waiting_for(fd, all) >= 0) ? POLLIN : 0;
     case NET_CONNECTED:
-        if (net_fds[fd].mqtt)
+        if (net_fds[fd].records)
             return (data ? POLLIN : 0) | (s->head && room >= CYW_NET_TX_BYTES / 2 ? POLLOUT : 0);
         return (data || s->eof || net_fds[fd].read_ended ? POLLIN : 0) |
                (room && !net_fds[fd].write_ended ? POLLOUT : 0);

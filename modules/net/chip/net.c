@@ -12,6 +12,9 @@
 #include "lwip/init.h"
 #include "lwip/timeouts.h"
 #include "netif/ethernet.h"
+#if CYW_NET_MDNS
+#include "../mdns/net_mdns.h"
+#endif
 
 _Static_assert(!(CYW_NET_RX_BYTES & (CYW_NET_RX_BYTES - 1)) && !(CYW_NET_TX_BYTES & (CYW_NET_TX_BYTES - 1)),
                "the rings need a power of two");
@@ -29,6 +32,7 @@ volatile net_control_t *const pico = control;
 
 net_socket_t sockets[CYW_NET_SOCKETS];
 
+static bool busy;  // a listening socket has more to do
 static net_control_t seen[CYW_NET_SOCKETS];  // what the last round of the main loop worked with
 
 enum { LINGER_MS = 20000 };  // after close: as long the rest may take
@@ -92,12 +96,22 @@ static bool unlucky(void) {  // not for secrets, and it must be fast
     return x >> 24 < loss;
 }
 
+// Multicast groups of this network that somebody here wants: all hosts (IGMP asks there) and multicast DNS
+static bool wanted_group(const uint8_t *to) {
+#if CYW_NET_MDNS
+    static const uint8_t start[5] = {0x01, 0x00, 0x5e, 0x00, 0x00};
+    return !memcmp(to, start, sizeof start) && (to[5] == 1 || to[5] == 251);
+#else
+    return false;
+#endif
+}
+
 // The network belongs to this program. Only what is no IP goes on to the Pico: events of the firmware and keys.
 bool cyw_wifi_on_packet(const uint8_t *frame, uint32_t bytes) {
     uint32_t type = frame[12] << 8 | frame[13];
     if (type != 0x0800 && type != 0x0806)
         return type == 0x86dd;
-    bool multicast = frame[0] & 1 && frame[0] != 0xff;
+    bool multicast = frame[0] & 1 && frame[0] != 0xff && !wanted_group(frame);
     if (!started || multicast || unlucky())
         return true;
     struct pbuf *p = bytes <= PBUF_POOL_BUFSIZE ? pbuf_alloc(PBUF_RAW, bytes, PBUF_POOL) : NULL;
@@ -140,7 +154,7 @@ static err_t link_init(struct netif *n) {
     n->name[1] = 'l';
     n->hostname = "cyw43-fun";
     n->mtu = 1500;
-    n->flags = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP | NETIF_FLAG_ETHERNET;
+    n->flags = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP | NETIF_FLAG_ETHERNET | NETIF_FLAG_IGMP;
     n->output = etharp_output;
     n->linkoutput = link_out;
     return ERR_OK;
@@ -151,6 +165,9 @@ static void tell_address(struct netif *n) {
     address.gateway = n->gw.addr;
     address.dns = dns_getserver(0)->addr;
     address.ip = netif_is_link_up(n) ? n->ip_addr.addr : 0;
+#if CYW_NET_MDNS
+    net_mdns_address(address.ip);
+#endif
 }
 
 // ---- TCP ----------------------------------------------------------------------------------------
@@ -395,18 +412,12 @@ void net_finish(int i, bool reset) {
     }
 }
 
-static void step_tcp(int i) {
-    struct tcp_pcb *p = sockets[i].tcp;
-    uint32_t state = status[i].state;
-    if (!p || (state != NET_CONNECTED && state != NET_CLOSING))
-        return;
-    uint32_t unread = status[i].rx_in - pico[i].rx_out;
-    net_window(i, CYW_NET_RX_BYTES - unread);
+bool net_send(int i, uint32_t to) {
     uint32_t left;
     bool moved = false;
-    while ((left = pico[i].tx_in - sockets[i].tx_given)) {
+    while ((left = to - sockets[i].tx_given)) {
         uint32_t at = sockets[i].tx_given % CYW_NET_TX_BYTES;
-        uint32_t n = LWIP_MIN(LWIP_MIN(left, CYW_NET_TX_BYTES - at), tcp_sndbuf(p));
+        uint32_t n = LWIP_MIN(LWIP_MIN(left, CYW_NET_TX_BYTES - at), tcp_sndbuf(sockets[i].tcp));
         // No copy: the ring keeps the bytes until they are acknowledged
         if (!n || !net_write(i, rings[i].tx + at, n, n < left ? TCP_WRITE_FLAG_MORE : 0))
             break;
@@ -414,8 +425,18 @@ static void step_tcp(int i) {
         moved = true;
     }
     if (moved)
-        tcp_output(p);
-    if (left)
+        tcp_output(sockets[i].tcp);
+    return !left;
+}
+
+static void step_tcp(int i) {
+    struct tcp_pcb *p = sockets[i].tcp;
+    uint32_t state = status[i].state;
+    if (!p || (state != NET_CONNECTED && state != NET_CLOSING))
+        return;
+    uint32_t unread = status[i].rx_in - pico[i].rx_out;
+    net_window(i, CYW_NET_RX_BYTES - unread);
+    if (!net_send(i, pico[i].tx_in))
         return;
     if (sockets[i].end_wanted)
         net_end(i);
@@ -491,6 +512,9 @@ CYW_CALL(void, begin, const net_setup_t *setup) {
     netif_set_status_callback(&nif, tell_address);
     netif_set_default(&nif);
     netif_set_up(&nif);
+#if CYW_NET_MDNS
+    net_mdns_begin(&nif);
+#endif
     started = true;
 }
 
@@ -642,6 +666,8 @@ CYW_CALL(int, end, uint32_t i) {  // shutdown() of the sending side
 }
 
 static void close_listener(int i) {
+    if (sockets[i].protocol && sockets[i].protocol->stop)
+        sockets[i].protocol->stop(i);
     tcp_close(sockets[i].tcp);
     for (int k = 0; k < CYW_NET_SOCKETS; k++) {
         if (sockets[k].listener != i + 1)
@@ -650,6 +676,8 @@ static void close_listener(int i) {
         if (!sockets[k].owned)
             net_give_up(k, NET_OK);
     }
+    if (sockets[i].protocol && sockets[i].protocol->unlistens)
+        sockets[i].protocol->unlistens(i);
     release(i);
 }
 
@@ -716,7 +744,7 @@ void cyw_setup(void) {
 }
 
 static bool idle(void) {
-    if (queue_in != queue_out || CYW_BOX->seq != CYW_BOX->done)
+    if (busy || queue_in != queue_out || CYW_BOX->seq != CYW_BOX->done)
         return false;
     for (int i = 0; i < CYW_NET_SOCKETS; i++)
         if (status[i].state != NET_FREE && (pico[i].rx_out != seen[i].rx_out || pico[i].tx_in != seen[i].tx_in))
@@ -725,6 +753,7 @@ static bool idle(void) {
 }
 
 void cyw_loop(void) {
+    uint32_t start = cyw_time_us();
     while (queue_in != queue_out) {
         struct pbuf *p = queue[queue_out % QUEUE];
         queue_out++;
@@ -733,6 +762,7 @@ void cyw_loop(void) {
     }
     if (started)
         sys_check_timeouts();
+    busy = false;
     for (int i = 0; i < CYW_NET_SOCKETS; i++) {
         seen[i].rx_out = pico[i].rx_out;
         seen[i].tx_in = pico[i].tx_in;
@@ -742,10 +772,13 @@ void cyw_loop(void) {
             step_udp(i);
         else if (sockets[i].protocol && status[i].state == NET_CONNECTED)
             sockets[i].protocol->round(i);
+        else if (sockets[i].protocol && sockets[i].protocol->listens && status[i].state == NET_LISTENS)
+            busy |= sockets[i].protocol->listens(i);
         else
             step_tcp(i);
     }
     health.stack_left = cyw_stack_left();
+    health.longest_us = LWIP_MAX(health.longest_us, cyw_time_us() - start);
     uint32_t was = cyw_lock();  // an interrupt from here on ends the sleep at once
     if (idle())
         cyw_sleep();
