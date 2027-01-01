@@ -436,6 +436,8 @@ class Test:
         t.fails("server with TLS 1.3 only", EPROTO, Listener(commands, new))
         t.fails("server without TLS", EPROTO, Listener(lambda c, n: (c.sendall(b"HTTP/1.1 400 no\r\n\r\n" * 9), c.recv(999))))
         t.fails("server that ends at once", ECONNRESET, Listener(lambda c, n: None))
+        goodbye = bytes.fromhex("15 0303 0002 01 00")  # not encrypted yet, so anybody can send it
+        t.fails("server that says goodbye in the handshake", EPROTO, Listener(lambda c, n: (c.recv(999), c.sendall(goodbye), c.recv(999))))
         ok("right name after all that", t.one() == 0, t.b.errno)
 
     def case_changed(t):
