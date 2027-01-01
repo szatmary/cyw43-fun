@@ -148,8 +148,8 @@ static int first_line(http_in_t *in, char c, http_ring_t *r) {
             in->state = VERSION;
             return first_line(in, c, r);
         }
-        if (c == '\r')  // some clients send an empty line after a body
-            return EMPTY_LF;
+        if (c == '\r')  // some clients send an empty line after a body. With more of them the time limit would never end
+            return in->empty ? -400 : EMPTY_LF;
         in->head = true;
         // fall through
     case METHOD:
@@ -167,6 +167,7 @@ static int first_line(http_in_t *in, char c, http_ring_t *r) {
         return METHOD;
     case EMPTY_LF:
         in->head_in = 0;
+        in->empty = true;
         return c == '\n' ? START : -400;
     case TARGET:
         in->index = in->dots = 0;

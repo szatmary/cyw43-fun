@@ -391,6 +391,16 @@ class Server(unittest.TestCase):
         self.assertLess(time.monotonic() - start, MS["REQUEST"] / 1000 + 0.5)
         self.assertIn(b" 408 ", s.recv(1000))
 
+    def test_dripping_empty_lines(self):
+        """Nor do empty lines before a request."""
+        s, start, limit = self.connect(), time.monotonic(), (MS["IDLE"] + MS["REQUEST"]) / 1000
+        with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+            while time.monotonic() - start < 2 * limit and not select.select([s], [], [], 0.1)[0]:
+                s.sendall(b"\r")
+                time.sleep(0.1)
+                s.sendall(b"\n")
+        self.assertLess(time.monotonic() - start, limit)
+
     def test_more_clients_than_places(self):
         waiting = [self.connect() for _ in range(6)]  # open, but ask nothing
         self.assertEqual(self.get(self.client(), "GET", "/hello"), (200, b"hello"))
