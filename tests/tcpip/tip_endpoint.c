@@ -1,10 +1,8 @@
-// Our TCP/IP as an endpoint. Every packet has its own memory, so the sanitizer sees what touches one too late or beside it
+// Our TCP/IP as an endpoint
 #include <stdlib.h>
 #include <string.h>
 #include "endpoint.h"
-#include "invariants.h"
-
-enum { ROOM = 1920, BEFORE = 6 };  // as in the packets of the firmware. BEFORE: 2 bytes before a multiple of 8
+#include "packets.h"
 
 static host_t host;
 static uint32_t random_state;
@@ -38,10 +36,6 @@ bool tip_frame_send(uint32_t net) {
     free(frame);
     frame = NULL;
     return true;
-}
-
-void tip_packet_free(void *packet) {
-    free(packet);
 }
 
 static int find_free(void) {
@@ -86,12 +80,8 @@ static void start(const host_t *h) {
 }
 
 static void input(const uint8_t *from, uint32_t bytes, uint32_t now) {
-    uint8_t *p = malloc(BEFORE + ROOM);
-    memcpy(p + BEFORE, from, bytes);
     tip.now = now;
-    if (!tip_input(0, p + BEFORE, bytes, ROOM - bytes, p))
-        free(p);
-    invariants();
+    packet_in(from, bytes);
 }
 
 static void rounds(uint32_t now) {
@@ -130,7 +120,7 @@ static uint32_t sends(int i, const uint8_t *data, uint32_t bytes) {
     uint32_t done = 0, n;
     if (s->state < TIP_CONNECTS || s->state > TIP_OPEN)
         return 0;
-    for (uint8_t *to; done < bytes && (to = tip_space(s, &n)); done += n) {
+    for (uint8_t *to; n = bytes - done, done < bytes && (to = tip_space(s, &n)); done += n) {
         n = least(n, bytes - done);
         memcpy(to, data + done, n);
         tip_written(s, n);

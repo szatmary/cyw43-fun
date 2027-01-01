@@ -33,7 +33,8 @@ unsigned char *br_ssl_engine_sendrec_buf(const br_ssl_engine_context *c, size_t 
 unsigned char *br_ssl_engine_recvrec_buf(const br_ssl_engine_context *c, size_t *n) { return NULL; }
 void br_ssl_engine_sendrec_ack(br_ssl_engine_context *c, size_t n) {}
 void br_ssl_engine_recvrec_ack(br_ssl_engine_context *c, size_t n) {}
-void tip_packet_free(void *packet) {}
+uint32_t tip_lock(void) { return 0; }
+void tip_unlock(uint32_t was) {}
 
 static void must(bool good, const char *what) {
     if (!good) {
@@ -83,8 +84,8 @@ static void chip_works(void) {
     tip_sent_bytes(s, n);
     s->una += n;
     other_side(wire, n);
-    for (uint8_t *b; tx_out - sealed < 4 * TIP_BLOCK && (b = tip_grant(s));)
-        list(b, TIP_BLOCK);
+    for (uint8_t *b; tx_out - sealed < 4 * TIP_PART && (b = tip_grant(s, 1 + some(2000), &n));)
+        list(b, n);
 }
 
 static void connected(bool gcm, uint32_t used) {  // used: bytes of the first block that the handshake had
@@ -104,7 +105,7 @@ static void connected(bool gcm, uint32_t used) {  // used: bytes of the first bl
     s->state = TIP_OPEN;
     s->lent = true;
     listed = tx_out = told = sealed = arrived = 0;
-    uint32_t room;
+    uint32_t room = 1;
     tip_space(s, &room);
     tip_written(s, used);
     tip_sent_bytes(s, used);

@@ -1,13 +1,12 @@
 // Our TCP/IP alone with a hand-made other side, for states.c and fuzz.c: frames go in, and the answers are kept.
 #pragma once
 #include "frames.h"
+#include "packets.h"
 
-enum { ROOM = 1920, BEFORE = 6 };
 static uint32_t isn = 1000;       // what net_hash() says for a sequence number
 static uint32_t random_state = 1;
 static bool quiet, no_frames;     // quiet: nothing is kept
 static uint32_t accept_limit = TIP_SOCKETS;
-static uint32_t packets_out;      // allocated ones
 static uint8_t *frame;
 
 uint32_t net_random(void) {
@@ -38,11 +37,6 @@ bool tip_frame_send(uint32_t net) {
     if (!quiet && sents < MOST_SENT - 1)
         sents++;
     return true;
-}
-
-void tip_packet_free(void *packet) {
-    packets_out--;
-    free(packet);
 }
 
 static tip_socket_t *free_socket(void) {
@@ -82,13 +76,7 @@ void tip_time_is(uint32_t seconds) {
 }
 
 static void receive(const uint8_t *bytes, uint32_t n) {
-    uint8_t *p = malloc(BEFORE + ROOM);
-    memcpy(p + BEFORE, bytes, n);
-    packets_out++;
-    if (!tip_input(0, p + BEFORE, n, ROOM - n, p))
-        tip_packet_free(p);
-    invariants();
-    MUST(packets_out == tip.held);
+    packet_in(bytes, n);
 }
 
 static void pass(uint32_t ms) {  // the main loop runs every ms
@@ -107,7 +95,7 @@ static void rounds(void) {
 static void begin_test(void) {
     for (tip_socket_t *s = tip.sockets; s < tip.sockets + TIP_SOCKETS; s++)
         tip_forget(s);
-    MUST(!packets_out);
+    MUST(!tip.held && !tip.out);
     uint32_t now = tip.now;
     tip_start();
     tip.now = now + 1000;

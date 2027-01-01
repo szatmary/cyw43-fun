@@ -20,7 +20,8 @@ ROOT = Path(__file__).resolve().parents[1]
 HERE, TCPIP = ROOT / "tests/tcpip", ROOT / "modules/net/tcpip"
 LWIP = Path(os.environ.get("PICO_SDK_PATH", "")) / "lib/lwip/src"
 WORKERS = 3
-BIG = ["-DTIP_SOCKETS=16", "-DTIP_PACKETS=128", "-DTIP_WINDOW=44", "-DTIP_BLOCKS=512", "-DTIP_SENDING=128"]
+BIG = ["-DTIP_SOCKETS=16", "-DTIP_LENT=128", "-DTIP_WINDOW=44", "-DTIP_BLOCKS=170", "-DTIP_SENDING=128"]
+LENT = "-DTIP_LENT=16"  # as with the vendor firmware
 
 
 def parallel(f, jobs):
@@ -46,9 +47,12 @@ def setUpModule():
               "tcp_in", "tcp_out", "timeouts", "udp", "ipv4/dhcp", "ipv4/etharp", "ipv4/icmp", "ipv4/ip4", "ipv4/ip4_addr"))]
     parallel(lambda job: compile(*job), [
         ("states", *ours, "-DTIP_NETS=2", *sources, HERE / "states.c"),
-        ("close", *ours, "-Wno-unused-parameter", "-Wno-pointer-to-int-cast", "-DTIP_SHARE_BLOCKS=2", "-DCYW_NET_TIGHT",
+        ("states_lent", *ours, LENT, "-DTIP_NETS=2", *sources, HERE / "states.c"),
+        ("close", *ours, "-Wno-unused-parameter", "-Wno-pointer-to-int-cast", "-DTIP_SHARE_PARTS=2", "-DCYW_NET_TIGHT",
          "-DCYW_NET_TLS", f"-I{HERE / 'chip'}", f"-I{ROOT / 'chip'}", f"-I{ROOT / 'modules/net'}", *sources, HERE / "close.c"),
         ("services", *ours, *sources, HERE / "services.c"), ("fuzz", *ours, *sources, HERE / "fuzz.c"),
+        ("fuzz_lent", *ours, LENT, *sources, HERE / "fuzz.c"),
+        ("lent", *ours, LENT, *library, *sources, HERE / "tip_endpoint.c"),
         ("sim", *ours, HERE / "sim.c"), ("small", *ours, *library, *sources, HERE / "tip_endpoint.c"),
         ("big", *ours, *library, *BIG, *sources, HERE / "tip_endpoint.c"),
         ("lwip", f"-I{HERE / 'pc'}", *lwip),                  # like a PC
@@ -72,8 +76,8 @@ def simulate(a, b, **options):
 
 
 def random_case(r):
-    a = r.choice(["small", "small", "small", "big", "lwip", "lwip_chip"])
-    b = r.choice(["small_2", "small_2", "big_2", "lwip"]) if a in ("small", "big") else "small_2"
+    a = r.choice(["small", "small", "lent", "big", "lwip", "lwip_chip"])
+    b = r.choice(["small_2", "small_2", "big_2", "lwip"]) if a in ("small", "lent", "big") else "small_2"
     at_once = r.choice([1, 1, 3, 7])
     loss = r.choice([0, 0, 100, 500, 1000])
     most = r.choice([0, 10, 3000, 60000] + [300000] * (loss < 1000))
@@ -93,7 +97,7 @@ class TcpIp(unittest.TestCase):
             self.fail("%d of %d failed\n%s" % (len(bad), len(results), "\n".join(bad[:5])))
 
     def test_single_segments(self):
-        self.all_good([run("states")])
+        self.all_good([run("states"), run("states_lent")])
 
     def test_services(self):
         """DHCP and DNS"""
@@ -103,7 +107,7 @@ class TcpIp(unittest.TestCase):
         self.all_good([run("close")])
 
     def test_random_packets(self):
-        self.all_good(parallel(lambda seed: run("fuzz", 1000000, seed), range(1, 7)))
+        self.all_good(parallel(lambda seed: run("fuzz_lent" if seed % 2 else "fuzz", 1000000, seed), range(1, 7)))
 
     def test_random_connections(self):
         r = random.Random(1)
@@ -130,8 +134,8 @@ class TcpIp(unittest.TestCase):
 
     def test_full_pool(self):
         """Some readers stand still, the others go on"""
-        self.all_good(parallel(lambda c: simulate("small", c[0], flows=6, at_once=6, up=30000, down=30000, stuck=c[1]),
-                               [(b, n) for b in ("small_2", "lwip") for n in (1, 3, 5)]))
+        self.all_good(parallel(lambda c: simulate(c[0], c[1], flows=6, at_once=6, up=30000, down=30000, stuck=c[2]),
+                               [(a, b, n) for a in ("small", "lent") for b in ("small_2", "lwip") for n in (1, 3, 5)]))
 
 
 def long(minutes):
@@ -139,7 +143,7 @@ def long(minutes):
     first, end, n, bad = random.randrange(10 ** 6), time.time() + minutes * 60, 0, 0
     while time.time() < end:
         seeds = range(first + n, first + n + 30)
-        results = parallel(lambda s: run("fuzz", 1000000, s) if s % 5 == 0 else
+        results = parallel(lambda s: run("fuzz_lent" if s % 2 else "fuzz", 1000000, s) if s % 5 == 0 else
                            (lambda c: simulate(c[0], c[1], **c[2]))(random_case(random.Random(s))), seeds)
         n += len(results)
         for x in filter(None, results):

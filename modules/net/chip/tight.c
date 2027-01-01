@@ -13,7 +13,7 @@
 #include "tls_work.h"
 #endif
 
-_Static_assert(TIP_SOCKETS == CYW_NET_SOCKETS && TIP_BLOCK == NET_BLOCK && TIP_SENDING <= NET_TX_PLACES, "");
+_Static_assert(TIP_SOCKETS == CYW_NET_SOCKETS && TIP_SENDING <= NET_TX_PLACES, "");
 _Static_assert(offsetof(net_received_t, ip) == offsetof(tip_piece_t, ip) && offsetof(net_received_t, start) ==
                offsetof(tip_piece_t, start) && offsetof(net_received_t, port) == offsetof(tip_piece_t, port), "");
 _Static_assert((int)NAME_WAITS == TIP_NAME_WAITS && (int)NAME_NO_ANSWER == TIP_NAME_NO_ANSWER, "");
@@ -104,8 +104,18 @@ bool net_input(uint8_t *frame, uint32_t bytes, uint32_t room, void *packet) {
     return tip_input(0, frame, bytes, room, packet);
 }
 
+#if TIP_LENT
 void tip_packet_free(void *packet) {
     link_free(packet);
+}
+#endif
+
+uint32_t tip_lock(void) {
+    return cyw_lock();
+}
+
+void tip_unlock(uint32_t was) {
+    cyw_unlock(was);
 }
 
 uint8_t *tip_frame_new(uint32_t bytes) {
@@ -121,6 +131,13 @@ bool tip_frame_send(uint32_t net) {
     else
         health.no_send++;
     return sent;
+}
+
+void tip_frame_back(uint32_t net, uint8_t *frame, uint32_t bytes) {
+    if (link_back(frame, bytes))
+        health.frames_out++;
+    else
+        health.no_send++;
 }
 
 bool tip_datagram(const tip_ends_t *e, const uint8_t *data, uint32_t bytes) {
@@ -284,7 +301,7 @@ static bool shaken(int i) {
         fail(i, e);
     if (e <= 0)
         return false;
-    uint32_t n;
+    uint32_t n = 1;
     uint8_t *room = tip_space(s, &n);
     if (room)
         places[i].tx[sides[i].tx_next++ % NET_TX_PLACES] = (uint32_t)room | n << 19;
@@ -422,12 +439,13 @@ static void list_room(int i) {
     if (wanted != sides[i].not_wanted && after(wanted, end) > 0)
         want = wanted - end;
     // All for a datagram at once: two sockets that each have a half would wait for each other
-    if (sides[i].kind == NET_UDP && !tip_may_send(s, (want + TIP_BLOCK - 1) / TIP_BLOCK))
+    if (sides[i].kind == NET_UDP && !tip_may_send(s, want))
         want = end == sides[i].tx_in;
-    for (uint8_t *b; want && (b = tip_grant(s)); want -= least(want, TIP_BLOCK)) {
-        places[i].tx[sides[i].tx_next++ % NET_TX_PLACES] = (uint32_t)b | TIP_BLOCK << 19;
+    uint32_t n;
+    for (uint8_t *b; want && (b = tip_grant(s, want, &n)); want -= least(want, n)) {
+        places[i].tx[sides[i].tx_next++ % NET_TX_PLACES] = (uint32_t)b | n << 19;
         publish();
-        status[i].tx_out += TIP_BLOCK;
+        status[i].tx_out += n;
     }
 }
 

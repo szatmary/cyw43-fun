@@ -194,18 +194,24 @@ uint8_t *tip_ip_new(uint32_t bytes) {
     return out ? out + ETHERNET_BYTES + IP_BYTES : NULL;
 }
 
-static void icmp_in(const tip_ends_t *e, const ethernet_t *from, const uint8_t *data, uint32_t bytes) {
-    const icmp_t *h = (const icmp_t *)data;
+// The answer to a ping goes back in the frame of the question
+static void icmp_in(const tip_ends_t *e, uint8_t *frame, icmp_t *h, uint32_t bytes) {
+    ethernet_t *ethernet = (ethernet_t *)frame;
+    ip_t *p = (ip_t *)(ethernet + 1);
+    uint32_t header = (uint8_t *)h - (uint8_t *)p;
     enum { ECHO_ASK = 8 };
-    if (bytes < ICMP_BYTES || h->type != ECHO_ASK || h->code || tip_sum_end(tip_sum(0, data, bytes)))
+    if (bytes < ICMP_BYTES || h->type != ECHO_ASK || h->code || tip_sum_end(tip_sum(0, h, bytes)))
         return;
-    icmp_t *o = (icmp_t *)tip_ip_new(bytes);
-    if (!o)
-        return;
-    memcpy(o, data, bytes);
-    o->type = o->sum = 0;
-    o->sum = tip_sum_end(tip_sum(0, o, bytes));
-    tip_ip_send(e, from->from, IP_ICMP, bytes, TTL);
+    memcpy(ethernet->to, ethernet->from, 6);
+    memcpy(ethernet->from, tip.nets[e->net].mac, 6);
+    p->from = e->ip;
+    p->to = e->to_ip;
+    p->ttl = TTL;
+    p->sum = 0;
+    p->sum = tip_sum_end(tip_sum(0, p, header));
+    h->type = 0;
+    h->sum = tip_sum_end((uint16_t)~h->sum + (uint16_t)~ECHO_ASK);  // RFC 1624
+    tip_frame_back(e->net, frame, ETHERNET_BYTES + header + bytes);
 }
 
 // ---- UDP -----------------------------------------------------------------------------------------
@@ -287,7 +293,7 @@ tip_sent_t tip_send_datagram(tip_socket_t *s, uint32_t ip, uint16_t port, uint32
 // ---- Received frames -----------------------------------------------------------------------------
 
 static bool ip_in(uint32_t net, tip_in_t *in, uint32_t bytes) {
-    const ip_t *h = (const ip_t *)(in->frame + ETHERNET_BYTES);
+    ip_t *h = (ip_t *)(in->frame + ETHERNET_BYTES);
     const tip_net_t *n = &tip.nets[net];
     if (bytes < IP_BYTES)
         return false;
@@ -301,7 +307,7 @@ static bool ip_in(uint32_t net, tip_in_t *in, uint32_t bytes) {
     if ((!ours && !many) || (from & 0xff) >= 0xe0 || (from && from == n->ip) ||
         (n->ip && !((from ^ n->ip) & n->mask) && (from | n->mask) == 0xffffffff))
         return false;
-    const uint8_t *data = (const uint8_t *)h + header;
+    uint8_t *data = (uint8_t *)h + header;
     tip_ends_t e = {.ip = to, .to_ip = from, .net = net};
     in->room += bytes - all;
     bytes = all - header;
@@ -310,7 +316,7 @@ static bool ip_in(uint32_t net, tip_in_t *in, uint32_t bytes) {
     if (!ours || in->frame[0] & 1 || !from)  // no answers to broadcasts
         return false;
     if (h->protocol == IP_ICMP)
-        icmp_in(&e, (const ethernet_t *)in->frame, data, bytes);
+        icmp_in(&e, in->frame, (icmp_t *)data, bytes);
     if (h->protocol != IP_TCP || bytes < sizeof(tcp_t))
         return false;
     const tcp_t *t = (const tcp_t *)data;

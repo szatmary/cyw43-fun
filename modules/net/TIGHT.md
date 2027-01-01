@@ -1,7 +1,7 @@
 # One tight program in the chip: design
 
 State: built with `CYW_NET_TIGHT`, with sockets, HTTP and TLS; without that option the chip still runs lwIP as
-[DESIGN.md](DESIGN.md) says. Received TLS records can have 4096 bytes of text until the pool below is there. **Measured** numbers are marked so, all others are calculated or estimated.
+[DESIGN.md](DESIGN.md) says. Received TLS records can have 4096 bytes of text until they use the pool. **Measured** numbers are marked so, all others are calculated or estimated.
 
 ## Result
 
@@ -84,7 +84,7 @@ Its pool has 50 packets of 1920 bytes. It keeps 4 back and wants 16 posted for t
 
 So the limit must be impossible to reach, not only unlikely. **One counter** in the interrupt has all packets that we
 have, waiting in the queue or kept by a socket. At `LENT` = 20 the next one is given back at once, as if it was lost on
-the air. Sockets keep at most `TIP_PACKETS` = 16 of them, so at least 4 are always there for ACKs. Both are checked when
+the air. Sockets keep at most `TIP_LENT` = 16 of them, so at least 4 are always there for ACKs. Both are checked when
 the program is built. The distance to the edge is 10 packets.
 
 ### TLS
@@ -99,11 +99,69 @@ packets that leaves 3 for all others: one such connection and at most 3 more soc
 Two such connections do not fit. So with TLS the protocols are better on the Pico. `pool.c` has the same share for all
 sockets now; a share for each comes with this case, if it is wanted.
 
+## One pool for everything that waits
+
+Received packets and data to send lie in blocks of **one** pool in `tcpip/pool.c`, TCP and UDP alike.
+
+**A block has 1600 bytes**: one whole frame, with what the radio puts in front of it, and its 1460 bytes of data. For
+sending, one can be cut into three parts of 528 bytes, 512 of them for data. Who wants to send more than a part gets a whole
+block, with room for one segment: one transfer on the bus and not three, which saves about 100 of 850 us (calculated from the
+measured 53 us for each). A message of one byte takes a part, not 1600 bytes. A block with one used part is not free. So
+only whole free blocks and free parts count, and nothing depends on how they are spread.
+
+With the vendor firmware (`TIP_LENT`) received data stays in its packets, and only data to send is in our blocks. That is the
+whole difference, and it is in `pool.c`.
+
+`CYW_NET_BLOCKS` is the number of blocks: 32 with `CYW_NET_BARE`, 10 with the vendor firmware. The build fails if there are
+fewer than what is guaranteed and one more. 8 sockets:
+
+| | radio | to receive | to send | rest | all | KB |
+|---|---:|---:|---:|---:|---:|---:|
+| `CYW_NET_BARE` | 4 | 16 | 3 | 9 | 32 | 50 |
+| the least that is useful | 4 | 8 | 3 | 9 | 24 | 37.5 |
+| vendor firmware | | its packets | 3 | 7 | 10 | 15.6 |
+
+The radio takes blocks in its interrupt with `tip_block_take()`. Sockets never have more than all but `TIP_RADIO` of them, so
+it always finds one while it holds fewer. It may hold more while they are free.
+
+**A ping** is answered in the frame it came in, and needs no block: with `CYW_NET_BARE` that is changed and copied into the
+memory of the radio, with the vendor firmware into a packet to send. If there is no place for it, it is lost.
+
+### Next: TLS records in the pool
+
+A decision, not built yet. Another guarantee comes before the rest is shared: the blocks of one record of 16 KB, 13 of them,
+or 11 where everything is copied, as no headers are in between. They cannot be lent for a window in the meantime, because a
+window is never taken back. The defaults are then 56 blocks with `CYW_NET_BARE`, for two records at once, and 21 with the
+vendor firmware.
+
+    bool tip_expect(tip_socket_t *s, uint32_t bytes);  // s->rx will have so many before any can be read: a record
+    void tip_proved(tip_socket_t *s);    // it is complete and genuine. Its blocks go back as they are read
+    bool tip_stalls(const tip_socket_t *s);  // the connection has to end, with ETIMEDOUT
+    bool tip_starves(const tip_socket_t *s); // it waits, and only text that the program does not read has the blocks
+
+- `tip_expect()` is called when the header of a record has come, and in each round until it is true. All or nothing, first
+  come first served. One reservation at a time may use the guaranteed blocks, others the rest if it is enough. Nothing is
+  taken if the record fits into the share. The window grows by it only after that.
+- `tip_stalls()`: its record is not complete, somebody else waits, and since then no byte has come for 5 s or 20 s are over.
+- After 5 s of `tip_starves()` a call of the program that waits for this connection returns ENOBUFS. The connection stays.
+- `tip_forget()` gives everything back, and its place in the line too.
+
+**With the vendor firmware** packets come from its pool, and only 16 of them may wait. The difference is in one function,
+`tip_keep()`: for a socket with a reservation it copies the segment into blocks and gives the packet back at once. In all
+other cases, and always with `CYW_NET_BARE`, it keeps the packet. So TLS has nothing to copy and does not see it.
+
+Short segments: 16 KB in segments of 500 bytes would take 33 blocks. With a reservation `tip_keep()` therefore fills the last
+block before it begins another one. A record then takes at most 13 blocks (11 where everything is
+copied, as no headers are in between).
+
+So one pool does **not** save memory with TLS: a record in packets needs 13 x 1600 bytes and not 16 KB. What it gives: no
+copy of a record with `CYW_NET_BARE`, and memory that is free can be used for whatever is going on.
+
 ## Sending: the chip keeps the data
 
 Bytes have to stay until they are acknowledged. The Pico cannot keep them for the chip: the chip cannot read the Pico's
-RAM, and a program that calculates for a second would stop retransmissions. So they stay in the chip, in blocks of 512
-bytes from one pool. The blocks of a socket are a chain; a segment is cut from it and copied into a frame of the firmware,
+RAM, and a program that calculates for a second would stop retransmissions. So they stay in the chip, in whole blocks
+or parts of them. The blocks of a socket are a chain; a segment is cut from it and copied into a frame of the firmware,
 with its checksum, each time it is sent.
 
 - The chip grants blocks, and the Pico writes straight into them: one address and length each, as for reading.
@@ -118,7 +176,7 @@ with its checksum, each time it is sent.
 ## Who gets how much
 
 `tcpip/pool.c`. Each socket has a share that nobody else can take: 1 packet (2 if there are at least 3 for each socket)
-and 1 block. Of the rest a socket may have three times as much as stays free: one alone gets 3/4 of it, two get
+and one part of a block to send, two with TLS. Of the rest a socket may have three times as much as stays free: one alone gets 3/4 of it, two get
 3/7 each. So
 
 - no connection ever stops because the readers or receivers of others are slow, and there is no deadlock;
@@ -260,7 +318,7 @@ get them from a packet that was on its way.
 - **The speed without loss is that of the window, counted in whole segments.** With the same 4 KB for one connection both
   sides are alike (258 and 265 KB/s). With the same 8 KB we send 549 and lwIP 719: 5 full segments fit, and the other side
   waits with the ACK for every odd one. lwIP fills the rest with a sixth, small one and so needs 7 % more segments. With
-  9 KB, room for 6 full ones, we send 735. In the default one connection gets 13 blocks, 6.5 KB.
+  9 KB, room for 6 full ones, we send 735. Then one connection got 6.5 KB in 13 small blocks; now there are whole ones.
 - When we receive with loss, the pauses are those of the other side's timer.
 
 These numbers compare the two; they do not tell what the radio and the bus allow. None of them is from a board.
@@ -278,58 +336,6 @@ These numbers compare the two; they do not tell what the radio and the bus allow
   `tcpip/invariants.h` is checked after each.
 
 `--long MINUTES` goes on with new random cases and prints the ones that fail.
-
-## Next: one pool for everything that waits
-
-A decision, not built yet. Received packets, data to send and long TLS records then lie in blocks of **one** pool in
-`tcpip/pool.c`, TCP and UDP alike. Above it everything sees the same list of pieces (`s->rx`), wherever they are.
-
-**A block has 1600 bytes**: one whole frame, with what the radio puts in front of it, and its 1460 bytes of data. For
-sending, one can be cut into three parts of 528 bytes, 520 of them for data. Who wants to send more than a part gets a whole
-block for one segment: one transfer on the bus and not three, which saves about 100 of 850 us (calculated from the
-measured 53 us for each). A message of one byte takes a part, not 1600 bytes. A block with one used part is not free. So
-only whole free blocks and free parts count below, and nothing depends on how they are spread.
-
-**Guaranteed**, in this order; only the rest is shared as today ("Who gets how much"):
-
-1. `LINK_SPARE` blocks for frames that the radio receives now, so ACKs, ARP and DHCP always come in;
-2. for each socket of the build one block to receive and one part to send, two with TLS;
-3. with TLS, the blocks of one record of 16 KB. Only `tip_reserve()` gives them away. They cannot be lent for a window in
-   the meantime, because a window is never taken back.
-
-**The interface for TLS.** One reservation at a time may use the blocks of 3., others the rest if it is enough.
-
-    bool tip_reserve(tip_socket_t *s, uint32_t bytes);  // s->rx will have so many before any can be read: a record
-    void tip_proved(tip_socket_t *s);    // it is complete and genuine. Its blocks go back as they are read
-    bool tip_stalls(const tip_socket_t *s);  // the connection has to end, with ETIMEDOUT
-    bool tip_starves(const tip_socket_t *s); // it waits, and only text that the program does not read has the blocks
-
-- `tip_reserve()` is called when the header of a record has come, and in each round until it is true. All or nothing, first
-  come first served. Nothing is taken if the record fits into the share. The window grows by it only after that.
-- `tip_stalls()`: its record is not complete, somebody else waits, and since then no byte has come for 5 s or 20 s are over.
-- After 5 s of `tip_starves()` a call of the program that waits for this connection returns ENOBUFS. The connection stays.
-- `tip_forget()` gives everything back, and its place in the line too.
-
-**With the vendor firmware** packets come from its pool, and only 16 of them may wait. The difference is in one function,
-`tip_keep()`: for a socket with a reservation it copies the segment into blocks and gives the packet back at once. In all
-other cases, and always with `CYW_NET_BARE`, it keeps the packet. So TLS has nothing to copy and does not see it.
-
-Short segments: 16 KB in segments of 500 bytes would take 33 blocks. With a reservation `tip_keep()` therefore fills the last
-block before it begins another one. A record then takes at most 13 blocks (11 where everything is
-copied, as no headers are in between).
-
-Calculated, `CYW_NET_BLOCKS` is the only option for it. 8 sockets:
-
-| blocks | radio | to receive | to send | a record | rest | all | KB | two pools, KB |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `CYW_NET_BARE` | 4 | 8 | 3 | | 9 | 24 | 37.5 | 42.7 |
-| with TLS | 4 | 8 | 6 | 13 | 9 | 40 | 62.5 | 58.7 |
-| vendor firmware | | its packets | 3 | | 7 | 10 | 15.6 | 12.2 |
-| with TLS | | its packets | 6 | 11 | 4 | 21 | 32.8 | 28.2 |
-
-"Two pools" is what is built now, and 16 KB for a record. So one pool does **not** save memory with TLS, it needs about 4 KB
-more: a record in packets needs 13 x 1600 bytes and not 16 KB. What it gives: no copy of a record with `CYW_NET_BARE`, and
-memory that is free can be used for whatever is going on.
 
 ## Next
 

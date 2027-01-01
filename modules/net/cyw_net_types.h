@@ -119,7 +119,7 @@ typedef struct {
 // Without rings: lists of places in the chip where the data is, or where there is room for it. Address | bytes << 19.
 // What is listed covers the bytes up to rx_in and tx_out. Each list is a ring of its own, and a place in it is used again
 // when rx_out or tx_in has gone past its last byte
-enum { NET_RX_PLACES = 8, NET_TX_PLACES = 16, NET_BLOCK = 512 };
+enum { NET_RX_PLACES = 8, NET_TX_PLACES = 16 };
 typedef struct {
     uint32_t rx[NET_RX_PLACES], tx[NET_TX_PLACES];
 } net_places_t;

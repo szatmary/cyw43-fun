@@ -5,6 +5,7 @@
 # it, see cyw_net_types.h, and HTTP_HEAD_MAX that of HTTP headers, see http/http_config.h. CYW_NET_TLS needs BEARSSL_PATH
 # and MICRO_ECC_PATH, see tls/tls.cmake.
 # CYW_NET_AP_LEASES and CYW_NET_AP_LEASE_S are in ap/ap_config.h.
+# CYW_NET_BLOCKS: memory for waiting data with CYW_NET_TIGHT, in blocks of 1600 bytes, see TIGHT.md.
 include_guard(GLOBAL)
 option(CYW_NET_BLUETOOTH "Bluetooth LE in the chip too, see ../bluetooth/cyw_bt.h" OFF)
 option(CYW_NET_AP "Access point with a DHCP server in the chip, see ap/cyw_ap.h" OFF)
@@ -61,6 +62,10 @@ if(CYW_NET_TIGHT)
   if(NOT CYW_NET_BARE)
     list(REMOVE_ITEM chip ${dir}/chip/link.c)
     list(APPEND chip ${dir}/chip/link_tight.c)
+    list(APPEND options -DTIP_LENT=16)  # packets of the firmware that may wait for the program
+  endif()
+  if(CYW_NET_BLOCKS)
+    list(APPEND options -DTIP_BLOCKS=${CYW_NET_BLOCKS})
   endif()
   foreach(f dhcp dns ip pool tcp)
     list(APPEND chip ${dir}/tcpip/${f}.c)
@@ -145,7 +150,7 @@ if(CYW_NET_TLS)
   list(APPEND chip ${dir}/chip/tls_work.c ${dir}/chip/clock.c ${CYW_TLS_SOURCES})
   if(CYW_NET_TIGHT)
     list(APPEND chip ${dir}/chip/tls_tight.c ${dir}/tcpip/time.c)
-    list(APPEND options -DTIP_ASKERS=2 -DTIP_SHARE_BLOCKS=2)
+    list(APPEND options -DTIP_ASKERS=2 -DTIP_SHARE_PARTS=2)
     list(APPEND pico ${dir}/tls/tls_put.c)
   else()
     list(APPEND chip ${dir}/chip/tls.c)

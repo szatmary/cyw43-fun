@@ -35,14 +35,10 @@ uint32_t cyw_stack_left(void) { return 0; }
 // ---- The link ------------------------------------------------------------------------------------
 
 static uint8_t out[1514];
-static uint32_t packets;
 
 void link_round(void) {}
 bool link_idle(void) { return true; }
-void link_free(void *packet) {
-    packets--;
-    free(packet);
-}
+bool link_back(uint8_t *frame, uint32_t bytes) { return false; }
 uint8_t *link_frame(uint32_t bytes) {
     sent[sents].bytes = bytes;
     return out;
@@ -61,11 +57,10 @@ static void pass(uint32_t ms) {
 }
 
 static void receive(const uint8_t *bytes, uint32_t n) {
-    uint8_t *p = malloc(1920);
+    uint8_t *p = tip_block_take();
     memcpy(p + 6, bytes, n);
-    packets++;
     if (!net_input(p + 6, n, 0, p))
-        link_free(p);
+        tip_block_give(p);
     pass(2);
 }
 
@@ -115,7 +110,7 @@ static void next_connection(void) {
     pass(1);
     answer(&second, F, 0, GOODBYE);
     SAME(status[k].state, NET_FREE);
-    SAME(packets, 0);
+    SAME(tip.held, 0);
 }
 
 // Data after our goodbye is for nobody: a reset says that
@@ -128,7 +123,7 @@ static void data_after_goodbye(void) {
     pass(2);
     MUST(segment(-1).flags & R);
     SAME(status[i].state, NET_FREE);
-    SAME(packets, 0);
+    SAME(tip.held, 0);
 }
 
 static void silent_peer(void) {

@@ -37,7 +37,7 @@ static net_tls_t links[CYW_NET_TLS_CONNECTIONS];
 _Static_assert(sizeof links[0].peer.name >= CYW_NET_NAME, "");
 _Static_assert(NET_TLS_AROUND == TLS_BEFORE + TLS_AFTER && TIP_INSERT >= TLS_BEFORE + 2 + TLS_AFTER, "");
 // Else a socket could wait for room with the rest of a block that is too small for a record
-_Static_assert(TIP_SHARE_BLOCKS > 1, "");
+_Static_assert(TIP_SHARE_PARTS > 1, "");
 
 net_tls_t *tls_open(const char *name, uint32_t trust) {
     for (net_tls_t *l = links; l < links + CYW_NET_TLS_CONNECTIONS; l++) {
@@ -62,8 +62,9 @@ void tls_close(net_tls_t *l) {
 
 static bool shake_send(tip_socket_t *s) {
     size_t n;
-    uint32_t room;
+    uint32_t room = 0;
     const uint8_t *from = br_ssl_engine_sendrec_buf(&work.client.eng, &n);
+    room = from ? n : 0;
     uint8_t *to = from ? tip_space(s, &room) : NULL;
     if (!to)
         return false;
