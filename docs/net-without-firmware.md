@@ -1,5 +1,8 @@
 # modules/net without the vendor firmware
 
+**The design as it is now is in [own-firmware.md](own-firmware.md).** This is the study it began with, and keeps the measurements,
+what is missing for daily use, and the security.
+
 A study: can the network stack in the chip ([`modules/net`](../modules/net)) run on the Wi-Fi client of
 [`examples/wifi_bare`](../examples/wifi_bare), which needs neither the vendor firmware nor its microcode? There is a
 prototype behind the CMake option `CYW_NET_BARE`. What was measured and what is only expected is kept apart below.

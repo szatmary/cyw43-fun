@@ -467,6 +467,7 @@ To build the examples, set `PICO_SDK_PATH` and run `cmake -S examples -B build -
 | `examples/` | the examples above, and `led`, a basic one |
 | `docs/registers.md` | known registers, with a confidence level for each entry |
 | `docs/psm.md` | PSM and its assembler, `tools/psm.py` |
+| [docs/own-firmware.md](docs/own-firmware.md) | our own firmware for Wi-Fi, TCP/IP and TLS: its design and what of it works |
 | `docs/net-without-firmware.md` | a study and a prototype: `modules/net` without the vendor firmware |
 | `docs/compression.md` | ideas and measurements for packing the Wi-Fi firmware smaller |
 | `regs/` | register tables; `tools/gen_regs.py` generates the headers and the document |
