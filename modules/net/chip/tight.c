@@ -7,6 +7,11 @@
 #include "link.h"
 #include "rom.h"
 #include "../tcpip/tcpip.h"
+#ifdef CYW_NET_TLS
+#include "clock.h"
+#include "tls_tight.h"
+#include "tls_work.h"
+#endif
 
 _Static_assert(TIP_SOCKETS == CYW_NET_SOCKETS && TIP_BLOCK == NET_BLOCK && TIP_SENDING <= NET_TX_PLACES, "");
 _Static_assert(offsetof(net_received_t, ip) == offsetof(tip_piece_t, ip) && offsetof(net_received_t, start) ==
@@ -38,6 +43,12 @@ static struct {
     uint32_t tx_in;            // up to here tcpip/ has the data
     uint32_t tx_sent;          // UDP: up to here it went out
     uint32_t not_wanted;       // tx_wanted of the last user of this socket
+#ifdef CYW_NET_TLS
+    net_tls_t *tls;            // NULL = without
+#endif
+    bool goodbye;              // that of TLS is on its way
+    uint16_t after_goodbye;    // bytes received since then
+    int8_t error;              // NET_E_..., if it is none of tcpip/
     net_datagram_t datagram;   // the next one to send. bytes 0xffff = not read yet
 } sides[CYW_NET_SOCKETS];
 
@@ -51,16 +62,17 @@ enum {
 };
 
 static bool started, busy;
+static bool more;  // this round has left work for the next one
 static uint32_t secret[8], random_state;
 
 // ---- Platform of tcpip/ --------------------------------------------------------------------------
 
 static void digest(uint32_t to[4], const uint32_t from[4]) {
     uint32_t context[26];
-    CYW_ROM(ROM_MD5_INIT, (uint32_t)context);
-    CYW_ROM(ROM_MD5_UPDATE, (uint32_t)context, from, 16);
-    CYW_ROM(ROM_MD5_UPDATE, (uint32_t)context, secret, sizeof secret);
-    CYW_ROM(ROM_MD5_FINAL, (uint32_t)to, context);
+    CYW_ROM(ROM_MD5_INIT, (uintptr_t)context);
+    CYW_ROM(ROM_MD5_UPDATE, (uintptr_t)context, from, 16);
+    CYW_ROM(ROM_MD5_UPDATE, (uintptr_t)context, secret, sizeof secret);
+    CYW_ROM(ROM_MD5_FINAL, (uintptr_t)to, context);
 }
 
 uint32_t net_random(void) {
@@ -112,6 +124,10 @@ bool tip_frame_send(uint32_t net) {
 }
 
 bool tip_datagram(const tip_ends_t *e, const uint8_t *data, uint32_t bytes) {
+#ifdef CYW_NET_TLS
+    if (tip_time_in(e, data, bytes))
+        return true;
+#endif
     return tip_dhcp_in(e, data, bytes) || tip_dns_in(e, data, bytes);
 }
 
@@ -119,7 +135,17 @@ static void use_address(const tip_lease_t *l) {
     tip_address(0, l->ip, l->mask, l->gateway);
     tip_dns_servers(l->dns);
     address = (net_address_t){l->ip, l->mask, l->gateway, l->dns[0]};
+#ifdef CYW_NET_TLS
+    if (l->ip)
+        tip_time_ask(CYW_NET_TIME_SERVER);
+#endif
 }
+
+#ifdef CYW_NET_TLS
+void tip_time_is(uint32_t seconds) {
+    clock_set(seconds);
+}
+#endif
 
 void tip_leased(const tip_lease_t *lease) {
     use_address(lease);
@@ -148,6 +174,11 @@ static bool has_room(void) {
 
 static void release(int i) {
     tip_forget(&tip.sockets[i]);
+#ifdef CYW_NET_TLS
+    if (sides[i].tls)
+        tls_close(sides[i].tls);
+    sides[i].tls = NULL;
+#endif
     sides[i].owned = false;
     sides[i].listener = 0;
     status[i].state = NET_FREE;
@@ -206,6 +237,123 @@ tip_socket_t *tip_accepts(tip_socket_t *listener) {
     return &tip.sockets[i];
 }
 
+// ---- TLS -----------------------------------------------------------------------------------------
+
+#ifdef CYW_NET_TLS
+enum { HAS_TLS = 1 };
+
+static net_tls_t *tls_of(int i) {
+    return sides[i].tls;
+}
+
+static bool list_text(int i) {  // as list_received()
+    for (uint32_t start = cyw_time_us();;) {
+        uint8_t *text;
+        uint32_t n;
+        if (sides[i].rx_next - sides[i].rx_first == NET_RX_PLACES)
+            return false;
+        if (cyw_time_us() - start > TLS_SLICE_US) {
+            more = true;
+            return false;
+        }
+        switch (tls_take(sides[i].tls, &tip.sockets[i], sides[i].rx_next, &text, &n)) {
+        case TLS_PLACE:
+            places[i].rx[sides[i].rx_next++ % NET_RX_PLACES] = (uint32_t)text | n << 19;
+            publish();
+            status[i].rx_in += n;
+            break;
+        case TLS_RECORD: break;
+        case TLS_NOTHING: return true;
+        }
+    }
+}
+
+static void fail(int i, int error) {
+    sides[i].error = error;
+    tip_break(&tip.sockets[i]);
+}
+
+// True = it is ready. The handshake may have left a block that is not full: the Pico goes on there
+static bool shaken(int i) {
+    tip_socket_t *s = &tip.sockets[i];
+    int e = tls_shake(sides[i].tls, s);
+    more |= tls_busy(sides[i].tls);
+    if (!e && s->ended && !s->rx)
+        e = NET_E_RESET;
+    if (e < 0)
+        fail(i, e);
+    if (e <= 0)
+        return false;
+    uint32_t n;
+    uint8_t *room = tip_space(s, &n);
+    if (room)
+        places[i].tx[sides[i].tx_next++ % NET_TX_PLACES] = (uint32_t)room | n << 19;
+    status[i].tx_out += n;
+    status[i].head_bytes = tls_head(sides[i].tls);
+    return true;
+}
+
+// After all that was received is listed. Without a goodbye somebody else may have cut the connection
+static void look_for_end(int i) {
+    const tip_socket_t *s = &tip.sockets[i];
+    bool over = s->ended || (s->state == TIP_OVER && s->error == TIP_OK);
+    int e = tls_error(sides[i].tls);
+    if (tls_peer_goodbye(sides[i].tls))
+        status[i].eof = true;
+    else if (!sides[i].error && (e || over))
+        fail(i, e ? e : NET_E_RESET);
+}
+
+// The Pico has closed it. The rest goes out, then our goodbye, and then another connection can have the keys' place
+static void close_tls(int i) {
+    tip_socket_t *s = &tip.sockets[i];
+    uint8_t *text;
+    uint32_t n;
+    while (tls_take(sides[i].tls, s, 0, &text, &n) == TLS_RECORD) {
+    }
+    bool unread = sides[i].rx_first != sides[i].rx_next;
+    tls_read_all(sides[i].tls, s);
+    if (unread || s->rx || tls_error(sides[i].tls)) {  // nobody will read it, and the other side has to know that
+        tip_abort(s);
+        return;
+    }
+    if (sides[i].tx_in != pico[i].tx_in) {
+        sides[i].tx_in += tls_written(sides[i].tls, s);
+        more = true;
+    } else if (tls_goodbye(sides[i].tls, s)) {
+        tip_end(s);
+        tls_close(sides[i].tls);
+        sides[i].tls = NULL;
+        sides[i].goodbye = true;
+    }
+}
+
+// The other side answers our goodbye with its own, which we cannot read any more. Everything longer is data for nobody
+static void after_goodbye(int i) {
+    tip_socket_t *s = &tip.sockets[i];
+    while (s->rx && sides[i].after_goodbye + s->rx->bytes <= NET_TLS_AROUND + 2) {
+        sides[i].after_goodbye += s->rx->bytes;
+        tip_read(s, s->rx->bytes);
+    }
+    if (s->rx || s->ended)
+        tip_close(s);
+}
+#else
+enum { HAS_TLS = 0 };
+typedef struct net_tls net_tls_t;
+static net_tls_t *tls_of(int i) { return NULL; }  // so the calls of the functions below go away
+bool list_text(int i);
+bool shaken(int i);
+void look_for_end(int i);
+void close_tls(int i);
+void after_goodbye(int i);
+uint32_t tls_written(net_tls_t *l, tip_socket_t *s);
+void tls_read(net_tls_t *l, tip_socket_t *s, uint32_t place);
+void tls_read_all(net_tls_t *l, tip_socket_t *s);
+#endif
+
+// ---- Between the Pico and tcpip/ -----------------------------------------------------------------
+
 static uint32_t size_of(int i, const tip_piece_t *p) {
     return sides[i].kind == NET_UDP ? p->start + p->bytes : p->bytes;
 }
@@ -214,20 +362,26 @@ static void take_read(int i) {
     tip_socket_t *s = &tip.sockets[i];
     uint32_t n = pico[i].rx_out - sides[i].rx_read, bytes;
     sides[i].rx_read += n;
-    if (sides[i].kind == NET_TCP && n)
+    if (sides[i].kind == NET_TCP && n && !tls_of(i))
         tip_read(s, n);
-    else
+    else if (sides[i].kind == NET_UDP)
         for (; n; tip_read_datagram(s))
             n -= size_of(i, s->rx);
     while (sides[i].rx_first != sides[i].rx_next &&
            sides[i].rx_read - sides[i].rx_start >= (bytes = net_place_bytes(places[i].rx[sides[i].rx_first % NET_RX_PLACES]))) {
         sides[i].rx_start += bytes;
+        if (tls_of(i))
+            tls_read(tls_of(i), s, sides[i].rx_first);
         sides[i].rx_first++;
     }
+    if (tls_of(i) && sides[i].rx_first == sides[i].rx_next)
+        tls_read_all(tls_of(i), s);
 }
 
 // True = the Pico knows of everything that is there
 static bool list_received(int i) {
+    if (tls_of(i))
+        return list_text(i);
     for (;;) {
         uint32_t at = status[i].rx_in - sides[i].rx_read;
         const tip_piece_t *p = tip.sockets[i].rx;
@@ -247,15 +401,22 @@ static bool list_received(int i) {
 
 static void take_written(int i) {
     uint32_t n = pico[i].tx_in - sides[i].tx_in;
+    if (n && tls_of(i)) {  // one record, then the others get a turn
+        uint32_t record = tls_written(tls_of(i), &tip.sockets[i]);
+        sides[i].tx_in += record;
+        more |= record < n;
+        return;
+    }
     sides[i].tx_in += n;
     if (n)
         tip_written(&tip.sockets[i], n);
 }
 
-// There is always room for a little. More of it only if the Pico has asked for that
+// There is always room for a little, with TLS for a record. More of it only if the Pico has asked for that
 static void list_room(int i) {
     tip_socket_t *s = &tip.sockets[i];
-    uint32_t end = status[i].tx_out, wanted = pico[i].tx_wanted, want = end == sides[i].tx_in;
+    uint32_t end = status[i].tx_out, wanted = pico[i].tx_wanted;
+    uint32_t want = end - sides[i].tx_in <= (tls_of(i) ? NET_TLS_AROUND : 0);
     if (s->end_wanted)
         return;
     if (wanted != sides[i].not_wanted && after(wanted, end) > 0)
@@ -280,7 +441,7 @@ static void ended(int i) {
         release(i);
         return;
     }
-    status[i].error = error_of(&tip.sockets[i]);
+    status[i].error = sides[i].error ? sides[i].error : error_of(&tip.sockets[i]);
     publish();
     status[i].eof = true;
     publish();
@@ -304,11 +465,15 @@ static void step_tcp(int i) {
     if (state == NET_CLOSING) {
         if (s->state != TIP_FREE && cyw_time_ms() - sides[i].closes_at > LINGER_MS)
             tip_abort(s);
-        if (s->state == TIP_FREE)
+        if (s->state == TIP_OPEN && tls_of(i))
+            close_tls(i);
+        else if (HAS_TLS && s->state == TIP_OPEN && sides[i].goodbye && !s->closed)
+            after_goodbye(i);
+        if (s->state == TIP_FREE || s->state == TIP_OVER)
             release(i);
         return;
     }
-    if (s->state == TIP_OPEN && (state == NET_CONNECTS || state == NET_FREE))
+    if (s->state == TIP_OPEN && (state == NET_CONNECTS || state == NET_FREE) && (!tls_of(i) || shaken(i)))
         connected(i);
     if (status[i].state == NET_CONNECTED || state == NET_ENDED) {
         take_read(i);
@@ -320,10 +485,12 @@ static void step_tcp(int i) {
         }
         if (!list_received(i))
             return;
+        if (tls_of(i))
+            look_for_end(i);
     }
     if (s->state == TIP_OVER)
         ended(i);
-    else if (s->ended)
+    else if (s->ended && !tls_of(i))
         status[i].eof = true;
 }
 
@@ -406,6 +573,8 @@ CYW_CALL(int, bind, uint32_t i, uint32_t ip, uint32_t port) {
 CYW_CALL(int, listen, uint32_t i, uint32_t backlog) {
     if (!used(i) || sides[i].kind != NET_TCP || status[i].state != NET_OPEN)
         return NET_E_STATE;
+    if (tls_of(i))
+        return NET_E_UNSUPPORTED;
     if (!status[i].local_port)
         tip_reserve(&tip.sockets[i], 0, 0, false, false);
     status[i].local_port = tip.sockets[i].ends.port;
@@ -466,6 +635,8 @@ CYW_CALL(int, option, uint32_t i, uint32_t what, bool on) {
 CYW_CALL(int, end, uint32_t i) {  // shutdown() of the sending side
     if (!used(i) || sides[i].kind != NET_TCP || status[i].state != NET_CONNECTED)
         return NET_E_STATE;
+    if (tls_of(i))
+        return NET_E_UNSUPPORTED;  // TLS 1.2 can only end both directions
     take_written(i);
     tip_end(&tip.sockets[i]);
     return NET_OK;
@@ -485,8 +656,12 @@ CYW_CALL(int, close, uint32_t i) {
             }
     if (sides[i].kind == NET_UDP || (status[i].state == NET_CONNECTED && s->state == TIP_OPEN)) {
         take_read(i);
-        take_written(i);
         status[i].state = NET_CLOSING;  // the step functions go on
+        if (tls_of(i)) {
+            close_tls(i);
+            return NET_OK;
+        }
+        take_written(i);
         if (sides[i].kind == NET_TCP)
             tip_close(s);
     } else {
@@ -502,6 +677,20 @@ CYW_CALL(int, reset, uint32_t i) {  // ends a connection at once. close() has to
     tip_break(&tip.sockets[i]);
     return NET_OK;  // step_tcp() tells it
 }
+
+#ifdef CYW_NET_TLS
+// Before connect(). trust: another number for each set of roots
+CYW_CALL(int, tls_name, uint32_t i, const char name[CYW_NET_NAME], uint32_t trust) {
+    if (!work_seeded || !*name || !used(i) || status[i].state != NET_OPEN)
+        return NET_E_STATE;
+    if (sides[i].kind != NET_TCP)
+        return NET_E_UNSUPPORTED;
+    if (sides[i].tls)
+        tls_close(sides[i].tls);
+    sides[i].tls = tls_open(name, trust);
+    return sides[i].tls ? NET_OK : NET_E_SOCKETS;
+}
+#endif
 
 // A server does not answer a name with an empty part or one longer than 63, and the Pico would wait
 static bool valid_name(const char *text) {
@@ -557,11 +746,14 @@ static bool idle(void) {
     return true;
 }
 
-static void work(void) {
+static void do_round(void) {
     tip.now = cyw_time_ms();
     link_round();
     tip_dhcp_round();
     tip_dns_round();
+#ifdef CYW_NET_TLS
+    tip_time_round();
+#endif
     tell_name();
     for (int i = 0; i < CYW_NET_SOCKETS; i++) {
         if (!pico[i].spare)
@@ -581,9 +773,10 @@ static void work(void) {
 
 void cyw_loop(void) {
     uint32_t start = cyw_time_us();
+    more = false;
     if (started)
-        work();
-    busy = key_round();
+        do_round();
+    busy = key_round() || more;
     health.stack_left = cyw_stack_left();
     health.longest_us = most(health.longest_us, cyw_time_us() - start);
     uint32_t was = cyw_lock();  // an interrupt from here on ends the sleep at once

@@ -202,6 +202,10 @@ bool net_valid(int fd) {
 
 int net_tell(int fd) {
 #ifdef CYW_NET_TIGHT
+#ifdef CYW_NET_TLS
+    if (net_fds[fd].record)
+        net_tls_end(fd);
+#endif
     net_places_used(fd);
     net_control_t c = {net_fds[fd].spare, net_fds[fd].rx_out, net_fds[fd].tx_in, net_fds[fd].tx_wanted};
 #else
@@ -240,6 +244,17 @@ bool net_want(int fd, uint32_t bytes) {
     return false;  // all the room there can be is there
 }
 #endif
+
+void net_put(int fd, const void *data, uint32_t n) {
+#if defined CYW_NET_TIGHT && defined CYW_NET_TLS
+    if (net_fds[fd].head) {
+        net_tls_put(fd, data, n);
+        return;
+    }
+#endif
+    net_ring_write(fd, net_fds[fd].tx_in, data, n);
+    net_fds[fd].tx_in += n;
+}
 
 // ---- Sockets ------------------------------------------------------------------------------------
 
@@ -395,8 +410,7 @@ static int send_stream(int fd, const uint8_t *data, size_t bytes, int flags) {
             return sent ? (int)sent : net_fail(s.error ? net_errno(s.error) : s.state != NET_ENDED ? ENOTCONN : EPIPE);
         uint32_t n = MIN(bytes - sent, net_room(fd, &s));
         if (n) {
-            net_ring_write(fd, net_fds[fd].tx_in, data + sent, n);
-            net_fds[fd].tx_in += n;
+            net_put(fd, data + sent, n);
             sent += n;
             w = net_wait_begin(net_fds[fd].tx_timeout_ms);
         }
@@ -429,9 +443,9 @@ static int send_datagram(int fd, const void *data, size_t bytes, int flags, uint
             return net_fail(EACCES);
         if (size <= net_room(fd, &s)) {
             net_datagram_t h = {ip, port, bytes};
-            net_ring_write(fd, net_fds[fd].tx_in, &h, sizeof h);
-            net_ring_write(fd, net_fds[fd].tx_in + sizeof h, data, bytes);
-            net_fds[fd].tx_in += size;
+            net_put(fd, &h, sizeof h);
+            net_put(fd, data, bytes);
+            net_fds[fd].tx_in += size - sizeof h - bytes;
             return net_tell(fd) ? -1 : (int)bytes;
         }
         if (net_want(fd, size) && net_tell(fd))

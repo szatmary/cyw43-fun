@@ -10,7 +10,7 @@
 #ifndef CYW_NET_TLS_CONNECTIONS
 #define CYW_NET_TLS_CONNECTIONS 1  // at a time, see "TLS" in DESIGN.md for their memory
 #endif
-#ifndef CYW_NET_SOCKETS
+#if !defined CYW_NET_SOCKETS && !defined CYW_NET_TIGHT
 #define CYW_NET_SOCKETS 3     // TLS needs the room
 #endif
 #ifndef CYW_NET_RX_BYTES
@@ -84,11 +84,14 @@ typedef struct {
     uint32_t eof;              // the other side has ended
     int32_t error;
     uint32_t rx_in;
-#ifdef CYW_NET_TLS
+#if defined CYW_NET_TLS && !defined CYW_NET_TIGHT
     uint32_t rx_ahead;         // TLS: text up to here is in the ring, but after rx_in it may be forged. It goes into the
                                // holding buffer of tls/tls.c and no further. Written before rx_in, so it is never behind it
 #endif
     uint32_t tx_out;           // CYW_NET_TIGHT: the end of the room that the Pico may fill
+#ifdef CYW_NET_TIGHT
+    uint32_t head_bytes;       // in front of the text of each TLS record to send, see NET_TLS_AROUND. 0 = no TLS
+#endif
     uint32_t parent;           // socket + 1 it came from, while it waits for accept()
     uint32_t local_ip, remote_ip;
     uint16_t local_port, remote_port;  // host byte order
@@ -120,6 +123,15 @@ typedef struct {
     uint32_t rx[NET_RX_PLACES], tx[NET_TX_PLACES];
 } net_places_t;
 
+// With TLS the Pico writes whole records: head_bytes, of which the last two are the number of bytes of text (the high one
+// first), the text, and room for the tag. The chip seals them in their place. The longest fills one segment.
+// While a program sends, the chip seals one record and the Pico writes the next. A word of 4 bytes may then only be written
+// by one of them: the Pico writes whole words, and puts back what it has read there before. So it leaves the first three
+// bytes of a record alone, which can be in one word with the end of the last one, and the tag is behind what it writes
+enum { NET_TLS_TAG = 16, NET_TLS_AROUND = 13 + NET_TLS_TAG, NET_TLS_RECORD = 1460,
+       NET_TLS_LENGTH = 2, NET_TLS_HEAD_LEAST = 5 };
+_Static_assert(NET_TLS_HEAD_LEAST - NET_TLS_LENGTH >= 3 && NET_TLS_TAG >= 3, "");
+
 static inline uint32_t net_place_address(uint32_t place) {
     return place & 0x7ffff;
 }
@@ -139,7 +151,8 @@ typedef struct {
 // What a datagram to send takes, where a received one has its data, and what it takes
 #ifdef CYW_NET_TIGHT
 typedef struct {  // a received one, in one place: this, and from `start` on its data
-    uint32_t unused[2], ip;
+    uintptr_t unused[2];
+    uint32_t ip;
     uint16_t start, bytes, room, port;
 } net_received_t;
 enum { NET_ROOM_FOR_ANY = sizeof(net_datagram_t) + 1 };  // a program that waits for room gets the rest in send()

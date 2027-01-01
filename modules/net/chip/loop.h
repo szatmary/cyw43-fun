@@ -6,7 +6,7 @@
 
 // What was written before must be there before what is written next: the Pico reads at any time
 static inline void publish(void) {
-    __asm volatile("dmb" ::: "memory");
+    __sync_synchronize();  // dmb
 }
 
 extern net_health_t health;

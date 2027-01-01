@@ -1,6 +1,7 @@
 """Tests the TCP/IP of modules/net/tcpip on this PC, without a board: python tests/tcpip_native.py.
 
-Single segments (tcpip/states.c), DHCP, DNS and the time (tcpip/services.c), random ones (tcpip/fuzz.c), and whole connections through a simulated network, with
+Single segments (tcpip/states.c), DHCP, DNS and the time (tcpip/services.c), the end of connections with
+TLS in chip/tight.c (tcpip/close.c), random segments (tcpip/fuzz.c), and whole connections through a simulated network, with
 itself and with lwIP on the other side (tcpip/sim.c). Everything random starts from a number, so it can be repeated.
 Needs a C compiler with sanitizers, and PICO_SDK_PATH for lwIP. --long MINUTES runs new random cases for so long."""
 
@@ -45,6 +46,8 @@ def setUpModule():
               "tcp_in", "tcp_out", "timeouts", "udp", "ipv4/dhcp", "ipv4/etharp", "ipv4/icmp", "ipv4/ip4", "ipv4/ip4_addr"))]
     parallel(lambda job: compile(*job), [
         ("states", *ours, "-DTIP_NETS=2", *sources, HERE / "states.c"),
+        ("close", *ours, "-Wno-unused-parameter", "-Wno-pointer-to-int-cast", "-DTIP_SHARE_BLOCKS=2", "-DCYW_NET_TIGHT",
+         "-DCYW_NET_TLS", f"-I{HERE / 'chip'}", f"-I{ROOT / 'chip'}", f"-I{ROOT / 'modules/net'}", *sources, HERE / "close.c"),
         ("services", *ours, *sources, HERE / "services.c"), ("fuzz", *ours, *sources, HERE / "fuzz.c"),
         ("sim", *ours, HERE / "sim.c"), ("small", *ours, *library, *sources, HERE / "tip_endpoint.c"),
         ("big", *ours, *library, *BIG, *sources, HERE / "tip_endpoint.c"),
@@ -95,6 +98,9 @@ class TcpIp(unittest.TestCase):
     def test_services(self):
         """DHCP and DNS"""
         self.all_good([run("services")])
+
+    def test_close_with_tls(self):
+        self.all_good([run("close")])
 
     def test_random_packets(self):
         self.all_good(parallel(lambda seed: run("fuzz", 1000000, seed), range(1, 7)))

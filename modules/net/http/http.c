@@ -115,8 +115,7 @@ static uint32_t transmit(int fd, const net_status_t *s, const char *data, uint32
             return done;
         }
         if (p.kind != HTTP_PIECE_DROP) {
-            net_ring_write(fd, net_fds[fd].tx_in, p.kind == HTTP_PIECE_OWN ? p.data : data + done, k);
-            net_fds[fd].tx_in += k;
+            net_put(fd, p.kind == HTTP_PIECE_OWN ? p.data : data + done, k);
             c->untold = true;
         }
         http_conn_tx_done(&c->http, k);

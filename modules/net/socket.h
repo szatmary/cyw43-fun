@@ -27,6 +27,8 @@ typedef struct {
     } lists[2];
 #endif
 #ifdef CYW_NET_TLS
+    uint8_t head;            // CYW_NET_TIGHT: head_bytes of net_status_t
+    uint16_t record;         // bytes of text in the record that begins at tx_in
     uint8_t hold;            // + 1, its holding buffer; 0 = none
     uint16_t held, held_at;  // what the application has not read there, and where that starts. It is before rx_out
 #endif
@@ -52,6 +54,7 @@ uint32_t net_room(int fd, const net_status_t *s);  // so many bytes can be writt
 bool net_want(int fd, uint32_t bytes);  // room for so many is needed soon. True = net_tell() has to follow
 void net_ring_read(int fd, uint32_t count, void *to, uint32_t n);
 void net_ring_write(int fd, uint32_t count, const void *from, uint32_t n);
+void net_put(int fd, const void *data, uint32_t n);  // the next bytes to send, at most net_room(). net_tell() has to follow
 #ifdef CYW_NET_TIGHT  // places.c: the same functions without rings
 void net_places_begin(int fd);          // rx_out and tx_in are new
 void net_places_used(int fd);           // they have moved
@@ -83,6 +86,11 @@ int net_tls_name(int fd, const char *name, uint32_t bytes);
 int net_tls_serve(void);  // answers the question of a handshake for a root, if there is one
 int net_tls_collect(int fd, const net_status_t *s);  // makes room in the ring while a record is not complete
 uint32_t net_tls_held(int fd);
+// CYW_NET_TIGHT, for sockets with `head`
+void net_tls_put(int fd, const void *data, uint32_t n);
+void net_tls_end(int fd);                       // the chip can have the record now
+uint32_t net_tls_room(int fd, uint32_t bytes);  // for text in so many bytes from tx_in on
+uint32_t net_tls_size(int fd, uint32_t text);   // what they need from there on
 uint32_t net_tls_read(int fd, void *to, uint32_t n, bool peek);  // gives how many of n bytes were held
 #else
 enum { NET_HAS_TLS = 0 };

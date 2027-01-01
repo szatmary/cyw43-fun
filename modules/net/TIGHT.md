@@ -1,7 +1,7 @@
 # One tight program in the chip: design
 
-State: the TCP/IP core (`tcpip/`) is written and tested on a PC. Nothing uses it yet; the chip still runs lwIP as
-[DESIGN.md](DESIGN.md) says. **Measured** numbers are marked so, all others are calculated or estimated.
+State: built with `CYW_NET_TIGHT`, with sockets, HTTP and TLS; without that option the chip still runs lwIP as
+[DESIGN.md](DESIGN.md) says. Received TLS records can have 4096 bytes of text until the pool below is there. **Measured** numbers are marked so, all others are calculated or estimated.
 
 ## Result
 
@@ -109,7 +109,11 @@ with its checksum, each time it is sent.
 - The chip grants blocks, and the Pico writes straight into them: one address and length each, as for reading.
 - A message that must be complete before it can go out (MQTT up to `CYW_NET_TX_BYTES`) asks for all its blocks at once.
   Two sockets that each hold a half and wait for the rest would wait for ever.
-- TLS: one record in a block, encrypted in place. The Pico leaves 13 bytes free before the text and 16 after it.
+- TLS: the Pico writes whole records of at most one segment, the chip encrypts them in place. Before the text are 5 bytes
+  (ChaCha20) or 13 (AES-GCM), whose last two say how long it is, and 16 after it. The bus only writes whole words, and the Pico
+  puts back what it has read around its bytes. So no word may be written by both sides at the same time: in the first version
+  the length was at the start of a record, and damaged the end of the last one while the chip encrypted it
+  (`tests/tls_words.c`). In blocks without TLS only the Pico writes, and the counters have a word each.
 
 ## Who gets how much
 

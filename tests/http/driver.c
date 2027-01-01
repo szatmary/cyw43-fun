@@ -228,9 +228,9 @@ int net_recv_stream(int fd, const net_status_t *s, void *data, size_t bytes, int
     return net_tell(fd) ? -1 : (int)bytes;
 }
 
-void net_ring_write(int fd, uint32_t count, const void *from, uint32_t n) {
+void net_put(int fd, const void *data, uint32_t n) {
     for (uint32_t i = 0; i < n; i++)
-        rings[fd].tx[(count + i) % CYW_NET_TX_BYTES] = ((const uint8_t *)from)[i];
+        rings[fd].tx[net_fds[fd].tx_in++ % CYW_NET_TX_BYTES] = ((const uint8_t *)data)[i];
 }
 
 uint32_t net_room(int fd, const net_status_t *s) {

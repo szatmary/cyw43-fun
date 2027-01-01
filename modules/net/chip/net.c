@@ -5,6 +5,7 @@
 #include <string.h>
 #include "net.h"
 #include "clock.h"
+#include "lwip/apps/sntp.h"
 #include "rom.h"
 #include "lwip_hooks.h"
 #include "lwip/dhcp.h"
@@ -179,6 +180,14 @@ err_t net_link_init(struct netif *n) {
     return ERR_OK;
 }
 
+#ifdef CYW_NET_TLS
+static void ask_time(void) {  // now, and then every hour
+    sntp_stop();
+    sntp_setservername(0, CYW_NET_TIME_SERVER);
+    sntp_init();
+}
+#endif
+
 static void tell_address(struct netif *n) {
     address.mask = n->netmask.addr;
     address.gateway = n->gw.addr;
@@ -187,7 +196,7 @@ static void tell_address(struct netif *n) {
 #ifdef CYW_NET_TLS
     static uint32_t asked_as;
     if (address.ip && address.ip != asked_as)
-        clock_ask();
+        ask_time();
     asked_as = address.ip;
 #endif
 #if CYW_NET_MDNS
