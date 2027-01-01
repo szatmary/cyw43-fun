@@ -35,13 +35,18 @@ int net_adopt(int fd, int kind, const net_status_t *s);
 net_wait_t net_wait_begin(uint32_t ms);
 int net_wait_more(net_wait_t *w, int late);  // before the next look. -1 = no use in waiting, see errno
 
-// The station, wifi.c
+// The station: wifi.c with the vendor firmware, bare/wifi.c without
 bool net_joined(void);                   // in a network, with or without an address
 int net_wifi_start(uint8_t mac[6]);      // the chip and the program in it. Gives our address, returns CYW_OK or an error
 int net_wifi_join(const char *ssid, const char *key, absolute_time_t end);  // key: from net_key()
 int net_wifi_leave(void);
 extern volatile uint32_t net_link_changes;  // it counts every change of net_joined()
 int net_follow_link(void);               // tells the chip of them
+#if CYW_NET_BARE
+void net_wifi_poll(void);                // a part of joining, in all calls
+#else
+static inline void net_wifi_poll(void) {}
+#endif
 
 // TLS, tls/tls.c
 #ifdef CYW_NET_TLS

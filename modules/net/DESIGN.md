@@ -14,6 +14,7 @@ All network and Bluetooth protocol code runs in the chip. The Pico has only the 
 | `chip/` | chip program `cyw_net_chip`: lwIP with the raw API, and the socket table |
 | `socket.c` | the API on the Pico |
 | `wifi.c`, `chip/link.c` | everything about the vendor firmware: joining on the Pico, Ethernet frames in the chip |
+| `bare/` | an experiment, with the CMake option `CYW_NET_BARE`: the same without the vendor firmware, see [docs/net-without-firmware.md](../../docs/net-without-firmware.md) |
 | `wpa_key.c` | makes the key of a network's name and password, in `chip/key.c` between everything else: 0.7 s, rounds of the main loop of up to 4 ms. The firmware needs 2.2 s for it, in which the whole chip stands still. Password and key are wiped from the chip program's memory afterwards |
 | `http/` | HTTP/1.1 client and server engine. Runs in the chip; the Pico opens requests as file descriptors |
 | `mqtt/` | MQTT 3.1.1 client engine, with the CMake option `CYW_NET_MQTT`. Runs in the chip; the Pico has a file descriptor for each broker |

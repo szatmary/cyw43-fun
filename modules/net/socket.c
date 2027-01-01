@@ -65,6 +65,7 @@ volatile uint32_t net_link_changes;  // the chip hears of it in the next call of
 static uint32_t link_seen;
 
 int net_follow_link(void) {
+    net_wifi_poll();
     uint32_t now = net_link_changes;
     if (now == link_seen)
         return 0;

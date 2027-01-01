@@ -15,16 +15,38 @@ option(CYW_NET_HOMEKIT "HomeKit accessory in the chip, see homekit/cyw_homekit.h
 option(CYW_NET_MDNS "Names and services for the local network (multicast DNS), see mdns/cyw_mdns.h" OFF)
 option(CYW_NET_ESPHOME "ESPHome native API for Home Assistant, see esphome/cyw_esphome.h; switches CYW_NET_MDNS on" OFF)
 option(CYW_NET_ESPNOW "ESP-NOW messages next to the sockets, see ../espnow/espnow.h" OFF)
+option(CYW_NET_BARE "EXPERIMENT: without the vendor firmware, WPA2 only, see docs/net-without-firmware.md" OFF)
 set(dir ${CMAKE_CURRENT_LIST_DIR})
-set(chip ${dir}/chip/net.c ${dir}/chip/link.c ${dir}/chip/key.c ${dir}/wpa_key.c)  # sources for the chip
+set(chip ${dir}/chip/net.c ${dir}/chip/key.c ${dir}/wpa_key.c)  # sources for the chip
 set(headers ${dir}/cyw_net_types.h)     # types that chip and Pico share
 set(libraries cyw_net_lwip)
 set(options -Os -DCYW_PRINTF_NO_FLOAT)
 set(stack 4096)
 include(${dir}/sizes.cmake)
-set(pico ${dir}/socket.c ${dir}/wifi.c)  # sources for the Pico
-set(links cyw_wifi)                     # its libraries
+set(pico ${dir}/socket.c)               # sources for the Pico
+set(links pico_rand)                    # its libraries
 set(definitions)
+if(CYW_NET_BARE)
+  foreach(v CYW_NET_AP CYW_NET_BLUETOOTH CYW_NET_ESPNOW)
+    if(${v})
+      message(FATAL_ERROR "CYW_NET_BARE with ${v}: only the vendor firmware can do that")
+    endif()
+  endforeach()
+  set(example ${CYW_ROOT}/examples/wifi_bare)
+  cyw_add_library(cyw_net_wmac SOURCES ${example}/wmac.c INCLUDES ${CYW_ROOT}/modules/wifi_mac
+    OPTIONS -O3 -DCYW_NET_BARE=1)  # it has to answer a frame within 10 us
+  set(mode RADIO)
+  list(APPEND chip ${dir}/bare/link.c ${example}/ccmp.c)
+  list(APPEND headers ${dir}/bare/link.h)
+  list(APPEND libraries cyw_net_wmac)
+  list(APPEND pico ${dir}/bare/wifi.c ${example}/join.c ${example}/wpa.c)
+  list(APPEND links cyw_host pico_unique_id pico_mbedtls_crypto pico_mbedtls_headers)
+  list(APPEND definitions CYW_NET_BARE=1)
+else()
+  list(APPEND chip ${dir}/chip/link.c)
+  list(APPEND pico ${dir}/wifi.c)
+  list(APPEND links cyw_wifi pico_cyw43_arch_none)
+endif()
 set(lwip_more)                          # of lwIP, for an option
 set(small)                              # sizes, for an option
 
@@ -141,18 +163,25 @@ endforeach()
 list(REMOVE_DUPLICATES libraries)
 list(TRANSFORM definitions PREPEND -D OUTPUT_VARIABLE sizes)
 cyw_add_library(cyw_net_lwip SOURCES ${lwip} INCLUDES ${dir}/chip ${dir} ${PICO_LWIP_PATH}/src/include OPTIONS -Os ${sizes})
-cyw_add_program(cyw_net_chip SOURCES ${chip} HEADERS ${headers} WIFI STACK ${stack}
-  LIBRARIES ${libraries} INCLUDES ${CYW_ROOT}/chip OPTIONS ${options})
+if(NOT CYW_NET_BARE)
+  set(mode WIFI STACK ${stack})
+endif()
+cyw_add_program(cyw_net_chip SOURCES ${chip} HEADERS ${headers} ${mode}
+  LIBRARIES ${libraries} INCLUDES ${CYW_ROOT}/chip ${example} OPTIONS ${options})
 target_compile_definitions(cyw_net_chip PUBLIC ${definitions})
 add_library(cyw_net INTERFACE)
 target_sources(cyw_net INTERFACE ${pico})
 target_include_directories(cyw_net INTERFACE ${dir} ${dir}/ap ${dir}/http ${dir}/mqtt ${dir}/mdns ${dir}/homekit ${dir}/esphome ${dir}/tls)
-target_link_libraries(cyw_net INTERFACE ${links} cyw_net_chip pico_cyw43_arch_none pico_rand)
+target_link_libraries(cyw_net INTERFACE cyw_net_chip ${links})
 if(CYW_NET_ESPNOW)
   target_compile_definitions(cyw_net INTERFACE CYW_NET_ESPNOW=1)
   target_include_directories(cyw_net INTERFACE ${dir}/../espnow)
 endif()
-target_link_options(cyw_net INTERFACE -Wl,--wrap=cyw43_cb_process_async_event)  # see wifi.c
-foreach(v dir chip headers libraries options stack pico links definitions lwip_more small lwip sizes)
+if(CYW_NET_BARE)
+  target_include_directories(cyw_net INTERFACE ${dir}/bare ${example})
+else()
+  target_link_options(cyw_net INTERFACE -Wl,--wrap=cyw43_cb_process_async_event)  # see wifi.c
+endif()
+foreach(v dir mode example chip headers libraries options stack pico links definitions lwip_more small lwip sizes)
   unset(${v})
 endforeach()

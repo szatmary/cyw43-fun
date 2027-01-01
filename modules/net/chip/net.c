@@ -46,7 +46,12 @@ static net_control_t seen[CYW_NET_SOCKETS];  // what the last round of the main 
 enum { LINGER_MS = 20000 };  // after close: as long the rest may take
 enum { YOUNG_MS = 1500 };    // the first request of a new connection should be here by then
 
+#if CYW_NET_BARE
+#define PROGRAM_START 0
+#else
 void cyw_start(void);  // the first function of the program
+#define PROGRAM_START ((uint32_t)cyw_start & ~1u)
+#endif
 static struct netif nif;
 struct netif *net_interfaces[2] = {&nif};
 static bool started;
@@ -56,7 +61,7 @@ static uint32_t secret[8], random_state;
 
 __attribute__((noinline)) void net_assert(void) {
     if (!health.lwip_assert)
-        health.lwip_assert = ((uint32_t)__builtin_return_address(0) & ~1u) - 2 - ((uint32_t)cyw_start & ~1u);
+        health.lwip_assert = ((uint32_t)__builtin_return_address(0) & ~1u) - 2 - PROGRAM_START;
 }
 
 static void digest(uint32_t to[4], const uint32_t from[4]) {
@@ -831,7 +836,7 @@ static void count_resent(int i) {
 }
 
 static bool idle(void) {
-    if (busy || queue_in != queue_out || CYW_BOX->seq != CYW_BOX->done || !bt_idle())
+    if (busy || !link_idle() || queue_in != queue_out || CYW_BOX->seq != CYW_BOX->done || !bt_idle())
         return false;
     for (int i = 0; i < CYW_NET_SOCKETS; i++)
         if (status[i].state != NET_FREE && (pico[i].rx_out != seen[i].rx_out || pico[i].tx_in != seen[i].tx_in))
@@ -843,6 +848,7 @@ static bool idle(void) {
 
 void cyw_loop(void) {
     uint32_t start = cyw_time_us();
+    link_round();
     while (queue_in != queue_out) {
         struct pbuf *p = queue[queue_out % QUEUE];
         queue_out++;
