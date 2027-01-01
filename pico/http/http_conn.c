@@ -185,6 +185,7 @@ static void receive(http_conn_t *c, http_ring_t *r) {
     bool head = c->in.phase == HTTP_IN_HEAD;
     http_in(&c->in, r);
     c->progress |= r->in != was;
+    c->body_bytes += head ? 0 : r->in - was;
     if (c->in.phase == HTTP_IN_BAD) {
         int status = c->in.status;
         fail(c, status == 413 || status == 414 || status == 431 ? HTTP_E_TOO_BIG : HTTP_E_PROTOCOL,
@@ -310,6 +311,21 @@ static bool all_sent(const http_conn_t *c) {
     return c->stage == SENT && !c->own_left;
 }
 
+// A body that comes byte by byte would keep the connection for days
+static bool too_slow(http_conn_t *c, uint32_t now, bool window) {
+    bool before = c->in_body;
+    c->in_body = c->server && c->in.phase == HTTP_IN_BODY;
+    c->body_ms += before && window ? now - c->polled : 0;
+    c->polled = now;
+    if (!c->in_body)
+        return false;
+    if (c->body_ms < HTTP_RATE_MS)
+        return false;
+    bool slow = c->body_bytes < HTTP_RATE_BYTES;
+    c->body_ms = c->body_bytes = 0;
+    return slow;
+}
+
 static bool expired(http_conn_t *c, uint32_t now, bool window) {
     if (c->server &&
         c->in.phase == HTTP_IN_HEAD) {  // the whole head counts, or a slow one never ends
@@ -320,6 +336,8 @@ static bool expired(http_conn_t *c, uint32_t now, bool window) {
         }
         return now - c->since >= (started ? HTTP_REQUEST_MS : HTTP_IDLE_MS);
     }
+    if (too_slow(c, now, window))
+        return true;
     bool their_turn = c->server || all_sent(c);
     bool receives = c->in.phase == HTTP_IN_HEAD || c->in.phase == HTTP_IN_BODY;
     if (c->progress || !(c->refused || (their_turn && receives && window)))
