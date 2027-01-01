@@ -18,7 +18,7 @@ What you can do with it:
 
 - **Extra RAM and CPU time.** Up to 505 KB for a program without Wi-Fi, up to about 185 KB alongside it.
 - **Thread, Zigbee and Matter** on an unmodified Pico W, plus a Wireshark sniffer.
-- **HTTPS offload.** TLS runs in the chip and saves RAM and CPU time on the Pico.
+- **The whole network stack in the chip.** [`modules/net`](modules/net): BSD sockets, HTTP, HTTPS, MQTT, an access point, HomeKit, ESPHome and Bluetooth LE with pairing. The Pico only has file descriptors.
 - **Wi-Fi frames without vendor firmware.** The examples include ESP-NOW and a WPA2 client.
 - **Raw radio access.** Receive samples at 20 or 40 MS/s, transmit at 40 MS/s, or use the board as an SDR receiver.
 - **Bluetooth** through BTstack with the Wi-Fi CPU free for your code, or custom GFSK packets without a stack.
