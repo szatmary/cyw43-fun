@@ -150,6 +150,7 @@ static void start_and_scan(bool with_compare) {
     cyw43_arch_enable_sta_mode();
     uint32_t us = time_us_32() - t - held_us + unpack_us;
     int on = cyw43_wifi_pm(&cyw43_state, CYW43_DEFAULT_PM);
+    uint32_t free_first = cyw_wifi_free();
     int scanned = scan(), run = CYW_E_NO_WIFI;
     t = time_us_32();
     run = cyw_run(&firmware_echo);
@@ -159,8 +160,8 @@ static void start_and_scan(bool with_compare) {
     bad_run = run_damaged();
 #endif
     int again = cyw_run(&firmware_echo);
-    printf("%c init=%d on=%d start_us=%lu wrong=%lu unpack_us=%lu scan=%d found=%lu run=%d run_us=%lu bad_run=%d again=%d free=%lu\n",
-           with_compare ? 'C' : 'S', e, on, us, wrong, unpack_us, scanned, found, run, run_us, bad_run, again, cyw_wifi_free());
+    printf("%c init=%d on=%d start_us=%lu wrong=%lu unpack_us=%lu scan=%d found=%lu run=%d run_us=%lu bad_run=%d again=%d free_first=%lu free=%lu\n",
+           with_compare ? 'C' : 'S', e, on, us, wrong, unpack_us, scanned, found, run, run_us, bad_run, again, free_first, cyw_wifi_free());
     cyw43_arch_deinit();
 }
 

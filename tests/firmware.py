@@ -40,7 +40,7 @@ for i in range(starts):
     if not good or r["bad_run"] != DAMAGED:
         ok(f"start {i}", False, r)
 ok(f"{starts} starts", not bad)
-for k in "start_us", "unpack_us", "found", "run_us", "free":
+for k in "start_us", "unpack_us", "found", "run_us", "free_first", "free":
     v = [r[k] for r in runs if r[k]]
     if v:
         print(f"     {k}: {min(v)} to {max(v)}, median {statistics.median(v):.0f}")
