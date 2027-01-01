@@ -71,8 +71,8 @@ void radio_slot(bool is_short) {
     (void)is_short;
 }
 
-void radio_join(const uint8_t address[6]) {
-    (void)address;
+void radio_join(const uint8_t address[6], uint32_t rates) {
+    (void)address, (void)rates;
 }
 
 bool radio_send(uint8_t *f, uint32_t bytes, bool fast) {
