@@ -2,7 +2,7 @@
 #include "hk_ip.h"
 #include <string.h>
 #include "hk_json.h"
-#include "monocypher.h"
+#include "hk_keys.h"
 
 enum { LENGTH = 2, TAG = 16 };  // around each frame
 
@@ -11,13 +11,6 @@ enum { AID = 1 };  // the only accessory
 static const char json_type[] = "application/hap+json", tlv_type[] = "application/pairing+tlv8";
 
 // ---- Frames -------------------------------------------------------------------------------------
-
-static void start_aead(crypto_aead_ctx *a, const uint8_t key[32], uint64_t count) {
-    uint8_t nonce[12] = {0};
-    for (int i = 0; i < 8; i++)
-        nonce[4 + i] = count >> 8 * i;
-    crypto_aead_init_ietf(a, key, nonce);
-}
 
 static uint8_t *place(hk_ip_conn_t *c, uint32_t at) {
     return (uint8_t *)&c->ring.data[at & (c->ring.size - 1)];
@@ -52,7 +45,7 @@ static void open_frames(hk_ip_t *h, hk_ip_conn_t *c) {
             h->scratch[i] = *place(c, at + i);
         crypto_aead_ctx a;
         uint8_t *text = h->scratch + LENGTH;
-        start_aead(&a, c->session.keys.write, c->frames_in++);
+        hk_aead_counted(&a, c->session.keys.write, c->frames_in++);
         c->broken = crypto_aead_read(&a, text, text + bytes, h->scratch, LENGTH, text, bytes);
         crypto_wipe(&a, sizeof a);
         if (c->broken)
@@ -107,7 +100,7 @@ static uint32_t seal_frame(hk_ip_t *h, hk_ip_conn_t *c, uint32_t bytes) {
     uint8_t *text = h->frame + LENGTH;
     h->frame[0] = bytes;
     h->frame[1] = bytes >> 8;
-    start_aead(&a, c->session.keys.read, c->frames_out++);
+    hk_aead_counted(&a, c->session.keys.read, c->frames_out++);
     crypto_aead_write(&a, text, text + bytes, h->frame, LENGTH, text, bytes);
     crypto_wipe(&a, sizeof a);
     return LENGTH + bytes + TAG;

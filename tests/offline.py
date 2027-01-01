@@ -14,7 +14,7 @@ import zlib
 from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / "python"), str(ROOT / "tools")]
+sys.path[:0] = [str(ROOT / "python"), str(ROOT / "tools"), str(ROOT / "tests")]
 import chip_build
 import pack
 import rom_dump
@@ -131,6 +131,73 @@ class RomGain(unittest.TestCase):
             self.skipTest("no liblzma")
         self.assertLess(sizes["copied"]["rom"], now * 0.7)
         self.assertGreater(sizes["noise"]["rom"], now * 0.98)
+
+
+class BtRam(unittest.TestCase):
+    """tests/bt_ram.py against a firmware that is known to use certain blocks"""
+
+    class Chip:
+        CHANGES, STATIC, LATE = 0x200000, 0x204000, 0x210400  # LATE: written only while it works, otherwise zero
+        ZERO = 0x208000  # zero, but it must stay so
+
+        def up(c):
+            c.ram, c.answers, c.connected = {}, [], 0
+            random_bytes = random.Random(random.random()).randbytes
+            for a in range(0xD8000, 0xE0000, 1024):
+                c.ram[a] = bytearray(random_bytes(1024))
+            for a in range(0x200000, 0x220000, 1024):
+                c.ram[a] = bytearray(1024)
+            c.ram[c.STATIC][:] = b"code" * 256
+
+        def bt_firmware(c):
+            pass
+
+        def down(c):
+            pass
+
+        def hci_recv(c):
+            out, c.answers = c.answers, []
+            return out + [(4, bytes([0x3E, 2, 2, 0]))]
+
+        def hci_send(c, kind, d):
+            if c.ram[c.STATIC] != b"code" * 256 or any(c.ram[c.ZERO]):
+                return
+            op, n = struct.unpack_from("<HB", d)
+            d, out = d[3:], b"\0"
+            assert len(d) == n
+            if op == 0xFC4D:
+                a, k = struct.unpack("<IB", d)
+                if a & ~1023 not in c.ram:
+                    return
+                both = c.ram[a & ~1023] + c.ram.get((a & ~1023) + 1024, b"")
+                out += both[a & 1023 :][:k]
+            elif op == 0xFC4C:
+                (a,) = struct.unpack_from("<I", d)
+                c.ram[a & ~1023][a & 1023 : (a & 1023) + n - 4] = d[4:]
+            else:
+                c.ram[c.CHANGES][5] = (c.ram[c.CHANGES][5] + 1) % 251
+                if op == 0x200A:
+                    c.ram[c.LATE][7] = 0
+            c.answers.append((4, bytes([0x0E, 3 + len(out), 1, op & 255, op >> 8]) + out))
+
+    def test_search(self):
+        import bt_ram
+
+        bt_ram.Firmware.WAIT = 0.02
+        sys.modules["cyw"] = Mock(CywError=CywError)
+        self.addCleanup(sys.modules.pop, "cyw")
+        said = []
+        s = bt_ram.Search(self.Chip(), 0.01, said.append)
+        s.areas()
+        self.assertIn("left out", said[0])  # 0xd0000 does not answer here
+        found = []
+        for blocks, smallest in zip(s.look(), (1, 1, 8)):
+            found += s.free(blocks, smallest)
+        c = self.Chip
+        used = {c.CHANGES, c.STATIC, c.LATE, c.ZERO}
+        self.assertEqual(set(s.blocks) - set(found), used)
+        self.assertEqual(s.keeps(sorted(found)), sorted(found))
+        self.assertEqual(bt_ram.join([0, 1024, 4096]), [(0, 2048), (4096, 5120)])
 
 
 class Monitor(unittest.TestCase):

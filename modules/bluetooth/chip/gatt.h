@@ -21,8 +21,10 @@ typedef struct {
     void (*confirmed)(void *arg);                 // the other side has the indication
 } bt_gatt_user_t;
 
-// c: `queue` is not used. A service begins where c->service changes. Returns its index, or -ENOMEM: not enough
+// c: `queue` is not used. A service begins where c->service changes, or after bt_gatt_begin_service(): for two
+// with the same UUID. Returns its index, or -ENOMEM: not enough
 // of CYW_BT_CHIP_CHARACTERISTICS or CYW_BT_DB_BYTES. The handles depend only on the order of these calls.
+void bt_gatt_begin_service(void);
 int bt_gatt_add_to(const bt_characteristic_t *c, const bt_gatt_user_t *user, void *arg);
 // A characteristic that never changes, and a descriptor like that for the last characteristic. 0 or -ENOMEM
 int bt_gatt_add_fixed(const bt_characteristic_t *c, const void *data, uint32_t bytes);

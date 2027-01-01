@@ -84,8 +84,14 @@ extern volatile cyw_log_t cyw_own_log;
 #define CYW_LOG               (&cyw_own_log)
 #define CYW_WIFI_RAM(address) ((void *)(uintptr_t)(address))
 #elif defined CYW_BT
+#ifdef CYW_BT_BOX_MOVED  // next to the Wi-Fi firmware, which owns the top of its RAM; see tests/bt_core
+#define CYW_BT_BOX_NOW (*(volatile uint32_t *)CYW_BT_BOX_POINTER)
+#define CYW_BOX        ((volatile cyw_box_t *)CYW_BT_BOX_NOW)
+#define CYW_LOG        ((volatile cyw_log_t *)(CYW_BT_BOX_NOW + sizeof(cyw_box_t)))
+#else
 #define CYW_BOX               ((volatile cyw_box_t *)(CYW_BT_BOX_ADDR + CYW_BT_SEES))
 #define CYW_LOG               ((volatile cyw_log_t *)(CYW_BT_LOG_ADDR + CYW_BT_SEES))
+#endif
 #define CYW_WIFI_RAM(address) ((void *)(uintptr_t)((address) + CYW_BT_SEES))
 #else
 #define CYW_BOX               ((volatile cyw_box_t *)CYW_BOX_ADDR)
