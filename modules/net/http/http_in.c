@@ -99,6 +99,7 @@ static int matched(const http_in_t *in, const char *const list[], int count) {  
 
 // ---- Head ---------------------------------------------------------------------------------------
 
+// At most once for each byte that comes in: there may be no gap between `out` and `in`
 static void put(http_in_t *in, http_ring_t *r, char c) {
     if (in->mute)
         return;
@@ -175,14 +176,15 @@ static int first_line(http_in_t *in, char c, http_ring_t *r) {
     case SCHEME:  // the form for proxies, which servers must understand too
         if (lower(c) != scheme[in->index])
             return -400;
-        return ++in->index == sizeof scheme - 1 ? AUTHORITY : SCHEME;
+        if (++in->index < sizeof scheme - 1)
+            return SCHEME;
+        path_next(in, r, '/');  // may be missing in the URL
+        return AUTHORITY;
     case AUTHORITY:
         if (c == '/')
-            return path_next(in, r, c);
-        if (c == '?' || c == ' ') {
-            path_next(in, r, '/');
+            return PATH;
+        if (c == '?' || c == ' ')
             return path_end(in, r, c);
-        }
         return c == '\r' || c == '\n' || c == '#' ? -400 : AUTHORITY;
     case PATH:
         if (c == '?' || c == ' ')
@@ -345,10 +347,18 @@ static int header(http_in_t *in, char c, http_ring_t *r) {
         return NAME;
     case VALUE_START:
     case VALUE:
-        if (c == '\r')
+        if (c == '\r') {
+            if (!in->mute) {
+                r->out -= in->spaces;
+                in->head_out -= in->spaces;
+            }
             return value_end(in);
+        }
         if (c == ' ' || c == '\t') {
-            in->spaces += in->state == VALUE;
+            if (in->state == VALUE) {
+                put(in, r, c);
+                in->spaces++;
+            }
             return in->state;
         }
         if (is_control(c))
@@ -356,8 +366,7 @@ static int header(http_in_t *in, char c, http_ring_t *r) {
         int end = value_next(in, c);
         if (end)
             return end;
-        for (; in->spaces; in->spaces--)
-            put(in, r, ' ');
+        in->spaces = 0;
         put(in, r, c);
         return VALUE;
     case VALUE_LF:
