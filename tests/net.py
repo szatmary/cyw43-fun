@@ -430,9 +430,12 @@ def tcp_server(d):
         ok("%d bytes echoed" % size, got == pattern(seed, size) and s.recv(1) == b"" and address == s.getsockname(), *address)
 
 
-def transfers(d, limit=60, size=MB):
-    """Large transfers: from the device, to it, and both at once"""
-    for chunk in (1460, 8192, BLOCK):
+CHUNKS = (1460, 8192, BLOCK)
+
+
+def one_way(d, chunks, limit=60, size=MB):
+    """Large transfers from the device and to it, for each size of a call"""
+    for chunk in chunks:
         fd, s = d.outgoing()
         d.start("push %d %d 7 %d" % (fd, size, chunk), limit)
         t = time.perf_counter()
@@ -445,6 +448,10 @@ def transfers(d, limit=60, size=MB):
         sent.result()
         ok("%d KB to the device, %d a call" % (size >> 10, chunk), True, speed(size, r.us))
         d.close(fd)
+
+
+def both_ways(d, limit=60, size=MB):
+    """A large transfer in both directions at once"""
     fd, s = d.incoming()
     sent = go(s.sendall, pattern(9, size))
     d.start("duplex %d %d 9 8192" % (fd, size), limit)
@@ -457,7 +464,8 @@ def transfers(d, limit=60, size=MB):
 @case
 def bulk(d):
     """1 MB each way, checked, and its speed"""
-    transfers(d)
+    one_way(d, CHUNKS)
+    both_ways(d)
 
 
 @case
@@ -905,13 +913,11 @@ def small_window(d):
 def full_ring(d):
     """The PC does not read until the device cannot send any more"""
     fd, s = small_window(d)
-    want = b""
-    for seed in range(50):  # the network takes some of it after each
+    want, seed, quiet = b"", 0, 0
+    while quiet < 2:  # full when nothing fits for a second: acknowledgements can be late
         n = int(d.do("fill %d %d 1000" % (fd, seed)).words[0]) or int(d.do("fill %d %d 1" % (fd, seed)).words[0])
-        if not n:
-            break
-        want += pattern(seed, n)
-        time.sleep(0.3)
+        want, seed, quiet = want + pattern(seed, n), seed + 1, 0 if n else quiet + 1
+        time.sleep(1)
     r = d.do("poll 300 %d:4" % fd)
     ok("no POLLOUT when full", r.words[0] == "0", len(want), "bytes", *r.words)
     d.fails("send %d 10 1 d" % fd, "EAGAIN")
@@ -1083,13 +1089,21 @@ def soak(d, seconds):
     memory(d, before)
 
 
-def lossy(d, share, percent):
-    """The transfers while the chip drops frames in both directions"""
-    d.do("loss %d" % share)
+@contextlib.contextmanager
+def losses(d, percent):
+    """The chip drops frames in both directions"""
+    d.do("loss %d" % round(percent * 2.56))
     try:
+        yield
+    finally:
+        if not d.command:
+            d.do("loss 0")
+
+
+def small_transfers(d, percent):
+    with losses(d, percent):
         tcp_client(d)
         tcp_server(d)
-        transfers(d, 300)
         half_close(d)
         d.clean()
         fd, port = d.bound("udp")
@@ -1104,21 +1118,35 @@ def lossy(d, share, percent):
         d.good()
         # Each datagram passes the chip twice. This also shows that frames are really dropped
         ok("UDP loses about %d %%" % (2 * percent), 200 * (1 - 5 * percent / 100) <= good < 200, good, "of 200")
-    finally:
-        if not d.command:
-            d.do("loss 0")
 
 
 @case(board=True)
 def loss1(d):
-    """The transfers with 1 % of the frames lost in each direction"""
-    lossy(d, 3, 1)
+    """All transfers with 1 % of the frames lost in each direction, 2 minutes"""
+    small_transfers(d, 1)
+    with losses(d, 1):
+        one_way(d, CHUNKS, 300)
+        both_ways(d, 300)
 
 
 @case(board=True)
 def loss5(d):
-    """The transfers with 5 % of the frames lost in each direction"""
-    lossy(d, 13, 5)
+    """Small transfers with 5 % of the frames lost in each direction"""
+    small_transfers(d, 5)
+
+
+@case(board=True)
+def loss5_one_way(d):
+    """1 MB each way with 5 % lost, 4 minutes"""
+    with losses(d, 5):
+        one_way(d, CHUNKS, 300)
+
+
+@case(board=True)
+def loss5_both_ways(d):
+    """1 MB each way at once with 5 % lost"""
+    with losses(d, 5):
+        both_ways(d, 300)
 
 
 @case(board=True)

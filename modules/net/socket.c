@@ -133,6 +133,8 @@ int cyw_net_join(const char *ssid, const char *password, uint32_t timeout_ms) {
     if (password && !*password)
         password = NULL;
     key_failed = false;
+    bool unseen = false;  // the last search found no such network, and there was no link since
+    uint32_t links = 0;
     for (bool ask = true;;) {
         if (ask) {
             key_refused = false;
@@ -143,13 +145,18 @@ int cyw_net_join(const char *ssid, const char *password, uint32_t timeout_ms) {
         if (s == CYW43_LINK_BADAUTH && key_refused)
             return net_fail(EACCES);
         ask = s == CYW43_LINK_BADAUTH || s == CYW43_LINK_FAIL;
+        if (s == CYW43_LINK_NONET) {
+            unseen = true;
+            links = link_changes;
+        } else if (ask || links != link_changes)
+            unseen = false;
         cyw_net_info_t info;
         if (cyw_net_info(&info))
             return -1;
         if (info.up)
             return 0;
         if (time_reached(end))
-            return net_fail(key_failed ? EACCES : s == CYW43_LINK_NONET ? ENOENT : ETIMEDOUT);
+            return net_fail(key_failed ? EACCES : unseen ? ENOENT : ETIMEDOUT);
         ask |= s == CYW43_LINK_NONET;  // one scan can miss it
         sleep_ms(10);
     }
