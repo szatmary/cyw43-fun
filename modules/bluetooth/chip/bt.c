@@ -142,6 +142,9 @@ void bt_loop(void) {
     bool working = bt_working;
     uint32_t start = cyw_time_us();
     bt_slice();
+#if CYW_BT_HOMEKIT
+    bt_homekit_step();
+#endif
     uint32_t *longest = working ? &bt_health.longest_us : &bt_health.start_us;
     *longest = btstack_max(*longest, cyw_time_us() - start);
     bt_health.stack_left = bt_stack_left();
@@ -152,6 +155,10 @@ bool bt_idle(void) {
         return true;
     if (bt_paused() || !bt_port_idle())
         return false;
+#if CYW_BT_HOMEKIT
+    if (!bt_homekit_idle())
+        return false;
+#endif
     for (int i = 0; i < BT_SLOTS; i++)
         if (bt_status[i].state != BT_FREE && (seen[i].rx_out != bt_rx_out(i) || seen[i].tx_in != bt_tx_in(i)))
             return false;

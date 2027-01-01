@@ -22,12 +22,19 @@
 #ifndef CYW_BT_STACK
 #define CYW_BT_STACK 3072  // bytes, for the work of BTstack in the chip
 #endif
+#ifndef CYW_BT_HOMEKIT
+#define CYW_BT_HOMEKIT 0  // HomeKit accessory, see ../net/homekit/cyw_homekit.h
+#endif
+#if CYW_BT_HOMEKIT
+#include "../net/homekit/homekit_record.h"
+#endif
 #define CYW_BT_EVENTS    16    // that wait
 #define CYW_BT_KEY_BYTES 1536  // keys of bonded devices
 
-// Slots: what has a file descriptor. 0 = events, then the sockets, then the characteristics
-#define BT_SLOTS     (1 + CYW_BT_SOCKETS + CYW_BT_CHARACTERISTICS)
-#define BT_GATT_SLOT (1 + CYW_BT_SOCKETS)
+// Slots: what has a file descriptor. 0 = events, then the sockets, the characteristics, and HomeKit
+#define BT_SLOTS        (1 + CYW_BT_SOCKETS + CYW_BT_CHARACTERISTICS + CYW_BT_HOMEKIT)
+#define BT_GATT_SLOT    (1 + CYW_BT_SOCKETS)
+#define BT_HOMEKIT_SLOT (BT_GATT_SLOT + CYW_BT_CHARACTERISTICS)
 
 enum {  // bt_status_t.state
     BT_FREE,
