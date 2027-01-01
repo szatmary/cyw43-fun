@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // The key that WPA2 makes of a network's name and password (IEEE 802.11, PBKDF2 with HMAC-SHA-1), in slices, so that
-// the rest of the chip program goes on. The firmware can do that too, but then the chip stands still for 2.2 s, with its
-// TCP/IP and its access point.
+// the rest of the chip program goes on. The firmware can do that too, but then the chip stands still for 2.2 s, with
+// its TCP/IP and its access point.
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>

@@ -251,7 +251,8 @@ int cyw_net_join(const char *ssid, const char *password, uint32_t timeout_ms) {
         if (ask) {
             key_refused = false;
             unlinked();
-            if (cyw43_arch_wifi_connect_async(ssid, *key ? key : NULL, *key ? CYW43_AUTH_WPA2_MIXED_PSK : CYW43_AUTH_OPEN))
+            if (cyw43_arch_wifi_connect_async(ssid, open_network ? NULL : key,
+                                              open_network ? CYW43_AUTH_OPEN : CYW43_AUTH_WPA2_MIXED_PSK))
                 return net_fail(EIO);
         }
         int s = cyw43_wifi_link_status(&cyw43_state, CYW43_ITF_STA);

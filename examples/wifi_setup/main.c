@@ -159,7 +159,7 @@ static bool join_home(void) {
     joined = !cyw_net_join(home.name, home.password, JOIN_MS) && !cyw_net_info(&info);
     if (!joined) {
         const char *why = errno == EACCES      ? "wrong password"
-                          : errno == EINVAL    ? "a password has 8 to 63 characters, or is a key of 64 hexadecimal digits"
+                          : errno == EINVAL    ? "a password has 8 to 63 characters, a key 64 hexadecimal digits"
                           : errno == ENOENT    ? "the network is not there"
                           : errno == ETIMEDOUT ? "no answer in time, perhaps the password is wrong"
                                                : strerror(errno);
