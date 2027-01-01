@@ -23,8 +23,13 @@ class Board:
 
     def restart(self):
         self.send("R")
-        self.s.close()
-        time.sleep(1)
+        end = time.time() + 10
+        try:
+            while time.time() < end:
+                self.s.read(4096)
+            raise AssertionError(f"{self.name}: did not restart")
+        except serial.SerialException:  # the old port is gone
+            self.s.close()
         for _ in range(50):
             try:
                 return self.open()
