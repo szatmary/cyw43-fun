@@ -83,8 +83,9 @@ void cyw43_cb_tcpip_set_link_down(cyw43_t *self, int itf) {}
 
 static void on_link_event(const cyw43_async_event_t *event) {
     bool was = joined();
-    if (event->event_type == CYW43_EV_PSK_SUP)
-        keyed = event->status == 6;  // 6 = done
+    // 6 = done. Other events can come when the access point renews its keys; if that fails, it ends the link
+    if (event->event_type == CYW43_EV_PSK_SUP && event->status == 6)
+        keyed = true;
     if (event->event_type == CYW43_EV_LINK && event->interface == CYW43_ITF_STA && !event->status) {
         associated = event->flags & 1;
         keyed &= associated;

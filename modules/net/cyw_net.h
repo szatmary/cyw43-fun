@@ -69,6 +69,11 @@ static inline uint16_t ntohs(uint16_t v) { return __builtin_bswap16(v); }
 static inline uint32_t htonl(uint32_t v) { return __builtin_bswap32(v); }
 static inline uint32_t ntohl(uint32_t v) { return __builtin_bswap32(v); }
 
+// errno as in POSIX. Worth knowing:
+//   ENFILE       all CYW_NET_SOCKETS are in use
+//   EMSGSIZE     a datagram over 1472 bytes: nothing is sent in fragments
+//   EINPROGRESS  cyw_connect() was not done within SO_SNDTIMEO. It goes on: cyw_poll() for POLLOUT, then SO_ERROR
+//   EIO          the program in the chip has crashed or does not answer, cyw_print_log() tells more
 int cyw_socket(int domain, int type, int protocol);
 int cyw_bind(int fd, const struct sockaddr *address, socklen_t bytes);
 // Each connection needs a socket, also before accept(). While none is free, new ones get no answer and the other side
