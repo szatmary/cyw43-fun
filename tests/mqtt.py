@@ -628,8 +628,7 @@ def main():
     if unknown := set(a.cases) - set(cases):
         p.error("unknown cases: " + " ".join(sorted(unknown)))
     if missing := [n for n in PROGRAMS if not shutil.which(n)]:
-        print("SKIPPED, nothing was tested: not in PATH:", *missing)
-        return
+        sys.exit("nothing was tested, not in PATH: " + " ".join(missing))
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))  # so that the broker ends too
     board = net.Board(a.port, "~/.cyw43-test-wifi")
     with tempfile.TemporaryDirectory() as folder:
