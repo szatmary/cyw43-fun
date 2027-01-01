@@ -27,10 +27,11 @@ static void join(const char *ssid, const char *password) {
         printf("not joined: %s\n", strerror(errno));
         return;
     }
-    if (board_open())
+    int fd = board_open();
+    if (fd < 0)
         printf("no HomeKit: %s\n", strerror(errno));
     else
-        printf("open %s %d\n", inet_ntop(AF_INET, &info.ip, ip, sizeof ip), HOMEKIT_PORT);
+        printf("open %s %d\n", inet_ntop(AF_INET, &info.ip, ip, sizeof ip), homekit_paired(fd));
 }
 
 int board_start(void) {

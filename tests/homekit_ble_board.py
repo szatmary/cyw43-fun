@@ -1,0 +1,354 @@
+"""HomeKit over Bluetooth LE between two boards: python tests/homekit_ble_board.py ACCESSORY RADIO [case ...], the two
+serial ports. ACCESSORY has the program homekit_ble_board of tests/homekit, RADIO the one of tests/homekit/radio; the
+controller runs on this PC. The radio only works with the address of ACCESSORY. Needs cryptography and pyserial.
+
+Each case starts with an accessory that nobody has paired. --list shows the cases.
+"""
+
+import argparse
+import random
+import statistics
+import struct
+import time
+
+import homekit_serial
+from homekit_ble_controller import Link, broadcast, parse_air, regular, resume, session_of
+from homekit_controller import Controller, Refused, add_pairing, list_pairings
+from homekit_serial import run, timed
+
+CODE = "482-17-593"
+LAMP, LEVEL, HUE, TEMPERATURE = range(4)  # accessory.h
+ON, BRIGHTNESS, NAME = (0x43, 0x25), (0x43, 0x08), (0x3E, 0x23)
+SERVICE_NUMBER = "e604e95da759481787d3aa005083a0d1"
+NUMBER = "dc46f0fe81d24616b5d96abdd796939a"
+APPLE = "-0000-1000-8000-0026bb765291".replace("-", "")
+
+
+class Denied(Exception):
+    """An error of GATT, or the connection has ended."""
+
+
+class Radio(homekit_serial.Board):
+    def start(self, address):
+        end = time.time() + 20
+        while True:
+            try:
+                self.ask("a " + address)
+                return
+            except Denied:
+                assert time.time() < end, "the radio does not start"
+                time.sleep(0.3)
+
+    def ask(self, command, seconds=15):
+        """The lines of the answer. What comes at any time goes to `others`."""
+        self.others = [*getattr(self, "others", []), *self.pending()]
+        self.command(command)
+        out = []
+        while True:
+            line = self.wait("", seconds=seconds)
+            kind, *rest = line.split()
+            if kind == "done":
+                if rest != ["00"]:
+                    raise Denied(rest[0])
+                return out
+            if kind in ("indication", "disconnected", "air"):
+                self.others.append(line)
+                if kind == "disconnected" and command[0] in "shdrw":
+                    raise Denied(line)
+            else:
+                out.append(rest)
+
+    def pending(self):
+        out = []
+        while not self.lines.empty():
+            out.append(self.lines.get())
+        return out
+
+    def other(self, kind, seconds=5):
+        """The next one of this kind, without what came before it."""
+        end = time.time() + seconds
+        while True:
+            self.others += self.pending()
+            while self.others:
+                line = self.others.pop(0)
+                if line.startswith(kind):
+                    return line.split()[1:]
+                if line.startswith("disconnected"):
+                    raise Denied(line)
+            assert time.time() < end, f"no {kind}"
+            time.sleep(0.002)
+
+    # ---- For Link()
+
+    def discover(self):
+        """Fills numbers, {(service type, type): (service iid, iid)}, and handles, {iid: (value, its setup)}."""
+        self.numbers, self.handles = {}, {}
+        for first, last, uuid in self.ask("s"):
+            if not uuid.endswith(APPLE):
+                continue
+            service = None
+            for value, end, _, kind in self.ask(f"h {first} {last}"):
+                if kind == SERVICE_NUMBER:
+                    service = struct.unpack("<H", self.get(value))[0]
+                    continue
+                more = {u: h for h, u in self.ask(f"d {value} {end}")}
+                iid = struct.unpack("<H", self.get(more[NUMBER]))[0]
+                setup = next((h for u, h in more.items() if u.startswith("00002902")), None)
+                self.numbers.setdefault((int(uuid[:8], 16), int(kind[:8], 16)), (service, iid))
+                self.handles[iid] = value, setup
+
+    def get(self, handle):
+        return b"".join(bytes.fromhex(line[0]) for line in self.ask(f"r {handle}") if line)
+
+    def read(self, iid):
+        return self.get(self.handles[iid][0])
+
+    def write(self, iid, data):
+        self.ask(f"w {self.handles[iid][0]} {data.hex()}")
+
+    def subscribe(self, iid):
+        self.ask(f"w {self.handles[iid][1]} 0200")
+
+    def event(self, iid, seconds=5):
+        assert self.other("indication", seconds)[0] == self.handles[iid][0]
+
+    def air(self, fits=lambda data: True, seconds=10):
+        """The next advertisement that fits, with its signal"""
+        self.pending()
+        self.others = []
+        self.ask("l 1")
+        try:
+            end = time.time() + seconds
+            while time.time() < end:
+                *data, signal = self.other("air", seconds)
+                data = bytes.fromhex("".join(data))  # a scan response can be empty
+                if 0xFF in parse_air(data) and fits(data):
+                    return data, int(signal)
+            raise AssertionError("no such advertisement")
+        finally:
+            self.ask("l 0")
+
+
+class Accessory(homekit_serial.Board):
+    def __init__(self, path, radio):
+        super().__init__(path)
+        self.radio = Radio(radio)
+        self.up()
+        self.radio.start(self.address)
+
+    def up(self):
+        end = time.time() + 20
+        while time.time() < end:
+            s = self.state()
+            if "address" in s and s["paired"] != "-1":
+                self.address = s["address"]
+                return s["paired"] == "1"
+            time.sleep(0.2)
+        raise AssertionError(f"no accessory: {self.wait('ready')}, {s}")
+
+    def connect(self, part=200):
+        try:
+            self.radio.ask("x")
+            self.radio.other("disconnected")
+        except Denied:  # there was no connection
+            pass
+        self.radio.others = []  # of earlier connections
+        self.radio.ask("c")
+        if not getattr(self.radio, "numbers", None):  # they stay the same
+            _, ms = timed(self.radio.discover)
+            print(f"finding everything: {ms:.0f} ms")
+        c = Link(self.radio, self.radio.numbers, part)
+        c.iid = lambda name: self.radio.numbers[name][1]
+        return c
+
+    def secured(self, owner):
+        c = self.connect()
+        owner.verify(c)
+        return c
+
+    def paired(self):
+        owner, c = Controller(), self.connect()
+        owner.pair(c, CODE)
+        self.wait("paired 1")
+        owner.verify(c)
+        return owner, c
+
+
+# ---- Cases ---------------------------------------------------------------------------------------
+
+
+def case_pair(b):
+    """Time of each step of pairing, of pair-verify and of pair-resume."""
+    b.fresh()
+    b.connect()
+    time.sleep(6)  # the accessory prepares
+    owner, c = Controller(), b.connect()
+    b.state()
+    (salt, B), first = timed(owner.setup_start, c)
+    K, second = timed(owner.setup_prove, c, CODE, salt, B)
+    _, third = timed(owner.setup_exchange, c, K)
+    b.wait("paired 1")
+    print(f"pair-setup: {first:.0f} + {second:.0f} + {third:.0f} ms, with the radio and the work of this PC")
+    print("during pair-setup:", b.state())
+    times = []
+    for _ in range(5):
+        c = b.connect()
+        times.append(timed(owner.verify, c)[1])
+    print(f"pair-verify: median {statistics.median(times):.0f} ms, longest {max(times):.0f} ms")
+    times, session = [], session_of(c.shared)
+    for _ in range(5):
+        shared = c.shared
+        c = b.connect()
+        session, ms = timed(resume, c, shared, session)
+        times.append(ms)
+        assert c.read(c.iid(NAME)) == b"Test lamp"
+    print(f"pair-resume: median {statistics.median(times):.0f} ms, longest {max(times):.0f} ms")
+    print("during both:", b.state())
+
+
+def case_soon(b):
+    """Pairing right after the start, when nothing is prepared."""
+    b.fresh()
+    owner, c = Controller(), b.connect()
+    print(f"pair-setup right after the start: {timed(owner.pair, c, CODE)[1]:.0f} ms")
+
+
+def case_wrong_code(b):
+    b.fresh()
+    owner, c = Controller(), b.connect()
+    try:
+        owner.pair(c, "482-17-594")
+        raise AssertionError("paired with a wrong code")
+    except Refused:
+        pass
+    owner.pair(c, CODE)
+
+
+def case_values(b):
+    """Reading, writing and events, and everything again after a restart."""
+    b.fresh()
+    owner, c = b.paired()
+    times = []
+    for i in range(20):
+        times.append(timed(c.write, c.iid(ON), bytes([i % 2]))[1])
+        line = b.wait("written")
+        assert [float(w) for w in line.split()[1:]] == [LAMP, i % 2], line
+        assert c.read(c.iid(ON)) == bytes([i % 2])
+    print(f"write: median {statistics.median(times):.0f} ms, longest {max(times):.0f} ms")
+    b.radio.subscribe(c.iid(BRIGHTNESS))
+    for level in 42, 43, 44:
+        b.command(f"set {LEVEL} {level}")
+        b.radio.event(c.iid(BRIGHTNESS))
+        assert c.read(c.iid(BRIGHTNESS)) == struct.pack("<i", level)
+    for i in range(15):
+        other = Controller(f"{i:036}".encode())
+        add_pairing(c, other)
+    assert len(list_pairings(c)) == 16  # 1184 bytes
+    assert b.restart(), "not paired after a restart"
+    c = b.secured(owner)
+    assert len(list_pairings(c)) == 16
+    c.write(c.iid(ON), b"\1")
+
+
+def case_air(b):
+    """What the accessory sends without a connection, also an encrypted value."""
+    b.fresh()
+    data, signal = b.radio.air()
+    print(f"signal {signal} dBm")
+    assert regular(data)["unpaired"] == 1
+    owner, c = b.paired()
+    level = c.iid(BRIGHTNESS)
+    t = c.configure_protocol((1, b""), (2, b""))
+    key, state = t[4], struct.unpack("<H", t[1])[0]
+    c.configure(level, (1, b"\1\0"), (2, 1))
+    b.connect()
+    b.radio.ask("x")
+    b.radio.other("disconnected")
+    data, _ = b.radio.air()
+    assert regular(data)["unpaired"] == 0 and regular(data)["state"] == state, regular(data)
+    b.command(f"set {LEVEL} 42")
+    data, _ = b.radio.air(lambda a: parse_air(a)[0xFF][2] == 0x11, 2.5)
+    assert broadcast(data, key, state + 1)[1:] == (level, struct.pack("<i", 42) + bytes(4))
+    data, _ = b.radio.air(lambda a: parse_air(a)[0xFF][2] == 6)
+    assert regular(data)["state"] == state + 1
+    assert b.restart()
+    data, _ = b.radio.air()
+    assert regular(data)["state"] > state, "the state number has gone back"
+
+
+def case_silent(b):
+    """A phone that does nothing has to go."""
+    b.fresh()
+    b.connect()
+    _, ms = timed(b.radio.other, "disconnected", 15)
+    print(f"disconnected after {ms / 1000:.1f} s")
+    assert ms > 5000
+
+
+def case_power_cut(b):
+    """The board restarts in the middle of saving, see board.c. It must be paired or not, and work."""
+    b.fresh()
+    seen = {True: 0, False: 0}
+    for step in (1, 2, 3, 4, 7, 10, 11, 99):
+        owner, c = Controller(), b.connect()
+        K = owner.setup_prove(c, CODE, *owner.setup_start(c))
+        b.command(f"cut {step}")
+        b.wait("cut")
+        since = time.time()
+        try:
+            owner.setup_exchange(c, K)
+        except Denied:
+            pass
+        b.gone(since)
+        paired = b.up()
+        print(f"cut at step {step}: {'paired' if paired else 'not paired'}")
+        seen[paired] += 1
+        if paired and owner.accessory:
+            b.secured(owner)
+        if not paired:
+            owner.pair(b.connect(), CODE)
+        b.fresh()
+    print("paired after", seen[True], "cuts, not after", seen[False])
+
+
+def case_use(b, seconds=200):
+    """Goes on with the use of an accessory: writes, reads, events and new connections."""
+    b.fresh()
+    owner, c = b.paired()
+    b.radio.subscribe(c.iid(BRIGHTNESS))
+    end, count, longest = time.time() + seconds, 0, 0
+    while time.time() < end:
+        level = random.randrange(101)
+        if random.random() < 0.5:
+            longest = max(longest, timed(c.write, c.iid(BRIGHTNESS), struct.pack("<i", level))[1])
+        elif c.read(c.iid(BRIGHTNESS)) != struct.pack("<i", level):
+            b.command(f"set {LEVEL} {level}")
+            b.radio.event(c.iid(BRIGHTNESS))
+        assert c.read(c.iid(BRIGHTNESS)) == struct.pack("<i", level)
+        if not count % 20:
+            c = b.secured(owner)
+            b.radio.subscribe(c.iid(BRIGHTNESS))
+        count += 1
+        time.sleep(random.random() / 2)
+    print(f"{count} changes in {seconds} s, longest write {longest:.0f} ms:", b.state())
+
+
+CASES = {name[5:]: f for name, f in globals().items() if name.startswith("case_")}
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("accessory", nargs="?")
+    p.add_argument("radio", nargs="?")
+    p.add_argument("cases", nargs="*")
+    p.add_argument("--list", action="store_true")
+    a = p.parse_args()
+    if a.list or not a.radio:
+        for name, f in CASES.items():
+            print(f"{name:12}{f.__doc__ or ''}")
+        return
+    run(Accessory(a.accessory, a.radio), a.cases or CASES, CASES)
+
+
+if __name__ == "__main__":
+    main()
