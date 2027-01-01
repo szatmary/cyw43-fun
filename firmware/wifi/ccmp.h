@@ -1,5 +1,5 @@
 // The encryption of the frames of WPA2: the keys, the numbers of the frames, and what the MAC does not do: it opens
-// only long ones. Frames to everybody may come with TKIP instead, see tkip.h. Runs on the Pico with Mbed TLS, in firmware/wifi in the chip
+// only long ones. Frames to everybody may come with TKIP instead, see tkip.h.
 #pragma once
 #include <stdint.h>
 

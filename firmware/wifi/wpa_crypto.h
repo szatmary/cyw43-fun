@@ -1,4 +1,4 @@
-// What wpa.c needs: HMAC-SHA1, and AES backwards. From Mbed TLS on the Pico, from the ROM in the chip
+// What wpa.c needs from the ROM: HMAC-SHA1, and AES backwards
 #pragma once
 #include <stdint.h>
 #include <string.h>
@@ -10,7 +10,7 @@ typedef struct {
 void hmac(const uint8_t *key, uint32_t n, const uint8_t *p, uint32_t bytes, uint8_t out[20]);
 void back_begin(back_t *b, const uint8_t key[16]);
 void back(back_t *b, uint8_t block[16]);
-#elif defined CYW_NET_BARE
+#else
 #include "cyw_chip.h"
 #include "rom.h"
 typedef struct {
@@ -38,22 +38,5 @@ static inline void back_begin(back_t *b, const uint8_t key[16]) {
 
 static inline void back(back_t *b, uint8_t block[16]) {
     CYW_ROM(ROM_AES_DECRYPT, (uint32_t)b->schedule, b->rounds, (uint32_t)block, (uint32_t)block);
-}
-#else
-#include "mbedtls/aes.h"
-#include "mbedtls/md.h"
-typedef mbedtls_aes_context back_t;
-
-static inline void hmac(const uint8_t *key, uint32_t n, const uint8_t *p, uint32_t bytes, uint8_t out[20]) {
-    mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA1), key, n, p, bytes, out);
-}
-
-static inline void back_begin(back_t *b, const uint8_t key[16]) {
-    mbedtls_aes_init(b);
-    mbedtls_aes_setkey_dec(b, key, 128);
-}
-
-static inline void back(back_t *b, uint8_t block[16]) {
-    mbedtls_aes_crypt_ecb(b, MBEDTLS_AES_DECRYPT, block, block);
 }
 #endif

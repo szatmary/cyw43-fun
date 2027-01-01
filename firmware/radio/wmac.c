@@ -25,18 +25,7 @@ enum {
     HEADER = MAC_RX_STATUS_HEADER_M,
 };
 
-#ifdef CYW_NET_BARE  // the frames stay in the chip, see firmware/wifi/link.c
 #include "mac.h"
-#else
-CYW_QUEUE(wmac_frame_t, frames, 24);
-static wmac_frame_t *mac_place(void) {  // for a frame
-    static wmac_frame_t m;
-    return &m;
-}
-static void mac_take(wmac_frame_t *m) {  // it is complete
-    cyw_push(frames, m);
-}
-#endif
 CYW_SHARED(wmac_count_t, count);
 static uint8_t me[6], home[6];  // home: the access point, zeros = searching, beacons of everybody
 static uint16_t aes_key[8];
@@ -304,7 +293,6 @@ static volatile uint32_t waiting_in, waiting_out;
 static enum { NEXT, CHANNEL, ON_AIR, ANSWER_COMES } step;  // what the first of them waits for
 static uint32_t tries, began;  // began: the work on this frame, us
 static uint32_t ends;          // when it is over on air, us
-static int last_tries;  // of the frame before, 0 = nobody has acknowledged it
 
 enum { TRIES = 8, LIFE_US = 500000 };  // after so many, or so long without a free channel, a frame is given up
 
@@ -342,7 +330,6 @@ bool mac_send(const uint8_t *f, uint32_t bytes, bool fast) {
 }
 
 static void over(int times) {
-    last_tries = times;
     count.lost += !times;
     mac_backoff(1);
     step = NEXT;
@@ -464,24 +451,7 @@ CYW_CALL(void, key, const uint8_t k[16], uint32_t number) {
     cyw_unlock(was);
 }
 
-#ifdef CYW_NET_BARE
 void mac_poll(void) {
     if (runs)
         turn();
 }
-#else
-// See mac_send(). Returns how many times it was on air until it was acknowledged, 0 = never. A frame to everybody goes once
-CYW_CALL(int, send, const uint8_t f[WMAC_MOST], uint32_t bytes, uint32_t fast) {
-    if (!runs || !mac_send(f, bytes, fast))
-        return 0;
-    while (waiting_out != waiting_in)
-        turn();
-    return last_tries;
-}
-
-void cyw_loop(void) {
-    if (runs)
-        for (int i = 0; i < 100; i++)
-            turn();
-}
-#endif

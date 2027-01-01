@@ -8,7 +8,7 @@
 extern int join_channel, join_dbm;  // of the access point; 0 = not found yet
 
 void join_begin(const uint8_t address[6]);  // ours. Once, when the radio runs, with wpa_seed()
-void join_network(const char *name);   // after wpa_password() or wpa_pmk()
+void join_network(const char *name);   // after wpa_pmk()
 void join_leave(void);
 bool join_frame(wmac_frame_t *m);  // with each that comes. The result of join_packet(), or false
 void join_step(void);              // call it all the time

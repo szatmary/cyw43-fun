@@ -6,7 +6,6 @@
 enum { HEAD = 24 };    // of a frame
 enum { FORGERIES = 2 };  // with TKIP, then its key is not used any more
 
-#ifdef CYW_NET_BARE
 #include "mac_ccm.h"
 #include "../radio/mac.h"
 typedef mac_aes_t cipher_t;
@@ -22,34 +21,6 @@ static bool open(cipher_t *c, uint8_t *f, uint32_t n) {
 static void tell_mac(const uint8_t k[16], uint32_t number) {
     key(k, number);
 }
-#else
-#include "mbedtls/ccm.h"
-#include "wmac.h"  // made from wmac.c
-typedef mbedtls_ccm_context cipher_t;
-
-static void prepare(cipher_t *c, const uint8_t k[16]) {
-    mbedtls_ccm_free(c);
-    mbedtls_ccm_init(c);
-    mbedtls_ccm_setkey(c, MBEDTLS_CIPHER_ID_AES, k, 128);
-}
-
-static bool open(cipher_t *c, uint8_t *f, uint32_t n) {
-    uint8_t nonce[13], a[22], *p = f + HEAD + CCMP_HEAD;
-    static const uint8_t order[6] = {7, 6, 5, 4, 1, 0};
-    nonce[0] = 0;
-    memcpy(nonce + 1, f + 10, 6);
-    for (int i = 0; i < 6; i++)
-        nonce[7 + i] = f[HEAD + order[i]];
-    a[0] = f[0] & 0x8f, a[1] = (f[1] & 0xc7) | 0x40;  // what must not change on the way though it is not encrypted
-    memcpy(a + 2, f + 4, 18);
-    a[20] = f[22] & 0x0f, a[21] = 0;
-    return !mbedtls_ccm_auth_decrypt(c, n, nonce, 13, a, 22, p, p, p + n, CCMP_PROOF);
-}
-
-static void tell_mac(const uint8_t k[16], uint32_t number) {
-    cyw_check(wmac_key(k, number));
-}
-#endif
 
 static struct {
     cipher_t cipher;

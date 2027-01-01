@@ -3,9 +3,6 @@
 #include "ccmp.h"
 #include "tkip.h"
 #include "wpa_crypto.h"
-#ifndef CYW_NET_BARE
-#include "mbedtls/pkcs5.h"
-#endif
 
 enum { GROUP_CIPHER = 7, TKIP = 2 };  // where rsn has the cipher of the frames to everybody
 enum { ACK = 0x80, MIC = 0x100, SECURE = 0x200, ENCRYPTED = 0x1000, PAIR = 8, INSTALL = 0x40 };
@@ -23,16 +20,6 @@ static bool same(const uint8_t *a, const uint8_t *b, uint32_t n) {
     return !x;
 }
 
-#ifndef CYW_NET_BARE
-void wpa_password(const char *network, const char *password) {
-    mbedtls_md_context_t md;
-    mbedtls_md_init(&md);
-    mbedtls_md_setup(&md, mbedtls_md_info_from_type(MBEDTLS_MD_SHA1), 1);
-    mbedtls_pkcs5_pbkdf2_hmac(&md, (const uint8_t *)password, strlen(password), (const uint8_t *)network,
-                              strlen(network), 4096, 32, pmk);
-    mbedtls_md_free(&md);
-}
-#endif
 
 void wpa_pmk(const uint8_t key[32]) {
     memcpy(pmk, key, 32);
