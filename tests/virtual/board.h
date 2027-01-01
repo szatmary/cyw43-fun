@@ -22,6 +22,8 @@ void vb_chip_unlock(uint32_t was);
 void vb_chip_timer(uint32_t us, void (*handler)(void));
 void vb_chip_sleep(void);
 void vb_chip_signal(void);
+uint8_t *vb_chip_second_stack(void);  // its end
+_Noreturn void vb_run_on(uint8_t *stack_end, void (*f)(void));
 bool vb_air_get(air_t *m);  // the next message, if there is one
 bool vb_air_put(air_t *m);  // fills in the magic number and the time. False = nobody is there
 enum { VB_PROGRAM = 0x400 };  // where the variables of the program begin for the Pico. Its functions have numbers from here on
@@ -64,7 +66,8 @@ void vb_active(void);  // something has happened: the chip looks again soon
 void vb_step(void);
 
 // outside.c: all that comes from outside goes through here, so that it can be recorded and given once more
-void vb_outside_begin(const char *air, const char *folder, const char *record, const char *replay);
+void vb_outside_begin(const char *air, const char *folder, const char *record, const char *replay,
+                      uint64_t *seed);  // replay also gives the seed
 void vb_outside_end(void);
 uint32_t vb_outside_us(void);           // since the last call
 void vb_outside_wait(uint32_t us);      // or until something comes

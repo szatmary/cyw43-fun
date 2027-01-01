@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // What the code for the Pico uses of the pico-sdk, for a virtual board. build.py makes all the headers of the SDK include this one.
 #pragma once
+#include <errno.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -44,6 +45,7 @@ static inline absolute_time_t make_timeout_time_ms(uint32_t ms) { return vb_us()
 static inline bool time_reached(absolute_time_t t) { return vb_us() >= t; }
 static inline void sleep_us(uint64_t us) { vb_pico_sleep(vb_us() + us); }
 static inline void sleep_ms(uint32_t ms) { vb_pico_sleep(vb_us() + ms * 1000ull); }
+static inline void busy_wait_us(uint32_t us) { sleep_us(us); }
 static inline void tight_loop_contents(void) { vb_step(); }
 bool add_repeating_timer_ms(int32_t ms, bool (*call)(repeating_timer_t *), void *user_data, repeating_timer_t *t);
 
@@ -64,6 +66,10 @@ static inline void __sev(void) { vb_pico_set_event(); }
 static inline bool best_effort_wfe_or_timeout(absolute_time_t t) { return !vb_pico_event(t); }
 struct mallinfo { int uordblks; };
 static inline struct mallinfo mallinfo(void) { return (struct mallinfo){0}; }  // not known here
+
+typedef struct { uint32_t randombit; } rosc_t;
+rosc_t *sdk_rosc(void);  // another bit each time
+#define rosc_hw sdk_rosc()
 
 // ---- For cyw_host.c: pins, PIO and DMA. Only the transfers do something ---------------------------
 

@@ -23,7 +23,7 @@ enum { CHIP, PICO };
 
 static struct side {
     jmp_buf at;
-    uint8_t *stack;
+    uint8_t *stack;        // two of them, the chip has a second one
     bool runs, begun;
     bool sleeps;           // until an interrupt, for the Pico also until `until`
     bool event;            // for WFE of the Pico
@@ -100,14 +100,11 @@ static void enter(void) {
     vb_fail("main() is over");
 }
 
-// Runs side `now` from its beginning
-static _Noreturn void begin(void) {
-    uint8_t *top = sides[now].stack + STACK;
-    sides[now].begun = true;
+_Noreturn void vb_run_on(uint8_t *stack_end, void (*f)(void)) {
 #if defined __aarch64__
-    __asm volatile("mov sp, %0\n mov x29, xzr\n mov x30, xzr\n br %1" ::"r"(top), "r"(enter));
+    __asm volatile("mov sp, %0\n mov x29, xzr\n mov x30, xzr\n br %1" ::"r"(stack_end), "r"(f));
 #elif defined __x86_64__
-    __asm volatile("mov %0, %%rsp\n push $0\n jmp *%1" ::"r"(top), "r"(enter));
+    __asm volatile("mov %0, %%rsp\n push $0\n jmp *%1" ::"r"(stack_end), "r"(f));
 #else
 #error "how to change the stack?"
 #endif
@@ -117,8 +114,9 @@ static _Noreturn void begin(void) {
 static void start(int side) {
     struct side *s = &sides[side];
     if (!s->stack) {
-        s->stack = mmap(NULL, STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        s->stack = mmap(NULL, 2 * STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
         mprotect(s->stack, getpagesize(), PROT_NONE);
+        mprotect(s->stack + STACK, getpagesize(), PROT_NONE);
     }
     *s = (struct side){.stack = s->stack, .runs = true};
     vb_image_reset(side == CHIP ? &vb_chip : &vb_pico);
@@ -201,14 +199,16 @@ static _Noreturn void schedule(void) {
         if (!sides[CHIP].runs)
             vb_outside_wait(until_something());
     }
-    if (!sides[now].begun)
-        begin();
+    if (!sides[now].begun) {  // from its beginning
+        sides[now].begun = true;
+        vb_run_on(sides[now].stack + STACK, enter);
+    }
     _longjmp(sides[now].at, 1);
 }
 
 // The other half may run now. Comes back when it is our turn again
 static void change(void) {
-    int e = errno;  // the Pico uses that of the PC
+    int e = errno;  // the PC's variable is also that of the Pico
     struct side *s = &sides[now];
     if (!_setjmp(s->at))
         _longjmp(scheduler, 1);
@@ -261,6 +261,10 @@ void vb_active(void) {
 void vb_chip_start(void) {
     memset(&chip, 0, sizeof chip);
     start(CHIP);
+}
+
+uint8_t *vb_chip_second_stack(void) {
+    return sides[CHIP].stack + 2 * STACK;
 }
 
 void vb_chip_halt(void) {
@@ -377,7 +381,6 @@ int main(int n, char **a) {
             usage();
     }
     number = strtoul(a[2], NULL, 0) & 255;
-    random_state = (seed + 1) * 0x9e3779b97f4a7c15ull;
     for (int i = 0; i < 4; i++)
         signal((int[]){SIGSEGV, SIGBUS, SIGILL, SIGTRAP}[i], crash);
     signal(SIGTERM, stop);
@@ -389,7 +392,8 @@ int main(int n, char **a) {
     const char *folder = dirname(real);
     load(&vb_chip, folder, "chip.bundle");
     load(&vb_pico, folder, "pico.bundle");
-    vb_outside_begin(a[1], a[3], record, replay);
+    vb_outside_begin(a[1], a[3], record, replay, &seed);
+    random_state = (seed + 1) * 0x9e3779b97f4a7c15ull;
     vb_serial_open();
     start(PICO);
     schedule();

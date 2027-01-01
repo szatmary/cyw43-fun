@@ -38,6 +38,17 @@ static void outside(void *data, size_t bytes) {
         fwrite(data, 1, bytes, tape);
 }
 
+// What goes out must be the same again, or the recording is from another program
+static void same(const void *data, size_t bytes) {
+    uint32_t sum = bytes;
+    for (size_t i = 0; i < bytes; i++)
+        sum = (sum ^ ((const uint8_t *)data)[i]) * 16777619;
+    uint32_t was = sum;
+    outside(&was, sizeof was);
+    if (was != sum)
+        vb_fail("something else happens than in the recording");
+}
+
 static uint64_t clock_us(void) {
     return clock_gettime_nsec_np(CLOCK_MONOTONIC) / 1000;
 }
@@ -89,6 +100,7 @@ bool vb_air_get(air_t *m) {
 
 bool vb_air_put(air_t *m) {
     bool there = true;
+    same(m, AIR_HEAD + m->bytes);
     m->magic = AIR_MAGIC;
     m->us = clock_us();
     channel = m->channel;
@@ -166,6 +178,7 @@ int vb_serial_get(void) {
 
 // As USB on the Pico: if nobody reads for half a second, it is lost
 void vb_serial_put(const char *text, size_t bytes) {
+    same(text, bytes);
     if (replays) {
         fwrite(text, 1, bytes, stdout);
         fflush(stdout);
@@ -186,13 +199,14 @@ void vb_serial_put(const char *text, size_t bytes) {
 
 // ---- Begin and end -------------------------------------------------------------------------------
 
-void vb_outside_begin(const char *air_path, const char *to, const char *record, const char *replay) {
+void vb_outside_begin(const char *air_path, const char *to, const char *record, const char *replay, uint64_t *seed) {
     char path[PATH_MAX];
     int size = AIR_BUFFER;
     folder = to;
     replays = replay;
     if ((record || replay) && !(tape = fopen(record ? record : replay, record ? "wb" : "rb")))
         vb_fail("%s: %s", record ? record : replay, strerror(errno));
+    outside(seed, sizeof *seed);
     if (replays)
         return;
     air = address(air_path);
