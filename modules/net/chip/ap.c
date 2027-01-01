@@ -126,7 +126,7 @@ CYW_CALL(void, ap_down) {
 }
 
 // In network byte order. portal = it is gateway and DNS server too, and every name leads to it
-CYW_CALL(int, ap_up, uint32_t ip, uint32_t mask, bool portal) {
+CYW_CALL(int, ap_up, uint32_t ip, uint32_t mask, bool portal, const uint8_t mac[8]) {
     ap_down();
     if (!dhcp_server_start(&server, lwip_ntohl(ip), lwip_ntohl(mask), portal))
         return NET_E_ARGUMENT;
@@ -134,8 +134,8 @@ CYW_CALL(int, ap_up, uint32_t ip, uint32_t mask, bool portal) {
         netif_add(&net_ap, NULL, NULL, NULL, NULL, net_link_init, ethernet_input);
         net_ap.output = ap_out;
         net_ap.hwaddr_len = 6;
-        memcpy(net_ap.hwaddr, net_interfaces[0]->hwaddr, 6);  // the firmware uses the same for both
     }
+    memcpy(net_ap.hwaddr, mac, 6);
     int e = serve(&dhcp, DHCP_SERVER_PORT, on_dhcp);
     if (e == NET_OK && portal)
         e = serve(&dns, DNS_SERVER_PORT, on_dns);
