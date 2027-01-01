@@ -4,9 +4,20 @@ The result contains the firmware and must not be published."""
 import argparse, hashlib, pathlib, re, struct, subprocess, sys
 
 SDK = pathlib.Path(__file__).resolve().parent.parent
-KNOWN = "dda7d2527e1cc9b1ebdd107d46932643617f6e83040f24cba722cbb0ded8c4a8"
-JUMP, IDLE = 0x1F94, 0x80B4F4  # where the start of the firmware goes over to its idle loop
-PRINT = 0x1988  # a debug print, its room is ours
+# By fingerprint. JUMP: where the start of the firmware goes over to its idle loop. PRINT: a debug print, its room is ours.
+# The others: chip/firmware.h
+KNOWN = {
+    # 7.95.49, w43439A0_7_95_49_00_combined.h
+    "dda7d2527e1cc9b1ebdd107d46932643617f6e83040f24cba722cbb0ded8c4a8": dict(
+        JUMP=0x1F94, PRINT=0x1988, FREE_LIST=0x16000, TO_HOST=0x15D0C, WL=0x15DAC
+    ),
+    # 7.95.61 with Bluetooth, wb43439A0_7_95_49_00_combined.h. All variables lie 0x1a0c higher
+    "5555e0261da2610a500d68c18d895cace0152bbefbf76f4aa683ebce77e3d7eb": dict(
+        JUMP=0x2248, PRINT=0x1994, FREE_LIST=0x17A0C, TO_HOST=0x17718, WL=0x177B8
+    ),
+}
+IDLE = 0x80B4F4
+TO_HOST_ROM = 0x80F6E1  # the function in TO_HOST
 LOADER, MAILBOX, PRINT_END = 0x1A00, 0x1B40, 0x1B90
 
 
@@ -31,14 +42,19 @@ text = a.firmware.read_text()
 image = bytearray(int(x, 16) for x in re.findall(r"0x([0-9a-fA-F]{2})\b", text.split("};")[0]))
 length = {k: int(v) for k, v in re.findall(r"#define (CYW43_\w+_LEN) \((\d+)\)", text)}
 newer = re.search(r"static const unsigned char (\w+_clm)\[.*", text, re.S)  # a newer cyw43-driver has two arrays
-if hashlib.sha256(image[: length.get("CYW43_WIFI_FW_LEN")]).hexdigest() != KNOWN:
-    sys.exit(f"cyw43-fun: {a.firmware} is not the Wi-Fi firmware 7.95.49 that programs with WIFI are made for.")
+at = KNOWN.get(hashlib.sha256(image[: length.get("CYW43_WIFI_FW_LEN")]).hexdigest())
+if not at:
+    sys.exit(f"cyw43-fun: {a.firmware} is not a Wi-Fi firmware that programs with WIFI are made for (7.95.49, or 7.95.61 with Bluetooth).")
+JUMP, PRINT = at["JUMP"], at["PRINT"]
 assert image[JUMP : JUMP + 4] == branch(JUMP, IDLE)
+assert image[PRINT : PRINT + 4] == b"\x2d\xe9\xf0\x4f"  # push {r4-r11, lr}
+assert struct.unpack_from("<I", image, at["TO_HOST"])[0] == TO_HOST_ROM
 
 out = a.out.resolve().parent
 out.mkdir(parents=True, exist_ok=True)
 flags = "-mcpu=cortex-m3 -mthumb -Os -Wall -ffreestanding -nostdlib --param=min-pagesize=0 -Wl,--no-warn-rwx-segments".split()
-subprocess.run([a.gcc, *flags, f"-T{SDK / 'chip/loader.ld'}", SDK / "chip/loader.c", "-o", "loader.elf"], cwd=out, check=True)
+defines = [f"-D{k}={at[k]:#x}" for k in ("FREE_LIST", "TO_HOST", "WL")]
+subprocess.run([a.gcc, *flags, *defines, f"-T{SDK / 'chip/loader.ld'}", SDK / "chip/loader.c", "-o", "loader.elf"], cwd=out, check=True)
 objcopy = re.sub(r"gcc(\.exe)?$", lambda m: "objcopy" + (m[1] or ""), a.gcc)
 subprocess.run([objcopy, "-O", "binary", "loader.elf", "loader.bin"], cwd=out, check=True)
 loader = (out / "loader.bin").read_bytes()
@@ -49,7 +65,6 @@ image[JUMP : JUMP + 4] = branch(JUMP, LOADER)
 rows = "\n".join(",".join(map(str, image[i : i + 32])) + "," for i in range(0, len(image), 32))
 a.out.write_text(
     "// Made by cyw43-fun/tools/wifi_firmware.py. Contains the Wi-Fi firmware, do not publish.\n"
-    "#if CYW43_ENABLE_BLUETOOTH\n#error cyw43-fun: programs with WIFI do not work together with Bluetooth\n#endif\n"
     "static const unsigned char cyw_firmware[] CYW43_RESOURCE_ATTRIBUTE = {\n" + rows + "\n};\n"
     + (
         re.sub(r"(#define cyw43_chipset_firmware_blob) \w+", r"\1 cyw_firmware", newer[0])
