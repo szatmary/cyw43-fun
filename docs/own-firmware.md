@@ -71,8 +71,12 @@ ROM of the chip, whose functions for radio, AES and SHA-1 we call, and one table
 | **main loop** | everything else: opening frames, TCP/IP, TLS, joining | may take long. One step of TLS takes up to 63 ms, and the radio goes on meanwhile |
 
 The time limit comes from Wi-Fi: an acknowledgement must begin 10 us after the end of a frame. The CPU prepares it while the
-frame is still on air. The longest time between two looks fell from 21 to 10 us (measured) since the DMA writes straight
-into the packets.
+frame is still on air. A look does not wait for a frame: it reads what has come, works out when the head or the end is due, and returns. Only
+for the last 20 us it stays. So the main loop goes on while a frame is on air, and the longest time between two looks is 10 to 12 us (measured).
+
+**Our answers begin about 5 us late** (measured, with the older code too). The MAC gives the last 40 or so bytes of a frame at 24 Mb/s only
+in the 10 us after the signal has gone. Then the CPU knows the checksum, 12 us after the end, but the transmitter must be told within 7. The
+access points we tried accept it, but of the answers 5 to 10 % never get on air. Only a MAC that answers by itself can be on time.
 
 They exchange only addresses of blocks in a queue, and counters with one writer each.
 
@@ -199,7 +203,7 @@ firmware.
 | | temperature, power saving | missing |
 | joining | WPA2, mixed WPA/WPA2, in the chip, coming back | board: after 2 and 12 s without the access point, and the Pico did nothing |
 | | new keys for the frames to everybody, and for ours | board: 44 and 27 new keys, one each second, all answered |
-| main loop | a round should be short | open: up to 134 ms were measured at home without TLS, 114 of them in the interrupt |
+| main loop | a round should be short | board: at most 2 to 6 ms in all runs without TLS, up to 190 ms before. The CPU had waited in the interrupt for each frame |
 | | WPA3, open networks, roaming | missing |
 | pool | received packets and data to send | board: the same run, all blocks came back. Never without a free one |
 | | TLS records | planned |
@@ -213,7 +217,7 @@ firmware.
 
 ## Next, from the bottom up
 
-1. Less time in the interrupt, which makes a round of the main loop long.
+1. The time that we reserve on air, and the rate of our answers.
 2. Waiting with a signal, then sleep.
 3. TLS records in the pool.
 4. HTTP and MQTT on all of this.

@@ -144,7 +144,7 @@ static int long_one(const uint8_t *b, bool ours) {
     return f[4] & 1 && have_place() ? CHECK : DROP;
 }
 
-enum { NOTHING, HEARD, ACK };
+enum { NOTHING, HEARD, ACK, PART };  // PART: the rest of it is still on air
 
 static int give(const uint8_t *f, uint32_t bytes, bool ours, uint8_t opened, int8_t dbm) {
     if (f[0] == 0xd4)
@@ -177,88 +177,136 @@ static bool foreign(const uint8_t *f, bool ours) {  // nobody here wants it
     return searching() ? f[0] != 0x80 : !same(f + 10, home) || !(ours || f[4] & 1);
 }
 
-// One look. If a frame for us is on air, it stays until that has ended and is answered
-static int hear(void) {
-    static bool skips;  // a frame for somebody else is on air
-    static uint32_t since;
+static uint32_t bits_per_10us(const uint8_t *p) {  // of the frame, from the PLCP header
+    static const uint8_t mbit[8] = {48, 24, 12, 6, 54, 36, 18, 9};
+    return mac_is_ofdm(p) ? 10 * mbit[p[0] & 7] : p[0] ? p[0] : 1;
+}
+
+// The frame that comes in. Between two looks the CPU does something else, and it stays only for the last STAY us
+// before something has to be done: an answer must begin 10 us after the end
+enum { STAY = 20, LAG = 6, LONGEST_US = 25000, MHZ = 96 };  // LAG: bytes, MAC_RX_BYTES is about 4 behind
+enum { REST_US = 20 };  // after the signal the last bytes still come, with OFDM for about 10 us
+static struct {
+    enum { QUIET, SKIPPED, COMES } is;
+    bool timed, asked, ours;
+    uint8_t opened;     // the number of the key, 0 = not by the MAC
+    int way;
+    uint32_t bytes;     // of all of it, from its PLCP header
+    uint32_t since;     // us
+    uint32_t due;       // us, its head is there, later: its end
+    uint32_t words, c;  // read, and their checksum
+} in;
+
+static void due_after(const uint8_t *b, uint32_t bytes) {  // that many, with the 2 before the PLCP header
+    int32_t left = bytes - 2 - LAG - REG16(MAC_RX_BYTES);
+    left = left > 0 ? left * 80 / bits_per_10us(b + 2) : 0;
+    in.due = cyw_time_us() + (left < LONGEST_US ? left : LONGEST_US);
+}
+
+static bool too_early(void) {
+    return (int32_t)(in.due - cyw_time_us()) > STAY;
+}
+
+static int hear(void) {  // one look
     static uint32_t w[ROOM / 4 + 1];
     const uint8_t *b = (const uint8_t *)w, *f = b + HEAD;
-    uint32_t s = REG16(MAC_RX_STATUS), t, i = 0, bytes, c = ~0u;
-    bool ours = false, asked = false, good, there = true;
-    int way = DROP;
-    if (skips) {
-        if (s & SIGNAL && cyw_time_us() - since < 25000)
+    uint32_t s = REG16(MAC_RX_STATUS), bytes;
+    bool good, there = true;
+    if (in.is == SKIPPED) {
+        if (s & SIGNAL && cyw_time_us() - in.since < LONGEST_US)
             return NOTHING;
-        skips = false;
+        in.is = QUIET;
         mac_drop();
         return HEARD;
     }
-    if (!(s & SIGNAL))
-        return NOTHING;
-    t = cyw_time_us();
-    while ((s & (SIGNAL | HEADER)) == SIGNAL)
-        s = REG16(MAC_RX_STATUS);
-    if (!(s & SIGNAL))
-        return HEARD;
-    REG16(MAC_RX_TO) = BUFFER;
-    REG16(MAC_RX_MOST) = ROOM;
-    REG16(MAC_RX_QUEUE) = 0x40;
-    REG32(MAC_MEM_ADDR) = 0x02010000 | BUFFER / 2;  // goes on by itself with every word that is read
-    for (bool more = true;;) {
-        if (more)
-            more = REG16(MAC_RX_STATUS) & SIGNAL && cyw_time_us() - t < 25000;
-        if (way != DROP) {
-            if (more)
-                continue;
-            break;
-        }
-        bytes = REG16(MAC_RX_BYTES) + 2;
-        if (!more && (bytes < HEAD + 14 || bytes > ROOM)) {
-            mac_drop();
-            count.bad++;
+    if (in.is == QUIET) {
+        if (!(s & SIGNAL))
+            return NOTHING;
+        in = (typeof(in)){.since = cyw_time_us(), .way = DROP, .c = ~0u};
+        while ((s & (SIGNAL | HEADER)) == SIGNAL)
+            s = REG16(MAC_RX_STATUS);
+        if (!(s & SIGNAL))
             return HEARD;
-        }
-        uint32_t end = more ? (bytes > 6 ? (bytes - 3) / 4 : 0) : (bytes + 3) / 4;  // the last are on their way
-        end = end > ROOM / 4 ? ROOM / 4 : end;
-        if (!asked && end > ASK)
-            end = ASK;
-        if (i == end && !more && asked)
-            break;
-        for (; i < end; i++) {
-            w[i] = REG32(MAC_MEM_DATA);
-            uint32_t k = bytes - 4 * i;
-            if (i >= HEAD / 4)
-                c = crc(c, w + i, k < 4 ? k : 4);
-        }
-        if (i == ASK && !asked) {
-            asked = true;
-            ours = wants_answer(f) && have_place();  // without room it must not be acknowledged, then it comes again
-            if (more && foreign(f, ours)) {
-                skips = true, since = t;
+        REG16(MAC_RX_TO) = BUFFER;
+        REG16(MAC_RX_MOST) = ROOM;
+        REG16(MAC_RX_QUEUE) = 0x40;
+        in.is = COMES;
+    } else if (!(s & SIGNAL))
+        in.ours = false;  // the end was missed, and with it the time for an answer
+    REG32(MAC_MEM_ADDR) = 0x02010000 | (BUFFER / 2 + in.words);  // goes on by itself with every word that is read
+    // From its end on 7 us are left for the answer, so nothing slow may be in here, as cyw_time_us()
+    uint32_t words = in.words, c = in.c, from = cyw_cycles(), gone = 0;
+    for (bool stays = false;;) {
+        bool more = REG16(MAC_RX_STATUS) & SIGNAL && cyw_cycles() - from < LONGEST_US * MHZ;
+        if (!more && !gone)
+            gone = cyw_cycles() | 1;
+        if (in.way == DROP) {
+            bytes = REG16(MAC_RX_BYTES) + 2;
+            bool all = gone && ((in.timed && bytes >= in.bytes) || cyw_cycles() - gone > REST_US * MHZ);
+            if (all && (bytes < HEAD + 14 || bytes > ROOM)) {
+                in.is = QUIET;
+                mac_drop();
+                count.bad++;
                 return HEARD;
             }
-            if (ours)
+            uint32_t end = all ? (bytes + 3) / 4 : bytes > 6 ? (bytes - 3) / 4 : 0;  // the last are on their way
+            end = end > ROOM / 4 ? ROOM / 4 : end;
+            if (!in.asked && end > ASK)
+                end = ASK;
+            if (words == end && all && in.asked)
+                break;
+            for (; words < end; words++) {
+                uint32_t k = bytes - 4 * words;
+                w[words] = REG32(MAC_MEM_DATA);
+                if (words >= HEAD / 4)
+                    c = crc(c, w + words, k < 4 ? k : 4);
+            }
+        } else if (!more)
+            break;
+        if (words >= HEAD / 4 && !in.timed) {
+            in.timed = true;
+            in.bytes = HEAD + length(b + 2);
+            due_after(b, 4 * ASK + 3);
+        }
+        if (words == ASK && !in.asked) {
+            in.asked = true, stays = false;
+            in.ours = wants_answer(f) && have_place();  // without room it must not be acknowledged, then it comes again
+            if (more && foreign(f, in.ours)) {
+                in.is = SKIPPED;
+                return HEARD;
+            }
+            if (in.ours)
                 load_answer(b);
-            if (HEAD + length(b + 2) > ROOM)
-                way = long_one(b, ours);
-            if (way == OPEN)
+            due_after(b, in.bytes);
+            if (in.bytes > ROOM)
+                in.way = long_one(b, in.ours);
+            if (in.way == OPEN) {
+                in.opened = key_number;
                 cyw_ccmp_go_on(aes_key, mac_is_ofdm(b + 2), next, sizeof *next);
-            else if (way == CHECK)
+            } else if (in.way == CHECK)
                 cyw_rx_go_on(next, sizeof *next);
         }
+        if (more && in.timed && !stays) {
+            if (too_early()) {
+                in.words = words, in.c = c;
+                return PART;
+            }
+            stays = true;
+        }
     }
-    if (way == DROP) {
+    in.is = QUIET;
+    if (in.way == DROP) {
         good = c == GOOD;
-        if (good && ours)
+        if (good && in.ours)
             REG16(MAC_TX_CONTROL) = ANSWER;
     } else {
         // If it is good but does not come, it was answered all the same. TCP asks for it again
-        good = way == OPEN ? cyw_ccmp_end(ANSWER) : (cyw_rx_end(), true);
-        for (t = cyw_time_us(); !(there = cyw_rx_there()) && cyw_time_us() - t < 60;) {
+        good = in.way == OPEN ? cyw_ccmp_end(in.ours ? ANSWER : 0) : (cyw_rx_end(), true);
+        for (uint32_t t = cyw_time_us(); !(there = cyw_rx_there()) && cyw_time_us() - t < 60;) {
         }
-        if (way == OPEN)
+        if (in.way == OPEN)
             cyw_ccmp_stop();
-        f = next->data, bytes = HEAD + length(b + 2);
+        f = next->data, bytes = in.bytes;
     }
     int8_t dbm = REG16(MAC_RX_RSSI);
     mac_drop();
@@ -267,16 +315,16 @@ static int hear(void) {
         count.missing++;
         return HEARD;
     }
-    if (way == CHECK)
+    if (in.way == CHECK)
         good = crc(~0u, (const uint32_t *)f, bytes - HEAD) == GOOD;
     if (!good) {
         count.bad++;
         return HEARD;
     }
     count.good++;
-    if (ours && mac_on_air(100, 15000))
+    if (in.ours && mac_on_air(100, 15000))
         count.acknowledged++;
-    return give(f, bytes - HEAD - 4, ours, way == OPEN ? key_number : 0, dbm);
+    return give(f, bytes - HEAD - 4, in.ours, in.opened, dbm);
 }
 
 // ---- sending -----------------------------------------------------------------------------------
@@ -389,6 +437,8 @@ static void turn(void) {
         return;
     }
     int what = hear();
+    if (what == PART)
+        return;
     if (step == ANSWER_COMES) {
         if (what == ACK)
             over(tries);
@@ -415,6 +465,9 @@ CYW_CALL(int, tune, uint32_t channel) {  // 1 to 13
     cyw_ccmp_stop();
     int e = cyw_radio_tune(2407 + 5 * channel);
     mac_drop();
+    if (in.is == COMES && in.way != DROP)
+        cyw_rx_start();  // without its end
+    in.is = QUIET;
     return e < 0 ? e : CYW_OK;
 }
 
