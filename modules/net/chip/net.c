@@ -649,8 +649,27 @@ static void on_name(const char *text, const ip_addr_t *found, void *arg) {
     name.state = found ? NAME_FOUND : NAME_UNKNOWN;
 }
 
+// lwIP sends any name; a server does not answer one with an empty part or one longer than 63, and the Pico would wait
+static bool valid_name(const char *text) {
+    for (uint32_t part = 0;; text++) {
+        if (*text && *text != '.') {
+            part++;
+            continue;
+        }
+        if (!part || part > 63)
+            return false;
+        if (!*text || !text[1])  // a name may end with a dot
+            return true;
+        part = 0;
+    }
+}
+
 CYW_CALL(int, resolve, const char text[CYW_NET_NAME]) {
     ip_addr_t a;
+    if (!valid_name(text)) {
+        name.state = NAME_UNKNOWN;
+        return NET_OK;
+    }
     name.state = NAME_WAITS;
     asked++;
     err_t e = dns_gethostbyname(text, &a, on_name, (void *)(uintptr_t)asked);
