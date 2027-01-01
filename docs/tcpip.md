@@ -365,6 +365,6 @@ These numbers compare the two; they do not tell what the radio and the bus allow
 1. `KEEP_FREE` in `pico/bus/cyw_wifi.c` leaves 56 KB of the heap to the firmware. Measured by others: 251 KB are free without
    a program, transfers take at most 7 to 9 KB, an open access point 6 to 9 KB. So perhaps 30 KB more could be used. That
    needs measurements with access point and stations, TLS, Bluetooth and long runs first.
-2. TLS records in the pool, then MQTT with `CYW_NET_TIGHT`.
+2. MQTT with `CYW_NET_TIGHT`, and TLS records of 16 KB with the vendor firmware.
 3. IGMP, and multicast DNS above it.
 4. Take the place of lwIP in the normal build, once it has run long enough on boards against many other sides.
