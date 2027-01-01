@@ -1,24 +1,20 @@
 #include "wpa.h"
 #include <string.h>
 #include "ccmp.h"
-#include "mbedtls/md.h"
-#include "mbedtls/nist_kw.h"
-#include "mbedtls/pkcs5.h"
-#include "pico/rand.h"
 #include "tkip.h"
+#include "wpa_crypto.h"
+#ifndef CYW_NET_BARE
+#include "mbedtls/pkcs5.h"
+#endif
 
 enum { GROUP_CIPHER = 7, TKIP = 2 };  // where rsn has the cipher of the frames to everybody
 enum { ACK = 0x80, MIC = 0x100, SECURE = 0x200, ENCRYPTED = 0x1000, PAIR = 8, INSTALL = 0x40 };
 enum { INFO = 5, COUNTER = 9, NONCE = 17, PROOF_AT = 81, LENGTH = 97, DATA = 99 };  // in a message about keys
 
-static uint8_t pmk[32], ptk[60], wanted[16], ap[6], me[6], rsn[22], offer[2 + 255], mine[32], theirs[32],
+static uint8_t seed[32], pmk[32], ptk[60], wanted[16], ap[6], me[6], rsn[22], offer[2 + 255], mine[32], theirs[32],
     counter[8];
 static bool counted, made;  // made: ptk is from message 1 of this try, not old and not zeros
 bool wpa_ready;
-
-static void hmac(const uint8_t *key, uint32_t n, const uint8_t *p, uint32_t bytes, uint8_t out[20]) {
-    mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA1), key, n, p, bytes, out);
-}
 
 static bool same(const uint8_t *a, const uint8_t *b, uint32_t n) {
     uint8_t x = 0;
@@ -27,6 +23,7 @@ static bool same(const uint8_t *a, const uint8_t *b, uint32_t n) {
     return !x;
 }
 
+#ifndef CYW_NET_BARE
 void wpa_password(const char *network, const char *password) {
     mbedtls_md_context_t md;
     mbedtls_md_init(&md);
@@ -35,19 +32,27 @@ void wpa_password(const char *network, const char *password) {
                               strlen(network), 4096, 32, pmk);
     mbedtls_md_free(&md);
 }
+#endif
 
 void wpa_pmk(const uint8_t key[32]) {
     memcpy(pmk, key, 32);
 }
 
+void wpa_seed(const uint8_t s[32]) {
+    memcpy(seed, s, 32);
+}
+
 static void draw(void) {  // our random number, the same until the keys are there: message 1 may come twice
-    for (int i = 0; i < 4; i++) {
-        uint64_t v = get_rand_64();
-        memcpy(mine + 8 * i, &v, 8);
+    static uint32_t count;
+    uint8_t out[20];
+    for (uint32_t i = 0; i < 32; i += 16) {
+        count++;
+        hmac(seed, 32, (const uint8_t *)&count, sizeof count, out);
+        memcpy(mine + i, out, 16);
     }
 }
 
-void wpa_begin(const uint8_t a[6], const uint8_t m[6], const uint8_t *r, const uint8_t *o) {
+void wpa_begin(const uint8_t a[6], const uint8_t m[6], const uint8_t r[22], const uint8_t *o) {
     memcpy(ap, a, 6), memcpy(me, m, 6), memcpy(rsn, r, sizeof rsn), memcpy(offer, o, 2 + o[1]);
     wpa_ready = counted = made = false;
     memset(ptk, 0, sizeof ptk);
@@ -71,19 +76,30 @@ static void make_keys(void) {  // KCK, KEK and the key for the frames, 16 bytes 
     made = true;
 }
 
+// The key wrap of AES (RFC 3394) with the second part of ptk, backwards. Gives n - 8 bytes, or false if somebody changed it
+static bool unwrap(const uint8_t *in, uint32_t n, uint8_t *out) {
+    static const uint8_t right[8] = {0xa6, 0xa6, 0xa6, 0xa6, 0xa6, 0xa6, 0xa6, 0xa6};
+    uint8_t block[16] __attribute__((aligned(4)));
+    uint32_t parts = n / 8 - 1;
+    back_t b;
+    back_begin(&b, ptk + 16);
+    memcpy(block, in, 8), memcpy(out, in + 8, n - 8);
+    for (uint32_t step = 6 * parts; step; step--) {
+        uint8_t *part = out + (step - 1) % parts * 8;
+        block[7] ^= step;  // at most 186
+        memcpy(block + 8, part, 8);
+        back(&b, block);
+        memcpy(part, block + 8, 8);
+    }
+    return same(block, right, 8);
+}
+
 // From the encrypted part of a message. first: it is the one that also has to repeat the offer
 static bool group_key(const uint8_t *in, uint32_t n, bool first) {
     uint8_t d[256];
-    size_t bytes;
-    mbedtls_nist_kw_context kw;
-    if (n > sizeof d || n < 24)
+    if (n > sizeof d || n < 24 || n % 8 || !unwrap(in + DATA, n, d))
         return false;
-    mbedtls_nist_kw_init(&kw);
-    mbedtls_nist_kw_setkey(&kw, MBEDTLS_CIPHER_ID_AES, ptk + 16, 128, 0);
-    int e = mbedtls_nist_kw_unwrap(&kw, MBEDTLS_KW_MODE_KW, in + DATA, n, d, &bytes, sizeof d);
-    mbedtls_nist_kw_free(&kw);
-    if (e)
-        return false;
+    uint32_t bytes = n - 8;
     static const uint8_t type[4] = {0, 0x0f, 0xac, 1};
     uint32_t key_bytes = rsn[GROUP_CIPHER] == TKIP ? TKIP_KEY : 16;
     const uint8_t *key = NULL;

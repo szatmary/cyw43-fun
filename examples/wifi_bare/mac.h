@@ -16,5 +16,5 @@ bool mac_send(const uint8_t *f, uint32_t bytes, bool fast);  // puts it into the
 void mac_poll(void);
 
 // The program has these two. They run where mac_poll() does
-wmac_frame_t *mac_place(void);          // for the next frame, NULL = no room
-void mac_take(const wmac_frame_t *m);   // it is complete
+wmac_frame_t *mac_place(void);    // for a frame, NULL = no room. wmac.c has one of them at most
+void mac_take(wmac_frame_t *m);   // it is complete

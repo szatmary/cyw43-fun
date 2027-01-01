@@ -6,9 +6,9 @@
 //
 //     static uint8_t room[CYW_RX_FRAME + 1600] __attribute__((aligned(16)));
 //     cyw_radio_start();
-//     cyw_rx_start(room, sizeof room);       // once
+//     cyw_rx_start();                        // once
 //     ... a frame is being received, MAC_RX_QUEUE = 0x40, its first 24 bytes are in shared memory
-//     cyw_rx_go_on();                        // must be called before the frame ends
+//     cyw_rx_go_on(room, sizeof room);       // must be called before the frame ends
 //     ... MAC_RX_STATUS reports the end of the frame
 //     cyw_rx_end();                          // starts the DMA, about 12 us for 1500 bytes
 //     while (!cyw_rx_there()) ...            // up to 60 us; on timeout call cyw_rx_start() again
@@ -23,12 +23,11 @@
 
 enum { CYW_RX_FRAME = 44 };  // offset of the frame in the buffer; the PLCP header is 6 bytes before it
 
-// Sets the receive buffer, aligned to 16 bytes. The longest frame, including its checksum, is
-// bytes - CYW_RX_FRAME. Check the length in the PLCP header and do not call cyw_rx_go_on() for
-// longer frames.
-void cyw_rx_start(void *room, uint32_t bytes);
-// Passes the current frame to the DMA. Until cyw_rx_there() returns true, only cyw_ccmp_end() can
-// transmit.
-void cyw_rx_go_on(void);
+void cyw_rx_start(void);
+// Passes the current frame to the DMA. room: for this frame, aligned to 16 bytes. The longest frame, including its
+// checksum, is bytes - CYW_RX_FRAME. Check the length in the PLCP header, and do not call this for longer frames. Until
+// cyw_rx_there() returns true, only cyw_ccmp_end() can transmit.
+void cyw_rx_go_on(void *room, uint32_t bytes);
+void cyw_rx_to(void *room, uint32_t bytes);  // the part of it that cyw_ccmp_go_on() needs
 void cyw_rx_end(void);
 bool cyw_rx_there(void);  // the whole frame is in the buffer and the transmitter is available

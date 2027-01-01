@@ -8,7 +8,7 @@
 // Receiving requires cyw_rx.h, so it works only for frames longer than 512 bytes:
 //
 //     ... a frame for this device, longer than 512 bytes, its first 24 bytes are in shared memory
-//     cyw_ccmp_go_on(key, ofdm);             // instead of cyw_rx_go_on()
+//     cyw_ccmp_go_on(key, ofdm, room, sizeof room);  // instead of cyw_rx_go_on()
 //     ... the acknowledgement is loaded, MAC_RX_STATUS reports the end of the frame
 //     good = cyw_ccmp_end(MAC_TX_CONTROL_START_M | MAC_TX_CONTROL_CHECKSUM_M);  // sends it if valid
 //     while (!cyw_rx_there()) ...            // up to 60 us; on timeout call cyw_rx_start() again
@@ -27,7 +27,7 @@
 #include "cyw_rx.h"
 
 // key: 16 bytes in their original order. ofdm: true for 6 to 54 Mb/s, false for 1 to 11 Mb/s
-void cyw_ccmp_go_on(const uint16_t key[8], bool ofdm);
+void cyw_ccmp_go_on(const uint16_t key[8], bool ofdm, void *room, uint32_t bytes);
 // answer: value written to MAC_TX_CONTROL if the MIC is valid, 0 = no acknowledgement. Returns
 // false if the MIC is invalid (wrong key or modified frame).
 bool cyw_ccmp_end(uint32_t answer);

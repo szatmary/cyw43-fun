@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Between net.c and the radio without vendor firmware, examples/wifi_bare/wmac.c. An EXPERIMENT, see
 // docs/net-without-firmware.md. A timer interrupt looks for frames, acknowledges them and sends those that wait. The main
-// loop opens what came and fills the queue for sending. Joining and keys are the work of the Pico.
+// loop opens what came and fills the queue for sending. join.c and wpa.c run there too, so the board gets new keys and
+// comes back into its network while the Pico does nothing.
 #include <string.h>
 #ifdef CYW_NET_TIGHT
 #include "../chip/loop.h"
@@ -13,20 +14,20 @@ enum { PACKETS = TIP_BLOCKS };
 enum { PACKETS = 8 };
 #endif
 #include "ccmp.h"
+#include "join.h"
 #include "link.h"
 #include "mac.h"
+#include "radio.h"
+#include "wpa.h"
 
 enum { HEAD = 24, LLC = 6, ETHERNET = 12 };  // the last without the type
-enum { BEACON = 0x80, DATA = 0x08, TO_NET = 1, FROM_NET = 2, MORE = 4, HIDDEN = 0x40 };
 enum { LOOK_US = 10, FAST = 1, QUEUE = 64 };  // the shortest frames for us need an answer 42 us after they begin
 
-CYW_QUEUE(wmac_frame_t, to_pico, 4);
 CYW_SHARED(link_count_t, radio);
-static uint8_t me[6], home[6];  // home: the access point
+CYW_SHARED(link_joined_t, joined);
 static wmac_frame_t *volatile queue[QUEUE];  // those that have come
 static volatile uint32_t queue_in, queue_out;
 _Static_assert((int)QUEUE >= (int)PACKETS, "");
-static bool keyed;          // the keys of this access point are there
 static volatile bool busy;  // the main loop has the radio
 static uint32_t looked;     // cycles, end of the last look
 
@@ -58,17 +59,15 @@ static void packets_begin(void) {
     unused_count = PACKETS;
 }
 #endif
-static wmac_frame_t *place;  // for the next frame
 
 wmac_frame_t *mac_place(void) {
-    if (!place && !(place = packet_new()))
-        radio.full++;
-    return place;
+    wmac_frame_t *m = packet_new();
+    radio.full += !m;
+    return m;
 }
 
-void mac_take(const wmac_frame_t *m) {  // the one from mac_place()
-    queue[queue_in % QUEUE] = place;
-    place = NULL;
+void mac_take(wmac_frame_t *m) {
+    queue[queue_in % QUEUE] = m;
     publish();
     queue_in++;
 }
@@ -98,7 +97,29 @@ static void give_radio(void) {
     busy = false;
 }
 
-static bool transmit(uint8_t *f, uint32_t bytes, bool fast) {  // false = the queue is full
+// ---- For join.c ---------------------------------------------------------------------------------
+
+void radio_tune(uint32_t channel) {
+    take_radio();
+    int e = tune(channel);
+    give_radio();
+    if (e)
+        joined.error = e;
+}
+
+void radio_slot(bool is_short) {
+    take_radio();
+    slot(is_short);
+    give_radio();
+}
+
+void radio_join(const uint8_t address[6]) {
+    take_radio();
+    join(address);
+    give_radio();
+}
+
+bool radio_send(uint8_t *f, uint32_t bytes, bool fast) {  // false = the queue is full
     static uint16_t number;
     number += 16;
     memcpy(f + 22, &number, 2);
@@ -114,14 +135,12 @@ static uint8_t *const ethernet_out = out + HEAD + CCMP_HEAD + LLC - ETHERNET;  /
 static bool send_ethernet(uint8_t *ethernet, uint32_t bytes) {
     static const uint8_t llc[LLC] = {0xaa, 0xaa, 3};
     uint8_t to[6], *f = ethernet - (ethernet_out - out);
-    if (!keyed)
+    if (!join_up())
         return false;
     memcpy(to, ethernet, 6);  // the places overlap
-    memset(f, 0, HEAD);
-    f[0] = DATA, f[1] = TO_NET, f[2] = 0x3a, f[3] = 1;  // how long the acknowledgement takes after it, us
-    memcpy(f + 4, home, 6), memcpy(f + 10, me, 6), memcpy(f + 16, to, 6);
+    join_head(f, to);
     memcpy(f + HEAD + CCMP_HEAD, llc, LLC);
-    return transmit(f, ccmp_seal(f, LLC + bytes - ETHERNET), FAST);
+    return radio_send(f, ccmp_seal(f, LLC + bytes - ETHERNET), FAST);
 }
 
 #ifdef CYW_NET_TIGHT
@@ -143,7 +162,7 @@ bool link_back(uint8_t *frame, uint32_t bytes) {  // only copied into the memory
 err_t link_out(struct netif *n, struct pbuf *p) {
     if (p->tot_len < ETHERNET + 2 || p->tot_len > 1514)
         return ERR_VAL;
-    if (!keyed)
+    if (!join_up())
         return ERR_IF;
     pbuf_copy_partial(p, ethernet_out, p->tot_len, 0);
     if (send_ethernet(ethernet_out, p->tot_len)) {
@@ -160,39 +179,30 @@ static bool net_input(uint8_t *frame, uint32_t bytes, uint32_t room, void *packe
 }
 #endif
 
-static bool got(wmac_frame_t *m) {  // true = it is kept
-    uint8_t *f = m->data, *p = f + HEAD + CCMP_HEAD;
-    if ((f[0] & 0x0c) == DATA && f[1] & HIDDEN) {
-        if ((f[0] & 0xcf) != DATA || (f[1] & 3) != FROM_NET || f[1] & MORE || f[22] & 15)
-            return false;  // pieces of a frame are not put together
-        int n = ccmp_open(f, m->bytes, m->opened);
-        if (n < LLC + 2)
-            return false;
-        if (p[LLC] != 0x88 || p[LLC + 1] != 0x8e) {
-            static const uint8_t llc[LLC] = {0xaa, 0xaa, 3};
-            if (memcmp(p, llc, LLC))
-                return false;
-            uint8_t *ethernet = p + LLC - ETHERNET;
-            memcpy(ethernet + 6, f + 16, 6);  // from. First, the places overlap
-            memcpy(ethernet, f + 4, 6);
-            uint32_t bytes = ETHERNET + n - LLC;
-            return net_input(ethernet, bytes, m->data + sizeof m->data - (ethernet + bytes), m);
-        }
-        m->opened = true;  // a message about keys
-    }
-    // While the Pico is busy its queue must have room for more than beacons
-    if (f[0] != BEACON || to_pico.queue.in == *(volatile uint32_t *)&to_pico.queue.out)
-        cyw_push(to_pico, m);
-    return false;
+bool join_packet(wmac_frame_t *m, uint8_t *content, uint32_t bytes) {
+    uint8_t *ethernet = content + LLC - ETHERNET;
+    memcpy(ethernet + 6, m->data + 16, 6);  // from. First, the places overlap
+    memcpy(ethernet, m->data + 4, 6);
+    bytes += ETHERNET - LLC;
+    return net_input(ethernet, bytes, m->data + sizeof m->data - (ethernet + bytes), m);
+}
+
+void join_link(bool up) {
+    int e = net_link(up);
+    if (e)
+        joined.error = e;
 }
 
 void link_round(void) {
     while (queue_in != queue_out) {
         wmac_frame_t *m = queue[queue_out % QUEUE];
         queue_out++;
-        if (!got(m))
+        if (!join_frame(m))
             give_back(m);
     }
+    join_step();
+    joined.channel = join_channel, joined.dbm = join_dbm;
+    joined.up = join_up();
 }
 
 bool link_idle(void) {
@@ -217,62 +227,28 @@ uint32_t cyw_stack_left(void) {
 
 // ---- For the Pico -------------------------------------------------------------------------------
 
-CYW_CALL(int, radio_start, const uint8_t address[6], int dbm) {
-    memcpy(me, address, 6);
+CYW_CALL(int, radio_start, const link_start_t *s) {
     mark_stack();
     packets_begin();
-    int e = start(address, dbm);
+    int e = start(s->address, WMAC_DBM);
+    join_begin(s->address);
+    wpa_seed(s->seed);
     looked = cyw_cycles();
     cyw_timer(LOOK_US, look);
     return e;
 }
 
-CYW_CALL(int, radio_tune, uint32_t channel) {
-    take_radio();
-    int e = tune(channel);
-    give_radio();
-    return e;
+CYW_CALL(void, radio_leave) {
+    join_leave();
+    joined = (link_joined_t){0};
 }
 
-CYW_CALL(void, radio_slot, bool is_short) {
-    take_radio();
-    slot(is_short);
-    give_radio();
-}
-
-CYW_CALL(void, radio_join, const uint8_t address[6]) {
-    take_radio();
-    memcpy(home, address, 6);
-    keyed = false;
-    join(address);
-    give_radio();
-}
-
-CYW_CALL(void, radio_forget) {
-    keyed = false;
-    ccmp_forget();
-}
-
-CYW_CALL(void, radio_key, const link_key_t *k) {
-    if (k->bytes > sizeof k->key)
-        return;
-    take_radio();
-    ccmp_key(k->which, k->key, k->bytes, k->last);
-    keyed |= k->which == CCMP_PAIR;
-    give_radio();
+CYW_CALL(void, radio_enter, const link_network_t *n) {
+    radio_leave();
+    wpa_pmk(n->key);
+    join_network(n->name);
 }
 
 CYW_CALL(void, radio_count, wmac_count_t *c) {  // of wmac.c
     *c = count;
-}
-
-// As send() in wmac.c, but the numbers of the frame come from here, where those of net.c come from too
-CYW_CALL(int, radio_send, const uint8_t frame[WMAC_MOST], uint32_t bytes, uint32_t fast) {
-    static uint8_t f[WMAC_MOST];
-    if (bytes > WMAC_MOST)
-        return 0;
-    memcpy(f, frame, bytes);
-    if (f[1] & HIDDEN)
-        bytes = ccmp_seal(f, bytes - HEAD - CCMP_HEAD - CCMP_PROOF);
-    return transmit(f, bytes, fast);
 }

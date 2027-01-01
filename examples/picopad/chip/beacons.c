@@ -101,7 +101,7 @@ static void hear(void) {  // a frame is on air
     bool go = (b[HEAD] == 0x80 || b[HEAD] == 0x50) && bytes > 40 && bytes <= MOST &&
               REG16(MAC_RX_STATUS) & MAC_RX_STATUS_SIGNAL_M;
     if (go)
-        cyw_rx_go_on();
+        cyw_rx_go_on(room, sizeof room);
     while (REG16(MAC_RX_STATUS) & MAC_RX_STATUS_SIGNAL_M && cyw_time_us() - t < 25000) {
     }
     int dbm = (int8_t)REG16(MAC_RX_RSSI);
@@ -111,7 +111,7 @@ static void hear(void) {  // a frame is on air
         while (!cyw_rx_there() && cyw_time_us() - t < 60) {
         }
         if (!cyw_rx_there())
-            cyw_rx_start(room, sizeof room);
+            cyw_rx_start();
         else if (crc(room + CYW_RX_FRAME, bytes) == 0xdebb20e3) {
             count.good++;
             parse(room + CYW_RX_FRAME, bytes, dbm);
@@ -141,7 +141,7 @@ CYW_CALL(int, start, uint32_t channel) {  // 1 to 13, 0 = all in turn
     }
     REG32(MAC_CONTROL) = 0x04000400 | MAC_CONTROL_SHARED_M;
     REG16(MAC_RX_EXPECT) = 0;
-    cyw_rx_start(room, sizeof room);
+    cyw_rx_start();
     wanted = channel;
     on = true;
     return tune(channel ? channel : 1);

@@ -18,6 +18,7 @@
 #include "lwip/tcp.h"
 #include "pico/stdlib.h"
 #include "wifi.h"
+#include "wmac.h"  // made from wmac.c
 
 // ---- ping --------------------------------------------------------------------------------------
 

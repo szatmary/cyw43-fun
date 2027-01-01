@@ -60,10 +60,6 @@ bool platform_read_line(char *line, size_t size) {
         int c = getchar_timeout_us(10000);
         if (c == PICO_ERROR_TIMEOUT) {
             cyw_print_log();
-#if CYW_NET_BARE
-            cyw_net_info_t info;
-            cyw_net_info(&info);  // joining needs the calls
-#endif
         } else if (c == '\n') {
             line[n] = 0;
             return whole;

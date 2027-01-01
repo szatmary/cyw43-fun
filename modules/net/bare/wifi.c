@@ -1,78 +1,57 @@
 // SPDX-License-Identifier: MIT
-// The network for socket.c without vendor firmware (CYW_NET_BARE), an EXPERIMENT: joining and keys are those of
-// examples/wifi_bare. They only go on inside of the calls of cyw_net.h: a program that calls none of them for some
-// seconds can miss a new key, and then the access point ends the connection.
+// The network for socket.c without vendor firmware (CYW_NET_BARE), an EXPERIMENT. link.c joins in the chip, and comes back
+// into the network by itself. Here is only the name, the key, and what became of it.
 #include <string.h>
+#include "pico/rand.h"
 #include "pico/stdlib.h"
-#include "ccmp.h"
-#include "join.h"
-#include "wpa.h"
+#include "pico/unique_id.h"
 #include "../socket.h"
 
 bool net_joined(void) {
-    return join_up();
-}
-
-void net_wifi_poll(void) {
-    join_poll();
+    link_joined_t j;
+    return !cyw_net_chip_read_joined(&j) && j.up;
 }
 
 int net_wifi_start(uint8_t mac[6]) {
-    int e = cyw_run(&cyw_net_chip);
+    link_start_t s;
+    pico_unique_board_id_t u;
+    pico_get_unique_board_id(&u);
+    memcpy(mac, u.id + 2, 6), mac[0] = (mac[0] & 0xfc) | 2;  // an address nobody else has
+    memcpy(s.address, mac, 6);
+    for (int i = 0; i < 4; i++)
+        ((uint64_t *)s.seed)[i] = get_rand_64();
+    int e = cyw_run(&cyw_net_chip), result = 0;
     if (!e)
-        join_begin(mac);
-    return e;
+        e = cyw_net_chip_radio_start(&s, &result);
+    return e ? e : result;
 }
 
 int net_wifi_leave(void) {
-    join_leave();
-    return net_follow_link();
+    return cyw_net_chip_radio_leave() ? net_fail(EIO) : 0;
 }
 
 int net_wifi_join(const char *ssid, const char *key, absolute_time_t end) {
-    uint8_t pmk[32];
+    link_network_t n = {0};
     if (!*key)
         return net_fail(EOPNOTSUPP);  // open networks
+    strncpy(n.name, ssid, sizeof n.name - 1);
     for (int i = 0; i < 64; i++)
-        pmk[i / 2] = pmk[i / 2] << 4 | (key[i] & 15) + (key[i] > '9' ? 9 : 0);
-    if (net_wifi_leave())
-        return -1;
-    wpa_pmk(pmk);
-    join_network(ssid);
-    for (cyw_net_info_t info;;) {
+        n.key[i / 2] = n.key[i / 2] << 4 | (key[i] & 15) + (key[i] > '9' ? 9 : 0);
+    int e = cyw_net_chip_radio_enter(&n);
+    memset(&n, 0, sizeof n);
+    if (e)
+        return net_fail(EIO);
+    for (;;) {
+        cyw_net_info_t info;
+        link_joined_t j;
         if (cyw_net_info(&info))
             return -1;
         if (info.up)
             return 0;
+        if (cyw_net_chip_read_joined(&j) || j.error)
+            return net_fail(EIO);
         if (time_reached(end))
-            return net_fail(!join_channel ? ENOENT : net_joined() ? ETIMEDOUT : EACCES);
+            return net_fail(!j.channel ? ENOENT : j.up ? ETIMEDOUT : EACCES);
         sleep_us(500);
     }
-}
-
-// ---- For join.c and wpa.c -----------------------------------------------------------------------
-
-void join_link(bool up) {
-    net_link_changes++;
-}
-
-void join_packet(const uint8_t *frame, const uint8_t *content, uint32_t bytes) {}  // they stay in the chip
-
-void ccmp_forget(void) {
-    cyw_check(cyw_net_chip_radio_forget());
-}
-
-void ccmp_key(uint32_t which, const uint8_t *key, uint32_t bytes, uint64_t last) {
-    link_key_t k = {.which = which, .bytes = bytes, .last = last};
-    memcpy(k.key, key, bytes);
-    cyw_check(cyw_net_chip_radio_key(&k));
-}
-
-uint32_t ccmp_seal(uint8_t *f, uint32_t n) {
-    f[1] |= 0x40;  // the chip does it then
-    return 24 + CCMP_HEAD + n + CCMP_PROOF;
-}
-
-int ccmp_open(uint8_t *f, uint32_t bytes, uint32_t opened) {
-    return opened ? (int)(bytes - 24 - CCMP_HEAD - CCMP_PROOF) : -1;
 }

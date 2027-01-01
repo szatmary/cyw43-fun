@@ -1,15 +1,19 @@
 // What the chip and the Pico tell each other about Wi-Fi frames
 #pragma once
+#include <stddef.h>
 #include <stdint.h>
 
 enum { WMAC_MOST = 1552 };  // 1500 of IP, 24 + 8 of headers, 16 of encryption
+enum { WMAC_DBM = 10 };     // power for sending
 
-typedef struct {
+typedef struct {     // the DMA puts a long frame here itself, see cyw_rx.h
     uint16_t bytes;  // without the checksum
     int8_t dbm;      // strength
     uint8_t opened;  // by the chip with the key of this number, and the proof was right; 0 = not
+    uint8_t before[40];       // the DMA writes here too
     uint8_t data[WMAC_MOST];  // from the frame control on
-} wmac_frame_t;
+    uint8_t checksum[4];
+} __attribute__((aligned(16))) wmac_frame_t;
 
 typedef struct {
     uint32_t good, bad;     // frames of everybody by their checksum or proof

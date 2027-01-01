@@ -14,6 +14,9 @@
 #include "lwip/init.h"
 #include "lwip/timeouts.h"
 #include "netif/ethernet.h"
+#if CYW_NET_BARE
+#include "join.h"
+#endif
 #if CYW_NET_MDNS
 #include "../mdns/net_mdns.h"
 #endif
@@ -639,19 +642,20 @@ CYW_CALL(void, begin, const net_setup_t *setup) {
     started = true;
 }
 
-// The Pico has joined a network or lost it. fixed->ip 0 = ask DHCP
-CYW_CALL(int, link, bool up, const net_address_t *fixed) {
+static net_address_t fixed;  // ip 0 = ask DHCP
+
+int net_link(bool up) {
     netif_set_link_down(&nif);
     dhcp_release_and_stop(&nif);
     for (int i = 0; i < DNS_MAX_SERVERS; i++)
-        dns_setserver(i, NULL);  // those of the last network; DHCP and fixed->dns set only as many as they have
+        dns_setserver(i, NULL);  // those of the last network; DHCP and fixed.dns set only as many as they have
     netif_set_addr(&nif, IP4_ADDR_ANY4, IP4_ADDR_ANY4, IP4_ADDR_ANY4);
     int e = NET_OK;
     if (up) {
         netif_set_link_up(&nif);
-        if (fixed->ip) {
-            ip4_addr_t ip = {fixed->ip}, mask = {fixed->mask}, gateway = {fixed->gateway};
-            ip_addr_t dns = {fixed->dns};
+        if (fixed.ip) {
+            ip4_addr_t ip = {fixed.ip}, mask = {fixed.mask}, gateway = {fixed.gateway};
+            ip_addr_t dns = {fixed.dns};
             dns_setserver(0, &dns);
             netif_set_addr(&nif, &ip, &mask, &gateway);
         } else
@@ -659,6 +663,15 @@ CYW_CALL(int, link, bool up, const net_address_t *fixed) {
     }
     tell_address(&nif);
     return e;
+}
+
+// The Pico has joined a network or lost it, or changes the fixed address. address->ip 0 = ask DHCP
+CYW_CALL(int, link, bool up, const net_address_t *address) {
+    fixed = *address;
+#if CYW_NET_BARE
+    up = join_up();  // the chip knows it first
+#endif
+    return net_link(up);
 }
 
 CYW_CALL(int, open, uint32_t kind) {
