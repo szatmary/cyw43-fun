@@ -147,9 +147,13 @@ The two radios share one antenna; arbitration is split between the two firmwares
 - The Bluetooth controller limits its own activity (AFH to avoid busy channels, scheduled events) so the two can
   interleave. The exact grant/priority signalling between the cores is **unknown** from this reading.
 
-For our use: the combined Wi-Fi image `wb.raw` carries the extra coexistence glue (its `text` is ~6.6 KB larger than the
-Wi-Fi-only `w.raw`), so running Bluetooth next to TCP/IP means loading `wb.raw` on the Wi-Fi CPU and the controller patch
-on the Bluetooth CPU. Our bare stack has no coexistence at all — only one radio can use the antenna
+For our use: running Bluetooth next to TCP/IP means loading the combined image `wb.raw` on the Wi-Fi CPU and the
+controller patch on the Bluetooth CPU. What `wb.raw` (7.95.61) actually adds over the Wi-Fi-only `w.raw` (7.95.49) is the
+**`btsdio` transport** — the HCI-over-shared-bus glue above — which is its only extra module in the build banner and
+accounts for the ~6.9 KB-larger image (corrected: the first round called this extra "coexistence glue"). The coexistence
+code itself is **not** `wb.raw`-specific: `btcx` is in *both* banners, and the coex routines (`bt_regs_read`,
+`phy_btc_restage_rxgain`) live in the shared ROM, so even the Wi-Fi-only firmware arbitrates with an active Bluetooth
+core. Our bare stack has no coexistence at all — only one radio can use the antenna
 ([net-without-firmware.md](net-without-firmware.md)).
 
 ## What is unknown (Bluetooth)

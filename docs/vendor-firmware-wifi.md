@@ -4,8 +4,17 @@ How the CYW43439 Wi-Fi firmware (version 7.95.49, image `w.raw`) uses the hardwa
 [vendor-firmware.md](vendor-firmware.md) first for the memory map, the evidence markers (**measured**, **code**,
 **earlier**, **guess**) and the rule that no vendor code or tables are reproduced. Addresses are ROM (0x8xxxxx) or
 resident RAM (0x00xxxx) in `w.raw`. Function names are the vendor's own, recovered from its log strings; a name is what
-the firmware calls the routine, checked against the call graph, but it is a label, not proof of behaviour, and the flow
-below was confirmed by reading the code at the given addresses.
+the firmware calls the routine, checked against the call graph, but it is a label, not proof of behaviour.
+
+**Evidence basis (read this for the "(code)" vs name distinction).** The packet-flow steps (receive, transmit,
+microcode, keys, the split table) were confirmed by reading the code at the given addresses and are marked **code** or
+**measured**. The *feature* sections further down (power save, roaming, calibration/temperature, TSO) rest largely on the
+firmware's own **names** — iovar/tunable and function-name strings, and the build banner's module list — which prove a
+feature is compiled in and configurable but do not by themselves trace what it does; those are now marked **name-derived**
+where that is the case. All of this is the **shared ROM plus the `w.raw` RAM image, version 7.95.49**. The combined
+Wi-Fi+Bluetooth image `wb.raw` (7.95.61) has the **same feature-module banner** (`…-idsup-idauth-…-btcx-…-fbt-mfp-sae-…`)
+plus `nvd`/`btsdio`, so these feature claims hold for both versions; `btcx` (coexistence) is in **both**, not only the
+combined image.
 
 ## The software shape: RTE, interrupt, DPC
 
@@ -49,16 +58,21 @@ air → PHY → MAC (d11) + microcode → RX DMA → pool buffer → wlc_recv
    `dma64_*`, `rxfilltrig`) writes the frame into one buffer from the guaranteed pool (`g-pool`, 50 × 1920 B, earlier).
    A few status words are prepended (`MAC_RX_HEADER`), and `MAC_RX_DMA.OFFSET` leaves room at the front so the 802.11
    header lands aligned (measured). The descriptor ring has several entries, each with its own buffer, so the next frames
-   land while the CPU works on this one. The pool **refills itself** (`rxfilltrig`): the CPU does not hand buffers back one
-   by one during receive.
+   land while the CPU works on this one. The ring is **re-posted in batches** from the pool when it falls below a fill
+   threshold — `rxfilltrig` is that threshold (a firmware string/tunable, name-derived; the refill itself is `dma64`'s
+   `dma_rxfill`, not a hardware self-refill) — so the CPU does not hand buffers back one by one during receive.
 
 3. **`wlc_recv` (0x82ed70).** The DPC's receive handler (0x84f3f8) pulls the finished buffer off the ring and calls
    `wlc_recv`. It reads the signal strength (`MAC_RX_RSSI`, measured), classifies the frame, and splits management/control
    frames (`wlc_recv_mgmt_ctl` 0x8206e8) from data. Beacons can be parsed in pieces (`wlc_recv_process_partial_beacon`).
 
-4. **Hardware A-MSDU de-aggregation.** For data, `wlc_recvamsdu` (0x83f870) and `wlc_amsdu_deagg_hw` (0x83f328) split an
-   aggregated frame into its sub-frames. The "hw" in the name and the AMSDU ROM module (0x83ec00) say the MAC helps here;
-   the CPU does not walk the sub-frames byte by byte. (Detail is 802.11n work; see `docs/80211n.md`.)
+4. **A-MSDU de-aggregation.** For data, `wlc_recvamsdu` (0x83f870) and `wlc_amsdu_deagg_hw` (0x83f328) split an aggregated
+   frame into its sub-frames. The first round read the `_hw` suffix as "the MAC splits it"; reading the body of 0x83f328
+   (code) corrects that — it is a **CPU software loop**: it reads each sub-frame's 16-bit length, adds the 14-byte
+   sub-header, rounds up to the 4-byte pad, checks the running total against the frame length, and stops at 100 sub-frames,
+   logging on a mismatch. So the CPU *does* walk the sub-frames; the "hw" names the path where the hardware delivered the
+   whole aggregate in one buffer (as opposed to a scattered path), not a hardware splitter. (Detail is 802.11n work; see
+   `docs/80211n.md`.)
 
 5. **A-MPDU reorder.** `wlc_ampdu_recvdata` (0x83d854) puts the frame into the per-TID reorder window and releases frames
    in order (`wlc_ampdu_release_ordered`, `..._release_n_ordered`). Out-of-order frames wait; a Block-Ack covers a whole
@@ -66,8 +80,11 @@ air → PHY → MAC (d11) + microcode → RX DMA → pool buffer → wlc_recv
 
 6. **`wlc_recvdata_ordered` (0x82f2c0).** The per-frame data path: it checks the encryption state and, at 0x8833c4
    ("unsupported unencrypted frame from %s"), refuses a frame that should have been encrypted but was not — the same
-   safety our `ccmp.c` has. It then calls the supplicant/authenticator for EAPOL key frames (`wlc_sup_eapol`,
-   `wlc_auth_eapol`), so the four-way handshake and group-key renewal happen **in the firmware** (`idsup`/`idauth`).
+   safety our `ccmp.c` has. It then routes EAPOL key frames to the supplicant/authenticator (the firmware's own names
+   `wlc_sup_eapol` / `wlc_auth_eapol`, strings), so the four-way handshake and group-key renewal happen **in the firmware**.
+   This one is not just a name: `idsup` and `idauth` are **compiled-in modules**, listed in the firmware's build banner
+   (`…-idsup-idauth-…`, code) of both images (7.95.49 and 7.95.61), so the supplicant and authenticator are really linked
+   in, not merely referenced.
 
 7. **Decrypt and integrity.** `wlc_wsec_recvdata_decrypt` (0x882690) handles what the hardware did not: it confirms the
    CCMP MIC result, checks the packet number against replay, and for TKIP/WEP runs Michael/RC4 in software; it can also
@@ -99,7 +116,10 @@ host → bus → SDPCM/BDC → dngl → wlc_sendpkt → rate/header → wlc_txfi
 
 2. **`wlc_sendpkt` (0x83130c).** The core builds the 802.11 frame: it finds the station control block, picks the rate
    (the `ratesel` module, ROM 0x87ae00), builds the MAC header (`wlc_hdr_proc`), sets up the transmit descriptor with the
-   key index and rate, and for TCP/UDP can offload the checksum (`tso`). QoS data goes to the matching FIFO.
+   key index and rate. QoS data goes to the matching FIFO. The firmware also has a TCP-offload module (the analysis labels
+   it `tso`, at ROM 0x887000; its functions are called from the transmit paths, code) — but `tso` is *segmentation*
+   offload, and nothing read here shows the **MAC hardware** computing the TCP/UDP checksum for our traffic, so that
+   specific claim is name-derived (see the split table).
 
 3. **`wlc_txfifo` (0x834194) and the DMA.** The frame is queued to one of the MAC transmit FIFOs through the `dma64`
    engine (`dma64_txfast`; `MAC_DMA0` 0x18001200, measured). A-MPDU collects several frames into one aggregate through an
@@ -127,8 +147,8 @@ this model is item 2 on the take-over list.
 |---|---|---|
 | carrier sense, backoff, PLCP, send/receive timing, acknowledge within 10 µs | **microcode + MAC** | the deadline work; the CPU cannot meet 10 µs ([net-without-firmware.md](net-without-firmware.md)) |
 | CCMP encrypt/decrypt of data frames, inline with the DMA | **MAC hardware** | `MAC_CRYPTO`; no CPU time |
-| TCP/UDP/IP checksum on transmit | **MAC hardware** | `tso` |
-| A-MSDU split, A-MPDU burst, Block-Ack bookkeeping | **MAC + CPU** | hardware does the heavy part, CPU keeps the window |
+| TCP segmentation/offload on transmit | **firmware module** (`tso`) | module present and called; *not* shown to be a MAC-hardware checksum — name-derived |
+| A-MSDU split, A-MPDU burst, Block-Ack bookkeeping | **CPU + MAC** | the CPU walks A-MSDU sub-frames in software (0x83f328, code); the MAC does the on-air burst/Block-Ack timing, CPU keeps the window |
 | replay check, MIC confirm, TKIP/WEP, management-frame crypto | **CPU (software, ROM AES)** | the cases the inline engine does not cover |
 | rate selection, retries policy, aggregation decisions | **CPU** | from transmit status |
 | join, keys, roaming, power-save policy, beacons | **CPU** | timers and the DPC |
@@ -317,18 +337,22 @@ array) was not separately confirmed.
   (0x860c9c / 0x860db0) run the packet-number counters. Indices 0–3 are group/WEP keys and pairwise keys run from index 4
   (up to ~16 for a station, ~128 for an AP); see "The CPU side of the same interface" above. This is unlike our single-slot
   fast path that writes `MAC_KEY` for one key at a time.
-- **In-firmware supplicant.** Because `idsup`/`idauth` are present, the four-way handshake, the PTK/GTK derivation and the
-  group-key renewal run on the chip; the host only sees link events. In our stack this is `wpa.c` on the Pico today, to be
-  moved into the chip (step 4 of [net-without-firmware.md](net-without-firmware.md)).
+- **In-firmware supplicant.** `idsup` and `idauth` are **compiled-in modules** (build banner of both 7.95.49 and 7.95.61),
+  so the four-way handshake, the PTK/GTK derivation and the group-key renewal run on the chip; the host only sees link
+  events. In our stack this is `wpa.c` on the Pico today, to be moved into the chip (step 4 of
+  [net-without-firmware.md](net-without-firmware.md)).
 
 ## Power saving and sleep
 
-The firmware implements **PM2** fast power save (strings `pm2_*`, `pm_dur`, code):
+The firmware implements **PM2** fast power save (the `pm2_*`, `pm_dur` tunables are firmware strings; the broadcast-miss
+rate below is measured):
 
 - It tells the AP it is asleep, then wakes for each beacon, reads the TIM to see whether anything is buffered for it, and
   sends a PS-Poll (`_wlc_pspoll_timer`, "no ACK from %s for PS-Poll") or stays awake for APSD traffic.
-- Between beacons it shuts the receiver and radio off after an idle delay (`pm2_radio_shutoff_dly`, `pm2_sleep_ret`) and
-  sleeps the CPU; it tracks how long it was awake (`pm_dur`).
+- Between beacons it shuts the receiver and radio off after an idle delay and sleeps the CPU (the delay/return tunables are
+  `pm2_radio_shutoff_dly`, `pm2_sleep_ret`; it tracks awake time in `pm_dur`). That "radio and CPU off between beacons" is a
+  **CPU** action driven by these timers, not a microcode one — the microcode only naps and keeps the TSF (see *The MAC
+  microcode* above).
 - There is Wake-on-WLAN (`wowl`, `wowl_pkt`, TCP keepalive offload `tko`) and a `deepsleep` path for longer idle.
 
 pico-sdk leaves PM2 on by default, which is why a board in the default mode misses about 1 in 10 broadcasts
@@ -340,10 +364,12 @@ This is the only route to battery operation and is item 4.
 - **Joining (code).** Scan (`scan` module, PFN preferred-network offload `pfn_*`), authenticate and associate
   (`assoc`/`auth` modules at 0x844000), then the in-firmware handshake. Open, WPA2, WPA3 (`sae`) and mixed networks are all
   handled, and protected management frames (`mfp`) — the things our bare client refuses.
-- **Roaming (code).** A full engine: `roam_off` to disable it, triggers on RSSI and on transmit failures
-  (`txfail_roamthresh`, `txmin_roamthresh`), a background scan cadence (`roam_nfscan`, `fullroamperiod`,
-  `roam_scan_piggyback`), and environment/motion heuristics (`roam_env_detection`, `roam_motion_detection`). Fast BSS
-  transition (`fbt`, 802.11r) lets it re-key quickly on roam. Ours does not roam at all; it stays until the signal is lost.
+- **Roaming (name-derived).** The firmware carries a full set of roaming *tunables* — `roam_off` to disable it, RSSI and
+  transmit-failure triggers (`txfail_roamthresh`, `txmin_roamthresh`), a background-scan cadence (`roam_nfscan`,
+  `fullroamperiod`, `roam_scan_piggyback`), and environment/motion heuristics (`roam_env_detection`,
+  `roam_motion_detection`). These are iovar **strings** in the ROM; their presence shows a roaming engine is compiled in
+  and configurable, but its logic was not traced in the disassembly here. Fast BSS transition is firmer: `fbt` is a
+  compiled-in module (build banner, both 7.95.49 and 7.95.61). Ours does not roam at all; it stays until the signal is lost.
 
 ## Access point
 
@@ -363,16 +389,20 @@ density handling — is studied on branch `chip-sockets-11n` and will be written
 
 ## Calibration and temperature
 
-The LCN20 PHY is re-calibrated over the life of the connection (strings, code):
+The LCN20 PHY is re-calibrated over the life of the connection. The evidence here is mostly the firmware's own
+**names** (PHY function and tunable strings), not a traced code path; where something was actually measured on a board it
+is marked so.
 
-- **Periodic calibration.** `wlc_phy_watchdog` runs calibration on a cadence (`cal_period`, `phy_percal_delay`), triggered
-  also by RSSI change (`rssi_activate_perical_watchdog`).
-- **Temperature.** `phy_tempsense` / `phy_sromtempsense` read the on-die sensor (via `ROM_SENSE` 0x8738ac, measured), and
-  the TX gain is compensated for temperature (`gain_cal_temp`, `temp_comp_trloss`). So output power and the IQ/DC
-  corrections track the chip warming up.
-- **TX power (TSSI).** Closed-loop power control from the TSSI detector: `wlc_lcn20phy_tssi_setup`,
-  `wlc_lcn20phy_idle_tssi_est`, `wlc_lcn20phy_save_idletssi` (code). The firmware measures its own output and holds the
-  target; the allowed targets come from the CLM table (below).
+- **Periodic calibration (name-derived).** A `wlc_phy_watchdog` and a cadence of tunables (`cal_period`,
+  `phy_percal_delay`, `rssi_activate_perical_watchdog`) name a periodic/RSSI-triggered calibration; the names show it
+  exists, the logic was not read out.
+- **Temperature (name-derived + measured).** `phy_tempsense` / `phy_sromtempsense` name an on-die temperature sense, and
+  reading the sensor through `ROM_SENSE` (0x8738ac) was **measured** on a board; `gain_cal_temp` / `temp_comp_trloss` name
+  a temperature compensation of TX gain. That the firmware *acts* on the sensor to re-trim gain is inferred from the
+  names, not traced.
+- **TX power (TSSI) (name-derived).** `wlc_lcn20phy_tssi_setup`, `wlc_lcn20phy_idle_tssi_est`,
+  `wlc_lcn20phy_save_idletssi` are function-name strings for closed-loop power control off the TSSI detector; the allowed
+  targets come from the CLM table (below). The loop's behaviour is from the names, not from reading the code.
 
 Our radio code calibrates the oscillator when it tunes and the DC offset once at the start; it does not repeat with
 temperature ([net-without-firmware.md](net-without-firmware.md)). Over hours and across temperature this matters, which is
