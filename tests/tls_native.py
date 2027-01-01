@@ -26,6 +26,7 @@ def setUpModule():
     global folder, program, words, pieces
     folder = tempfile.TemporaryDirectory()
     program, words, pieces = (Path(folder.name) / f for f in ("tls_native", "tls_words", "tls_pieces"))
+    pieces.mkdir()
     bear, firmware = Path(os.environ["BEARSSL_PATH"]), ROOT / "firmware"
     flags = ["-g", "-O1", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", f"-I{bear}/inc", f"-I{bear}/src",
              f"-I{firmware}/tls", f"-I{firmware}/crypto"]
@@ -35,7 +36,6 @@ def setUpModule():
              "-Wno-pointer-to-int-cast", "-DTIP_ASKERS=2", "-DTIP_SHARE_PARTS=2", "-DCYW_NET_TIGHT", "-DCYW_NET_TLS",
              "-DCYW_NET_TLS_CONNECTIONS=2", f"-I{ROOT}/pico/sockets", f"-I{firmware}/ip",
              *(f"-I{ROOT}/tests/{f}" for f in ("tls/pc", "tcpip/chip", "pc"))]
-    received = [ROOT / "tests/tls_pieces.c"]
     sealed = [ROOT / "tests/tls_words.c", ROOT / "pico/sockets/places.c", ROOT / "pico/tls/tls_put.c", firmware / "ip/pool.c"]
     theirs = [firmware / "crypto/monocypher.c", *(bear / "src" / f for f in (
         "ssl/ssl_rec_gcm.c", "ssl/ssl_rec_chapol.c", "symcipher/aes_big_ctr.c", "symcipher/aes_big_enc.c",
@@ -49,11 +49,12 @@ def setUpModule():
         return to
 
     with concurrent.futures.ThreadPoolExecutor() as pool:
-        main, record, *objects = pool.map(compile, [(f, strict) for f in ours] + [(f, tight) for f in received + sealed] +
+        main, record, *objects = pool.map(compile, [(f, strict) for f in ours] + [(f, tight) for f in sealed] +
                                           [(f, []) for f in theirs])
-    place, *seal = objects[:len(received + sealed)]
-    both = [record, *objects[len(received + sealed):]]
-    for to, more in (program, [main]), (words, seal), (pieces, [place, seal[-1]]):
+    both = [record, *objects[len(sealed):]]
+    received = [*flags, *tight, ROOT / "tests/tls_pieces.c", firmware / "ip/pool.c"]
+    for to, more in ((program, [main]), (words, objects[:len(sealed)]), (pieces / "short", received),
+                     (pieces / "long", ["-DTIP_RECORD=13", "-DTIP_BLOCKS=48", *received])):
         subprocess.run(["cc", "-fsanitize=address,undefined", *both, *more, "-o", to], check=True)
 
 
@@ -132,9 +133,10 @@ class Together(unittest.TestCase):
 
     def test_records_in_packets(self):
         """With CYW_NET_TIGHT: two connections, segments of any size, and records that somebody has changed"""
-        for seed in range(1, 9):
-            p = subprocess.run([pieces, "500", str(seed)], capture_output=True, text=True, timeout=60)
-            self.assertEqual(p.returncode, 0, "seed %d: %s" % (seed, p.stderr))
+        for name in "short", "long":  # up to 4096 bytes, and with memory for 16 KB
+            for seed in range(1, 9):
+                p = subprocess.run([pieces / name, "300", str(seed)], capture_output=True, text=True, timeout=60)
+                self.assertEqual(p.returncode, 0, "%s, seed %d: %s" % (name, seed, p.stderr))
 
 
 class Good(Case):

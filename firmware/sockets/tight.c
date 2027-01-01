@@ -322,6 +322,7 @@ static void look_for_end(int i) {
         status[i].eof = true;
     else if (!sides[i].error && (e || over))
         fail(i, e ? e : NET_E_RESET);
+    status[i].starves = tls_starves(sides[i].tls, s);
 }
 
 // The Pico has closed it. The rest goes out, then our goodbye, and then another connection can have the keys' place

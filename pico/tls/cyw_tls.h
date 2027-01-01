@@ -15,6 +15,8 @@
 //   EBADMSG  a signature is wrong or the certificate is malformed. Later: a record was changed on its way
 //   ETIME    the chip does not know the time, see cyw_tls_time()
 //   EPROTO   the server speaks no TLS 1.2 with a cipher that we know, or breaks the rules
+//   ENOBUFS  while it waits for data: other connections have all memory for records, and the program does not read them. This
+//            one goes on when it does. Only with CYW_NET_TIGHT and CYW_NET_BARE
 //   ETIMEDOUT, ECONNRESET and the others of sockets
 //
 // The chip keeps the keys of the last two servers to connect faster the next time. The certificate is not looked at
