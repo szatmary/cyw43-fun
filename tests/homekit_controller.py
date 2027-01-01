@@ -128,8 +128,8 @@ def srp(code, salt, B, a):
 
 
 class Connection:
-    def __init__(self, port, host="127.0.0.1"):
-        self.socket = socket.create_connection((host, port), 20)
+    def __init__(self, port, host="127.0.0.1", connect=socket.create_connection):
+        self.socket = connect((host, port), 20)
         self.keys = None
         self.plain = self.sealed = b""
         self.events = []

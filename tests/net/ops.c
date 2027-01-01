@@ -199,6 +199,35 @@ static void do_recv(char **a, int n) {  // fd bytes [pd]
         ops_ok("%d %08lx", r, (unsigned long)crc32_of(block, r));
 }
 
+// Data of the PC itself, as hexadecimal digits
+static void do_say(char **a, int n) {  // fd digits [ip port]
+    struct sockaddr_in to;
+    size_t bytes = strlen(a[1]) / 2;
+    for (size_t i = 0; i < bytes; i++) {
+        char digits[3] = {a[1][2 * i], a[1][2 * i + 1]};
+        block[i] = strtoul(digits, NULL, 16);
+    }
+    if (n < 4)
+        result(send_all(number(a[0]), block, bytes) ? (int)bytes : -1);
+    else if (address(&to, a[2], a[3]))
+        result(sendto(number(a[0]), block, bytes, 0, (struct sockaddr *)&to, sizeof to));
+    else
+        ops_fail("USAGE", " address");
+}
+
+static void do_hear(char **a, int n) {  // fd
+    static char text[2 * SLOT + 1];
+    int r = recv(number(a[0]), block, SLOT, 0);
+    if (r < 0) {
+        ops_errno("");
+        return;
+    }
+    text[0] = 0;
+    for (int i = 0; i < r; i++)
+        snprintf(text + 2 * i, 3, "%02x", block[i]);
+    ops_ok("%d %s", r, text);
+}
+
 static void do_sendto(char **a, int n) {  // fd ip port bytes seed
     struct sockaddr_in to;
     size_t bytes = block_size(a[3]);
@@ -633,6 +662,8 @@ static const command_t commands[] = {
     {"connect", 3, do_connect},
     {"send", 3, do_send},
     {"recv", 2, do_recv},
+    {"say", 2, do_say},
+    {"hear", 1, do_hear},
     {"sendto", 5, do_sendto},
     {"recvfrom", 2, do_recvfrom},
     {"shutdown", 2, do_shutdown},
