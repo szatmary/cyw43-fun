@@ -6,10 +6,10 @@
 #include "lwip/udp.h"
 #include "../cyw_net_types.h"
 
-// A protocol between a TCP connection and the rings. All functions run in the main loop.
+// A protocol between a connection and the rings. All functions run in the main loop.
 typedef struct {
     void (*accepted)(int i);                   // a listening socket with this protocol got connection i
-    void (*received)(int i, struct pbuf *b);   // copies it; there is room as told with net_window()
+    void (*received)(int i, const uint8_t *data, uint32_t bytes);  // copies it; there is room, see net_window()
     void (*sent)(int i, uint32_t bytes);       // acknowledged
     void (*round)(int i);                      // moves everything that can be moved
     void (*take)(int i);                       // the Pico has accepted it
@@ -29,20 +29,25 @@ typedef struct {
     bool owned;                  // the Pico has it: open, and accepted
     bool connected;
     bool end_wanted, end_sent;   // our FIN
-    bool end_received;
+    bool end_received;           // everything it sent before has been given to the protocol
     const net_protocol_t *protocol;  // NULL = the plain bytes
+#ifdef CYW_NET_TLS
+    struct net_tls *tls;         // NULL = without
+    uint32_t room;               // for plain text, from net_window()
+#endif
     union {
         struct tcp_pcb *tcp;
         struct udp_pcb *udp;
     };
     uint32_t tx_given;  // up to here lwIP has the ring
-    uint32_t unacked;   // bytes that lwIP has. It may still need them in the ring
+    uint32_t unacked;   // bytes from net_write() not acknowledged yet. lwIP may need them in the ring
     uint32_t closes_at;  // 0 = not closing
 } net_socket_t;
 
 extern net_socket_t sockets[CYW_NET_SOCKETS];
 extern net_status_t status[CYW_NET_SOCKETS];
 extern net_ring_t rings[CYW_NET_SOCKETS];
+extern net_health_t health;
 extern volatile net_control_t *const pico;  // changes at any time
 
 // What was written before must be there before what is written next: the Pico reads at any time
@@ -52,8 +57,13 @@ static inline void publish(void) {
 
 int net_error(err_t e);
 bool net_used(uint32_t i);                // the Pico may use it
+void net_ring_put(int i, uint32_t count, const void *data, uint32_t bytes);  // into the receive ring
+
+// What a protocol uses of a connection, the same with and without TLS
 void net_window(int i, uint32_t room);    // free bytes of the receive ring
+uint32_t net_writable(int i);             // net_write() takes so many bytes now
 bool net_write(int i, const void *data, uint32_t bytes, uint8_t flags);  // false = not now
+void net_flush(int i);                    // after the last net_write() for now
 bool net_send(int i, uint32_t to);        // the send ring up to this byte, without a copy. True = all of it
 void net_end(int i);                      // sends our FIN once
 void net_over(int i, int error);          // lwIP has no connection any more
@@ -61,3 +71,33 @@ void net_give_up(int i, int error);       // resets it
 void net_finish(int i, bool reset);       // closes it when everything is acknowledged. Call it in every round
 int net_connect(int i, uint32_t ip, uint32_t port);
 int net_renew(int i);                     // a new connection for a socket whose last one ended
+
+// What TLS uses of it
+void net_received(int i, const uint8_t *data, uint32_t bytes);  // not more than net_window() said
+void net_ended(int i);                    // the other side sends no more
+
+// ---- TLS between TCP and all of this (tls.c) -----------------------------------------------------
+
+#ifdef CYW_NET_TLS
+static inline bool net_tls(int i) {
+    return sockets[i].tls;
+}
+#else
+static inline bool net_tls(int i) {  // so the calls of the functions below go away
+    return false;
+}
+#endif
+
+// Only for sockets with net_tls()
+void tls_connected(int i);                  // TCP is
+err_t tls_received(int i, struct pbuf *b);  // takes it. NULL = the end
+uint32_t tls_acknowledged(int i, uint32_t bytes);  // gives how many bytes from net_write() that were
+void tls_round(int i);                      // before the round of what is above. Can end the connection
+bool tls_busy(int i);                       // another round can do something at once
+void tls_window(int i, uint32_t room);
+uint32_t tls_room(int i);
+void tls_write(int i, const void *data, uint32_t bytes);  // takes what tls_room() says
+void tls_flush(int i);
+bool tls_goodbye(int i);                    // false = TCP has no room for it, call it again
+void tls_over(int i);                       // the connection is gone
+void tls_free(int i);                       // the socket too

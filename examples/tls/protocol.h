@@ -2,8 +2,7 @@
 #pragma once
 #include <stdint.h>
 #define CONNS      2     // connections at a time, about 32 KB of the chip each; 3 do not fit
-#define ROOTS      3     // different roots one handshake may ask for
-#define KEY_BYTES  600   // a public key, RSA with 4096 bits has 550
+#define KEY_BYTES  552   // a public key, RSA with 4096 bits has 550
 #define TX_BYTES   1024  // BearSSL wants a power of two
 #define SEED_BYTES 192   // bits of an oscillator, far more than the 256 good ones that are needed
 

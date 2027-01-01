@@ -62,9 +62,9 @@ static void accepted(int i) {
     tcp_nagle_disable(sockets[i].tcp);  // a state would wait for the acknowledgement of the last one
 }
 
-static void received(int i, struct pbuf *b) {
-    for (; b && conn(i); b = b->next)
-        esphome_conn_rx(conn(i), b->payload, b->len);
+static void received(int i, const uint8_t *data, uint32_t bytes) {
+    if (conn(i))
+        esphome_conn_rx(conn(i), data, bytes);
 }
 
 static void sent(int i, uint32_t bytes) {
@@ -76,12 +76,12 @@ static void transmit(int i) {
     const uint8_t *data;
     uint32_t bytes;
     bool moved = false;
-    while ((bytes = LWIP_MIN(esphome_conn_tx(c, &data), tcp_sndbuf(sockets[i].tcp))) && net_write(i, data, bytes, 0)) {
+    while ((bytes = LWIP_MIN(esphome_conn_tx(c, &data), net_writable(i))) && net_write(i, data, bytes, 0)) {
         esphome_conn_given(c, bytes);
         moved = true;
     }
     if (moved)
-        tcp_output(sockets[i].tcp);
+        net_flush(i);
 }
 
 static void tell(int listener) {

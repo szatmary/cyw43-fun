@@ -3,6 +3,7 @@
 #include <string.h>
 #include "cyw_chip.h"
 #include "rom.h"
+#include "sha256.h"
 #include "inner.h"
 
 void br_sha256_init(br_sha256_context *c) {
@@ -11,10 +12,6 @@ void br_sha256_init(br_sha256_context *c) {
     c->vtable = &br_sha256_vtable;
     memcpy(c->val, start, sizeof start);
     c->count = 0;
-}
-
-static void blocks(uint32_t *state, const void *data, size_t n) {
-    CYW_ROM(ROM_SHA256_BLOCKS, (uint32_t)state, data, n, 0);
 }
 
 void br_sha256_update(br_sha256_context *c, const void *data, size_t len) {
@@ -26,13 +23,15 @@ void br_sha256_update(br_sha256_context *c, const void *data, size_t len) {
         memcpy(c->buf + have, p, n);
         if (have + n < 64)
             return;
-        blocks(c->val, c->buf, 1);
+        sha256_blocks(c->val, (const uint32_t *)c->buf, 1);
         p += n;
         len -= n;
     }
-    if (len >= 64)
-        blocks(c->val, p, len / 64);
-    memcpy(c->buf, p + (len & ~63u), len & 63);
+    for (; len >= 64; p += 64, len -= 64) {
+        memcpy(c->buf, p, 64);  // aligned
+        sha256_blocks(c->val, (const uint32_t *)c->buf, 1);
+    }
+    memcpy(c->buf, p, len);
 }
 
 void br_sha256_out(const br_sha256_context *c, void *to) {

@@ -63,9 +63,9 @@ static void accepted(int i) {
     p->keep_cnt = KEEP_COUNT;
 }
 
-static void received(int i, struct pbuf *b) {
-    for (; b && links[i].number; b = b->next)
-        hk_ip_rx(&h, links[i].number - 1, b->payload, b->len);
+static void received(int i, const uint8_t *data, uint32_t bytes) {
+    if (links[i].number)
+        hk_ip_rx(&h, links[i].number - 1, data, bytes);
 }
 
 static void sent(int i, uint32_t bytes) {  // go_round() looks at sockets[i].unacked

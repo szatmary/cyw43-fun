@@ -21,7 +21,8 @@
 // cyw_poll(): POLLIN = a message waits. POLLOUT = connected, and half of the send ring is free.
 // POLLHUP = the connection is over.
 //
-// There is no TLS: user, password and messages are readable on the network. Texts should be UTF-8, that is not
+// Without the option tls_name user, password and messages are readable on the network; with it see
+// ../tls/cyw_tls.h for more errors. Texts should be UTF-8, that is not
 // checked.
 #pragma once
 #include "cyw_net.h"

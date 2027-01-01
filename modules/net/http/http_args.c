@@ -14,12 +14,11 @@ static size_t host_length(const char *host) {
 }
 
 int http_url_parse(const char *url, http_url_t *u) {
-    if (!strncasecmp(url, "https://", 8))
-        return EPROTONOSUPPORT;
-    if (strncasecmp(url, "http://", 7) || strlen(url) > HTTP_HEAD_MAX)
+    bool tls = !strncasecmp(url, "https://", 8);
+    if ((!tls && strncasecmp(url, "http://", 7)) || strlen(url) > HTTP_HEAD_MAX)
         return EINVAL;
-    const char *host = url + 7, *at = host + host_length(host);
-    *u = (http_url_t){.host = host, .name_bytes = at - host, .port = 80};
+    const char *host = url + (tls ? 8 : 7), *at = host + host_length(host);
+    *u = (http_url_t){.tls = tls, .host = host, .name_bytes = at - host, .port = tls ? 443 : 80};
     if (*at == ':') {
         uint32_t port = 0;
         for (at++; *at >= '0' && *at <= '9' && port <= 65535; at++)
