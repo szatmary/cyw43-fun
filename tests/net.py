@@ -638,14 +638,25 @@ def crowd(d):
     """More clients at once than sockets, and none closes its connection after the last byte"""
     count = 24
     listener, port = d.listener(count)
-    together, done, results = threading.Barrier(count), threading.Event(), []
+    together, done, results, late = threading.Barrier(count), threading.Event(), [], []
+    end = time.time() + 120
+
+    def connected():
+        """A server without room says nothing, and macOS stops asking after 11 to 14 s"""
+        while True:
+            try:
+                return socket.create_connection((d.ip, port), 60)
+            except TimeoutError:
+                if time.time() > end:
+                    raise
+                late.append(1)
 
     def client():
-        s, at = d.peer(), "connect"
+        at = "connect"
         try:
-            s.settimeout(60)
             together.wait(30)
-            s.connect((d.ip, port))
+            s = connected()
+            d.peers.append(s)
             at = "data"
             seed = s.getsockname()[1]  # the device sees it too
             s.sendall(pattern(seed, 500))
@@ -668,7 +679,7 @@ def crowd(d):
     for c in clients:
         c.result()
     ok("%d clients get all their data, none is reset" % count, results == ["good"] * count,
-       *("%d %s" % (n, r) for r, n in collections.Counter(results).items()))
+       *("%d %s" % (n, r) for r, n in collections.Counter(results).items()), "%d asked again" % len(late))
 
 
 @case
@@ -1172,6 +1183,9 @@ def loss1(d):
 def loss5(d):
     """Small transfers with 5 % of the frames lost in each direction"""
     small_transfers(d, 5)
+    d.clean()
+    with losses(d, 5):
+        crowd(d)
 
 
 @case(board=True)
