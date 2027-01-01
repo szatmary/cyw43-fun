@@ -487,6 +487,8 @@ To build the examples, set `PICO_SDK_PATH` and run `cmake -S examples -B build -
 | `tests/net.py` | sockets of `modules/net`, with `tests/net` on the board and the PC as the peer; `--native` checks the tests with the sockets of a Mac |
 | `tests/api`, `tests/host_log` | host–chip communication tests; `host_log` prints the result on USB |
 | `tests/bt_bus` | passive BLE reception interleaved with RAM transfers. Build with `-DCYW_GUARD=1` and open USB serial to run |
+| `tests/bt_ram.py` | how much RAM the vendor Bluetooth firmware leaves free, with a board running the monitor. Not run on a board yet |
+| `tests/bt_core.py` | an own Bluetooth program next to the connected Wi-Fi firmware, with `tests/bt_core` on the board and a PC with Bluetooth. Not run on a board yet |
 | `tests/bt_pairing.py` | chip program of `modules/bluetooth` in an emulator, pairing with Bumble |
 | `tests/wifi_bt` | `modules/bluetooth` on a board; `pair.py` pairs it with a second one that runs `peer` |
 | `tests/bt_mac.py` | pairs a Mac with `tests/wifi_bt`. Not run yet |

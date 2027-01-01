@@ -1,0 +1,20 @@
+# An own program on the Bluetooth CPU while the Wi-Fi firmware runs on the other one, for tests/bt_core.py
+#   cmake -B build -S tests/bt_core -DPICO_BOARD=pico_w
+# bt_core: the Wi-Fi firmware without Bluetooth; bt_core_bt: the one that pico-sdk uses together with Bluetooth
+cmake_minimum_required(VERSION 3.20)
+include($ENV{PICO_SDK_PATH}/external/pico_sdk_import.cmake)
+project(bt_core C CXX ASM)
+pico_sdk_init()
+include(${CMAKE_CURRENT_LIST_DIR}/../../cyw43_fun.cmake)
+set(ble ${CYW_ROOT}/examples/ble_bare)
+cyw_add_program(ble SOURCES ${ble}/ble.c ${ble}/gatt.c HEADERS ${ble}/shared.h INCLUDES ${ble} OPTIONS -DCYW_BT_BOX_MOVED BT)
+cyw_add_program(side SOURCES side.c HEADERS ${ble}/shared.h INCLUDES ${ble} WIFI)
+foreach(wifi cyw_wifi cyw_wifi_bt)
+  string(REPLACE cyw_wifi bt_core name ${wifi})
+  add_executable(${name} main.c)
+  target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_LIST_DIR} ${CMAKE_CURRENT_LIST_DIR}/../beside ${ble})
+  target_link_libraries(${name} ${wifi} pico_cyw43_arch_lwip_threadsafe_background pico_unique_id ble side)
+  pico_enable_stdio_usb(${name} 1)
+  pico_enable_stdio_uart(${name} 0)
+  pico_add_extra_outputs(${name})
+endforeach()
