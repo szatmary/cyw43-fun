@@ -3,7 +3,8 @@
 Single segments (tcpip/states.c), DHCP, DNS and the time (tcpip/services.c), the end of connections with
 TLS in chip/tight.c (tcpip/close.c), random segments (tcpip/fuzz.c), the shared memory with all sockets busy
 (tcpip/pool.c), and whole connections through a simulated network, with itself and with lwIP on the other side
-(tcpip/sim.c). Everything random starts from a number, so it can be repeated. Needs a C compiler with sanitizers, and PICO_SDK_PATH for lwIP. --long MINUTES runs new random cases for so long."""
+(tcpip/sim.c). Everything random starts from a number, so it can be repeated. Needs a C compiler with sanitizers, and PICO_SDK_PATH
+for lwIP. --long MINUTES runs new random cases for so long."""
 
 from concurrent.futures import ThreadPoolExecutor
 import os
