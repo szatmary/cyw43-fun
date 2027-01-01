@@ -137,6 +137,15 @@ class Server(unittest.TestCase):
         r.read()
         self.assertEqual((r.status, r.headers["Allow"]), (405, "GET, POST"))
 
+    def test_methods(self):
+        c = self.client()
+        for method in "PUT", "PATCH", "DELETE":
+            self.assertEqual(self.get(c, method, "/echo", b"abc"), (200, b"abc"))
+            self.assertEqual(self.get(c, method, "/echo", iter([b"ab", b"c" * 1000])), (200, b"ab" + b"c" * 1000))
+        for method in "DELETE", "OPTIONS", "PROPFIND":
+            status, text = self.get(c, method, "/about/x")
+            self.assertEqual((status, text.split(b"\n")[0]), (200, method.encode() + b" /about/x "))
+
     def test_request_as_seen(self):
         s = self.connect()
         s.sendall(b"GET /about/a%20b%2Fc?x=%20y HTTP/1.1\r\nhOST:\t h \r\nX-A:  1  2\t\r\nX-B:\r\nConnection: close\r\n\r\n")
@@ -427,7 +436,7 @@ class Client(unittest.TestCase):
                 if self.command != "HEAD":
                     self.wfile.write(BIG)
 
-            do_GET = do_HEAD = do_POST = do_PUT = answer
+            do_GET = do_HEAD = do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = answer
 
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=server.serve_forever).start()
@@ -441,6 +450,9 @@ class Client(unittest.TestCase):
                 ("HEAD", "/", "", 0, b""),
                 ("POST", "/", "Content-Type: x/y\r\n", len(text), text),
                 ("PUT", "/", "", -1, text),
+                ("PATCH", "/", "", 5, b"patch"),
+                ("DELETE", "/a", "", 0, b""),
+                ("OPTIONS", "/a", "", 0, b""),
             ]:
                 url = f"http://localhost:{port}{path if path != '/' else ''}#part"
                 out, err = self.run_client("fetch", method, url, headers, length, data=data, slow=slow)

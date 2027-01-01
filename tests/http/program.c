@@ -98,6 +98,8 @@ static const http_route_t routes[] = {
     {"GET", "/about/*", about}, {"GET", "/query", query},     {"GET", "/big", big},
     {"GET", "/empty", empty},   {"GET", "/little", little},   {"GET", "/much", much},
     {"GET", "/wrong", wrong},   {"GET", "/nothing", nothing}, {"POST", "/unread", unread},
+    {"PUT", "/echo", echo},     {"PATCH", "/echo", echo},     {"DELETE", "/echo", echo},
+    {"DELETE", "/about/*", about}, {"OPTIONS", "/about/*", about}, {"PROPFIND", "/about/*", about},
 };
 
 static int serve(void) {
