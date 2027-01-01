@@ -1,0 +1,4 @@
+#!/bin/sh
+# ping ... ADDRESS for tests in the network of virtual boards, see ../air.py. The real one would leave this PC
+for to; do :; done
+exec python3 "$(dirname "$0")/../control.py" "$CYW_AIR" ping "to=$to"

@@ -1,0 +1,105 @@
+// A station for tests/virtual_native.py: firmware/wifi as in the chip, with the radio, AES and SHA-1 of Python, and the TCP/IP
+// endpoint of tests/tcpip above it.
+#include <stdio.h>
+#include "ccmp.h"
+#include "join.h"
+#include "mac_ccm.h"
+#include "radio.h"
+#include "wpa.h"
+#include "wpa_crypto.h"
+
+typedef struct {
+    uint32_t (*us)(void);
+    void (*tune)(uint32_t channel);
+    void (*send)(const uint8_t *frame, uint32_t bytes);
+    void (*key)(const uint8_t *key, uint32_t number);
+    void (*link)(bool up);
+    void (*packet)(const uint8_t *ethernet, uint32_t bytes);
+    void (*hmac)(const uint8_t *key, uint32_t n, const uint8_t *p, uint32_t bytes, uint8_t *out);
+    void (*aes)(const uint8_t *key, uint8_t *block, bool back);
+} python_t;
+
+static python_t python;
+
+uint32_t cyw_time_us(void) {
+    return python.us();
+}
+
+void radio_tune(uint32_t channel) {
+    python.tune(channel);
+}
+
+void radio_slot(bool is_short) {
+    (void)is_short;
+}
+
+void radio_join(const uint8_t address[6]) {
+    (void)address;
+}
+
+bool radio_send(uint8_t *f, uint32_t bytes, bool fast) {
+    (void)fast;
+    static uint16_t number;
+    number += 16;
+    memcpy(f + 22, &number, 2);
+    python.send(f, bytes);
+    return true;
+}
+
+void key(const uint8_t k[16], uint32_t number) {
+    python.key(k, number);
+}
+
+void hmac(const uint8_t *k, uint32_t n, const uint8_t *p, uint32_t bytes, uint8_t out[20]) {
+    python.hmac(k, n, p, bytes, out);
+}
+
+void back_begin(back_t *b, const uint8_t k[16]) {
+    memcpy(b->key, k, 16);
+}
+
+void back(back_t *b, uint8_t block[16]) {
+    python.aes(b->key, block, true);
+}
+
+void mac_aes_key(mac_aes_t *k, const uint8_t key[16]) {
+    memcpy(k->schedule, key, 16);
+}
+
+void mac_aes(const mac_aes_t *k, uint8_t *block) {
+    python.aes((const uint8_t *)k->schedule, block, false);
+}
+
+void join_link(bool up) {
+    python.link(up);
+}
+
+bool join_packet(wmac_frame_t *m, uint8_t *content, uint32_t bytes) {
+    uint8_t ethernet[WMAC_MOST];
+    memcpy(ethernet, m->data + 4, 6), memcpy(ethernet + 6, m->data + 16, 6);
+    memcpy(ethernet + 12, content + 6, bytes - 6);
+    python.packet(ethernet, bytes + 6);
+    return false;
+}
+
+void station_start(const python_t *p, const uint8_t address[6], const uint8_t seed[32], const uint8_t pmk[32], const char *name) {
+    python = *p;
+    join_begin(address);
+    wpa_seed(seed);
+    join_leave();  // as radio_enter() in link.c: it also begins the search anew
+    wpa_pmk(pmk);
+    join_network(name);
+}
+
+void station_frame(const uint8_t *frame, uint32_t bytes, uint32_t opened) {
+    static wmac_frame_t m;
+    memcpy(m.data, frame, bytes);
+    m.bytes = bytes, m.dbm = -40, m.opened = opened;
+    join_frame(&m);
+}
+
+bool station_send(const uint8_t *ethernet, uint32_t bytes) {
+    uint8_t content[WMAC_MOST] = {0xaa, 0xaa, 3};
+    memcpy(content + 6, ethernet + 12, bytes - 12);
+    return join_send(ethernet, content, bytes - 6);
+}
