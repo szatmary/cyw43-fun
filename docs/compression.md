@@ -1,24 +1,24 @@
 # Packing the Wi-Fi firmware smaller: ideas and measurements
 
-`CYW_FIRMWARE_COMPRESSED` packs with LZMA after making the targets of calls absolute. This page lists ideas for a better ratio. The packer may take any time and knows the one file it packs; the unpacker has to stay small (2 KB now), fit in the chip's RAM next to the firmware, and not delay the start much. Nothing here is built in yet.
+`CYW_FIRMWARE_COMPRESSED` packs with LZMA after a filter for code: targets of calls become absolute, and loads from the literal pool get the distance from the next unused literal (`filter_code()` in `tools/pack.py`). This page lists ideas for a better ratio. The packer may take any time and knows the one file it packs; the unpacker has to stay small (2 KB now), fit in the chip's RAM next to the firmware, and not delay the start much. Apart from that filter, nothing here is built in yet.
 
 All sizes are bytes for the vendor firmware 7.95.49 without Bluetooth (224,190 bytes), measured on a PC, without the unpacker. Every transform was checked by undoing it. "Idea" means that nothing was measured.
 
 ## Results
 
-| method | size | against now |
+| method | size | against the filter for calls |
 |---|---:|---:|
 | LZMA without a filter | 121,078 | +5,428 |
-| **LZMA with the filter for calls: now** | **115,650** | |
+| LZMA with the filter for calls, the first version | 115,650 | |
 | the same, literals not taken for calls | 115,515 | −135 |
-| and `LDR` from the literal pool predicted | 114,473 | −1,177 |
+| **and `LDR` from the literal pool predicted: now** | **114,484** | **−1,166** |
 | and literal pools packed apart | 114,322 | −1,328 |
 | and the two bytes of each halfword swapped | 117,025 | +1,375 |
 | `zpaq -m5` after the filters for calls and `LDR` | 109,703 | −5,947 |
 | `paq8px -8` after the filter for calls | 92,528 | −23,122 |
 | `paq8px -8` after the filters for calls and `LDR` | 91,659 | −23,991 |
 
-`lc`, `lp` and `pb` of LZMA were chosen anew for each row with `lc + lp` up to 4; 1, 1, 1 stays the best or within 0.02 % of it for the first five rows.
+`lc`, `lp` and `pb` of LZMA were chosen anew for each row with `lc + lp` up to 4; 1, 1, 1 stays the best or within 0.02 % of it for the first five rows. The row "now" uses 1, 1, 1; the best setting gives 114,473.
 
 `paq8px` shows that about 24 KB more redundancy can be found, but it needs 2.4 GB of RAM and 46 s on a PC. It is a mark to compare with, not a candidate.
 
@@ -26,7 +26,7 @@ All sizes are bytes for the vendor firmware 7.95.49 without Bluetooth (224,190 b
 
 A prototype mixed up to 20 predictions for each bit: previous halfwords, previous opcodes without their registers, registers written last, last memory access, last `PUSH`, last call, and a match model. Its contexts and rates were tuned only roughly.
 
-| memory for its tables | size | against now |
+| memory for its tables | size | against the filter for calls |
 |---|---:|---:|
 | 64 MB, 20 contexts | 110,970 | −4,680 |
 | 128 KB, 8 contexts | 123,542 | +7,892 |
@@ -34,15 +34,17 @@ A prototype mixed up to 20 predictions for each bit: previous halfwords, previou
 
 So in this form it is **worse than LZMA with the memory that the chip has**. The limit is memory, not only time: the firmware is 1.8 million bits, and each context needs its own counters. Its speed on the chip was not measured.
 
-## Worth doing first
+## Built in: loads from the literal pool
 
-1. **Predict `LDR Rt, [pc, #imm]`.** Compilers use the slots of a literal pool mostly in order, so the filter stores the distance from the next unused slot instead of the offset. Both directions follow the same rule while walking through the code, so no side data is needed. The walk also knows which words are literals and keeps the filter for calls away from them. 1.2 KB less, for a few more lines in `restore_calls()` and almost no time.
+Compilers use the slots of a literal pool mostly in order, so the filter stores the distance from the next unused slot instead of the offset of `LDR Rt, [pc, #n]`. Both directions follow the same rule while walking through the code, so no side data is needed. The walk also knows which words are literals and leaves them alone.
 
-Packing the pools apart saves only 150 bytes more. Not worth the second stream.
+The firmware gets 1,166 bytes smaller and the unpacker 218 bytes larger, so 948 bytes of flash are saved. In an emulator the unpacker runs 1.6 % more code. Not measured on a board.
+
+Packing the pools apart would save only 150 bytes more. Not worth the second stream.
 
 ## Ideas not measured
 
-- **The ROM of the chip as a dictionary.** It can be read by the unpacker and costs no flash. Firmware in RAM often contains changed copies of ROM functions, so matches into the ROM could save much. It could also train the predictor before the first byte. Needed: a dump of the ROM at build time, which must not be published, a check of the ROM before unpacking (`cyw_radio_start()` already compares a fingerprint), and the filter for calls applied to what is copied. The first step is cheap: dump the ROM, filter it and pack the firmware with it as the preset dictionary on a PC.
+- **The ROM of the chip as a dictionary, read by the packer from the board.** The unpacker can copy from the ROM, which costs no flash, and firmware in RAM often contains changed copies of ROM functions. The ROM may differ between revisions of the chip, so the packer reads it from the very board it packs for, through `examples/monitor`. Such an image fits only chips with the same ROM: the unpacker has to compare a CRC of the parts it uses before it starts, and the option has to stay off by default. The revision (`CC_CHIP_ID`, bits 19:16) helps to explain a failure, but does not prove that the ROM is the same. Only for the Wi-Fi firmware, not for programs next to it, because the running firmware patches the ROM. The ROM itself must not be published. `python tools/rom_gain.py PORT` measures what it would save, `tools/rom_dump.py` compares boards; neither has run on a board yet.
 - **A better search in the packer.** Same format and same unpacker: choose matches by their real cost with the adapted probabilities, repeated until nothing improves. Costs nothing on the chip. Probably about 1 %.
 - **Starting probabilities and rates fitted to the file.** LZMA starts every probability at one half. Stored starts cost bytes themselves, so only a few are worth it. The mean of a fast and a slow counter also predicts better, for more time and twice the work area.
 - **LZMA with better contexts for its literals.** Keeps the matches of LZMA, which need no counters, and its small tables. Instead of the top bit of the previous byte use the kind of the instruction and which half of it comes next. The most promising way to use knowledge of the instructions within the memory of the chip.

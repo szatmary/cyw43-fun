@@ -114,9 +114,9 @@ class RomGain(unittest.TestCase):
             return struct.pack("<HH", 0xF000 | s << 10 | d >> 11 & 0x3FF,
                                0xD000 | (1 ^ d >> 22 & 1 ^ s) << 13 | (1 ^ d >> 21 & 1 ^ s) << 11 | d & 0x7FF)
 
-        self.assertEqual(pack.calls(bl(0, 0x800100), True), pack.calls(bl(0x800000, 0x800100), True, 0x800000))
+        self.assertEqual(pack.filter_code(bl(0, 0x800100), True), pack.filter_code(bl(0x800000, 0x800100), True, 0x800000))
         code = bytes(6) + bl(0x800006, 0x100)
-        self.assertEqual(pack.calls(pack.calls(code, True, 0x800000), False, 0x800000), code)
+        self.assertEqual(pack.filter_code(pack.filter_code(code, True, 0x800000), False, 0x800000), code)
 
     def test_gain(self):
         firmware = like_code(20000)
@@ -366,13 +366,15 @@ def like_code(size):
     """Bytes like a program: repeated parts, calls and noise"""
     r, out = random.Random(1), bytearray()
     while len(out) < size:
-        kind = r.randrange(4)
+        kind = r.randrange(5)
         if kind == 0:
             out += r.randbytes(2 * r.randrange(1, 20))
         elif kind == 1:
             out += struct.pack("<HH", 0xF000 | r.randrange(0x800), 0xD000 | r.randrange(0x3000))
         elif kind == 2:
             out += struct.pack("<H", 0x4600 | r.randrange(256)) * r.randrange(1, 200)
+        elif kind == 3:  # loads of literals
+            out += struct.pack("<H", 0x4800 | r.randrange(0x800) & (0x70F if r.randrange(4) else 0x7FF)) * r.randrange(1, 4)
         elif out:
             i = r.randrange(len(out))
             out += out[i : i + r.randrange(2, 300)]
@@ -403,12 +405,20 @@ class Unpack(unittest.TestCase):
                 file.write_bytes(struct.pack("<3I", len(packed), len(data), zlib.crc32(data)) + packed + data)
                 subprocess.run([exe, file, str(rounds)], check=True)
 
+    def test_literals(self):
+        # two loads of literals in order, one of the first again, a BL that is a literal, one that is none
+        code = struct.pack("<8H", 0x4801, 0x4902, 0x4A00, 0xBF00, 0xF000, 0xF87E, 0xF000, 0xF87C)
+        a = struct.unpack("<8H", pack.filter_code(code, True))
+        self.assertEqual(a[:4], (0x4801, 0x4900, 0x4AFE, 0xBF00))  # the third: two before the next unused one
+        self.assertEqual(a[4:], struct.unpack("<8H", code)[4:])  # both words are literals
+        self.assertEqual(pack.filter_code(pack.filter_code(code, True), False), code)
+
     def test_calls(self):
         # bl to 0x100 at 0 and at 4: after the filter both have the same target, its address / 2
         code = bytes.fromhex("00f07ef8 00f07cf8")
-        a = struct.unpack("<4H", pack.calls(code, True))
+        a = struct.unpack("<4H", pack.filter_code(code, True))
         self.assertEqual(a, (0xF000, 0xD080, 0xF000, 0xD080))
-        self.assertEqual(pack.calls(pack.calls(code, True), False), code)
+        self.assertEqual(pack.filter_code(pack.filter_code(code, True), False), code)
 
 
 if __name__ == "__main__":

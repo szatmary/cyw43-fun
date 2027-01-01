@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Unpacks LZMA, undoes the filter for calls of tools/pack.py and checks the CRC. No constants in memory and no absolute
+// Unpacks LZMA, undoes the filter for code of tools/pack.py and checks the CRC. No constants in memory and no absolute
 // addresses, so that it runs anywhere. The format: LZMA specification of Igor Pavlov, public domain.
 #include <stdbool.h>
 #include <stddef.h>
@@ -177,18 +177,37 @@ static bool unpack_lzma(const uint8_t *from, uint32_t packed, uint8_t *out, uint
     return in <= end;
 }
 
-// The packer made the targets of calls (BL) absolute, so that two calls of the same function look the same
-static void restore_calls(uint8_t *out, uint32_t bytes) {
-    for (uint32_t i = 0; i + 4 <= bytes; i += 2) {
-        uint16_t *h = (uint16_t *)(out + i);
-        uint32_t a = h[0], b = h[1];
-        if ((a & 0xf800) != 0xf000 || (b & 0xd000) != 0xd000)
-            continue;
-        uint32_t to = (a >> 10 & 1) << 23 | (b >> 13 & 1) << 22 | (b >> 11 & 1) << 21 | (a & 0x3ff) << 11 | (b & 0x7ff);
-        uint32_t d = to - (i + 4) / 2, s = d >> 23 & 1;
-        h[0] = 0xf000 | s << 10 | (d >> 11 & 0x3ff);
-        h[1] = 0xd000 | (~(d >> 22 ^ s) & 1) << 13 | (~(d >> 21 ^ s) & 1) << 11 | (d & 0x7ff);
-        i += 2;
+// Undoes filter_code() of tools/pack.py, which makes code easier to pack: targets of calls (BL) are absolute there, and a
+// load from the literal pool (LDR Rt, [pc, #n]) has the distance from the next unused literal. Words that are known to be
+// literals are left alone. `literal`: 16 words, one bit for each of the next 512 words of the image; a load reaches 256
+static void restore_code(uint8_t *out, uint32_t bytes, uint32_t *literal) {
+    uint16_t *h = (uint16_t *)out;
+    uint32_t next = 0;  // number of the word after the last literal
+    for (uint32_t i = 0; i < 16; i++)
+        literal[i] = 0;
+    for (uint32_t i = 0; i < bytes / 2;) {
+        uint32_t a = h[i], *l = &literal[i / 2 / 32 % 16], m = 1u << (i / 2 % 32);
+        if (*l & m) {
+            *l &= ~m;
+            i = (i | 1) + 1;
+        } else if (a >> 11 == 9) {
+            uint32_t pc = (i + 2) / 2, known = next - pc < 256, to = pc + ((a + (known ? next - pc : 0)) & 0xff);
+            h[i++] = (a & 0xff00) | (to - pc);
+            literal[to / 32 % 16] |= 1u << (to % 32);
+            if (!known || to >= next)
+                next = to + 1;
+        } else if (a >> 11 < 29) {
+            i++;
+        } else {  // 32 bits long
+            uint32_t b = i + 1 < bytes / 2 ? h[i + 1] : 0;
+            if ((a & 0xf800) == 0xf000 && (b & 0xd000) == 0xd000) {
+                uint32_t to = (a >> 10 & 1) << 23 | (b >> 13 & 1) << 22 | (b >> 11 & 1) << 21 | (a & 0x3ff) << 11 | (b & 0x7ff);
+                uint32_t d = to - (i + 2), s = d >> 23 & 1;
+                h[i] = 0xf000 | s << 10 | (d >> 11 & 0x3ff);
+                h[i + 1] = 0xd000 | (~(d >> 22 ^ s) & 1) << 13 | (~(d >> 21 ^ s) & 1) << 11 | (d & 0x7ff);
+            }
+            i += 2;
+        }
     }
 }
 
@@ -209,7 +228,7 @@ static uint32_t crc32(const uint8_t *p, uint32_t bytes, uint32_t *table) {
 static uint32_t unpack(const uint8_t *from, uint32_t packed, uint8_t *out, uint32_t bytes, uint32_t crc, void *work) {
     if (!unpack_lzma(from, packed, out, bytes, work))
         return UNPACK_BAD_DATA;
-    restore_calls(out, bytes);
+    restore_code(out, bytes, work);
     return crc32(out, bytes, work) == crc ? UNPACK_OK : UNPACK_BAD_CRC;
 }
 

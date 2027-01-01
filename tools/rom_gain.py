@@ -58,10 +58,10 @@ def pack_with(lib, data, dictionary):
 
 
 def measure(firmware, rom):
-    """-> sizes. now: as pack.py does; rom: the ROM as it is; rom_calls: with the filter for calls applied to it too, which
+    """-> sizes. now: as pack.py does; rom: the ROM as it is; rom_calls: with the filter for code applied to it too, which
     the unpacker would have to do while it copies; trained: if the unpacker also learned its probabilities from the ROM"""
-    plain = pack.calls(firmware, True)
-    filtered = pack.calls(rom, True, rom_dump.START)
+    plain = pack.filter_code(firmware, True)
+    filtered = pack.filter_code(rom, True, rom_dump.START)
     lzma1 = lambda d: len(lzma.compress(d, lzma.FORMAT_RAW, filters=pack.FILTERS))
     r = {"now": len(pack.pack(firmware)), "trained": lzma1(filtered + plain) - lzma1(filtered)}
     lib = library()
@@ -99,7 +99,7 @@ def main():
     for key, text in (
         ("now", "packed as now"),
         ("rom", "with the ROM as a dictionary"),
-        ("rom_calls", "the same, calls in the ROM filtered too"),
+        ("rom_calls", "the same, code in the ROM filtered too"),
         ("trained", "and probabilities learned from the ROM (estimate)"),
     ):
         if key in r:
