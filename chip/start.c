@@ -420,8 +420,14 @@ __attribute__((noreturn)) static void start(void) {
 static const uint8_t faults[] = {3, 4, 5, 6, 7, 12};  // 12 = a watchpoint
 static uint32_t old_vectors[16], old_actlr;
 static fw_to_host_t to_host;
+static const void *packet_from;
+
+uint32_t cyw_wifi_interface(void) {
+    return (uint32_t)packet_from != FW_STATION;
+}
 
 static int packet_in(void *from, void *to, fw_packet_t *packet) {
+    packet_from = from;
     if (packet->bytes > FW_BUS_HEADER + 14 &&
         cyw_wifi_on_packet(packet->data + FW_BUS_HEADER, packet->bytes - FW_BUS_HEADER)) {
         fw_packet_free(packet);

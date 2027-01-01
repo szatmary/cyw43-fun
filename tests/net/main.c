@@ -3,12 +3,20 @@
 #include <malloc.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "pico/bootrom.h"
+#include "pico/cyw43_arch.h"
 #include "pico/stdlib.h"
 #include "hardware/watchdog.h"
 #include "cyw/program.h"
 #include "cyw_net.h"
 #include "cyw_net_chip.h"
+#if CYW_NET_AP
+#include "cyw_ap.h"
+#endif
+#if CYW_NET_HTTP
+#include "cyw_http.h"
+#endif
 #include "ops.h"
 
 enum { WATCHDOG_MS = 3000, FEED_MS = 250, IDLE_LIMIT = 10 };
@@ -116,6 +124,114 @@ static void do_static(char **a, int n) {  // ip mask gateway dns
         ops_ok("");
 }
 
+#if CYW_NET_AP
+static void result(int r) {
+    if (r < 0)
+        ops_errno("");
+    else
+        ops_ok("");
+}
+
+// Name and password as for join, an empty password opens the network to everybody
+static void do_ap(char **a, int n) {  // channel portal
+    char name[34], password[65];
+    bool whole = platform_read_line(name, sizeof name);
+    whole &= platform_read_line(password, sizeof password);
+    cyw_net_ap_portal(atoi(a[1]));
+    int r = whole ? cyw_net_ap(name, password, atoi(a[0])) : 0;
+    wipe(password, sizeof password);
+    if (whole)
+        result(r);
+    else
+        ops_fail("USAGE", " name or password too long");
+}
+
+static void do_ap_stop(char **a, int n) {
+    result(cyw_net_ap_stop());
+}
+
+static void do_ap_address(char **a, int n) {  // ip mask
+    uint32_t ip, mask;
+    if (inet_pton(AF_INET, a[0], &ip) != 1 || inet_pton(AF_INET, a[1], &mask) != 1) {
+        ops_fail("USAGE", " address");
+        return;
+    }
+    cyw_net_ap_address(ip, mask);
+    ops_ok("");
+}
+
+static void do_stations(char **a, int n) {
+    cyw_net_station_t list[CYW_NET_AP_LEASES];
+    char text[32 * CYW_NET_AP_LEASES] = "", ip[INET_ADDRSTRLEN];
+    int count = cyw_net_ap_stations(list, CYW_NET_AP_LEASES);
+    for (int i = 0; i < count; i++) {
+        const uint8_t *m = list[i].mac;
+        size_t at = strlen(text);
+        snprintf(text + at, sizeof text - at, " %02x%02x%02x%02x%02x%02x=%s", m[0], m[1], m[2], m[3], m[4], m[5],
+                 inet_ntop(AF_INET, &list[i].ip, ip, sizeof ip));
+    }
+    if (count < 0)
+        ops_errno("");
+    else
+        ops_ok("count=%d%s", count, text);
+}
+#endif
+
+// The Pico does nothing for the chip meanwhile, as if it were asleep
+static void do_hold(char **a, int n) {  // ms
+    uint32_t ms = strtoul(a[0], NULL, 0);
+    platform_limit(ms / 1000 + IDLE_LIMIT);
+    cyw43_arch_lwip_begin();  // the driver works in the background otherwise
+    sleep_ms(ms);
+    cyw43_arch_lwip_end();
+    ops_ok("");
+}
+
+#if CYW_NET_HTTP
+static void do_http_serve(char **a, int n) {  // port requests: answers each with its path
+    static http_head_t head;
+    int server = http_listen(atoi(a[0])), fd;
+    bool good = server >= 0;
+    for (int i = 0; good && i < atoi(a[1]); i++) {
+        fd = http_accept(server, &head);
+        good = fd >= 0 && !http_reply_text(fd, 200, "text/plain", head.path);
+        if (fd >= 0)
+            good &= !cyw_closesocket(fd);
+    }
+    int e = errno;
+    if (server >= 0)
+        cyw_closesocket(server);
+    errno = e;
+    if (good)
+        ops_ok("");
+    else
+        ops_errno("");
+}
+
+static void do_http_get(char **a, int n) {  // url
+    static char page[512];
+    int status = http_get(a[0], page, sizeof page);
+    if (status < 0)
+        ops_errno("");
+    else
+        ops_ok("status=%d page=%s", status, page);
+}
+
+static void do_http_form(char **a, int n) {  // url body
+    int fd = http_open("POST", a[0], "Content-Type: application/x-www-form-urlencoded\r\n", strlen(a[1])), status = -1;
+    if (fd >= 0 && cyw_send(fd, a[1], strlen(a[1]), 0) == (ssize_t)strlen(a[1]))
+        status = http_status(fd, NULL);
+    int e = errno;
+    if (fd >= 0)
+        cyw_closesocket(fd);
+    errno = e;
+    if (status < 0)
+        ops_errno("");
+    else
+        ops_ok("status=%d", status);
+}
+#endif
+
 static void do_memory(char **a, int n) {
     net_health_t h;
     int e = cyw_net_chip_read_health(&h);
@@ -150,6 +266,18 @@ const command_t platform_commands[] = {
     {"join", 0, do_join},
     {"leave", 0, do_leave},
     {"static", 4, do_static},
+#if CYW_NET_AP
+    {"ap", 2, do_ap},
+    {"ap_stop", 0, do_ap_stop},
+    {"ap_address", 2, do_ap_address},
+    {"stations", 0, do_stations},
+#endif
+#if CYW_NET_HTTP
+    {"http_serve", 2, do_http_serve},
+    {"http_get", 1, do_http_get},
+    {"http_form", 2, do_http_form},
+#endif
+    {"hold", 1, do_hold},
     {"memory", 0, do_memory},
     {"loss", 1, do_loss},
     {"restart", 0, do_restart},

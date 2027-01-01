@@ -49,6 +49,7 @@ enum { YOUNG_MS = 1500 };    // the first request of a new connection should be 
 
 void cyw_start(void);  // the first function of the program
 static struct netif nif;
+struct netif *net_interfaces[2] = {&nif};
 static bool started;
 static uint32_t secret[8], random_state;
 
@@ -117,21 +118,22 @@ static bool wanted_group(const uint8_t *to) {
 
 // Two devices can have one address by mistake, and both answer. lwIP would take the last answer; this keeps the first
 // one for a second, as Linux does. Else all packets to a gateway get lost if the other device is slower
-static bool second_answer(const uint8_t *arp) {
+static bool second_answer(const uint8_t *arp, uint32_t interface) {
     static struct {
         uint8_t mac[6], ip[4];
         uint32_t at;
-    } first;
+    } firsts[2];  // both networks may have the same addresses
     enum { ANSWER = 2, KEEP_MS = 1000 };
+    __typeof__(firsts[0]) *first = &firsts[interface];
     const uint8_t *mac = arp + 8, *ip = arp + 14;
     uint32_t now = cyw_time_ms();
     if (arp[7] != ANSWER)
         return false;
-    if (!memcmp(first.ip, ip, sizeof first.ip) && now - first.at < KEEP_MS)
-        return memcmp(first.mac, mac, sizeof first.mac);
-    memcpy(first.mac, mac, sizeof first.mac);
-    memcpy(first.ip, ip, sizeof first.ip);
-    first.at = now;
+    if (!memcmp(first->ip, ip, sizeof first->ip) && now - first->at < KEEP_MS)
+        return memcmp(first->mac, mac, sizeof first->mac);
+    memcpy(first->mac, mac, sizeof first->mac);
+    memcpy(first->ip, ip, sizeof first->ip);
+    first->at = now;
     return false;
 }
 
@@ -141,7 +143,11 @@ bool cyw_wifi_on_packet(const uint8_t *frame, uint32_t bytes) {
     if (type != 0x0800 && type != 0x0806)
         return type == 0x86dd;
     bool multicast = frame[0] & 1 && frame[0] != 0xff && !wanted_group(frame);
-    if (!started || multicast || unlucky() || (type == 0x0806 && bytes >= 42 && second_answer(frame + 14)))
+    uint32_t interface = cyw_wifi_interface();
+    struct netif *n = net_interfaces[interface];
+    if (!started || !n || multicast || unlucky())
+        return true;
+    if (type == 0x0806 && bytes >= 42 && second_answer(frame + 14, interface))
         return true;
     struct pbuf *p = bytes <= PBUF_POOL_BUFSIZE ? pbuf_alloc(PBUF_RAW, bytes, PBUF_POOL) : NULL;
     if (!p) {
@@ -149,6 +155,7 @@ bool cyw_wifi_on_packet(const uint8_t *frame, uint32_t bytes) {
         return true;
     }
     memcpy(p->payload, frame, bytes);
+    p->if_idx = netif_get_index(n);
     queue[queue_in % QUEUE] = p;
     queue_in++;
     health.frames_in++;
@@ -160,8 +167,8 @@ static err_t link_out(struct netif *n, struct pbuf *p) {
     if (unlucky())
         return ERR_OK;
     uint32_t was = cyw_lock();
-    uint32_t *wl = FW_WL;
-    fw_packet_t *to = fw_packet_new(((uint32_t *)wl[1])[5], p->tot_len);
+    uint32_t *wl = FW_WL, interface = fw_interface(wl[2], n->num);
+    fw_packet_t *to = interface ? fw_packet_new(((uint32_t *)wl[1])[5], p->tot_len) : NULL;
     cyw_unlock(was);
     if (!to) {
         health.no_send++;
@@ -169,7 +176,7 @@ static err_t link_out(struct netif *n, struct pbuf *p) {
     }
     pbuf_copy_partial(p, to->data, p->tot_len, 0);
     was = cyw_lock();
-    int e = fw_packet_send(wl[2], to, 0);
+    int e = fw_packet_send(wl[2], to, interface);
     cyw_unlock(was);
     if (e)
         health.no_send++;
@@ -178,7 +185,7 @@ static err_t link_out(struct netif *n, struct pbuf *p) {
     return e ? ERR_MEM : ERR_OK;
 }
 
-static err_t link_init(struct netif *n) {
+err_t net_link_init(struct netif *n) {
     n->name[0] = 'w';
     n->name[1] = 'l';
     n->hostname = "cyw43-fun";
@@ -578,7 +585,7 @@ bool net_used(uint32_t i) {
 CYW_CALL(void, begin, const net_setup_t *setup) {
     memcpy(secret, setup->seed, sizeof secret);
     lwip_init();
-    netif_add(&nif, NULL, NULL, NULL, NULL, link_init, ethernet_input);
+    netif_add(&nif, NULL, NULL, NULL, NULL, net_link_init, ethernet_input);
     memcpy(nif.hwaddr, setup->mac, 6);
     nif.hwaddr_len = 6;
     netif_set_status_callback(&nif, tell_address);
@@ -847,7 +854,8 @@ void cyw_loop(void) {
         struct pbuf *p = queue[queue_out % QUEUE];
         queue_out++;
         packet_comes = true;
-        if (nif.input(p, &nif) != ERR_OK)
+        struct netif *n = netif_get_by_index(p->if_idx);
+        if (n->input(p, n) != ERR_OK)
             pbuf_free(p);
         packet_comes = false;
     }

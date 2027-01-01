@@ -16,7 +16,7 @@
 #define BLUETOOTH_HAS(fd, call)
 #endif
 
-enum { POLL_US = 20, CHECK_US = 10000 };
+enum { POLL_US = 20, CHECK_US = 10000, LEAVE_MS = 1000 };
 
 net_fd_t net_fds[CYW_NET_SOCKETS];
 
@@ -112,6 +112,8 @@ void __wrap_cyw43_cb_process_async_event(void *self, const cyw43_async_event_t *
 #ifdef CYW_NET_ESPNOW
     espnow_on_event(event);  // in ../espnow/espnow.c
 #endif
+    if (event->interface == CYW43_ITF_AP)
+        return;  // the driver would take a device that leaves our access point for the end of our own connection
     __real_cyw43_cb_process_async_event(self, event);
     on_link_event(event);
     if (event->event_type != CYW43_EV_PSK_SUP)
@@ -158,14 +160,24 @@ int cyw_net_start(void) {
     return e;
 }
 
-static void leave(void) {
-    enum { LIMIT_MS = 1000 };
-    bool wait = associated;
-    cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA);
-    // It is not done yet, up to 35 ms were seen. The firmware drops a request to join until then, without any event
-    for (absolute_time_t end = make_timeout_time_ms(LIMIT_MS); wait && associated && !time_reached(end);)
+// The firmware is not done at once, up to 36 ms were seen. Until then it drops a request to join, without any event
+static int disconnect(void) {
+    bool there = associated;
+#if CYW_NET_MDNS
+    for (int i = 0; there && i < 2; i++) {  // multicast frames are not acknowledged, one can get lost
+        cyw_net_chip_mdns_goodbye();
+        sleep_ms(50);
+    }
+#endif
+    if (cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA))
+        return net_fail(EIO);
+    for (absolute_time_t late = make_timeout_time_ms(LEAVE_MS); there && associated;) {
+        if (time_reached(late))
+            return net_fail(EIO);
         sleep_ms(1);
+    }
     unlinked();
+    return follow_link();
 }
 
 int cyw_net_join(const char *ssid, const char *password, uint32_t timeout_ms) {
@@ -174,9 +186,9 @@ int cyw_net_join(const char *ssid, const char *password, uint32_t timeout_ms) {
     absolute_time_t end = make_timeout_time_ms(timeout_ms);
     if (password && !*password)
         password = NULL;
+    if (disconnect())  // otherwise an old address looks like a success, and a wrong password stays in use
+        return -1;
     key_failed = false;
-    if (associated)
-        leave();  // the first request would only end the old connection
     open_network = !password;
     bool unseen = false;  // the last search found no such network, and there was no link since
     for (bool ask = true;;) {
@@ -207,14 +219,8 @@ int cyw_net_join(const char *ssid, const char *password, uint32_t timeout_ms) {
 }
 
 void cyw_net_leave(void) {
-#if CYW_NET_MDNS
-    for (int i = 0; i < 2; i++) {  // multicast frames are not acknowledged, one can get lost
-        cyw_net_chip_mdns_goodbye();
-        sleep_ms(50);
-    }
-#endif
-    leave();
-    follow_link();
+    if (started)
+        disconnect();
 }
 
 int cyw_net_info(cyw_net_info_t *info) {

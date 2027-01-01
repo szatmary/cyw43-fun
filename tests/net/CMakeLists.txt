@@ -3,3 +3,6 @@ add_executable(net_test main.c ops.c)
 target_link_libraries(net_test cyw_net)
 pico_enable_stdio_usb(net_test 1)
 pico_add_extra_outputs(net_test)
+if(CYW_NET_HTTP)
+  target_compile_definitions(net_test PRIVATE CYW_NET_HTTP=1)  # commands for tests/ap.py
+endif()

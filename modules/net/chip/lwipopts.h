@@ -23,7 +23,7 @@
 #define MEMP_NUM_PBUF             (CYW_NET_SOCKETS * 6)  // references to the send rings
 #define MEMP_NUM_TCP_PCB          (CYW_NET_SOCKETS + 6)  // also connections in TIME_WAIT
 #define MEMP_NUM_TCP_PCB_LISTEN   CYW_NET_SOCKETS
-#define MEMP_NUM_UDP_PCB          (CYW_NET_SOCKETS + 2 + MDNS_PCBS + TLS_CLOCK)  // DHCP and DNS
+#define MEMP_NUM_UDP_PCB          (CYW_NET_SOCKETS + 2 + MDNS_PCBS + TLS_CLOCK + AP_PCBS)  // DHCP and DNS
 #define MEMP_NUM_TCP_SEG          (CYW_NET_SOCKETS * 5)
 #define IP_REASSEMBLY             0
 #define IP_FRAG                   0
@@ -54,7 +54,7 @@
 #define MEMP_NUM_PBUF             (TCP_SND_QUEUELEN + CYW_NET_SOCKETS)
 #endif
 #define TCP_OOSEQ_MAX_PBUFS       4
-#define MEMP_NUM_SYS_TIMEOUT      (LWIP_NUM_SYS_TIMEOUT_INTERNAL + MDNS_TIMEOUTS + 2 * TLS_CLOCK)
+#define MEMP_NUM_SYS_TIMEOUT      (LWIP_NUM_SYS_TIMEOUT_INTERNAL + MDNS_TIMEOUTS + 2 * TLS_CLOCK + AP_TIMERS)
 #if CYW_NET_MDNS
 #define LWIP_IGMP                 1
 #define MDNS_TIMEOUTS             3
@@ -64,6 +64,14 @@
 #define MDNS_TIMEOUTS             0
 #define MDNS_PCBS                 0
 #define MDNS_MEMORY               0
+#endif
+#if CYW_NET_AP
+#define LWIP_HOOK_IP4_ROUTE_SRC   net_route
+#define AP_TIMERS                 1
+#define AP_PCBS                   2  // its DHCP and DNS servers
+#else
+#define AP_TIMERS                 0
+#define AP_PCBS                   0
 #endif
 #define SNTP_SERVER_DNS           1
 #define SNTP_STARTUP_DELAY        0
