@@ -192,7 +192,8 @@ and one part of a block to send, two with TLS. Of the rest a socket may have thr
 ## Sleeping
 
 Efficiency goes before the highest speed: fewer wake-ups, frames and bus transfers for the same data. None of this is
-built or measured yet.
+built or measured yet. It comes in this order: the Pico without the vendor firmware, the timer of the chip, and the Pico with
+the vendor firmware.
 
 **The chip** sleeps (`cyw_sleep()`, WFI) until there is a reason. Two exist today:
 
@@ -210,12 +211,31 @@ The third one is new, in place of a timer that wakes the chip every 10 ms, also 
 As today, interrupts are off between the last look at the queue and WFI, so no reason can slip in between.
 
 **The Pico.** Today a call that waits asks over the bus again and again: 20 us of pause, then a read of more than 50 us.
-Instead the chip tells it: the line for data of the Pico W is also an interrupt when no transfer runs, and the Wi-Fi
-driver already waits for it. The chip signals once when a socket becomes readable or writable, or ends, and not again
-until the Pico has read the status; the Pico then reads the status of all sockets in one transfer. So a program that
-waits has no bus traffic, and can sleep. Two ways to make the signal have to be tried on a board: the mailbox of the bus
-core, or a short event frame on the firmware's own way to the driver, which certainly raises the line but costs a read more.
-The chip waits with "writable" until a quarter of the socket's part is free, so that single blocks make no wake-ups.
+Instead the chip tells it, and the Pico sleeps until then (WFE).
+
+- **For the program** `cyw_poll()` stays the call to wait for several sockets, and there are no functions like epoll. One is
+  new: `cyw_net_on_ready(f, context)`, for programs that do not want to wait in a call. If `cyw_poll()` with no time to wait
+  says 0, `f` is called once, from an interrupt, when that may have changed. It is not called again until the program has used
+  `cyw_poll()` once more. In `f` only a flag is set or a task is woken: no call for sockets, as it needs the bus.
+- **No event gets lost.** The Pico first writes a new number, `watch`, and looks at the status after that. At the end of each
+  round the chip compares the status with that of the round before. If it has changed, and there is a `watch` that it has not
+  answered yet, it signals. So a change before the number is seen by the look of the Pico, and the chip signals one after
+  it. If the number comes in the middle of a round both can happen: then the Pico looks once too often.
+- A number that is not answered yet stays valid. So only the first call that waits after a signal writes one.
+- **Writable** needs no rule of its own: the chip only lists room that the Pico has asked for with `tx_wanted`.
+- **The line.** The chip sets `SDIO_HOST_MAILBOX`, and that makes the data line of the bus high while CS is high. During a
+  transfer it carries data. So the interrupt of the pin is off while one runs, and the handler switches it off too. It never
+  uses the bus: who waits clears the signal, before writing the next number.
+- **Who has the line.** Without the vendor firmware we do, in `host/cyw_host.c`. With it the driver cyw43-driver has the pin,
+  its interrupt and the bus, and it does not clear this signal: the line would stay high, and its interrupt come again and
+  again. There the chip has to send a frame on the firmware's own way, which the driver already waits for. That
+  is not built; until then calls ask again and again there, and `cyw_net_on_ready()` says EOPNOTSUPP.
+- **Time limits** on the Pico still end a wait: it sleeps until the signal or the earliest limit, and for at most 10 ms, as
+  that is how often a call that waits looks after the Wi-Fi and the chip (`CHECK_US`). The limits of HTTP and MQTT are
+  looked at then too. Once the chip alone keeps the connection to the access point this can be much longer.
+
+To be measured: bus transfers and the time asleep while `recv()` waits for 10 s, before and after, and the time from a packet
+to the program.
 
 ## What lwIP does today
 
