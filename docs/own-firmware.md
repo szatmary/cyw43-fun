@@ -222,11 +222,12 @@ firmware.
 ## Next, from the bottom up
 
 1. Less time in the interrupt, which makes a round of the main loop long. The time on air that we reserve, and that others reserve.
-2. More clients of the HTTP server than sockets. Then MQTT on all of this.
-3. Sleep between beacons, calibration with the temperature.
-4. Later: 802.11n, an interrupt for each frame and not each 10 us, then sleep of the chip between frames.
+2. Sleep between beacons. The receiver takes nearly all of the power that the chip needs while it waits (measured), not the look each 10 us.
+3. More clients of the HTTP server than sockets. Then MQTT on all of this.
+4. Calibration with the temperature.
+5. Later: 802.11n, an interrupt for each frame and not each 10 us, then sleep of the chip between frames.
 
-The reasons for 1, 3 and 4 are in [stock-gaps.md](stock-gaps.md).
+The reasons for 1, 2, 4 and 5 are in [stock-gaps.md](stock-gaps.md).
 
 ### To do: the program checks a certificate
 
