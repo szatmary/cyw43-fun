@@ -108,18 +108,20 @@ def short(n):
     return n.to_bytes((n.bit_length() + 7) // 8, "big")
 
 
-def srp(code, salt, B):
-    """Returns A, M1, the M2 to expect, and K."""
+def srp(code, salt, B, a):
+    """Returns A, M1, the M2 to expect, and K, from the secret a.
+
+    Where zeros at the start of a number count is as in Apple's HomeKitADK."""
     user = b"Pair-Setup"
-    a = number(os.urandom(32))
-    A, B = pow(G, a, N), number(B)
+    a, B = number(a), number(B)
+    A = pow(G, a, N)
     x = number(sha512(salt, sha512(user, b":", code.encode())))
     k, u = number(sha512(pad(N), pad(G))), number(sha512(pad(A), pad(B)))
     S = pow(B - k * pow(G, x, N), a + u * x, N)
     K = sha512(short(S))
     mix = bytes(p ^ q for p, q in zip(sha512(short(N)), sha512(short(G))))
     M1 = sha512(mix, sha512(user), salt, short(A), short(B), K)
-    return short(A), M1, sha512(short(A), M1, K), K
+    return short(A), M1, sha512(pad(A), M1, K), K
 
 
 # ---- Connection ----------------------------------------------------------------------------------
@@ -249,8 +251,8 @@ class Controller:
         t = reply_of(c.pairing("/pair-setup", (METHOD, method), (STATE, 1)), 2)
         return t[SALT], t[PUBLIC_KEY]
 
-    def setup_prove(self, c, code, salt, B):
-        A, M1, M2, K = srp(code, salt, B)
+    def setup_prove(self, c, code, salt, B, a=None):
+        A, M1, M2, K = srp(code, salt, B, a or os.urandom(32))
         t = reply_of(c.pairing("/pair-setup", (STATE, 3), (PUBLIC_KEY, A), (PROOF, M1)), 4)
         assert hmac.compare_digest(t[PROOF], M2)
         return K

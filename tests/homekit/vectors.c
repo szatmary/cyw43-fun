@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Published test vectors for the cryptography of HomeKit. Runs in the chip and on a PC.
+#include "srp_zeros.h"
 #include "vectors.h"
 #include <string.h>
 #include "hk_srp.h"
@@ -234,8 +235,8 @@ static bool srp(void) {
     uint8_t proof[HK_SRP_HASH];
     hk_srp_prepare(&s, "alice", "password123", srp_salt, srp_b);
     finish();
-    hk_srp_public(&s, public);
-    bool good = same(public, srp_B, sizeof public) && hk_srp_secret(&s, srp_A);
+    bool good = hk_srp_public(&s, public) == sizeof public && same(public, srp_B, sizeof public) &&
+                hk_srp_secret(&s, srp_A);
     finish();
     return good && same(s.key, srp_k, sizeof s.key) && hk_srp_check(&s, "alice", srp_m1, proof) &&
            same(proof, srp_m2, sizeof proof) && !hk_srp_check(&s, "alice", srp_m2, proof);
@@ -244,8 +245,7 @@ static bool srp(void) {
 static bool srp_again(void) {  // the next attempt, after srp()
     hk_srp_again(&s, srp_b);
     finish();
-    hk_srp_public(&s, public);
-    bool good = same(public, srp_B, sizeof public);
+    bool good = hk_srp_public(&s, public) == sizeof public && same(public, srp_B, sizeof public);
     memset(public, 0, sizeof public);
     return good && !hk_srp_secret(&s, public);  // 0 would give away the secret
 }
@@ -254,6 +254,30 @@ static bool srp_again_secret(void) {
     bool good = hk_srp_secret(&s, srp_A);
     finish();
     return good && same(s.key, srp_k, sizeof s.key);
+}
+
+static bool srp_zeros(const srp_zeros_t *z) {  // A, B or S starts with a zero byte
+    uint8_t proof[HK_SRP_HASH];
+    int zeros = !z->B[0];
+    hk_srp_prepare(&s, "alice", "password123", srp_salt, z->b);
+    finish();
+    bool good = hk_srp_public(&s, public) == sizeof public - zeros &&
+                same(public, z->B + zeros, sizeof public - zeros) && hk_srp_secret(&s, z->A);
+    finish();
+    return good && same(s.key, z->k, sizeof s.key) && hk_srp_check(&s, "alice", z->m1, proof) &&
+           same(proof, z->m2, sizeof proof);
+}
+
+static bool srp_zero_a(void) {
+    return srp_zeros(&zero_a);
+}
+
+static bool srp_zero_b(void) {
+    return srp_zeros(&zero_b);
+}
+
+static bool srp_zero_s(void) {
+    return srp_zeros(&zero_s);
 }
 
 static const struct {
@@ -266,7 +290,10 @@ static const struct {
            {"HKDF-SHA-512", hkdf},
            {"SRP-6a", srp},
            {"SRP-6a, next attempt", srp_again},
-           {"SRP-6a, its secret", srp_again_secret}};
+           {"SRP-6a, its secret", srp_again_secret},
+           {"SRP-6a, A starts with 0", srp_zero_a},
+           {"SRP-6a, B starts with 0", srp_zero_b},
+           {"SRP-6a, S starts with 0", srp_zero_s}};
 
 const char *vector_name(uint32_t i) {
     return i < sizeof all / sizeof all[0] ? all[i].name : 0;

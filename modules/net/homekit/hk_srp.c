@@ -167,13 +167,19 @@ static void to_bytes(uint8_t to[HK_SRP_BYTES], const uint32_t *from) {
         to[i] = from[N - 1 - i / 4] >> (24 - 8 * (i % 4));
 }
 
-// Leading zero bytes are left out in some places, as HomeKit has it
+static int zeros(const uint8_t b[HK_SRP_BYTES]) {  // at its start
+    int n = 0;
+    while (n < HK_SRP_BYTES && !b[n])
+        n++;
+    return n;
+}
+
+// Leading zero bytes count in some places and not in others. Apple's HomeKitADK has it like this:
+// they count in u = H(A, B) and for A in M2, but not in K = H(S) and for A and B in M1.
 static void hash_number(crypto_sha512_ctx *h, const uint32_t *x, bool whole) {
     uint8_t b[HK_SRP_BYTES];
-    int skip = 0;
     to_bytes(b, x);
-    while (!whole && skip < HK_SRP_BYTES && !b[skip])
-        skip++;
+    int skip = whole ? 0 : zeros(b);
     crypto_sha512_update(h, b + skip, HK_SRP_BYTES - skip);
     crypto_wipe(b, sizeof b);
 }
@@ -443,8 +449,11 @@ bool hk_srp_step(hk_srp_t *s) {
     return true;
 }
 
-void hk_srp_public(const hk_srp_t *s, uint8_t public[HK_SRP_BYTES]) {
+int hk_srp_public(const hk_srp_t *s, uint8_t public[HK_SRP_BYTES]) {
     to_bytes(public, s->public);
+    int skip = zeros(public);
+    memmove(public, public + skip, HK_SRP_BYTES - skip);
+    return HK_SRP_BYTES - skip;
 }
 
 bool hk_srp_check(hk_srp_t *s, const char *user, const uint8_t proof[HK_SRP_HASH],
