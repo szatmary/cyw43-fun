@@ -11,7 +11,7 @@
 //   air                      interval, advertisement and scan response
 //   set <number> <value>     from the application
 //   skip <ms>                moves the clock
-//   saved                    how often it was saved
+//   and those of store.h
 // What the application hears comes after the answer, in the same line, and "gone" if the engine has
 // ended the connection.
 #include <stdio.h>
@@ -20,11 +20,11 @@
 #include <time.h>
 #include "accessory.h"
 #include "hk_ble.h"
+#include "store.h"
 
 static hk_ble_t h;
-static uint32_t skipped, saves;
+static uint32_t skipped;
 static bool gone;
-static const char *path;
 
 static uint32_t now_ms(void) {
     struct timespec t;
@@ -39,21 +39,14 @@ static void check(bool good, const char *what) {
     exit(1);
 }
 
-static void save(void) {
-    if (h.hk.store_wanted == h.hk.store_saved)
-        return;
-    FILE *f = fopen(path, "wb");
-    check(f && fwrite(&h.hk.store, sizeof h.hk.store, 1, f) == 1 && !fclose(f), path);
-    h.hk.store_saved = h.hk.store_wanted;
-    saves++;
-}
-
 static void turn(void) {
-    hk_work(&h.hk);
-    save();
-    if (hk_ble_poll(&h, now_ms())) {
-        hk_ble_link(&h, false, now_ms());
-        gone = true;
+    for (int i = 0; i < 3; i++) {  // some things go on only after saving
+        hk_work(&h.hk, now_ms());
+        store_turn(&h.hk, now_ms());
+        if (hk_ble_poll(&h, now_ms())) {
+            hk_ble_link(&h, false, now_ms());
+            gone = true;
+        }
     }
 }
 
@@ -142,8 +135,8 @@ static void command(char *line) {
         print_event();
     } else if (!strncmp(line, "air", 3)) {
         print_air();
-    } else if (!strncmp(line, "saved", 5)) {
-        printf("%u", saves);
+    } else {
+        store_command(&h.hk, line);
     }
 }
 
@@ -165,15 +158,10 @@ static void tell(void) {
 int main(int count, char **arguments) {
     static char line[2200];
     hk_table_t table;
-    hk_store_t store = {0};
+    hk_store_t store;
     uint8_t random[64];
     check(count == 2, "arguments");
-    path = arguments[1];
-    FILE *f = fopen(path, "rb");
-    if (f) {
-        check(fread(&store, sizeof store, 1, f) == 1, path);
-        fclose(f);
-    }
+    store_load(arguments[1], &store);
     arc4random_buf(random, sizeof random);
     check(!homekit_table(&accessory, &table), "homekit_table");
     check(hk_start(&h.hk, &table, &store, random, sizeof random), "hk_start");

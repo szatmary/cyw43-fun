@@ -7,13 +7,16 @@ Each case starts with an accessory that nobody has paired. --list shows the case
 
 import argparse
 import random
+import socket
 import statistics
 import struct
+import threading
 import time
 
 import homekit_serial
 from homekit_ble_controller import Link, broadcast, parse_air, regular, resume, session_of
 from homekit_controller import Controller, Refused, add_pairing, list_pairings
+from homekit_saving import saving_fails
 from homekit_serial import run, timed
 
 CODE = "482-17-593"
@@ -132,7 +135,7 @@ class Radio(homekit_serial.Board):
 class Accessory(homekit_serial.Board):
     def __init__(self, path, radio):
         super().__init__(path)
-        self.radio = Radio(radio)
+        self.radio, self.lost = Radio(radio), 0
         self.up()
         self.radio.start(self.address)
 
@@ -145,6 +148,15 @@ class Accessory(homekit_serial.Board):
                 return s["paired"] == "1"
             time.sleep(0.2)
         raise AssertionError(f"no accessory: {self.wait('ready')}, {s}")
+
+    def join(self):
+        """Returns the address in the network."""
+        self.secrets = homekit_serial.wifi()
+        self.command("n " + self.secrets[0])
+        self.command("w " + self.secrets[1])
+        line = self.wait("open", "not joined", "no stream", seconds=60).split()
+        assert line[0] == "open", " ".join(line)
+        return line[1]
 
     def connect(self, part=200):
         try:
@@ -162,9 +174,18 @@ class Accessory(homekit_serial.Board):
         return c
 
     def secured(self, owner):
-        c = self.connect()
-        owner.verify(c)
-        return c
+        """A connection with pair-verify. Bluetooth itself may fail to begin one (reason 3e: the first packets got lost),
+        then it tries again like a phone; `lost` counts that."""
+        while True:
+            c = self.connect()
+            try:
+                owner.verify(c)
+                return c
+            except Denied as e:
+                reason = str(e).split()[-1] if "disconnected" in str(e) else self.radio.other("disconnected")[0]
+                if reason != "3e":
+                    raise Denied(f"disconnected {reason}") from e
+                self.lost += 1
 
     def paired(self):
         owner, c = Controller(), self.connect()
@@ -180,6 +201,10 @@ class Accessory(homekit_serial.Board):
 def case_pair(b):
     """Time of each step of pairing, of pair-verify and of pair-resume."""
     b.fresh()
+    pair(b)
+
+
+def pair(b):
     b.connect()
     time.sleep(6)  # the accessory prepares
     owner, c = Controller(), b.connect()
@@ -204,6 +229,7 @@ def case_pair(b):
         assert c.read(c.iid(NAME)) == b"Test lamp"
     print(f"pair-resume: median {statistics.median(times):.0f} ms, longest {max(times):.0f} ms")
     print("during both:", b.state())
+    return owner
 
 
 def case_soon(b):
@@ -311,26 +337,126 @@ def case_power_cut(b):
     print("paired after", seen[True], "cuts, not after", seen[False])
 
 
+def case_saving(b):
+    """Saving fails, or the application does not do it in time."""
+    saving_fails(b, CODE)
+
+
 def case_use(b, seconds=200):
     """Goes on with the use of an accessory: writes, reads, events and new connections."""
     b.fresh()
-    owner, c = b.paired()
+    use(b, b.paired()[0], seconds)
+
+
+def use(b, owner, seconds):
+    b.lost = 0
+    c = b.secured(owner)
     b.radio.subscribe(c.iid(BRIGHTNESS))
-    end, count, longest = time.time() + seconds, 0, 0
+    end, count, writes, events, connections = time.time() + seconds, 0, [], [], []
     while time.time() < end:
         level = random.randrange(101)
         if random.random() < 0.5:
-            longest = max(longest, timed(c.write, c.iid(BRIGHTNESS), struct.pack("<i", level))[1])
+            writes.append(timed(c.write, c.iid(BRIGHTNESS), struct.pack("<i", level))[1])
         elif c.read(c.iid(BRIGHTNESS)) != struct.pack("<i", level):
             b.command(f"set {LEVEL} {level}")
-            b.radio.event(c.iid(BRIGHTNESS))
+            events.append(timed(b.radio.event, c.iid(BRIGHTNESS))[1])
         assert c.read(c.iid(BRIGHTNESS)) == struct.pack("<i", level)
         if not count % 20:
-            c = b.secured(owner)
+            c, ms = timed(b.secured, owner)
+            connections.append(ms)
             b.radio.subscribe(c.iid(BRIGHTNESS))
         count += 1
         time.sleep(random.random() / 2)
-    print(f"{count} changes in {seconds} s, longest write {longest:.0f} ms:", b.state())
+    print(f"{count} changes in {seconds} s, {b.lost} of {len(connections) + b.lost + 1} connections failed to begin:", b.state())
+    for name, times in ("write", writes), ("event", events), ("connection with pair-verify", connections):
+        print(f"{name}: median {statistics.median(times):.0f} ms, longest {max(times):.0f} ms")
+
+
+class Stream:
+    """TCP with the server of tests/homekit/board_stream.h, both directions as fast as they go."""
+
+    PATTERN = bytes(i % 251 for i in range(251 + 4096))
+
+    def __init__(self, host):
+        self.socket = socket.create_connection((host, 5001), 60)
+        self.sent = self.received = 0
+        self.error, self.ends = None, False
+        self.moved, self.pause = {}, {}  # of each direction: last time, longest time without bytes
+        self.threads = [threading.Thread(target=self.guard, args=(f,)) for f in (self.send, self.receive)]
+        for t in self.threads:
+            t.start()
+        self.measure()
+
+    def guard(self, move):
+        try:
+            while not self.ends:
+                move()
+        except Exception as e:
+            if not self.ends:
+                self.error = self.error or e
+
+    def count(self, direction):
+        now = time.time()
+        self.pause[direction] = max(self.pause.get(direction, 0), now - self.moved.get(direction, now))
+        self.moved[direction] = now
+
+    def send(self):
+        at = self.sent % 251
+        self.sent += self.socket.send(self.PATTERN[at : at + 4096])
+        self.count("out")
+
+    def receive(self):
+        data = self.socket.recv(4096)
+        at = self.received % 251
+        if self.ends and not data:
+            return
+        assert data and data == self.PATTERN[at : at + len(data)], "other bytes than the board has sent"
+        self.received += len(data)
+        self.count("in")
+
+    def measure(self, name=None):
+        """Throughput since the last call"""
+        assert not self.error, self.error
+        now = time.time(), self.sent, self.received
+        if name:
+            seconds, sent, received = (a - b for a, b in zip(now, self.last))
+            print(f"TCP {name}: {sent / seconds / 1000:.0f} KB/s to the board, {received / seconds / 1000:.0f} KB/s back,"
+                  f" longest pause {self.pause['out']:.1f} and {self.pause['in']:.1f} s")
+        self.last, self.pause = now, {"out": 0, "in": 0}
+
+    def close(self, b):
+        self.ends = True
+        self.socket.shutdown(socket.SHUT_WR)
+        for t in self.threads:
+            t.join()
+        self.socket.close()
+        line = b.wait("stream")
+        assert line.endswith("wrong=0"), line
+        assert not self.error, self.error
+
+
+def case_traffic(b):
+    """Pairing and 5 minutes of use, joined to the network and with TCP in both directions; before that the same
+    without TCP. Only for a program with CYW_NET_BLUETOOTH."""
+    b.fresh()
+    b.join()
+    print("---- joined, no traffic")
+    use(b, pair(b), 60)
+    b.fresh()
+    stream = Stream(b.join())
+    try:
+        time.sleep(20)
+        stream.measure("and only advertisements")
+        print("---- with traffic")
+        owner = pair(b)
+        stream.measure("during pairing")
+        use(b, owner, 300)
+        stream.measure("during use")
+        b.radio.ask("x")
+        time.sleep(20)
+        stream.measure("after the phone has left")
+    finally:
+        stream.close(b)
 
 
 CASES = {name[5:]: f for name, f in globals().items() if name.startswith("case_")}

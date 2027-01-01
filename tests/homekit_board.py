@@ -7,7 +7,6 @@ with an accessory that nobody has paired, except those that say otherwise.
 """
 
 import argparse
-import pathlib
 import random
 import socket
 import statistics
@@ -16,6 +15,7 @@ import time
 
 import homekit_serial
 from homekit_controller import Connection, Controller, Refused
+from homekit_saving import saving_fails
 from homekit_serial import run, timed
 
 CODE = "482-17-593"
@@ -24,14 +24,9 @@ ON, BRIGHTNESS = "25", "8"  # Apple's numbers
 PORT = 51826
 
 
-def secrets():
-    lines = (pathlib.Path.home() / ".cyw43-test-wifi").read_text().splitlines()
-    return lines[0], lines[1]
-
-
 class Board(homekit_serial.Board):
     def __init__(self, path):
-        self.secrets = self.wifi = secrets()
+        self.secrets = self.wifi = homekit_serial.wifi()
         super().__init__(path)
 
     def up(self):
@@ -202,29 +197,66 @@ def case_power_cut(b):
     print("paired after", seen[True], "cuts, not after", seen[False])
 
 
+def case_saving(b):
+    """Saving fails, or the application does not do it in time."""
+    saving_fails(b, CODE)
+
+
 def case_use(b, seconds=240):
     """Goes on with the use of an accessory: writes, reads, events and new connections."""
     b.fresh()
-    owner, c = b.paired()
+    print(use(b, b.paired()[0], seconds), b.state())
+
+
+def use(b, owner, seconds):
+    c = b.secured(owner)
     all = ids(c)
     watcher = b.secured(owner)
     write(watcher, all[BRIGHTNESS], ev=True)
     end, count, longest = time.time() + seconds, 0, 0
-    while time.time() < end:
-        level = random.randrange(101)
-        before = read(c, all[BRIGHTNESS])
-        ms = timed(lambda: write(c, all[BRIGHTNESS], value=level))[1]
-        longest = max(longest, ms)
-        assert read(watcher, all[BRIGHTNESS]) == level
-        if level != before:
-            assert watcher.event() == {all[BRIGHTNESS]: level}
-        if not count % 10:
-            c.close()
-            c = b.secured(owner)
-            assert ids(c) == all
-        count += 1
-        time.sleep(random.random())
-    print(f"{count} writes in {seconds} s, longest {longest:.0f} ms:", b.state())
+    try:
+        while time.time() < end:
+            level = random.randrange(101)
+            before = read(c, all[BRIGHTNESS])
+            ms = timed(lambda: write(c, all[BRIGHTNESS], value=level))[1]
+            longest = max(longest, ms)
+            assert read(watcher, all[BRIGHTNESS]) == level
+            if level != before:
+                assert watcher.event() == {all[BRIGHTNESS]: level}
+            if not count % 10:
+                c.close()
+                c = b.secured(owner)
+                assert ids(c) == all
+            count += 1
+            time.sleep(random.random())
+    finally:
+        c.close()
+        watcher.close()
+    return f"{count} writes in {seconds} s, longest {longest:.0f} ms:"
+
+
+def case_long(b, minutes=75):
+    """`use` for 75 minutes, with every event of the connection to the access point, such as new keys. Goes on after a
+    lost connection and fails at the end."""
+    b.fresh()
+    owner, c = b.paired()
+    c.close()
+    start, lost, shown = time.time(), 0, 0
+
+    def say(*text):
+        print(f"{(time.time() - start) / 60:5.1f} min", *text, flush=True)
+
+    while time.time() < start + minutes * 60:
+        try:
+            say(use(b, owner, 300), b.state())
+        except (OSError, EOFError) as e:
+            lost += 1
+            say("LOST", type(e).__name__)
+            time.sleep(5)
+        for when, text in b.wifi_events[shown:]:
+            print(f"      access point at {(when - start) / 60:.1f} min: {text}", flush=True)
+            shown += 1
+    assert not lost, f"{lost} connections lost"
 
 
 CASES = {name[5:]: f for name, f in globals().items() if name.startswith("case_")}

@@ -5,7 +5,7 @@
 #include "hk_ble.h"
 #include "hk_keys.h"
 
-enum { STATE_STEP = 64 };  // the flash is only written after so many changes
+enum { STATE_STEP = 96, STATE_LEFT = 32 };  // so the flash is written once in 64 changes
 
 enum { MAX = 65535, KEY_LASTS = 32767 };  // state numbers
 
@@ -21,29 +21,49 @@ static uint16_t add_state(uint32_t state, uint32_t n) {  // 1 comes after 65535
 
 // ---- State number -------------------------------------------------------------------------------
 
-// The phones compare it with the one they know, so it must not come back to an old one after a
-// restart. So the store has a limit that it has not reached yet, and goes on from there
-void hk_ble_state_up(hk_ble_t *h) {
+static uint16_t states_between(uint32_t from, uint32_t to) {
+    return (to + MAX - from) % MAX;
+}
+
+static void forget_key(hk_ble_t *h) {
     hk_ble_store_t *s = &h->hk.store.ble;
-    if (h->counted)
-        return;
-    h->counted = true;
-    if (h->state == s->key_until) {
-        s->key_until = 0;
-        crypto_wipe(s->key, sizeof s->key);
-        h->hk.store_wanted++;
-    }
-    if (!s->state_limit || h->state == s->state_limit) {
+    s->key_until = 0;
+    crypto_wipe(s->key, sizeof s->key);
+    hk_store_changed(&h->hk);
+}
+
+void hk_ble_state_start(hk_ble_t *h) {
+    hk_ble_store_t *s = &h->hk.store.ble;
+    h->state = h->state_safe = s->state_limit ? s->state_limit : 1;
+    h->limit_number = h->hk.store_wanted;
+    if (s->key_until && states_between(h->state, s->key_until) >= KEY_LASTS)
+        forget_key(h);  // the numbers left out by the restart were its last ones
+}
+
+// The phones compare the number with the one they know, and it is the nonce of the broadcasts. So it
+// must not come back to an old one after a restart: the store has a limit, goes on from there, and
+// the number never passes a limit that is not in the flash yet
+bool hk_ble_state_ready(hk_ble_t *h) {
+    hk_ble_store_t *s = &h->hk.store.ble;
+    if ((int32_t)(h->hk.store_saved - h->limit_number) >= 0 && s->state_limit)
+        h->state_safe = s->state_limit;
+    if (!s->state_limit || (h->state_safe == s->state_limit &&
+                            states_between(h->state, s->state_limit) <= STATE_LEFT)) {
         s->state_limit = add_state(h->state, STATE_STEP);
-        h->hk.store_wanted++;
+        h->limit_number = hk_store_changed(&h->hk);
     }
+    return h->state != h->state_safe;
+}
+
+static void state_up(hk_ble_t *h) {
+    if (h->state == h->hk.store.ble.key_until)
+        forget_key(h);
+    h->counted = true;
     h->state = add_state(h->state, 1);
 }
 
 void hk_ble_changes(hk_ble_t *h, uint32_t now) {
-    uint64_t changed = h->hk.changed;
     hk_ble_store_t *s = &h->hk.store.ble;
-    h->hk.changed = 0;
     if (h->fast && !hk_ble_before(now, h->fast_until))
         h->fast = false;
     if (h->broadcasts && !hk_ble_before(now, h->broadcast_until)) {
@@ -51,22 +71,25 @@ void hk_ble_changes(hk_ble_t *h, uint32_t now) {
         h->fast = true;  // the same change again, for those who have not asked for its value
         h->fast_until = now + HK_BLE_NEWS_MS;
     }
-    for (; changed; changed &= changed - 1) {
-        uint32_t i = __builtin_ctzll(changed);
+    for (; h->hk.changed; h->hk.changed &= h->hk.changed - 1) {
+        uint32_t i = __builtin_ctzll(h->hk.changed);
         if (!(h->hk.table.characteristic[i].permissions & HK_NOTIFY) || !hk_paired(&h->hk))
             continue;
-        bool first = !h->counted;
-        if (!h->connected && s->interval[i] && s->key_until && s->key_until != h->state) {
-            h->counted = false;  // each broadcast needs a number of its own, it is the nonce
-            hk_ble_state_up(h);
+        // Each broadcast needs a number of its own, all other changes together one
+        bool broadcasts = !h->connected && s->interval[i] && s->key_until && s->key_until != h->state;
+        if (!broadcasts && h->counted)
+            continue;
+        if (!hk_ble_state_ready(h))
+            return;  // again when it is saved
+        state_up(h);
+        if (broadcasts) {
             h->broadcasts = true;
             h->broadcast_until = now + HK_BLE_NEWS_MS;
             h->broadcast_iid = hk_characteristic_iid(&h->hk, i);
             h->broadcast_interval = s->interval[i];
             memset(h->broadcast_value, 0, sizeof h->broadcast_value);
             hk_ble_value(&h->hk, i, h->broadcast_value);  // no text has HK_NOTIFY
-        } else if (first) {
-            hk_ble_state_up(h);
+        } else {
             h->fast = !h->connected;
             h->fast_until = now + HK_BLE_NEWS_MS;
         }
@@ -172,7 +195,7 @@ bool hk_ble_configure(hk_ble_t *h, hk_in_t in, uint32_t i, hk_out_t *o) {
     }
     if (to != *now) {
         *now = to;
-        h->save_target = ++h->hk.store_wanted;
+        h->save_target = hk_store_changed(&h->hk);
     }
     if (to)
         hk_tlv_put_byte(o, INTERVAL, to);
@@ -199,7 +222,7 @@ bool hk_ble_configure_protocol(hk_ble_t *h, hk_in_t in, hk_out_t *o) {
         s->key_until = add_state(h->state, KEY_LASTS - 1);
     }
     if (!make || set > 0)
-        h->save_target = ++h->hk.store_wanted;
+        h->save_target = hk_store_changed(&h->hk);
     if (all)
         return true;
     hk_tlv_put(o, STATE, (uint8_t[2]){h->state, h->state >> 8}, 2);

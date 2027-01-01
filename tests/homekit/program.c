@@ -4,7 +4,7 @@
 // what happens. Commands:
 //   set <number> <value>   from the application
 //   skip <ms>              moves the clock
-//   store good|bad|waits   how saving works from now on
+//   and those of store.h
 //   records                the discovery data
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -18,6 +18,7 @@
 #include <unistd.h>
 #include "accessory.h"
 #include "hk_ip.h"
+#include "store.h"
 
 typedef struct {
     int fd, number;
@@ -31,9 +32,6 @@ static hk_ip_t h;
 static link_t links[HK_SESSIONS];
 static uint32_t skipped;
 
-static enum { GOOD, BAD, WAITS } saving;
-
-static const char *path;
 static uint32_t most = sizeof links[0].in;
 
 static uint32_t now_ms(void) {
@@ -56,7 +54,7 @@ static float value_of(uint32_t id, hk_value_t v) {
 static void command(char *line) {
     unsigned id, ms;
     float f;
-    char word[8], text[HK_IP_RECORD];
+    char text[HK_IP_RECORD];
     if (sscanf(line, "set %u %f", &id, &f) == 2) {
         bool is_float = id == HUE || id == TEMPERATURE;
         hk_value_t v = {.f = f};
@@ -66,26 +64,13 @@ static void command(char *line) {
     } else if (sscanf(line, "skip %u", &ms) == 1) {
         skipped += ms;
         printf("skipped\n");
-    } else if (sscanf(line, "store %7s", word) == 1) {
-        saving = word[0] == 'g' ? GOOD : word[0] == 'b' ? BAD : WAITS;
-        printf("store\n");
+    } else if (store_command(&h.hk, line)) {
+        printf("\n");
     } else {
         for (int i = 0; hk_ip_record(&h.hk, i, text); i++)
             printf("%s;", text);
         printf("\n");
     }
-}
-
-static void save(void) {
-    uint32_t wanted = h.hk.store_wanted;
-    if (wanted == h.hk.store_saved || saving == WAITS)
-        return;
-    h.hk.store_failed = saving == BAD;
-    if (saving == GOOD) {
-        FILE *f = fopen(path, "wb");
-        check(f && fwrite(&h.hk.store, sizeof h.hk.store, 1, f) == 1 && !fclose(f), path);
-    }
-    h.hk.store_saved = wanted;
 }
 
 static void tell(void) {
@@ -185,23 +170,18 @@ static bool commands(void) {
 
 int main(int count, char **arguments) {
     hk_table_t table;
-    hk_store_t store = {0};
+    hk_store_t store;
     uint8_t random[64];
     struct sockaddr_in a = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
     socklen_t size = sizeof a;
     check(count >= 2, "arguments");
-    path = arguments[1];
+    store_load(arguments[1], &store);
     if (count > 2)
         most = atoi(arguments[2]);
     setvbuf(stdout, NULL, _IOLBF, 0);
     signal(SIGPIPE, SIG_IGN);
     for (int i = 0; i < HK_SESSIONS; i++)
         links[i].fd = -1;
-    FILE *f = fopen(path, "rb");
-    if (f) {
-        check(fread(&store, sizeof store, 1, f) == 1, path);
-        fclose(f);
-    }
     arc4random_buf(random, sizeof random);
     check(!homekit_table(&accessory, &table), "homekit_table");
     check(hk_start(&h.hk, &table, &store, random, sizeof random), "hk_start");
@@ -215,11 +195,11 @@ int main(int count, char **arguments) {
         bool busy = false;
         take(listener);
         for (int i = 0; i < 16; i++)
-            busy = hk_work(&h.hk);
+            busy = hk_work(&h.hk, now_ms());
         for (int i = 0; i < HK_SESSIONS; i++)
             if (links[i].fd >= 0)
                 step(&links[i]);
-        save();
+        store_turn(&h.hk, now_ms());
         tell();
         if (!busy)
             usleep(300);

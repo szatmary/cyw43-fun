@@ -32,9 +32,10 @@ HomeKit over Bluetooth has its own pairing and encryption. `CYW_BT_BONDING=OFF` 
 
 ## Good to know
 
-- Call `homekit_read()` all the time, or when `cyw_poll()` says so. It also saves changed pairings, and pairing waits for that.
+- Call `homekit_read()` all the time, or when `cyw_poll()` says so. It also saves changed pairings, and the phone waits for that.
+- A pairing is only added or removed once it is saved. If saving fails or takes longer than 5 s, the phone gets an error and the pairings stay as they were. The chip asks to save again after 10 s. Over Bluetooth, changes are announced with a number that has to be in the flash first, once in 64 changes: if that cannot be saved either, disconnected phones hear of no further changes.
 - Saving switches the interrupts of the Pico off for the time of a flash erase, typically 50 ms. If a program runs on the second core, it must call `flash_safe_execute_core_init()` first; otherwise saving fails with `EPERM`.
-- The pairings are in two sectors of the flash in turn, 20 KB before its end, see [homekit_flash.h](homekit_flash.h). A power cut while saving leaves the old or the new ones. `homekit_storage_t` puts them somewhere else.
+- The pairings are in two sectors of the flash in turn, 20 KB before its end, see [homekit_flash.h](homekit_flash.h). A power cut while saving leaves the old or the new ones. The Wi-Fi and the Bluetooth program use the same record, so the accessory keeps its identity and its pairings when it changes from one to the other. `homekit_storage_t` puts them somewhere else.
 - The flash is not encrypted: who can read it has the keys of the accessory.
 - After 100 wrong setup codes the accessory refuses to pair, as HomeKit demands. `homekit_forget()` resets that.
 - `CYW_NET_HOMEKIT` sets what fits into the chip next to its firmware: 9 sockets, which HomeKit uses all, with rings of 2 KB. An application with sockets of its own sets `CYW_NET_SOCKETS` higher.
@@ -45,4 +46,3 @@ HomeKit over Bluetooth has its own pairing and encryption. `CYW_BT_BONDING=OFF` 
 - Only numbers and booleans can change; texts are fixed. No characteristics of your own, no cameras.
 - Wi-Fi name and password come from the application; HomeKit's way to set them from the phone is missing.
 - Over Bluetooth: once opened the accessory stays open until the next restart. Pairing steps have to ask for their reply in the same request.
-- The Wi-Fi and the Bluetooth program keep different records in the same place of the flash: changing from one to the other forgets the pairings.

@@ -8,4 +8,5 @@ int board_open(void);  // opens the accessory and returns its file descriptor, o
 
 int board_start(void);                 // starts the chip. 0 or an error of cyw_err_t
 bool board_command(const char *line);  // false = it does not know this one
+void board_turn(void);                 // in every round of the main loop
 void board_print_chip(void);           // name=value and a space, several times; begins to measure again

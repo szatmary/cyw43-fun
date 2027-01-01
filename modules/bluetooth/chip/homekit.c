@@ -122,7 +122,7 @@ static void tell(void) {
     if (bt_status[BT_HOMEKIT_SLOT].rx_in != bt_rx_out(BT_HOMEKIT_SLOT))
         return;
     homekit_news_t news = {.kind = HOMEKIT_NEWS_STORE};
-    if (!saving && h.hk.store_wanted != h.hk.store_saved)
+    if (!saving && hk_store_waits(&h.hk))
         saving = true;
     else
         news = homekit_take(&h.hk);
@@ -133,7 +133,7 @@ static void tell(void) {
 void bt_homekit_step(void) {
     if (!running || bt_paused())
         return;
-    more = hk_work(&h.hk);
+    more = hk_work(&h.hk, cyw_time_ms());
     if (hk_ble_poll(&h, cyw_time_ms()))
         bt_gatt_disconnect();
     answer();
@@ -194,13 +194,12 @@ CYW_CALL(int, bt_homekit_begin, const homekit_part_t *random) {
 CYW_CALL(uint32_t, bt_homekit_store, uint32_t at, homekit_part_t *part) {
     uint32_t size = sizeof h.hk.store, bytes = at < size ? btstack_min(size - at, sizeof part->data) : 0;
     memset(part, 0, sizeof *part);
-    memcpy(part->data, (const uint8_t *)&h.hk.store + at, bytes);
+    hk_store_copy(&h.hk, at, part->data, bytes);
     return h.hk.store_wanted;
 }
 
 CYW_CALL(void, bt_homekit_saved, uint32_t number, bool failed) {
-    h.hk.store_failed = failed;
-    h.hk.store_saved = number;
+    hk_store_result(&h.hk, number, failed, cyw_time_ms());
     saving = false;
 }
 

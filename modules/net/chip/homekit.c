@@ -137,14 +137,14 @@ static int need_host(void) {
 }
 
 static void tell(int i) {
-    status[i].head = (h.hk.store_wanted != h.hk.store_saved ? HOMEKIT_HAS_STORE : 0) |
+    status[i].head = (hk_store_waits(&h.hk) ? HOMEKIT_HAS_STORE : 0) |
                      (h.hk.news || h.hk.written ? HOMEKIT_HAS_NEWS : 0);
     status[i].reply = hk_paired(&h.hk);
 }
 
 static bool listens(int i) {
     reap();
-    bool more = hk_work(&h.hk);
+    bool more = hk_work(&h.hk, cyw_time_ms());
     tell(i);
     if (service && hk_paired(&h.hk) != told_paired) {
         mdns_txt_t txt = make_txt();
@@ -245,7 +245,7 @@ CYW_CALL(int, homekit_set, uint32_t i, uint32_t id, int32_t bits, bool is_float)
 CYW_CALL(int, homekit_store, uint32_t i) {
     if (!ours(i))
         return NET_E_STATE;
-    memcpy(rings[i].rx, &h.hk.store, sizeof h.hk.store);
+    hk_store_copy(&h.hk, 0, rings[i].rx, sizeof h.hk.store);
     return h.hk.store_wanted;
 }
 
@@ -253,8 +253,7 @@ CYW_CALL(int, homekit_saved, uint32_t i, uint32_t number, bool failed) {
     if (!ours(i))
         return NET_E_STATE;
     memset(rings[i].rx, 0, sizeof h.hk.store);
-    h.hk.store_failed = failed;
-    h.hk.store_saved = number;
+    hk_store_result(&h.hk, number, failed, cyw_time_ms());
     tell(i);
     return NET_OK;
 }

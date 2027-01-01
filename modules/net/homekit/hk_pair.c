@@ -24,8 +24,15 @@ enum {  // hk->setup
     SETUP_REFUSED,  // wrong code; its count is on the way to the flash
     SETUP_M4_SENT,
     SETUP_CHECKING,  // the signature of the phone
-    SETUP_SAVING,    // the new pairing is on the way to the flash
     SETUP_SIGNING,
+    SETUP_SAVING,  // the new pairing is on the way to the flash
+};
+
+enum {  // hk->change.stage
+    CHANGE_NONE,
+    CHANGE_SAVING,
+    CHANGE_SAVED,
+    CHANGE_FAILED,
 };
 
 enum {  // session->stage
@@ -96,14 +103,6 @@ static hk_result_t reply_error(hk_out_t *o, int state, int error) {
     return HK_DONE;
 }
 
-static void save(hk_t *hk) {
-    hk->save_target = ++hk->store_wanted;
-}
-
-static bool saved(const hk_t *hk) {
-    return (int32_t)(hk->store_saved - hk->save_target) >= 0;
-}
-
 static int find_pairing(const hk_t *hk, const uint8_t *id, int bytes) {
     for (int i = 0; i < HK_PAIRINGS; i++) {
         const hk_pairing_t *p = &hk->store.pairings[i];
@@ -113,9 +112,8 @@ static int find_pairing(const hk_t *hk, const uint8_t *id, int bytes) {
     return -1;
 }
 
-static void set_pairing(hk_t *hk, int i, const uint8_t *id, int bytes, const uint8_t key[32],
+static void set_pairing(hk_pairing_t *p, const uint8_t *id, int bytes, const uint8_t key[32],
                         bool admin) {
-    hk_pairing_t *p = &hk->store.pairings[i];
     memset(p, 0, sizeof *p);
     memcpy(p->id, id, bytes);
     p->id_bytes = bytes;
@@ -123,15 +121,147 @@ static void set_pairing(hk_t *hk, int i, const uint8_t *id, int bytes, const uin
     p->admin = admin;
 }
 
-static void clear_pairings(hk_t *hk) {
-    memset(hk->store.pairings, 0, sizeof hk->store.pairings);
+static bool has_admin(const hk_pairing_t pairings[HK_PAIRINGS]) {
+    for (int i = 0; i < HK_PAIRINGS; i++)
+        if (pairings[i].id_bytes && pairings[i].admin)
+            return true;
+    return false;
 }
 
 bool hk_paired(const hk_t *hk) {
+    return has_admin(hk->store.pairings);
+}
+
+// ---- Changes of the pairings --------------------------------------------------------------------
+// One at a time. begin_change(), then the new ones into hk->change.pairings, then save_change()
+
+static bool begin_change(hk_t *hk, const hk_session_t *by) {  // false = another one is not saved yet
+    hk_change_t *c = &hk->change;
+    if (c->stage != CHANGE_NONE)
+        return false;
+    memcpy(c->pairings, hk->store.pairings, sizeof c->pairings);
+    c->by = by;
+    return true;
+}
+
+static void save_change(hk_t *hk) {
+    hk_change_t *c = &hk->change;
+    if (!has_admin(c->pairings))  // without an administrator nobody could manage the others
+        memset(c->pairings, 0, sizeof c->pairings);
+    c->stage = CHANGE_SAVING;
+    c->number = hk_store_changed(hk);
+}
+
+static void end_change(hk_t *hk, bool saved) {
+    hk_change_t *c = &hk->change;
+    bool was_paired = hk_paired(hk);
+    c->stage = !c->by ? CHANGE_NONE : saved ? CHANGE_SAVED : CHANGE_FAILED;
+    if (!saved)
+        return;
+    memcpy(hk->store.pairings, c->pairings, sizeof c->pairings);
+    hk->store.failures = 0;
+    if (hk_paired(hk) != was_paired)
+        hk->news |= HK_NEWS_PAIRED;
+#if HK_BLE
     for (int i = 0; i < HK_PAIRINGS; i++)
-        if (hk->store.pairings[i].id_bytes && hk->store.pairings[i].admin)
-            return true;
-    return false;
+        if (!c->pairings[i].id_bytes)
+            hk_resume_forget(&hk->resume, i);
+#endif
+    for (int i = 0; i < HK_SESSIONS; i++) {  // who has no pairing any more may not go on
+        hk_session_t *s = hk->sessions[i];
+        if (s && (s->secured || s->stage >= VERIFY_CHECKING) && !c->pairings[s->pairing].id_bytes)
+            s->doomed = true;
+    }
+}
+
+// It may have got into the flash all the same, so the store without it has to follow
+static void give_up_change(hk_t *hk) {
+    hk_store_changed(hk);
+    end_change(hk, false);
+}
+
+// For the one who has made it: HK_DONE, and whether it was saved
+static hk_result_t take_change(hk_t *hk, bool *saved) {
+    if (hk->change.stage == CHANGE_SAVING)
+        return HK_WAIT;
+    *saved = hk->change.stage == CHANGE_SAVED;
+    hk->change.stage = CHANGE_NONE;
+    return HK_DONE;
+}
+
+// A session ends that may have made it
+static void leave_change(hk_t *hk, const hk_session_t *s) {
+    hk_change_t *c = &hk->change;
+    if (c->stage == CHANGE_NONE || c->by != s)
+        return;
+    bool saved = c->stage == CHANGE_SAVED;
+    c->by = NULL;
+    if (c->stage != CHANGE_SAVING)
+        c->stage = CHANGE_NONE;
+    if (hk->pairing != s)
+        return;
+    // Pair-setup: the phone did not hear that it worked and will begin again
+    if (c->stage == CHANGE_SAVING) {
+        give_up_change(hk);
+    } else if (saved) {
+        begin_change(hk, NULL);
+        memset(c->pairings, 0, sizeof c->pairings);
+        save_change(hk);
+    }
+}
+
+// ---- Store --------------------------------------------------------------------------------------
+
+uint32_t hk_store_changed(hk_t *hk) {
+    hk->rests = false;
+    return ++hk->store_wanted;
+}
+
+bool hk_store_waits(const hk_t *hk) {
+    return hk->store_wanted != hk->store_saved && !hk->rests;
+}
+
+bool hk_store_tried(const hk_t *hk, uint32_t number) {
+    return (int32_t)(hk->store_tried - number) >= 0;
+}
+
+void hk_store_copy(const hk_t *hk, uint32_t at, void *to, uint32_t bytes) {
+    enum { FIRST = offsetof(hk_store_t, pairings), END = FIRST + sizeof hk->change.pairings };
+
+    const uint8_t *now = (const uint8_t *)&hk->store, *next = (const uint8_t *)hk->change.pairings;
+    bool changes = hk->change.stage == CHANGE_SAVING;
+    for (uint8_t *end = (uint8_t *)to + bytes, *p = to; p < end; p++, at++)
+        *p = changes && at >= FIRST && at < END                  ? next[at - FIRST]
+             : changes && at == offsetof(hk_store_t, failures) ? 0
+                                                               : now[at];
+}
+
+void hk_store_result(hk_t *hk, uint32_t number, bool failed, uint32_t now) {
+    if (!hk_store_tried(hk, number))
+        hk->store_tried = number;
+    if (!failed) {
+        hk->store_saved = number;
+    } else if (number == hk->store_wanted) {
+        hk->rests = true;
+        hk->rest_since = now;
+    }
+    if (hk->change.stage == CHANGE_SAVING && (int32_t)(number - hk->change.number) >= 0)
+        end_change(hk, !failed);
+}
+
+static void watch_store(hk_t *hk, uint32_t now) {
+    if (hk->rests && now - hk->rest_since >= HK_RETRY_MS)
+        hk->rests = false;
+    bool was_untried = hk->untried;
+    hk->untried = hk->store_wanted != hk->store_tried;
+    if (!was_untried)
+        hk->untried_since = now;
+    if (!hk->untried || now - hk->untried_since < HK_SAVE_MS)
+        return;
+    if (hk->change.stage == CHANGE_SAVING)
+        give_up_change(hk);
+    hk->store_tried = hk->store_wanted;
+    hk->untried = false;
 }
 
 // ---- Sessions and work in the background --------------------------------------------------------
@@ -176,14 +306,9 @@ static void end_setup(hk_t *hk) {
 }
 
 void hk_session_close(hk_t *hk, hk_session_t *s) {
-    if (hk->pairing == s) {
-        if (hk->setup == SETUP_SAVING || hk->setup == SETUP_SIGNING) {
-            // The phone did not hear that it worked and will begin again
-            clear_pairings(hk);
-            save(hk);
-        }
+    leave_change(hk, s);
+    if (hk->pairing == s)
         end_setup(hk);
-    }
     end_slices(hk, s);
     for (int i = 0; i < HK_SESSIONS; i++)
         if (hk->sessions[i] == s)
@@ -191,8 +316,9 @@ void hk_session_close(hk_t *hk, hk_session_t *s) {
     crypto_wipe(s, sizeof *s);
 }
 
-bool hk_work(hk_t *hk) {
+bool hk_work(hk_t *hk, uint32_t now) {
     static const uint8_t base[32] = {9};
+    watch_store(hk, now);
     if (hk->worker && !hk->worked) {
         hk->worked = crypto_slices_step(&hk->slices);
         return true;
@@ -286,11 +412,11 @@ static hk_result_t setup_m3(hk_t *hk, hk_in_t in, hk_out_t *o, uint32_t now) {
             return HK_DONE;
         }
         hk->store.failures++;
-        save(hk);
+        hk->save_target = hk_store_changed(hk);
         hk->setup = SETUP_REFUSED;
         return HK_WAIT;
     case SETUP_REFUSED:
-        return saved(hk) ? setup_refuse(hk, o, 4) : HK_WAIT;
+        return hk_store_tried(hk, hk->save_target) ? setup_refuse(hk, o, 4) : HK_WAIT;
     }
     return HK_BAD;
 }
@@ -347,6 +473,7 @@ static void put_m6(hk_t *hk, hk_out_t *o) {
 }
 
 static hk_result_t setup_m5(hk_t *hk, hk_session_t *s, hk_in_t in, hk_out_t *o) {
+    bool saved;
     switch (hk->setup) {
     case SETUP_M4_SENT:
         if (!take_slices(hk, s))
@@ -360,31 +487,25 @@ static hk_result_t setup_m5(hk_t *hk, hk_session_t *s, hk_in_t in, hk_out_t *o) 
             return HK_WAIT;
         if (!hk->slices.good)
             return setup_refuse(hk, o, 6);
-        end_slices(hk, s);
-        clear_pairings(hk);
-        hk->store.pairings[0] = hk->candidate;
-        hk->store.failures = 0;
-        save(hk);
+        sign_m6(hk);
+        hk->worked = false;
+        hk->setup = SETUP_SIGNING;
+        return HK_WAIT;
+    case SETUP_SIGNING:
+        if (!hk->worked || !begin_change(hk, s))
+            return HK_WAIT;
+        memset(hk->change.pairings, 0, sizeof hk->change.pairings);
+        hk->change.pairings[0] = hk->candidate;
+        save_change(hk);
         hk->setup = SETUP_SAVING;
         return HK_WAIT;
     case SETUP_SAVING:
-        if (!saved(hk))
+        if (take_change(hk, &saved) == HK_WAIT)
             return HK_WAIT;
-        if (hk->store_failed) {  // better no pairing than one that is gone after a restart
-            clear_pairings(hk);
-            end_setup(hk);
-            return reply_error(o, 6, E_UNKNOWN);
-        }
-        if (take_slices(hk, s)) {
-            sign_m6(hk);
-            hk->setup = SETUP_SIGNING;
-        }
-        return HK_WAIT;
-    case SETUP_SIGNING:
-        if (!hk->worked)
-            return HK_WAIT;
-        put_m6(hk, o);
-        hk->news |= HK_NEWS_PAIRED;
+        if (saved)
+            put_m6(hk, o);
+        else  // better no pairing than one that is gone after a restart
+            reply_error(o, 6, E_UNKNOWN);
         end_setup(hk);
         return HK_DONE;
     }
@@ -596,9 +717,9 @@ void hk_secure(hk_session_t *s) {
 
 // ---- Pairings -----------------------------------------------------------------------------------
 
-enum { PAIRINGS_SAVING = 1000 };  // in *next: changed, and the flash does not have it yet
+enum { PAIRINGS_SAVING = 1000 };  // in *next: the change is on the way to the flash
 
-static hk_result_t add_pairing(hk_t *hk, hk_in_t in, hk_out_t *o) {
+static hk_result_t add_pairing(hk_t *hk, const hk_session_t *s, hk_in_t in, hk_out_t *o) {
     uint8_t id[ID_MAX], key[KEY];
     int id_bytes = hk_tlv_get(in, TLV_IDENTIFIER, id, sizeof id);
     int permissions = hk_tlv_byte(in, TLV_PERMISSIONS);
@@ -613,18 +734,22 @@ static hk_result_t add_pairing(hk_t *hk, hk_in_t in, hk_out_t *o) {
             i = k;
     if (i < 0)
         return reply_error(o, 2, E_MAX_PEERS);
-    set_pairing(hk, i, id, id_bytes, key, permissions);
+    begin_change(hk, s);
+    set_pairing(&hk->change.pairings[i], id, id_bytes, key, permissions);
+    save_change(hk);
     return HK_WAIT;
 }
 
-static hk_result_t remove_pairing(hk_t *hk, hk_in_t in) {
+static hk_result_t remove_pairing(hk_t *hk, const hk_session_t *s, hk_in_t in) {
     uint8_t id[ID_MAX];
     int id_bytes = hk_tlv_get(in, TLV_IDENTIFIER, id, sizeof id);
     if (id_bytes <= 0)
         return HK_BAD;
     int i = find_pairing(hk, id, id_bytes);
+    begin_change(hk, s);
     if (i >= 0)
-        memset(&hk->store.pairings[i], 0, sizeof hk->store.pairings[i]);
+        memset(&hk->change.pairings[i], 0, sizeof hk->change.pairings[i]);
+    save_change(hk);
     return HK_WAIT;
 }
 
@@ -654,45 +779,26 @@ static hk_result_t list_pairings(hk_t *hk, hk_out_t *o, uint32_t *next) {
     return HK_DONE;
 }
 
-// After a change: who has no pairing any more may not go on
-static void after_change(hk_t *hk) {
-    if (!hk_paired(hk)) {  // without an administrator nobody could manage the others
-        clear_pairings(hk);
-        hk->news |= HK_NEWS_PAIRED;
-    }
-#if HK_BLE
-    for (int i = 0; i < HK_PAIRINGS; i++)
-        if (!hk->store.pairings[i].id_bytes)
-            hk_resume_forget(&hk->resume, i);
-#endif
-    for (int i = 0; i < HK_SESSIONS; i++) {
-        hk_session_t *s = hk->sessions[i];
-        if (s && (s->secured || s->stage >= VERIFY_CHECKING) &&
-            !hk->store.pairings[s->pairing].id_bytes)
-            s->doomed = true;
-    }
-    save(hk);
-}
-
 hk_result_t hk_pairings(hk_t *hk, hk_session_t *s, hk_in_t in, hk_out_t *o, uint32_t *next) {
     int method = hk_tlv_byte(in, TLV_METHOD);
     if (!s->secured || hk_tlv_byte(in, TLV_STATE) != 1 || method < METHOD_ADD ||
         method > METHOD_LIST)
         return HK_BAD;
     if (*next == PAIRINGS_SAVING) {
-        if (!saved(hk))
+        bool saved;
+        if (take_change(hk, &saved) == HK_WAIT)
             return HK_WAIT;
         *next = 0;
-        return hk->store_failed ? reply_error(o, 2, E_UNKNOWN) : reply_state(o, 2);
+        return saved ? reply_state(o, 2) : reply_error(o, 2, E_UNKNOWN);
     }
     if (s->doomed || !hk->store.pairings[s->pairing].admin)
         return reply_error(o, 2, E_AUTHENTICATION);
     if (method == METHOD_LIST)
         return list_pairings(hk, o, next);
-    hk_result_t r = method == METHOD_ADD ? add_pairing(hk, in, o) : remove_pairing(hk, in);
-    if (r == HK_WAIT) {
-        after_change(hk);
+    if (hk->change.stage != CHANGE_NONE)
+        return HK_WAIT;
+    hk_result_t r = method == METHOD_ADD ? add_pairing(hk, s, in, o) : remove_pairing(hk, s, in);
+    if (r == HK_WAIT)
         *next = PAIRINGS_SAVING;
-    }
     return r;
 }
