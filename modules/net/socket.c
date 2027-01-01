@@ -71,6 +71,21 @@ int cyw43_tcpip_link_status(cyw43_t *self, int itf) {
     return cyw43_wifi_link_status(self, itf);
 }
 
+// The driver calls both a wrong password: a key exchange that failed, and an access point that did not
+// answer. The second is common after a reset of the board, when the access point still has the old
+// session, and goes away with another try. net.cmake puts this function before the driver's.
+static volatile bool key_failed, key_refused;
+void __real_cyw43_cb_process_async_event(void *self, const cyw43_async_event_t *event);
+
+void __wrap_cyw43_cb_process_async_event(void *self, const cyw43_async_event_t *event) {
+    __real_cyw43_cb_process_async_event(self, event);
+    if (event->event_type != CYW43_EV_PSK_SUP)
+        return;
+    key_failed = event->status != 6;  // 6 = done. Some access points say nothing to a wrong password
+    if (cyw43_wifi_link_status(&cyw43_state, CYW43_ITF_STA) == CYW43_LINK_BADAUTH)
+        key_refused = true;
+}
+
 static bool joined(void) {
     return cyw43_wifi_link_status(&cyw43_state, CYW43_ITF_STA) == CYW43_LINK_JOIN;
 }
@@ -110,24 +125,27 @@ int cyw_net_join(const char *ssid, const char *password, uint32_t timeout_ms) {
     if (!started)
         return fail(ENETDOWN);
     absolute_time_t end = make_timeout_time_ms(timeout_ms);
-    bool open = !password || !*password;
-    if (cyw43_arch_wifi_connect_async(ssid, open ? NULL : password, open ? CYW43_AUTH_OPEN : CYW43_AUTH_WPA2_MIXED_PSK))
-        return fail(EIO);
-    for (;;) {
+    if (password && !*password)
+        password = NULL;
+    key_failed = false;
+    for (bool ask = true;;) {
+        if (ask) {
+            key_refused = false;
+            if (cyw43_arch_wifi_connect_async(ssid, password, password ? CYW43_AUTH_WPA2_MIXED_PSK : CYW43_AUTH_OPEN))
+                return fail(EIO);
+        }
         int s = cyw43_wifi_link_status(&cyw43_state, CYW43_ITF_STA);
-        if (s == CYW43_LINK_BADAUTH)
+        if (s == CYW43_LINK_BADAUTH && key_refused)
             return fail(EACCES);
-        if (s == CYW43_LINK_NONET)
-            return fail(ENOENT);
-        if (s == CYW43_LINK_FAIL)
-            return fail(ECONNREFUSED);
+        ask = s == CYW43_LINK_BADAUTH || s == CYW43_LINK_FAIL;
         cyw_net_info_t info;
         if (cyw_net_info(&info))
             return -1;
         if (info.up)
             return 0;
         if (time_reached(end))
-            return fail(ETIMEDOUT);
+            return fail(key_failed ? EACCES : s == CYW43_LINK_NONET ? ENOENT : ETIMEDOUT);
+        ask |= s == CYW43_LINK_NONET;  // one scan can miss it
         sleep_ms(10);
     }
 }

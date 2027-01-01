@@ -24,6 +24,7 @@ add_library(cyw_net INTERFACE)
 target_sources(cyw_net INTERFACE ${dir}/socket.c)
 target_include_directories(cyw_net INTERFACE ${dir})
 target_link_libraries(cyw_net INTERFACE $<IF:$<BOOL:${CYW_NET_BLUETOOTH}>,cyw_wifi_bt,cyw_wifi> cyw_net_chip pico_cyw43_arch_none pico_rand)
+target_link_options(cyw_net INTERFACE -Wl,--wrap=cyw43_cb_process_async_event)  # see socket.c
 unset(dir)
 unset(sizes)
 unset(lwip)
