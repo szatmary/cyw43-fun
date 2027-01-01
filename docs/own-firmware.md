@@ -183,7 +183,7 @@ Flash: 195 KB less than with the vendor firmware (both not packed).
 The vendor firmware knows the rules of each country. Ours does not, so it stays well below what is usual:
 
 - it sends only on the channel of the access point that it has heard;
-- 10 dBm at most, and lower where a rate is not clean at that power (planned for 48 and 54 Mb/s);
+- 10 dBm at most;
 - 20 MHz, and it waits for a free channel and a random time before each frame;
 - while it searches it only listens.
 
@@ -200,13 +200,13 @@ firmware.
 | | answer to RTS | board: 400 of 400 datagrams on a full channel, 46 of 200 before |
 | | queue for sending | board. No gain in speed proved |
 | | DMA straight into the block | board: 1 MB and UDP in both directions at home, no frame missing |
-| | choice of the rate | written, not tested |
+| | choice of the rate | tried, no gain, not built in: 24 Mb/s stays, see [the numbers](net-without-firmware.md#a-choice-of-the-rate-that-was-not-worth-it) |
 | | 802.11n | studied. Sending has the right length, receiving does not work |
 | | temperature, power saving | missing |
 | joining | WPA2, mixed WPA/WPA2, in the chip, coming back | board: after 2 and 12 s without the access point, and the Pico did nothing |
-| | new keys for the frames to everybody, and for ours | PC. Board: open since it is in the chip |
+| | new keys for the frames to everybody, and for ours | board: 44 and 27 new keys, one each second, all answered |
 | | WPA3, open networks, roaming | missing |
-| main loop | a round should be short | open: up to 73 ms were measured at home without TLS, the cause is not known |
+| main loop | a round should be short | open: up to 134 ms were measured at home without TLS, 114 of them in the interrupt |
 | pool | received packets and data to send | board: all blocks came back. Never without a free one |
 | | TLS records | the pool: PC, random tests. TLS does not use it yet |
 | TCP/IP | TCP, UDP, DHCP, DNS, ping | board: all with the pool, DNS before it. 1 MB at 350 to 380 KB/s each way, with lwIP 190 to 290 |
@@ -220,10 +220,13 @@ firmware.
 
 ## Next, from the bottom up
 
-1. Choice of the rate; what makes a round of the main loop long.
-2. TLS records in the pool.
+1. Less time in the interrupt, which makes a round of the main loop long. The time on air that we reserve, and that others reserve.
+2. TLS records in the pool, on a board.
 3. HTTP and MQTT on all of this.
-4. Later: 802.11n, temperature, power saving between beacons, an interrupt for each frame and not each 10 us, then sleep of the chip.
+4. Sleep between beacons, calibration with the temperature.
+5. Later: 802.11n, an interrupt for each frame and not each 10 us, then sleep of the chip between frames.
+
+The reasons for 1, 4 and 5 are in [stock-gaps.md](stock-gaps.md).
 
 ## Decisions
 
