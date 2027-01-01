@@ -127,7 +127,7 @@ its program reads. Of the rest, one socket may take three times what stays free.
 
 A ping is answered in the frame it came in, and takes neither a socket nor the Pico.
 
-**For TLS** (PC, not used by TLS yet): a received record of up to 16 KB waits in its packets until its tag has proved it. Its 13 blocks are
+**For TLS:** a received record of up to 16 KB waits in its packets until its tag has proved it. Its 13 blocks are
 reserved together or not at all, as two halves would wait for each other for ever. The default is then 56 blocks.
 
 ## Between chip and Pico
@@ -174,7 +174,7 @@ builds of 2027-01-01:
 | own firmware, lwIP | 217 KB | about 288 KB |
 | **own firmware, our TCP/IP** | **114 KB** | **about 391 KB** |
 
-The pool has 50 KB of the 114, and code and constants 38 KB. The pool for TLS with 56 blocks will take 38 KB more.
+The pool has 50 KB of the 114, and code and constants 38 KB. With TLS the pool has 56 blocks and takes 38 KB more.
 
 Flash: 195 KB less than with the vendor firmware (both not packed).
 
@@ -206,12 +206,12 @@ firmware.
 | joining | WPA2, mixed WPA/WPA2, in the chip, coming back | board: after 2 and 12 s without the access point, and the Pico did nothing |
 | | new keys for the frames to everybody, and for ours | PC. Board: open since it is in the chip |
 | | WPA3, open networks, roaming | missing |
-| main loop | a round should be short | open: up to 73 ms were measured at home without TLS, the cause is not known |
+| main loop | a round should be short | open: up to 73 ms were measured at home without TLS, the cause is not known. With TLS 27 to 83 ms in transfers and up to 88 ms in a handshake (one run each). Records are decrypted one packet at a time, and after 5 ms others get a turn, so that is not the reason |
 | pool | received packets and data to send | board: all blocks came back. Never without a free one |
-| | TLS records | the pool: PC, random tests. TLS does not use it yet |
+| | TLS records | board: records of 16 KB on one connection at a time. PC only: two that compete for the blocks |
 | TCP/IP | TCP, UDP, DHCP, DNS, ping | board: all with the pool, DNS before it. 1 MB at 350 to 380 KB/s each way, with lwIP 190 to 290 |
 | sockets | as with the vendor firmware | board: 7 cases of `tests/net.py` with the pool, more before it |
-| TLS | | board with the vendor firmware. Without it: open |
+| TLS | | board: `tests/tls.py` without MQTT |
 | HTTP | | board with the vendor firmware. Without it: open |
 | MQTT | | not yet with our TCP/IP |
 | waiting | signal to the Pico | board: `on_ready`, 300 of 300 signals came |

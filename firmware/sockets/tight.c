@@ -282,7 +282,7 @@ static bool list_text(int i) {  // as list_received()
             publish();
             status[i].rx_in += n;
             break;
-        case TLS_RECORD: break;
+        case TLS_PACKET: break;
         case TLS_NOTHING: return true;
         }
     }
@@ -330,7 +330,9 @@ static void close_tls(int i) {
     tip_socket_t *s = &tip.sockets[i];
     uint8_t *text;
     uint32_t n;
-    while (tls_take(sides[i].tls, s, 0, &text, &n) == TLS_RECORD) {
+    if (tls_take(sides[i].tls, s, 0, &text, &n) == TLS_PACKET) {
+        more = true;
+        return;
     }
     bool unread = sides[i].rx_first != sides[i].rx_next;
     tls_read_all(sides[i].tls, s);
