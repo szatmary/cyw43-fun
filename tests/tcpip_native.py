@@ -54,6 +54,7 @@ def setUpModule():
         ("services", *ours, *sources, HERE / "services.c"), ("fuzz", *ours, *sources, HERE / "fuzz.c"),
         ("fuzz_lent", *ours, LENT, *sources, HERE / "fuzz.c"),
         ("pool", *ours, *sources, HERE / "pool.c"), ("pool_lent", *ours, LENT, *sources, HERE / "pool.c"),
+        ("pool_records", *ours, "-DTIP_RECORD=13", *sources, HERE / "pool.c"),
         ("lent", *ours, LENT, *library, *sources, HERE / "tip_endpoint.c"),
         ("sim", *ours, HERE / "sim.c"), ("small", *ours, *library, *sources, HERE / "tip_endpoint.c"),
         ("big", *ours, *library, *BIG, *sources, HERE / "tip_endpoint.c"),
@@ -113,7 +114,7 @@ class TcpIp(unittest.TestCase):
 
     def test_shared_memory(self):
         self.all_good(parallel(lambda c: run(c[0], 500000, c[1]),
-                               [(p, s) for p in ("pool", "pool_lent") for s in range(1, 21)]))
+                               [(p, s) for p in ("pool", "pool_lent", "pool_records") for s in range(1, 21)]))
 
     def test_random_connections(self):
         r = random.Random(1)
