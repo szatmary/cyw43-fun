@@ -99,7 +99,7 @@ def tcp(p):
 
 @case
 def udp(p, alone=True):
-    "UDP echo, and broadcast in both directions. Not alone = A has also joined another network"
+    "UDP echo, and broadcast in both directions. Not alone = A has also joined another network, where 255.255.255.255 goes"
     p.together()
     a, port = p.a.bound("udp")
     b, b_port = p.b.bound("udp")
@@ -119,10 +119,7 @@ def udp(p, alone=True):
             for i in range(10):
                 sender.do("sendto %d %s %d 200 %d" % (fd, to, at, i))
                 good += receiver.call("recvfrom %d 1472" % into).ok
-            if alone or sender is p.b:
-                ok("%s to everybody, %s" % (sender.name, to), good >= 8, "%d of 10" % good)
-            else:  # 0 to 10 were seen
-                note("%s to everybody, %s: %d of 10" % (sender.name, to, good))
+            ok("%s to everybody, %s" % (sender.name, to), good >= 8, "%d of 10" % good)
 
 
 @case
@@ -292,6 +289,40 @@ def answers(p):
     return r.ok
 
 
+def hears(p):
+    "How many of 10 datagrams of A arrive at B, which is silent and mostly asleep"
+    a, _ = p.a.bound("udp")
+    b, port = p.b.bound("udp")
+    p.b.do("timeout %d r 1500" % b)
+    ip, good = p.b.values("info")["ip"], 0
+    time.sleep(1)
+    for i in range(10):
+        p.a.do("sendto %d %s %d 200 %d" % (a, ip, port, i))
+        good += p.b.call("recvfrom %d 1472" % b).ok
+        time.sleep(0.3)
+    p.a.close(a)
+    p.b.close(b)
+    return good
+
+
+@case
+def moves(p):
+    "A goes from one network to another 10 times, and B joins after each"
+    bad, heard = [], 0
+    for i in range(10):
+        p.a.do("leave")
+        join_home(p)
+        p.b.do("leave")
+        r = p.join(ms=10000)
+        if r.ok:
+            heard += hears(p)
+        else:
+            bad.append(" ".join(r.words))
+    ok("10 joins", not bad, *bad)
+    ok("B hears A", heard >= 95, "%d of 100" % heard)
+    p.a.do("leave")
+
+
 @case
 def both(p):
     "A joins another network while it has its own"
@@ -303,15 +334,16 @@ def both(p):
         p.open(channel)
         p.together()
         a.do("leave")
+        listener, port = a.listener()
+        fd = p.b.open()
+        p.b.do("connect %d %s %d" % (fd, ME, port))
+        other, _ = a.accept(listener)
         join_home(p)
-        start = time.time()
-        time.sleep(2)  # A signs B off after a second
-        while not (good := answers(p)) and time.time() < start + 60:  # B hears of it at the latest when it sends
-            a.clean()
-            p.b.clean()
-            time.sleep(1)
-        ok("channel %d: B gets answers again, on its own" % channel, good, "%.0f s" % (time.time() - start))
-        ok("and goes on", answers(p))
+        heard = hears(p)
+        ok("channel %d: B still hears A" % channel, heard >= 9, "%d of 10" % heard)
+        for d, out, e, into in (a, other, p.b, fd), (p.b, fd, a, other):
+            d.do("push %d 8 7 8" % out)
+            ok("the connection goes on, %s to %s" % (d.name, e.name), e.call("pull %d 8 7 8" % into).ok)
         a.clean()
         p.b.clean()
         a.do("leave")

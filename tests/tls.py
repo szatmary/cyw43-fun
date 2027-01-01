@@ -12,7 +12,7 @@ MB = 1 << 20
 NAME = "board.test"
 # errno of the Pico
 EPERM, EIO, ENXIO, ENFILE, ESTALE, EPROTO, EBADMSG, EOPNOTSUPP, ECONNRESET, ETIME = 1, 5, 6, 23, 133, 71, 77, 95, 104, 62
-EINVAL, EPROTONOSUPPORT, ECONNREFUSED, ETIMEDOUT, ENODATA = 22, 123, 111, 116, 61
+EINVAL, EAGAIN, EPROTONOSUPPORT, ECONNREFUSED, ETIMEDOUT, ENODATA, EMSGSIZE = 22, 11, 123, 111, 116, 61, 122
 REFUSED = EPERM, ENXIO, ESTALE, EPROTO, EBADMSG
 bad = 0
 
@@ -279,6 +279,30 @@ def changing(port, at):
     return Listener(serve)
 
 
+def by_record(port, send):
+    """In front of a server: calls send(connection, record, number) for each of its records after the handshake"""
+
+    def serve(c, n):
+        s = socket.create_connection(("127.0.0.1", port))
+
+        def up():
+            with contextlib.suppress(OSError):
+                while d := c.recv(65536):
+                    s.sendall(d)
+
+        threading.Thread(target=up, daemon=True).start()
+        f, number = s.makefile("rb"), 0
+        while len(head := f.read(5)) == 5:
+            record = head + f.read(int.from_bytes(head[3:], "big"))
+            if head[0] == 23:
+                send(c, record, number)
+                number += 1
+            else:
+                c.sendall(record)
+
+    return Listener(serve)
+
+
 class Dns:
     """Gives the address of this PC for names in .test, and for others what the PC knows"""
 
@@ -451,6 +475,59 @@ class Test:
         ok("byte 50000 changed", r == -1 and t.b.errno == EBADMSG, t.b.errno, *t.b.text)
         t.b.do("close %d" % fd)
 
+    def case_unsure(t):
+        """A record that is not complete, or forged: no call may give anything of it"""
+        there, go = threading.Event(), threading.Event()
+
+        def silent(fd):
+            return t.b.do("poll %d 100" % fd) == 0 and t.b.do("peek %d" % fd) == -1 and t.b.errno == EAGAIN
+
+        def read(fd):
+            got = []
+            while (r := t.b.do("recv %d" % fd)) > 0:
+                got.append(r)
+            return sum(got), r, t.b.errno if r else 0
+
+        def half(forged):
+            def send(c, record, number):
+                record = bytearray(record)
+                if number == 1:
+                    c.sendall(record[:-at])
+                    there.set()
+                    go.wait(20)
+                    record = record[-at:]
+                    record[0] ^= forged
+                c.sendall(record)
+
+            return send
+
+        for cipher in "CHACHA20", "ECDSA-AES128-GCM-SHA256":
+            s = Listener(commands, context(t.files, "ECDHE+" + cipher if cipher == "CHACHA20" else "ECDHE-" + cipher))
+            for at in 1, 17, 5000, 16000:  # bytes of the second record that wait
+                for forged in 0, 1:
+                    go.clear()
+                    there.clear()
+                    fd = t.open(by_record(s.port, half(forged)))
+                    t.b.do("ask %d end 40000" % fd)
+                    first = 0
+                    while first < 16384 and (r := t.b.do("recv %d" % fd)) > 0:
+                        first += r
+                    there.wait(20)
+                    time.sleep(0.3)
+                    quiet = silent(fd) and silent(fd)
+                    go.set()
+                    ready = t.b.do("poll %d 2000" % fd)
+                    rest = read(fd)
+                    want = (0, -1, EBADMSG) if forged else (40000 - 16384, 0, 0)
+                    ok("%s, %s record, %d bytes late" % (cipher, "forged" if forged else "genuine", at),
+                       first == 16384 and quiet and ready & 1 and rest == want, first, quiet, ready, rest)
+                    if forged:
+                        ok("still nothing", t.b.do("peek %d" % fd) == -1 and t.b.errno == EBADMSG, t.b.errno)
+                    t.b.do("close %d" % fd)
+                    fd = t.open(s)
+                    ok("the next connection in its place", t.b.do("give %d 50000" % fd) == 0, t.b.errno, *t.b.text)
+                    t.b.do("close %d" % fd)
+
     def case_end(t):
         fd = t.open()
         t.b.do("ask %d end 5000" % fd)
@@ -458,6 +535,16 @@ class Test:
         while (r := t.b.do("recv %d" % fd)) > 0:
             got.append(r)
         ok("server ends with a goodbye", sum(got) == 5000 and r == 0, got, r, t.b.errno)
+        t.b.do("close %d" % fd)
+        first = Listener(lambda c, n: (c.sendall(BIG[:50000]), c.unwrap()), t.server.tls)
+        fd = t.open(first)
+        time.sleep(0.5)
+        r = t.b.do("receive %d 50000" % fd)
+        ok("server that speaks first, to a program that is late", r == 0, r, t.b.errno, *t.b.text)
+        t.b.do("close %d" % fd)
+        fd = t.open()
+        t.b.do("ask %d end 100" % fd)
+        t.b.do("recv %d" % fd)
         # As with TCP, sending can still work for a moment after the other side has closed
         end = time.time() + 1
         while (r := t.b.do("send %d 100" % fd)) != -1 and time.time() < end:
@@ -551,6 +638,93 @@ class Test:
             ok("User-Agent", r == 200 and t.b.text[-1] == whole((agent or "pico-http").encode()), agent or "of its own")
         r = t.b.do("get http://%s:%d/100" % (NAME, Listener(web).port))
         ok("GET without TLS", r == 200, r, t.b.errno)
+
+    def case_again(t):
+        """The server asks for a second handshake. OpenSSL gives up when it is told that there is none"""
+        with socket.create_server(("", 0)) as free:
+            port = free.getsockname()[1]
+        chain, key = t.files
+        with subprocess.Popen(["openssl", "s_server", "-accept", str(port), "-tls1_2", "-cert", chain, "-cert_chain", chain, "-key", key],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as p:
+            time.sleep(0.5)
+            fd = t.b.do("open %s %s %d" % (NAME, t.me, port))
+            r = t.b.do("send %d 100" % fd)
+            time.sleep(0.3)
+            p.stdin.write(b"r\n")
+            p.stdin.flush()
+            end = t.b.do("recv %d" % fd), t.b.errno
+            p.kill()
+            told = p.stdout.read().decode(errors="replace").lower()
+        ok("a second handshake is declined", r == 0 and "no renegotiation" in told and end == (-1, EPROTO), r, end, told[-300:])
+        t.b.do("close %d" % fd)
+
+    def case_reply(t):
+        """A reply over HTTP with a record that is not complete, or forged: nothing may be known of it"""
+        there, go = threading.Event(), threading.Event()
+        head = b"HTTP/1.1 200 OK\r\nContent-Length: 20000\r\n\r\n"
+        chunks = b"".join(b"1\r\n%c\r\n" % b for b in BIG[:2000])
+        replies = {  # what, the records, the one that waits, size of the body, which is BIG
+            "only the head": ([head, BIG[:16000], BIG[16000:20000]], 0, 20000),
+            "the head and 16 KB": ([head + BIG[:16000], BIG[16000:20000]], 0, 20000),
+            "the second part of the head": ([head[:30], head[30:] + BIG[:16000], BIG[16000:20000]], 1, 20000),
+            "the body": ([head, BIG[:16384], BIG[16384:20000]], 1, 20000),
+            "chunks of 1 byte": ([b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" + chunks + b"0\r\n\r\n"], 0, 2000),
+            "no HTTP": ([b"nonsense\r\n" * 1000], 0, None),
+            "a head that is too long": ([b"HTTP/1.1 200 OK\r\nX: " + b"x" * 9000], 0, None),
+        }
+
+        def server(records):
+            def serve(c, n):
+                c.recv(4096)
+                for r in records:
+                    c.sendall(r)
+                with contextlib.suppress(OSError):
+                    c.recv(1)
+
+            return Listener(serve, t.server.tls)
+
+        def half(late, at, forged):
+            def send(c, record, number):
+                record = bytearray(record)
+                if number == late:
+                    c.sendall(record[:-at])
+                    there.set()
+                    go.wait(20)
+                    record = record[-at:]
+                    record[0] ^= forged
+                c.sendall(record)
+
+            return send
+
+        for what, (records, late, size) in replies.items():
+            for at in 1, 16, 17, len(records[late]) // 2:
+                for forged in 0, 1:
+                    go.clear()
+                    there.clear()
+                    proxy = by_record(server(records).port, half(late, at, forged))
+                    fd = t.b.do("request https://%s:%d/" % (NAME, proxy.port))
+                    there.wait(20)
+                    time.sleep(0.3)
+                    known = what == "the body"
+                    quiet = [t.b.do("status %d" % fd) == 200] if known else []
+                    for _ in range(2):
+                        if not known:
+                            quiet.append(t.b.do("status %d" % fd) == -1 and t.b.errno == EAGAIN)
+                        quiet.append(t.b.do("poll %d 100" % fd) == 0)
+                        quiet.append(t.b.do("peek %d" % fd) == -1 and t.b.errno == EAGAIN)
+                    go.set()
+                    t.b.do("poll %d 5000" % fd)
+                    r = 200 if known else t.b.do("status %d" % fd)
+                    e, got = t.b.errno, 0
+                    while r == 200 and (n := t.b.do("recv %d" % fd)) > 0:
+                        got += n
+                    end = (r, e if r < 0 else 0 if not n else t.b.errno, got)
+                    if forged:
+                        good = end[1:] == (EBADMSG, 0)
+                    else:
+                        good = end == (200, 0, size) if size else end[0] == -1 and end[1] in (EPROTO, EMSGSIZE)
+                    ok("%s, %s, %d bytes late" % (what, "forged" if forged else "genuine", at), all(quiet) and good, quiet, *end)
+                    t.b.do("close %d" % fd)
 
     def case_mqtt(t):
         s = Listener(broker, t.server.tls)

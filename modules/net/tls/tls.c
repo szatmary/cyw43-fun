@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-// TLS on the Pico: names, roots and random numbers for the chip, see ../chip/tls.c.
+// TLS on the Pico: names, roots and random numbers for the chip, see ../chip/tls.c, and the text of records that are
+// not complete.
 #include <string.h>
 #include "cyw/oscillator.h"
 #include "../socket.h"
@@ -35,6 +36,62 @@ static int seed(void) {
     return seeded ? 0 : net_fail(EIO);
 }
 
+// ---- Text that may be forged --------------------------------------------------------------------
+// A record has up to 16 KB, and only its end tells if it is genuine. What the ring in the chip has no room for waits
+// here. Every connection has a buffer of its own: in a shared one a server that stops in the middle of a record would
+// hold up the other connections.
+
+enum { HOLD_BYTES = MAX(16384 - CYW_NET_RX_BYTES, 1) };  // 1: none, the ring is large enough
+static uint8_t holds[CYW_NET_TLS_CONNECTIONS][HOLD_BYTES];
+
+static int take_hold(int fd) {
+    uint32_t used = 0;
+    for (int i = 0; i < CYW_NET_SOCKETS; i++)
+        if (net_fds[i].open && i != fd)
+            used |= 1u << net_fds[i].hold;
+    int k = 1;
+    while (used >> k & 1)
+        k++;
+    net_fds[fd].hold = k;  // there is one: the chip has as many connections, and frees them later than we do
+    return 0;
+}
+
+uint32_t net_tls_held(int fd) {
+    return net_fds[fd].held;
+}
+
+int net_tls_collect(int fd, const net_status_t *s) {
+    net_fd_t *f = &net_fds[fd];
+    if (!f->open || !f->hold || (int32_t)(s->rx_ahead - s->rx_in) <= 0)
+        return 0;
+    uint32_t n = MIN(s->rx_ahead - f->rx_out, HOLD_BYTES - f->held);
+    if (!n)
+        return 0;
+    uint32_t at = (f->held_at + f->held) % HOLD_BYTES, first = MIN(n, HOLD_BYTES - at);
+    net_ring_read(fd, f->rx_out, holds[f->hold - 1] + at, first);
+    net_ring_read(fd, f->rx_out + first, holds[f->hold - 1], n - first);
+    f->rx_out += n;
+    f->held += n;
+    return net_tell(fd);
+}
+
+uint32_t net_tls_read(int fd, void *to, uint32_t n, bool peek) {
+    net_fd_t *f = &net_fds[fd];
+    n = MIN(n, f->held);
+    uint32_t first = MIN(n, HOLD_BYTES - f->held_at);
+    if (!n)
+        return 0;
+    memcpy(to, holds[f->hold - 1] + f->held_at, first);
+    memcpy((uint8_t *)to + first, holds[f->hold - 1], n - first);
+    if (!peek) {
+        f->held_at = (f->held_at + n) % HOLD_BYTES;
+        f->held -= n;
+    }
+    return n;
+}
+
+// ---- Handshake ----------------------------------------------------------------------------------
+
 int net_tls_name(int fd, const char *name, uint32_t bytes) {
     static const char good[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_";
     char padded[CYW_NET_NAME] = {0};
@@ -48,7 +105,7 @@ int net_tls_name(int fd, const char *name, uint32_t bytes) {
     if (!seeded && seed())
         return -1;
     int r = 0, e = cyw_net_chip_tls_name(fd, padded, trust, &r);
-    return net_outcome(e, r);
+    return net_outcome(e, r) < 0 ? -1 : take_hold(fd);
 }
 
 int net_tls_serve(void) {

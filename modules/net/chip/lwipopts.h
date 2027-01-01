@@ -59,7 +59,7 @@
 #define MEMP_NUM_PBUF             (TCP_SND_QUEUELEN + CYW_NET_SOCKETS)
 #endif
 #define TCP_OOSEQ_MAX_PBUFS       4
-#define MEMP_NUM_SYS_TIMEOUT      (LWIP_NUM_SYS_TIMEOUT_INTERNAL + MDNS_TIMEOUTS + 2 * TLS_CLOCK + AP_TIMERS)
+#define MEMP_NUM_SYS_TIMEOUT      (LWIP_NUM_SYS_TIMEOUT_INTERNAL + MDNS_TIMEOUTS + 2 * TLS_CLOCK + AP_TIMERS + REKEY_TIMERS)
 #if CYW_NET_MDNS
 #define LWIP_IGMP                 1
 #define MDNS_TIMEOUTS             3
@@ -77,6 +77,11 @@
 #else
 #define AP_TIMERS                 0
 #define AP_PCBS                   0
+#endif
+#if CYW_NET_REKEY
+#define REKEY_TIMERS              1
+#else
+#define REKEY_TIMERS              0
 #endif
 #define SNTP_SERVER_DNS           1
 #define SNTP_STARTUP_DELAY        0

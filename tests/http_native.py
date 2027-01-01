@@ -1,6 +1,6 @@
 """Tests of modules/net/http on a PC: python tests/http_native.py. Needs a C compiler with sanitizers.
 
-The engine, which normally runs in the chip, works here on the sockets of the PC, see tests/http/driver.c.
+It works here on the sockets of the PC in place of those of the chip, see tests/http/driver.c.
 """
 
 import concurrent.futures
@@ -21,7 +21,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 HTTP = ROOT / "modules/net/http"
-INCLUDES = [f"-I{ROOT / 'modules/net'}", f"-I{HTTP}"]
+INCLUDES = [f"-I{ROOT / 'tests/http'}", f"-I{ROOT / 'modules/net'}", f"-I{HTTP}"]
 MS = dict(IDLE=2000, REQUEST=3000, STALL=2500, LINGER=300)  # shorter than normal, but enough for a busy PC
 HEAD_MAX = 2048
 BIG = bytes((i * 7 + i // 251) & 255 for i in range(100000))
@@ -36,8 +36,9 @@ def setUpModule():
     flags = "-g -O1 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-sign-compare".split()
     flags += ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", *INCLUDES]
     flags += [f"-DHTTP_{name}_MS={ms}" for name, ms in MS.items()]
+    flags += ["-DCYW_NET_HTTP=1", "-DCYW_NET_SOCKETS=5", "-DCYW_NET_RX_BYTES=4096"]
     test = ROOT / "tests/http"
-    common = [str(p) for p in HTTP.glob("*.c") if p.name != "http.c"]  # driver.c stands for that one
+    common = [str(p) for p in HTTP.glob("*.c")]
 
     def make(name, *files):
         subprocess.run(["cc", *flags, *(str(test / f) for f in files), *common, "-o", str(build / name)], check=True)

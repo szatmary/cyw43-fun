@@ -1,4 +1,4 @@
-# TCP, UDP, HTTP, MQTT and more in the Wi-Fi chip
+# TCP, UDP, TLS, MQTT and more in the Wi-Fi chip, and HTTP on top
 
 The whole network stack runs on the CPU in the Wi-Fi chip, next to the vendor firmware. The Pico has file descriptors and moves bytes, with the calls that you know from POSIX. It has no network stack of its own.
 
@@ -87,8 +87,8 @@ Some sizes can be changed the same way, for example `cmake -DHTTP_HEAD_MAX=3072`
 
 | Setting | Default | |
 |---|---:|---|
-| `HTTP_HEAD_MAX` | 2048 | bytes of all headers of a request or reply |
-| `CYW_NET_TLS_CONNECTIONS` | 1 | at a time, 22 KB of the chip each |
+| `HTTP_HEAD_MAX` | 2048 | bytes of all headers of a request or reply, at most 8192. HTTP takes this much RAM of the Pico for each socket, as a power of two |
+| `CYW_NET_TLS_CONNECTIONS` | 1 | at a time. Each further one takes 11 KB of the chip and 12 KB of the Pico |
 | `CYW_NET_MDNS_SERVICES` | 3 | at a time |
 | `CYW_NET_ESPHOME_CLIENTS` | 3 | at a time |
 | `CYW_NET_AP_LEASES` | 16 | addresses that the DHCP server has |

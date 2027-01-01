@@ -1,6 +1,6 @@
 # Web server and client
 
-A page with the temperature of the Pico and two buttons for the LED, and a command that downloads a page. HTTP, TCP and IP run in the Wi-Fi chip. The program on the Pico only uses file descriptors, see [cyw_http.h](../../modules/net/http/cyw_http.h):
+A page with the temperature of the Pico and two buttons for the LED, and a command that downloads a page. TCP and IP run in the Wi-Fi chip, HTTP on the Pico. The program only uses file descriptors, see [cyw_http.h](../../modules/net/http/cyw_http.h):
 
 ```c
 static void get_page(int fd, const http_head_t *request) {
@@ -33,5 +33,5 @@ On a Mac, with stubs for the hardware and the HTTP code on the sockets of the sy
 ## Limitations
 
 - The server speaks `http` only, no `https`. The command `g` also gets `https://` pages if the build has `-DCYW_NET_TLS=ON`, see [`examples/tls`](../tls). Anybody in the network can switch the LED.
-- One request at a time: while a handler waits for the body of a slow client, nobody else gets an answer. The chip gives up such a client after 15 s of silence. A client that sends a byte now and then can hold it longer; use `cyw_nonblock()` and `cyw_poll()` instead of `http_serve()` where this matters.
+- One request at a time: while a handler waits for the body of a slow client, nobody else gets an answer. The library gives up such a client after 15 s of silence. A client that sends a byte now and then can hold it longer; use `cyw_nonblock()` and `cyw_poll()` instead of `http_serve()` where this matters.
 - The client does not follow redirects.

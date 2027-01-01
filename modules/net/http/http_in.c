@@ -379,10 +379,11 @@ static int header(http_in_t *in, char c, http_ring_t *r) {
 
 static int head_next(http_in_t *in, char c, http_ring_t *r) {
     bool first = in->state <= LINE_LF;
-    if (in->head_in == HTTP_HEAD_MAX)
-        return first ? -414 : -431;
     in->head_in++;
-    return first ? first_line(in, c, r) : header(in, c, r);
+    int next = first ? first_line(in, c, r) : header(in, c, r);
+    // At the last byte and not at the next one, for which a ring of this size has no room
+    bool too_long = next >= 0 && in->phase == HTTP_IN_HEAD && in->head_in == HTTP_HEAD_MAX;
+    return !too_long ? next : first ? -414 : -431;
 }
 
 // ---- Body ---------------------------------------------------------------------------------------

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
-// Limits of HTTP. Define them for the whole project to change them: the chip and the Pico must agree.
+// Limits of HTTP. Define them for the whole project to change them.
 #pragma once
 
 #ifndef HTTP_HEAD_MAX
-#define HTTP_HEAD_MAX 2048  // longest first line with all headers. Needs room in the receive ring only
+#define HTTP_HEAD_MAX 2048  // longest first line with all headers, at most 8192. Each socket takes this much RAM of the
+                            // Pico, as a power of two
 #endif
 #ifndef HTTP_IDLE_MS
 #define HTTP_IDLE_MS 5000  // a server waits this long for the next request
