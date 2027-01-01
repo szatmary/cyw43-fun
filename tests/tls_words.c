@@ -15,7 +15,7 @@ enum { FD = 0, TOTAL = 200000, PLACES = 0x70000 };  // PLACES: where the list is
 tip_t tip;
 net_fd_t net_fds[CYW_NET_SOCKETS];
 uint32_t cyw_net_chip_places = PLACES;
-tls_work_t work;
+tls_shake_t work;
 net_health_t health;
 bool work_seeded;
 

@@ -18,8 +18,8 @@ typedef struct {
     void (*run)(br_ssl_engine_context *engine, size_t bytes);  // NULL = done
     size_t bytes;
     bool waits;         // for the Pico
-} tls_work_t;
-extern tls_work_t work;
+} tls_shake_t;
+extern tls_shake_t work;
 extern bool work_seeded;  // the Pico has given random numbers
 
 // Begins a handshake. Before that nobody may have one, and the time has to be known. out: for what we send

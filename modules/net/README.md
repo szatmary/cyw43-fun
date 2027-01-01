@@ -1,4 +1,4 @@
-# TCP, UDP, TLS, MQTT and more in the Wi-Fi chip, and HTTP on top
+# TCP, UDP, TLS and more in the Wi-Fi chip, with HTTP and MQTT on top
 
 The whole network stack runs on the CPU in the Wi-Fi chip, next to the vendor firmware. The Pico has file descriptors and moves bytes, with the calls that you know from POSIX. It has no network stack of its own.
 

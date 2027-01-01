@@ -33,7 +33,7 @@ def setUpModule():
     ours = [ROOT / "tests/tls_native.c", net / "tls/tls_record.c"]
     tight = [*strict, "-Wno-sign-compare", "-Wno-missing-field-initializers", "-Wno-unused-function", "-Wno-unused-variable",
              "-Wno-pointer-to-int-cast", "-DTIP_ASKERS=2", "-DTIP_SHARE_BLOCKS=2", "-DCYW_NET_TIGHT", "-DCYW_NET_TLS", f"-I{net}",
-             f"-I{net}/tcpip", *(f"-I{ROOT}/tests/{f}" for f in ("tls/pc", "tcpip/chip", "http"))]
+             f"-I{net}/tcpip", *(f"-I{ROOT}/tests/{f}" for f in ("tls/pc", "tcpip/chip", "pc"))]
     sealed = [ROOT / "tests/tls_words.c", net / "places.c", net / "tls/tls_put.c", net / "tcpip/pool.c"]
     theirs = [net / "crypto/monocypher.c", *(bear / "src" / f for f in (
         "ssl/ssl_rec_gcm.c", "ssl/ssl_rec_chapol.c", "symcipher/aes_big_ctr.c", "symcipher/aes_big_enc.c",

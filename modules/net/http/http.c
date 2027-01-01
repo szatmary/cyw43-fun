@@ -19,7 +19,6 @@ _Static_assert(HTTP_HEAD_MAX <= RING_BYTES, "HTTP_HEAD_MAX is at most 8192");
 enum {
     AROUND = 16,           // more than stands before the bytes of a chunk
     HEAD_BYTES = HTTP_OWN_MAX + AROUND,  // of a reply, without the texts of the application
-    OTHERS_US = 1000,      // a call that waits for one socket looks at the others this often
 };
 
 typedef struct {
@@ -138,7 +137,7 @@ static int end_of_round(int fd, const net_status_t *s) {
     c->http.progress |= s->tx_out != c->taken || s->state == NET_CONNECTS;
     c->http.refused = s->state == NET_CONNECTED && room_of(fd, s) <= AROUND;
     c->taken = s->tx_out;
-    switch (http_conn_poll(&c->http, to_ms_since_boot(get_absolute_time()), c->rx.end - c->read < RING_BYTES)) {
+    switch (http_conn_poll(&c->http, net_watched_ms(), c->rx.end - c->read < RING_BYTES)) {
     case HTTP_GO:
         break;
     case HTTP_END:
@@ -192,7 +191,7 @@ static int adopt(int fd, const net_status_t *s) {
         return net_fail(EIO);
     begin(fd);
     conns[fd].listener = listener + 1;
-    http_conn_serve(&conns[fd].http, to_ms_since_boot(get_absolute_time()));
+    http_conn_serve(&conns[fd].http, net_watched_ms());
     return 0;
 }
 
@@ -210,19 +209,6 @@ int net_http_round(int first, int count, const net_status_t *s) {
             return -1;
     }
     return 0;
-}
-
-int net_http_others(void) {
-    static uint32_t last;
-    uint32_t now = time_us_32();
-    bool any = false;
-    for (int i = 0; i < CYW_NET_SOCKETS; i++)
-        any |= net_fds[i].open && net_fds[i].http;
-    if (!any || now - last < OTHERS_US)
-        return 0;
-    last = now;
-    net_status_t all[CYW_NET_SOCKETS];
-    return net_look_at(0, CYW_NET_SOCKETS, all);
 }
 
 // ---- Calls of cyw_net.h for these sockets -------------------------------------------------------
@@ -408,7 +394,7 @@ int http_open(const char *method, const char *url, const char *headers, int32_t 
         return close_with(fd, errno);
     conn_t *c = &conns[fd];
     begin(fd);
-    if (http_conn_request(&c->http, to_ms_since_boot(get_absolute_time()), method, length, no_slash + u.path_bytes,
+    if (http_conn_request(&c->http, net_watched_ms(), method, length, no_slash + u.path_bytes,
                           u.host_bytes, agent_bytes + header_bytes))
         return close_with(fd, EINVAL);
     add_text(c, "/", no_slash);

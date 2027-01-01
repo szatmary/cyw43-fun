@@ -18,7 +18,7 @@ What you can do with it:
 
 - **Extra RAM and CPU time.** Up to 505 KB for a program without Wi-Fi, up to about 185 KB alongside it.
 - **Thread, Zigbee and Matter** on an unmodified Pico W, plus a Wireshark sniffer.
-- **The whole network stack in the chip.** [`modules/net`](modules/net): BSD sockets, TLS, MQTT, an access point, HomeKit, ESPHome and Bluetooth LE with pairing. The Pico only has file descriptors. HTTP runs on the Pico on top of them.
+- **The whole network stack in the chip.** [`modules/net`](modules/net): BSD sockets, TLS, an access point, HomeKit, ESPHome and Bluetooth LE with pairing. The Pico only has file descriptors. HTTP and MQTT run on the Pico on top of them.
 - **Wi-Fi frames without vendor firmware.** The examples include ESP-NOW and a WPA2 client.
 - **Raw radio access.** Receive samples at 20 or 40 MS/s, transmit at 40 MS/s, or use the board as an SDR receiver.
 - **Bluetooth** through BTstack with the Wi-Fi CPU free for your code, or custom GFSK packets without a stack.
@@ -296,7 +296,7 @@ This lets the chip answer network requests while the Pico is busy or stopped. `t
 
 ### Memory for sockets
 
-[`modules/net`](modules/net) has sockets, TLS, MQTT and more that run in the chip, and HTTP on top of them; its page shows how to start. Four CMake settings decide how much memory the sockets take in the chip, for example `cmake -DCYW_NET_SOCKETS=4 -DCYW_NET_RX_BYTES=4096 ...`. They apply to all sockets alike. HomeKit and ESPHome have smaller defaults, in brackets; with HomeKit over Bluetooth it is 3 sockets and 4 packets. With TLS the defaults are 3 sockets, 4096 bytes to receive and 8 packets.
+[`modules/net`](modules/net) has sockets, TLS and more that run in the chip, and HTTP and MQTT on top of them; its page shows how to start. Four CMake settings decide how much memory the sockets take in the chip, for example `cmake -DCYW_NET_SOCKETS=4 -DCYW_NET_RX_BYTES=4096 ...`. They apply to all sockets alike. HomeKit and ESPHome have smaller defaults, in brackets; with HomeKit over Bluetooth it is 3 sockets and 4 packets. With TLS the defaults are 3 sockets, 4096 bytes to receive and 8 packets.
 
 | Setting | Default | Allowed | |
 |---|---:|---|---|
@@ -312,13 +312,13 @@ The build prints what the program needs. About 195 KB are available, or 175 KB w
 | sockets only, defaults | 170 |
 | 4 sockets | 118 |
 | 4 sockets, buffers of 2048 bytes, 6 packets | 77 |
-| the same with Bluetooth LE, HTTP, MQTT and ESP-NOW | 152 |
+| the same with Bluetooth LE, HTTP, MQTT and ESP-NOW | 139 |
 
 ## Less flash
 
 With `-DCYW_FIRMWARE_COMPRESSED=ON`, off by default, the Wi-Fi firmware and the programs for the Wi-Fi CPU are stored packed (LZMA). The chip unpacks them itself before they start, so the Pico needs no RAM for it, with one exception below. `tests/net` takes 258 KB of flash instead of 378 KB; the start of Wi-Fi takes 0.43 s longer, 1.21 s instead of 0.78 s, and the start of a small program 28 ms longer. `cyw_net_start()` takes 1.37 s instead of 0.83 s in all. The free memory in the chip stays the same (all measured on a Pico W). If the packed bytes in flash are damaged, nothing starts and `cyw_run()` returns `CYW_E_DAMAGED`.
 
-A large program with little memory for variables leaves the chip no room to unpack it. The build notices that and lets the Pico unpack it while it loads; it prints `the Pico unpacks it`. An example is TLS with HTTP and MQTT when buffers and packets are as small as allowed: 97 KB, packed 64 KB. `cyw_run()` then takes 0.60 s instead of 0.08 s (measured on a Pico W at 125 MHz), 6 to 8 ms for each KB of the program, so mind a watchdog. Meanwhile it takes 13 KB of the heap, 16 KB where `malloc()` has to enlarge it. Without that memory it returns `CYW_E_NO_MEMORY` if the project defines `PICO_MALLOC_PANIC=0`; by default `malloc()` of pico-sdk panics. Programs that would save less than 4 KB stay as they are.
+A large program with little memory for variables leaves the chip no room to unpack it. The build notices that and lets the Pico unpack it while it loads; it prints `the Pico unpacks it`. An example is TLS when buffers and packets are as small as allowed: 88 KB, packed 58 KB. With a program of 97 KB `cyw_run()` took 0.60 s instead of 0.08 s (measured on a Pico W at 125 MHz), 6 to 8 ms for each KB of the program, so mind a watchdog. Meanwhile it takes 13 KB of the heap, 16 KB where `malloc()` has to enlarge it. Without that memory it returns `CYW_E_NO_MEMORY` if the project defines `PICO_MALLOC_PANIC=0`; by default `malloc()` of pico-sdk panics. Programs that would save less than 4 KB stay as they are.
 
 Programs for the Bluetooth CPU and the Bluetooth firmware stay as they are. The packed firmware keeps its separate licence.
 
@@ -475,7 +475,7 @@ To build the examples, set `PICO_SDK_PATH` and run `cmake -S examples -B build -
 | `tools/rom_gain.py` | how much smaller the packed Wi-Fi firmware gets with the ROM of a board as a dictionary |
 | `tests/offline.py` | generator, Python API and host tests with a simulated bus, using GCC and arm-none-eabi-gcc |
 | `tests/http_native.py` | HTTP of `modules/net/http` on a PC, with its sockets and with random input. Needs a C compiler with sanitizers |
-| `tests/mqtt_native.py` | MQTT engine of `modules/net` against a broker on the PC, and with random input. Also against Mosquitto if it is in `PATH` |
+| `tests/mqtt_native.py` | MQTT client of `modules/net` against a broker on the PC, and with random input. Also against Mosquitto if it is in `PATH` |
 | `tests/mqtt.py` | MQTT of `modules/net` with Mosquitto on the PC and `tests/net` on the board, `--tls` with TLS. Needs the programs of Mosquitto in `PATH`; without them it says that nothing was tested |
 | `tests/ap_native.py` | DHCP and DNS server of the access point of `modules/net` with clients of its own, and with random input. Needs a C compiler with sanitizers |
 | `tests/mdns_native.py` | multicast DNS of `modules/net` with lwIP on a PC. Needs `PICO_SDK_PATH` |

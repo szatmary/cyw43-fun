@@ -1,30 +1,31 @@
 // SPDX-License-Identifier: MIT
 // MQTT 3.1.1 client for one broker, without sockets, clock or blocking. The owner of the TCP connection
-// moves the bytes, and the indexes of the two rings that the Pico shares (mqtt_record.h).
+// moves the bytes, and the indexes of the two rings that the application uses (mqtt_record.h). Pings of the
+// keepalive are up to the owner too; PINGRESP may come at any time.
 //
 //   mqtt_conn_open()   once, with the texts of CONNECT at the start of the send ring
 //   mqtt_conn_start()  whenever TCP has connected, the first time and after a failure
 //
 // Received bytes go to mqtt_conn_rx() as they come. In every round, in this order:
 //
-//   1. mqtt_conn_pico()    with the indexes of the Pico
+//   1. mqtt_conn_app()     with the indexes of the application
 //   2. mqtt_conn_tx()      gives the next piece to send; mqtt_conn_tx_done() says how much of it TCP took.
 //                          Until there is none, or TCP takes nothing
 //   3. mqtt_conn_poll()    with the time. Says what to do with the connection
-//   4. tell the Pico       c->in.out is its new end of the receive ring, mqtt_conn_tx_out() the new start of
+//   4. tell the application  c->in.out is its new end of the receive ring, mqtt_conn_tx_out() the new start of
 //                          the send ring
-//   5. tell TCP            the window for the broker is mqtt_conn_room()
+//   5. the next bytes for mqtt_conn_rx(): at most mqtt_conn_room()
 //
-// Receiving: a message is for the Pico when it is complete. One with QoS 1 is acknowledged when the Pico has
-// read it. If the Pico does not read, the room goes to 0 and the broker has to wait.
+// Receiving: a message is for the application when it is complete. One with QoS 1 is acknowledged when it
+// has read it. If it does not read, the room goes to 0 and the broker has to wait.
 //
 // Sending: a message with QoS 1 stays in the ring until the broker has acknowledged it, so start() can send
 // it again on a new connection. Messages with QoS 0 that TCP had are not sent again. Subscriptions without
 // an answer are forgotten at start(): whoever waits for them has seen the connection fail.
 //
-// After an error: c->error is set and poll() says MQTT_RESET. What the Pico has not read stays readable. Then
-// connect again and call start(), or give up the connection. start() drops what is still not read, because TCP
-// offers the broker the whole ring again: the Pico sets its index to c->in.out. The broker has no
+// After an error: c->error is set and poll() says MQTT_RESET. What was not read stays readable. Then
+// connect again and call start(), or give up the connection. start() drops what is still not read: the
+// application sets its index to c->in.out. The broker has no
 // acknowledgement for these messages.
 #pragma once
 #include "mqtt_config.h"
@@ -64,10 +65,8 @@ typedef struct {
 
     bool clean, closing, over;
     bool greeted;                // CONNECT is on its way
-    bool ping_wanted, ping_owed;
-    bool heard, sent, moved;     // since the last poll: bytes came, went, and messages made progress
-    uint16_t keep_alive_s;
-    uint32_t heard_at, sent_at, moved_at, ping_at;
+    bool heard, moved;           // since the last poll: bytes came, and messages made progress
+    uint32_t heard_at, moved_at;
 
     const uint8_t *ring;         // to send
     uint32_t size;
@@ -75,7 +74,7 @@ typedef struct {
     uint32_t given;              // up to here TCP has it
     uint32_t tx_out;
     uint32_t stale;              // subscriptions before this are forgotten
-    uint32_t read;               // the Pico has read the receive ring up to here
+    uint32_t read;               // the application has read the receive ring up to here
 
     // The current packet: own bytes, topic, own bytes, data
     const uint8_t *own;
@@ -113,18 +112,18 @@ static inline uint32_t mqtt_conn_room(const mqtt_conn_t *c) {
     return mqtt_in_room(&c->in);
 }
 
-// rx_out: the Pico has read up to here. tx_in: it has written up to here
-void mqtt_conn_pico(mqtt_conn_t *c, uint32_t rx_out, uint32_t tx_in);
+// rx_out: the application has read up to here. tx_in: it has written up to here
+void mqtt_conn_app(mqtt_conn_t *c, uint32_t rx_out, uint32_t tx_in);
 
 typedef struct {
     const uint8_t *data;
     uint32_t bytes;  // 0 = nothing to send
-    bool copy;       // the data changes after mqtt_conn_tx_done(). If not, it stays in the send ring
 } mqtt_piece_t;
 mqtt_piece_t mqtt_conn_tx(mqtt_conn_t *c);
+uint32_t mqtt_conn_left(const mqtt_conn_t *c);  // bytes of the packet that the last piece belongs to, with this piece
 void mqtt_conn_tx_done(mqtt_conn_t *c, uint32_t bytes);
 
-// The Pico may use the send ring again up to here. unacked: bytes of this connection that TCP has taken from
+// The application may use the send ring again up to here. unacked: bytes of this connection that TCP has taken from
 // mqtt_conn_tx(), but the broker's TCP has not acknowledged
 uint32_t mqtt_conn_tx_out(mqtt_conn_t *c, uint32_t unacked);
 
@@ -132,6 +131,7 @@ mqtt_want_t mqtt_conn_poll(mqtt_conn_t *c, uint32_t now_ms);
 
 // ---- End ----------------------------------------------------------------------------------------
 
-// Sends what is in the ring, waits for the acknowledgements and says goodbye, so that the broker does not
-// send the will. Call mqtt_conn_pico() before, and go on with the rounds. New messages are dropped
+// Sends what is in the ring and says goodbye, so that the broker does not send the will. Nobody would send a
+// message again that is not acknowledged, so it does not wait for that; TCP has to take the rest to the broker.
+// Call mqtt_conn_app() before, and go on with the rounds. New messages are dropped
 void mqtt_conn_close(mqtt_conn_t *c);

@@ -13,7 +13,8 @@
 // HTTP itself runs on the Pico, inside of the calls of this file and of cyw_net.h. Any call that looks at a socket, or
 // waits, also serves all other connections. While a program makes no such call, TCP in the chip goes on, clients can
 // connect, and what they send waits; but the library does not answer wrong requests, send the end of a body of unknown
-// length, or close connections after the time limits of http_config.h. A poll every 100 ms is often enough.
+// length, or close connections. Pauses between two calls count as at most one second for the time limits of
+// http_config.h, so a client that does nothing stays longer then. A poll every 100 ms is often enough.
 //
 //   int fd = http_open("GET", "http://example.com/", NULL, 0);
 //   int status = http_status(fd, NULL);

@@ -204,6 +204,41 @@ static void tell_address(struct netif *n) {
 #endif
 }
 
+// ---- Pings --------------------------------------------------------------------------------------
+
+#ifdef CYW_NET_MQTT
+static void ping_heard(int i) {
+    sockets[i].ping.heard = true;
+}
+
+static uint32_t ping_part(int i, uint32_t acknowledged) {
+    return ping_acknowledged(&sockets[i].ping, acknowledged);
+}
+
+// False = it has ended the connection
+static bool step_ping(int i, uint32_t unread, bool sent) {
+    net_ping_t *p = &sockets[i].ping;
+    p->sent |= sent;
+    if (status[i].state != NET_CONNECTED)
+        return true;
+    if (!ping_round(p, unread > CYW_NET_RX_BYTES / 2, cyw_time_ms())) {
+        net_give_up(i, NET_E_TIMEOUT);
+        return false;
+    }
+    uint32_t unacked = sockets[i].unacked;
+    if (ping_due(p) && pico[i].whole == sockets[i].tx_given && net_writable(i) >= sizeof p->bytes &&
+        net_write(i, &p->bytes, sizeof p->bytes, TCP_WRITE_FLAG_COPY)) {
+        ping_sent(p, unacked);
+        net_flush(i);
+    }
+    return true;
+}
+#else
+static void ping_heard(int i) {}
+static uint32_t ping_part(int i, uint32_t acknowledged) { return 0; }
+static bool step_ping(int i, uint32_t unread, bool sent) { return true; }
+#endif
+
 // ---- TCP ----------------------------------------------------------------------------------------
 
 int net_error(err_t e) {
@@ -275,21 +310,9 @@ static void maybe_over(int i) {
 
 void net_window(int i, uint32_t room) {
     struct tcp_pcb *p = sockets[i].tcp;
-    if (net_tls(i)) {
-        tls_window(i, room);
-        return;
-    }
     room = LWIP_MIN(room, TCP_WND);
     if (room > p->rcv_wnd)
         tcp_recved(p, room - p->rcv_wnd);
-    // lwIP tells the other side about new room only when it is a whole segment. If the ring has a part of a message, and
-    // nothing that the Pico could read, no more room comes: the rest of the message needs what there is
-    bool waits = room < TCP_WND && status[i].rx_in == pico[i].rx_out;
-    if (waits && p->rcv_ann_wnd < CYW_NET_MSS && p->rcv_ann_wnd < p->rcv_wnd) {
-        p->rcv_ann_wnd = p->rcv_wnd;
-        tcp_ack_now(p);
-        tcp_output(p);
-    }
 }
 
 uint32_t net_writable(int i) {
@@ -324,7 +347,7 @@ void net_ring_put(int i, uint32_t count, const void *data, uint32_t bytes) {
     memcpy(rings[i].rx, (const uint8_t *)data + first, bytes - first);
 }
 
-void net_received(int i, const uint8_t *data, uint32_t bytes) {
+static void received(int i, const uint8_t *data, uint32_t bytes) {
     if (sockets[i].protocol) {
         sockets[i].protocol->received(i, data, bytes);
         return;
@@ -343,10 +366,15 @@ void net_ended(int i) {
 
 static err_t on_recv(void *arg, struct tcp_pcb *p, struct pbuf *b, err_t e) {
     int i = index_of(arg);
+    ping_heard(i);
     if (net_tls(i))
         return tls_received(i, b);
     if (!b) {
         net_ended(i);
+        return ERR_OK;
+    }
+    if (net_swallows(i)) {
+        pbuf_free(b);
         return ERR_OK;
     }
     if (status[i].state == NET_CLOSING) {  // nobody will read it: the other side gets a reset
@@ -355,7 +383,7 @@ static err_t on_recv(void *arg, struct tcp_pcb *p, struct pbuf *b, err_t e) {
         return ERR_ABRT;
     }
     for (const struct pbuf *part = b; part; part = part->next)
-        net_received(i, part->payload, part->len);
+        received(i, part->payload, part->len);
     pbuf_free(b);
     return ERR_OK;
 }
@@ -367,7 +395,7 @@ static err_t on_sent(void *arg, struct tcp_pcb *p, u16_t bytes) {
     if (sockets[i].protocol)
         sockets[i].protocol->sent(i, n);
     else
-        status[i].tx_out += n;
+        status[i].tx_out += n - ping_part(i, n);
     maybe_over(i);
     return ERR_OK;
 }
@@ -445,17 +473,19 @@ static int find_free(void) {
 }
 
 // The indexes of the Pico go on from where the last user of the socket stopped; ours start there
-static int take_free(int kind) {
-    int i = find_free();
-    if (i < 0)
-        return i;
+static void start_indexes(int i, int kind) {
     uint32_t rx = pico[i].rx_out, tx = pico[i].tx_in;
     status[i] = (net_status_t){.rx_start = rx, .rx_in = rx, .tx_out = tx};
 #ifdef CYW_NET_TLS
     status[i].rx_ahead = rx;
 #endif
-    sockets[i].kind = kind;
-    sockets[i].tx_given = tx;
+    sockets[i] = (net_socket_t){.kind = kind, .tx_given = tx};
+}
+
+static int take_free(int kind) {
+    int i = find_free();
+    if (i >= 0)
+        start_indexes(i, kind);
     return i;
 }
 
@@ -522,9 +552,12 @@ static void step_tcp(int i) {
     uint32_t state = status[i].state;
     if (!p || (state != NET_CONNECTED && state != NET_CLOSING))
         return;
-    uint32_t unread = net_tls(i) ? tls_uncollected(i) : status[i].rx_in - pico[i].rx_out;
-    net_window(i, CYW_NET_RX_BYTES - unread);
-    if (!net_send(i, pico[i].tx_in))
+    uint32_t unread = net_swallows(i) ? 0 : net_tls(i) ? tls_uncollected(i) : status[i].rx_in - pico[i].rx_out;
+    if (!net_tls(i))  // that has a window of its own
+        net_window(i, CYW_NET_RX_BYTES - unread);
+    uint32_t given = sockets[i].tx_given;
+    bool all = net_send(i, pico[i].tx_in);
+    if (!step_ping(i, unread, given != sockets[i].tx_given) || !all)
         return;
     if (sockets[i].end_wanted)
         net_end(i);
@@ -678,24 +711,12 @@ CYW_CALL(int, listen, uint32_t i, uint32_t backlog) {
     return NET_OK;
 }
 
-int net_connect(int i, uint32_t ip, uint32_t port) {
+static int start_connect(int i, uint32_t ip, uint32_t port) {
     ip_addr_t a = {ip};
-    return net_error(tcp_connect(sockets[i].tcp, &a, port, on_connect));
-}
-
-int net_renew(int i) {
-    struct tcp_pcb *p = tcp_new();
-    if (!p)
-        return NET_E_MEMORY;
-    net_socket_t *s = &sockets[i], was = *s;
-    *s = (net_socket_t){.kind = NET_TCP, .owned = true, .protocol = was.protocol};
-#ifdef CYW_NET_TLS
-    s->tls = was.tls;
-#endif
-    use_tcp(i, p);
-    status[i].error = NET_OK;
-    status[i].eof = false;
-    return NET_OK;
+    int e = net_error(tcp_connect(sockets[i].tcp, &a, port, on_connect));
+    if (e == NET_OK)
+        status[i].state = NET_CONNECTS;
+    return e;
 }
 
 // UDP: only sets the other side. TCP: status tells how it ends
@@ -711,11 +732,41 @@ CYW_CALL(int, connect, uint32_t i, uint32_t ip, uint32_t port) {
         status[i].local_port = u->local_port;
         return net_error(e);
     }
-    int e = net_connect(i, ip, port);
-    if (e == NET_OK)
-        status[i].state = NET_CONNECTS;
+    return start_connect(i, ip, port);
+}
+
+#ifdef CYW_NET_MQTT
+// A new connection for a socket whose last one has ended, with the same name for TLS. What the Pico has not read is lost
+CYW_CALL(int, again, uint32_t i, uint32_t ip, uint32_t port) {
+    if (!net_used(i) || status[i].state != NET_ENDED)
+        return NET_E_STATE;
+    struct tcp_pcb *p = tcp_new();
+    if (!p)
+        return NET_E_MEMORY;
+#ifdef CYW_NET_TLS
+    struct net_tls *tls = sockets[i].tls;
+#endif
+    start_indexes(i, NET_TCP);
+    sockets[i].owned = true;
+#ifdef CYW_NET_TLS
+    sockets[i].tls = tls;
+#endif
+    use_tcp(i, p);
+    int e = start_connect(i, ip, port);
+    if (e != NET_OK)
+        net_give_up(i, e);  // so that it can be tried again
     return e;
 }
+
+// While the connection lasts: sends these bytes when nothing was sent for every_ms, or nothing came. Ends the connection
+// when nothing comes for reply_ms after that
+CYW_CALL(int, ping, uint32_t i, uint32_t every_ms, uint32_t reply_ms, uint32_t bytes) {
+    if (!net_used(i) || sockets[i].kind != NET_TCP || status[i].state != NET_CONNECTED)
+        return NET_E_STATE;
+    ping_start(&sockets[i].ping, every_ms, reply_ms, bytes, cyw_time_ms());
+    return NET_OK;
+}
+#endif
 
 // accept(): the Pico has found socket i with a parent, and has set its rx_out to rx_start
 CYW_CALL(int, take, uint32_t i) {

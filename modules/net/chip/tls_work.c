@@ -12,7 +12,7 @@ enum {
     UNUSED = 0x5354414b,
 };
 
-tls_work_t work;
+tls_shake_t work;
 bool work_seeded;
 
 static struct {

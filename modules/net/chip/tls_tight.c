@@ -26,7 +26,7 @@ struct net_tls {
     uint32_t begun;
     tls_peer_t peer;
     tls_reader_t reader;
-    tls_cipher_t writer;
+    tls_keys_t writer;
     // Counts of received bytes: up to here the reader has them, and up to here their packets were given back
     uint32_t in, read;
     uint32_t text, text_end;  // what the Pico does not know yet of the last record with text. It is genuine if `sure`
@@ -55,6 +55,7 @@ void tls_close(net_tls_t *l) {
     if (work.owner == l)
         work_end();
     memset(l, 0, sizeof *l);
+    tls_record_forget();
 }
 
 // ---- Handshake ----------------------------------------------------------------------------------
@@ -164,7 +165,7 @@ static void look_at(net_tls_t *l, tls_found_t found, uint32_t from) {
     case TLS_ASKS: l->asked = true; break;
     default: break;
     }
-    if (!l->error && l->reader.cipher.text > TEXT_MAX)
+    if (!l->error && l->reader.work.text > TEXT_MAX)
         l->error = NET_E_TOO_BIG;
 }
 
@@ -240,7 +241,7 @@ uint32_t tls_written(net_tls_t *l, tip_socket_t *s) {
         n = least(n, text - at);
         tls_seal_text(&l->writer, data, n);
     }
-    tls_tag(&l->writer, tag);
+    tls_seal_end(&l->writer, tag);
     put(s, before + text, tag, sizeof tag);
     tip_written(s, before + text + sizeof tag);
     return before + text + sizeof tag;
