@@ -91,12 +91,15 @@ int cyw_net_start(void) {
     return e;
 }
 
-static int make_key(const char *name, size_t name_bytes, const char *password, size_t bytes, char key[65]) {
-    net_key_t k = {name_bytes, bytes};
-    memcpy(k.name, name, name_bytes);
-    memcpy(k.text, password, bytes);
-    if (cyw_net_chip_write_wpa(&k) || cyw_net_chip_key_make())
-        return net_fail(EIO);
+int net_key_begin(const char *name, const char *password) {
+    net_key_t k = {strlen(name), strlen(password)};
+    memcpy(k.name, name, k.name_bytes);
+    memcpy(k.text, password, k.text_bytes);
+    return cyw_net_chip_write_wpa(&k) || cyw_net_chip_key_make() ? net_fail(EIO) : 0;
+}
+
+int net_key_end(char key[65]) {
+    net_key_t k;
     for (absolute_time_t late = make_timeout_time_ms(KEY_MS);;) {
         if (cyw_net_chip_read_wpa(&k) || (!k.text_bytes && time_reached(late)))
             return net_fail(EIO);
@@ -111,24 +114,29 @@ static int make_key(const char *name, size_t name_bytes, const char *password, s
     return 0;
 }
 
-int net_key(const char *name, const char *password, char key[65]) {
+int net_secret(const char *name, const char *password) {
     size_t name_bytes = strlen(name), bytes = password ? strlen(password) : 0, digits = 0;
     while (digits < bytes && isxdigit((unsigned char)password[digits]))
         digits++;
     if (!name_bytes || name_bytes > 32 || (bytes && bytes < 8) || bytes > 64 || (bytes == 64 && digits < 64))
         return net_fail(EINVAL);
-    if (bytes && bytes < 64)
-        return make_key(name, name_bytes, password, bytes, key);
-    memcpy(key, bytes ? password : "", bytes + 1);  // the key itself
+    return !bytes ? SECRET_NONE : bytes < 64 ? SECRET_PASSWORD : SECRET_KEY;
+}
+
+int net_key(const char *name, const char *password, char key[65]) {
+    int secret = net_secret(name, password);
+    if (secret < 0)
+        return -1;
+    if (secret == SECRET_PASSWORD)
+        return net_key_begin(name, password) ? -1 : net_key_end(key);
+    strcpy(key, secret == SECRET_KEY ? password : "");
     return 0;
 }
 
 int cyw_net_join(const char *ssid, const char *password, uint32_t timeout_ms) {
     if (!started)
         return net_fail(ENETDOWN);
-    absolute_time_t end = make_timeout_time_ms(timeout_ms);
-    char key[65];
-    return net_key(ssid, password, key) ? -1 : net_wifi_join(ssid, key, end);
+    return net_wifi_join(ssid, password ? password : "", make_timeout_time_ms(timeout_ms));
 }
 
 void cyw_net_leave(void) {

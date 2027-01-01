@@ -29,8 +29,11 @@ int net_wifi_leave(void) {
     return net_follow_link();
 }
 
-int net_wifi_join(const char *ssid, const char *key, absolute_time_t end) {
+int net_wifi_join(const char *ssid, const char *password, absolute_time_t end) {
     uint8_t pmk[32];
+    char key[65];
+    if (net_key(ssid, password, key))
+        return -1;
     if (!*key)
         return net_fail(EOPNOTSUPP);  // open networks
     for (int i = 0; i < 64; i++)
@@ -45,7 +48,7 @@ int net_wifi_join(const char *ssid, const char *key, absolute_time_t end) {
         if (info.up)
             return 0;
         if (time_reached(end))
-            return net_fail(!join_channel ? ENOENT : net_joined() ? ETIMEDOUT : EACCES);
+            return net_fail(!join_channel ? (join_unfit ? EOPNOTSUPP : ENOENT) : net_joined() ? ETIMEDOUT : EACCES);
         sleep_us(500);
     }
 }

@@ -45,7 +45,7 @@ if(CYW_NET_BARE)
   list(APPEND definitions CYW_NET_BARE=1)
 else()
   list(APPEND chip ${dir}/chip/link.c)
-  list(APPEND pico ${dir}/wifi.c)
+  list(APPEND pico ${dir}/wifi.c ${dir}/offer.c)
   list(APPEND links cyw_wifi pico_cyw43_arch_none)
 endif()
 set(lwip_more)                          # of lwIP, for an option

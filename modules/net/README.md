@@ -174,6 +174,8 @@ Nobody sends a lost broadcast again, so some can get lost in any case.
 ## When something goes wrong
 
 - `cyw_net_join()` tells the reason with `errno`: `EACCES` is a wrong password, `ENOENT` means that there is no such network.
+  `EOPNOTSUPP`: the network has only WPA3, but the program gave a finished key of 64 digits, which is for WPA2. Or it had
+  WPA3 when the board joined it before, and now somebody offers only WPA2 under its name.
 - After a loss the board gets back into the network on its own. Connections can end with an error meanwhile; make new ones.
 - Most calls wait for as long as it takes. `SO_RCVTIMEO` and `SO_SNDTIMEO` set a limit.
 - `EIO` means that the program in the chip has stopped or does not answer. `cyw_print_log()` tells more.

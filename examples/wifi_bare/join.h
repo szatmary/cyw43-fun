@@ -6,6 +6,7 @@
 #include "wmac.h"  // made from wmac.c
 
 extern int join_channel, join_dbm;  // of the access point; 0 = not found yet
+extern bool join_unfit;             // it is there, but not with WPA2 and AES, for example only with WPA3
 
 void join_begin(uint8_t address[6]);   // after cyw_run(). Gives our address
 void join_network(const char *name);   // after wpa_password() or wpa_pmk()

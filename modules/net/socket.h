@@ -33,7 +33,12 @@ int net_fail(int e);                    // sets errno, gives -1
 int net_errno(int net_error);
 int net_outcome(int bus, int result);   // of a call of the chip: bus = error of the call itself
 bool net_valid(int fd);
-int net_key(const char *name, const char *password, char key[65]);  // for the firmware. "" = open network
+enum { SECRET_NONE, SECRET_PASSWORD, SECRET_KEY };  // SECRET_KEY: 64 digits, the finished key of WPA2
+int net_secret(const char *name, const char *password);  // which of them password is. -1 = EINVAL
+int net_key(const char *name, const char *password, char key[65]);  // of WPA2, for the firmware. "" = open network
+// The same in two halves for a password, 0.7 s lie between them. The second has to follow in any case: it wipes the key
+int net_key_begin(const char *name, const char *password);
+int net_key_end(char key[65]);
 // What the chip knows of sockets. Also does what has to be done meanwhile for TLS and HTTP
 int net_look(int fd, net_status_t *s);
 int net_look_at(int first, int count, net_status_t *s);
@@ -49,7 +54,7 @@ int net_wait_more(net_wait_t *w, int late);  // before the next look. -1 = no us
 // The station: wifi.c with the vendor firmware, bare/wifi.c without
 bool net_joined(void);                   // in a network, with or without an address
 int net_wifi_start(uint8_t mac[6]);      // the chip and the program in it. Gives our address, returns CYW_OK or an error
-int net_wifi_join(const char *ssid, const char *key, absolute_time_t end);  // key: from net_key()
+int net_wifi_join(const char *ssid, const char *password, absolute_time_t end);  // as cyw_net_join()
 int net_wifi_leave(void);
 extern volatile uint32_t net_link_changes;  // it counts every change of net_joined()
 int net_follow_link(void);               // tells the chip of them

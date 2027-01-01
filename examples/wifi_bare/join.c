@@ -18,12 +18,12 @@ static const uint8_t rsn[22] = {RSN, 20,   1,    0, 0, 0x0f, 0xac, 4, 1,    0,  
                                 0x0f, 0xac, 4, 1, 0, 0,    0x0f, 0xac, 2};
 
 int join_channel, join_dbm;
+bool join_unfit;
 static enum { OFF, SEARCH, WAIT_AUTH, WAIT_JOIN, WAIT_KEYS, UP } state;
 static uint32_t since, last_beacon;  // us
 static uint64_t last_clock;          // of the access point, in its beacons
 static char name[33];
 static uint8_t me[6], home[6];  // home: the address of the access point
-static bool told;               // that the network is there, but not for us
 
 static void go(int s) {
     state = s, since = time_us_32();
@@ -63,7 +63,7 @@ static void search(void) {
     join_link(false);
     memset(home, 0, 6);
     cyw_check(wmac_join(none));
-    join_channel = 0, join_dbm = -128, told = false;
+    join_channel = 0, join_dbm = -128, join_unfit = false;
     go(SEARCH);
 }
 
@@ -149,8 +149,8 @@ static void beacon(const wmac_frame_t *m) {
             ok = fits(p + 2, p[1]);
     if (!ours || channel < 1 || channel > CHANNELS)
         return;
-    if (!ok && !told)
-        told = true, printf("the network is there, but not with a password, WPA2 and AES for all frames\n");
+    if (!ok && !join_unfit)
+        join_unfit = true, printf("the network is there, but not with a password, WPA2 and AES for all frames\n");
     if (ok && m->dbm > join_dbm)
         join_dbm = m->dbm, join_channel = channel, memcpy(home, m->data + 10, 6);
 }
