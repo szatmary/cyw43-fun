@@ -114,7 +114,7 @@ static int round_of(int fd, const net_status_t *s) {
     if (b->over)
         return 0;
     if (!b->started && s->state == NET_CONNECTED) {
-        mqtt_conn_start(c, to_ms_since_boot(get_absolute_time()));
+        mqtt_conn_start(c, net_watched_ms());
         b->started = true;
     }
     if (b->started && receive(b, fd, s))
@@ -130,7 +130,7 @@ static int round_of(int fd, const net_status_t *s) {
         return -1;
     if (c->connected && !b->pings && ask_for_pings(b, fd))
         return -1;
-    mqtt_want_t want = b->started || c->closing ? mqtt_conn_poll(c, to_ms_since_boot(get_absolute_time())) : MQTT_GO;
+    mqtt_want_t want = b->started || c->closing ? mqtt_conn_poll(c, net_watched_ms()) : MQTT_GO;
     if (want == MQTT_GO)
         return 0;
     b->over = true;

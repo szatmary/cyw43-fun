@@ -57,6 +57,8 @@ bytes for the choice of the interface. On the Pico, `socket.h` is the inside of 
 - Nothing is copied for sending: the engine says what comes next, and it goes straight into the send ring of the chip. A
   chunk only begins when all of it has room there, so its end never depends on what the program does next. The head of
   a reply with a body waits in the ring for the first bytes of the body, to be in one packet with them.
+- **Time limits** only count time in which the program makes calls: pauses between two looks count as at most a second
+  (`net_watched_ms()`), and what has come is handled first. The other side did nothing wrong in a pause, its bytes wait.
 - **Idle connections** must not keep new clients away while the program is busy. The library marks those without a
   request with `spare`, and the chip gives up the oldest one when it needs its socket, if the Pico has read all that came
   on it. The library sees that the socket is free or has a new parent.

@@ -4,9 +4,23 @@
 #include "pico/stdlib.h"
 #include "socket.h"
 
-enum { OTHERS_US = 1000 };  // a call that waits for one socket looks at the others this often
+enum {
+    OTHERS_US = 1000,  // a call that waits for one socket looks at the others this often
+    PAUSE_MS = 1000,   // longer ones between two looks do not count
+};
+static uint32_t watched;
+
+// The time limits of the protocols go by this: milliseconds in which somebody looked at the sockets. In the rest the other
+// side cannot be blamed, its bytes may wait here
+uint32_t net_watched_ms(void) {
+    return watched;
+}
 
 int net_round(int first, int count, const net_status_t *s) {
+    static uint32_t last;
+    uint32_t now = to_ms_since_boot(get_absolute_time());
+    watched += MIN(now - last, PAUSE_MS);
+    last = now;
     return net_http_round(first, count, s) || net_mqtt_round(first, count, s) ? -1 : 0;
 }
 

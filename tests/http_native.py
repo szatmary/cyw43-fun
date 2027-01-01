@@ -340,6 +340,31 @@ class Server(unittest.TestCase):
         body.sendall(b"POST /echo HTTP/1.1\r\nHost: h\r\nContent-Length: 9\r\n\r\nabc")
         self.assertIn(b" 408 ", self.timed(body, MS["STALL"], MS["STALL"] + MS["LINGER"]))
 
+    def test_busy_server(self):
+        """While the program makes no calls the time of its clients does not run. Afterwards it does"""
+        busy = MS["REQUEST"] / 1000 + 1
+        p = subprocess.Popen([build / "program", "serve", str(int(busy * 1000))], stdout=subprocess.PIPE)
+        self.addCleanup(p.stdout.close)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        port = int(p.stdout.readline())
+
+        def connect(data):
+            s = socket.create_connection(("127.0.0.1", port), 10)
+            self.addCleanup(s.close)
+            s.sendall(data)
+            return s
+
+        end = b"Host: h\r\nConnection: close\r\n\r\n"
+        good, slow = connect(b"GET /hello HT"), connect(b"GET /hello HT")
+        self.assertIn(b" 200 ", read_all(connect(b"GET /hello HTTP/1.1\r\n" + end)))
+        time.sleep(busy + 0.3)
+        good.sendall(b"TP/1.1\r\n" + end)
+        self.assertIn(b" 200 ", read_all(good))
+        start, answer = time.monotonic(), read_all(slow)
+        self.assertIn(b" 408 ", answer)
+        self.assertLess(time.monotonic() - start, 3 * busy)
+
     def test_dripping_head(self):
         """Progress does not extend the time for the head."""
         s, start = self.connect(), time.monotonic()
@@ -513,6 +538,12 @@ class Client(unittest.TestCase):
         self.assertLess(time.monotonic() - start, stall + 2)
         # Slow, but never silent for too long
         self.assertEqual(self.get(b"HTTP/1.1 200 OK\r\n\r\n", b"a", b"b", b"c", b"d", pause=0.4 * stall), (b"200 abcd", ""))
+
+    def test_busy_client(self):
+        busy = MS["STALL"] + 1000
+        with self.peer(b"HTTP/1.1 200 OK\r\n", b"Content-Length: 2\r\n\r\nok", pause=busy / 1000 + 0.5) as (port, _):
+            out, err = self.run_client("fetch", "GET", f"http://127.0.0.1:{port}/", "", 0, busy)
+        self.assertEqual((out[:6], out[-2:], err), (b"200 2\n", b"ok", ""))
 
     def test_early_reply(self):
         """A server that refuses a long body without reading it all."""

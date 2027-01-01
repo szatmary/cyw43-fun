@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // What tests/http_native.py runs: a server with odd handlers, or a client.
-//   program serve
-//   program fetch METHOD URL HEADERS LENGTH      the body comes from stdin
+//   program serve [MS]                           MS: the program is busy for so long before each look for a request
+//   program fetch METHOD URL HEADERS LENGTH [MS] the body comes from stdin. MS: busy before the look for the reply
 //   program get URL SIZE
 #include <stdio.h>
 #include "pc.h"
@@ -102,11 +102,11 @@ static const http_route_t routes[] = {
     {"DELETE", "/about/*", about}, {"OPTIONS", "/about/*", about}, {"PROPFIND", "/about/*", about},
 };
 
-static int serve(void) {
+static int serve(int busy_ms) {
     int fd = http_listen(0);
     printf("%u\n", driver_port);
     fflush(stdout);
-    while (!http_serve(fd, routes, sizeof routes / sizeof routes[0]))
+    while (driver_busy(busy_ms), !http_serve(fd, routes, sizeof routes / sizeof routes[0]))
         ;
     perror("http_serve");
     return 1;
@@ -114,7 +114,7 @@ static int serve(void) {
 
 // ---- Client -------------------------------------------------------------------------------------
 
-static int fetch(const char *method, const char *url, const char *headers, int32_t length) {
+static int fetch(const char *method, const char *url, const char *headers, int32_t length, int busy_ms) {
     static http_head_t head;
     int n, status;
     int fd = http_open(method, url, headers, length);
@@ -125,6 +125,11 @@ static int fetch(const char *method, const char *url, const char *headers, int32
             return perror("cyw_send"), 1;
     if (length < 0)
         cyw_shutdown(fd, SHUT_WR);
+    if (busy_ms) {
+        for (int i = 0; i < 200; i++)  // the request goes out
+            driver_events(fd), driver_busy(1);
+        driver_busy(busy_ms);
+    }
     if ((status = http_status(fd, &head)) < 0)
         return perror("http_status"), 1;
     printf("%d %d\n", status, head.length);
@@ -150,9 +155,11 @@ static int get(const char *url, size_t size) {
 
 int main(int count, char **args) {
     if (count == 2 && !strcmp(args[1], "serve"))
-        return serve();
-    if (count == 6 && !strcmp(args[1], "fetch"))
-        return fetch(args[2], args[3], args[4], atoi(args[5]));
+        return serve(0);
+    if (count == 3 && !strcmp(args[1], "serve"))
+        return serve(atoi(args[2]));
+    if ((count == 6 || count == 7) && !strcmp(args[1], "fetch"))
+        return fetch(args[2], args[3], args[4], atoi(args[5]), count == 7 ? atoi(args[6]) : 0);
     if (count == 4 && !strcmp(args[1], "get"))
         return get(args[2], atoi(args[3]));
     return 2;

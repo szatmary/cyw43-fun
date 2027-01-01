@@ -128,7 +128,7 @@ static int end_of_round(int fd, const net_status_t *s) {
     c->http.progress |= s->tx_out != c->taken || s->state == NET_CONNECTS;
     c->http.refused = s->state == NET_CONNECTED && room_of(fd, s) <= AROUND;
     c->taken = s->tx_out;
-    switch (http_conn_poll(&c->http, to_ms_since_boot(get_absolute_time()), c->rx.end - c->read < RING_BYTES)) {
+    switch (http_conn_poll(&c->http, net_watched_ms(), c->rx.end - c->read < RING_BYTES)) {
     case HTTP_GO:
         break;
     case HTTP_END:
@@ -182,7 +182,7 @@ static int adopt(int fd, const net_status_t *s) {
         return net_fail(EIO);
     begin(fd);
     conns[fd].listener = listener + 1;
-    http_conn_serve(&conns[fd].http, to_ms_since_boot(get_absolute_time()));
+    http_conn_serve(&conns[fd].http, net_watched_ms());
     return 0;
 }
 
@@ -385,7 +385,7 @@ int http_open(const char *method, const char *url, const char *headers, int32_t 
         return close_with(fd, errno);
     conn_t *c = &conns[fd];
     begin(fd);
-    if (http_conn_request(&c->http, to_ms_since_boot(get_absolute_time()), method, length, no_slash + u.path_bytes,
+    if (http_conn_request(&c->http, net_watched_ms(), method, length, no_slash + u.path_bytes,
                           u.host_bytes, agent_bytes + header_bytes))
         return close_with(fd, EINVAL);
     add_text(c, "/", no_slash);

@@ -81,6 +81,7 @@ static inline void net_tls_forget(int fd) {}
 // Protocols on the Pico, others.c
 int net_round(int first, int count, const net_status_t *s);  // for the sockets in s
 int net_others(void);  // the same for all, but not each time
+uint32_t net_watched_ms(void);  // the clock for their time limits. Pauses without a call hardly count
 
 // HTTP, http/http.c. These stand for the calls of cyw_net.h
 #ifdef CYW_NET_HTTP
