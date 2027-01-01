@@ -294,6 +294,26 @@ This lets the chip answer network requests while the Pico is busy or stopped. `t
 
 **With Bluetooth.** Link `cyw_wifi_bt` instead of `cyw_wifi` and call `cyw_bt_firmware(0)` after `cyw_run()`. The build then takes the Wi-Fi firmware that pico-sdk uses with Bluetooth; it allocates the HCI packet buffers in Wi-Fi RAM, 13 KB. With the station on and no network joined, 231 KB of its heap are free, 251 KB without Bluetooth (measured on a Pico W).
 
+### Memory for sockets
+
+With `modules/net`, four CMake settings decide how much memory the sockets take in the chip, for example `cmake -DCYW_NET_SOCKETS=4 -DCYW_NET_RX_BYTES=4096 ...`. They apply to all sockets alike. HomeKit and ESPHome have smaller defaults, in brackets.
+
+| Setting | Default | Allowed | |
+|---|---:|---|---|
+| `CYW_NET_SOCKETS` | 8 (9) | 1 to 32 | open at a time, also the ones that listen |
+| `CYW_NET_RX_BYTES` | 8192 (2048) | 2048 to 16384, a power of two | receive buffer of each socket; a small one makes downloads slower |
+| `CYW_NET_TX_BYTES` | 4096 (2048) | 2048 to 32768, a power of two | send buffer of each socket; also the longest HTTP head or MQTT message |
+| `CYW_NET_PACKETS` | 12 (8) | 4 to 15 | received packets that can wait, 1.5 KB each |
+
+The build prints what the program needs. About 195 KB are available, or 175 KB with Bluetooth; `cyw_run()` returns `CYW_E_TOO_BIG` if it does not fit. Examples:
+
+| | KB |
+|---|---:|
+| sockets only, defaults | 170 |
+| 4 sockets | 118 |
+| 4 sockets, buffers of 2048 bytes, 6 packets | 77 |
+| the same with Bluetooth LE, HTTP, MQTT and ESP-NOW | 152 |
+
 ## Less flash
 
 With `-DCYW_FIRMWARE_COMPRESSED=ON`, off by default, the Wi-Fi firmware and the programs for the Wi-Fi CPU are stored packed (LZMA). The chip unpacks them itself before they start, so the Pico needs no RAM for it, with one exception below. `tests/net` takes 258 KB of flash instead of 378 KB; the start of Wi-Fi takes 0.43 s longer, 1.21 s instead of 0.78 s, and the start of a small program 28 ms longer. `cyw_net_start()` takes 1.37 s instead of 0.83 s in all. The free memory in the chip stays the same (all measured on a Pico W). If the packed bytes in flash are damaged, nothing starts and `cyw_run()` returns `CYW_E_DAMAGED`.

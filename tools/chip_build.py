@@ -564,6 +564,8 @@ def main():
         if a.pack and not a.bt:
             packed = pack_image(image, wifi.get("moved", []), wifi["total"] if a.wifi else HOST_ROOM)
             print(f"{name}: {len(image)} bytes, " + (f"packed {len(packed[0])}" + ", the Pico unpacks it" * (packed[2] == "pico") if packed else "not packed, it would not save enough"))
+        if a.wifi:
+            print(f"{name}: needs {(wifi['total'] + 1023) // 1024} KB of memory in the chip, {wifi['total'] - len(image)} bytes of it for variables")
         (out / f"{name}.c").write_text(c_source(name, a.bt, wifi, image, packed, calls, shared, address))
     else:
         print(f"{binary}: {len(image)} bytes")
