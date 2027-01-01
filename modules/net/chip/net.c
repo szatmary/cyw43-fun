@@ -2,6 +2,7 @@
 // TCP/IP next to the Wi-Fi firmware: lwIP owns the network interface, the Pico has sockets made of
 // ring buffers, see ../DESIGN.md. Packets are only stored in the interrupt of the firmware; lwIP and
 // the calls of the Pico run in the main loop.
+#include <string.h>
 #include "net.h"
 #include "clock.h"
 #include "firmware.h"
@@ -114,13 +115,33 @@ static bool wanted_group(const uint8_t *to) {
 #endif
 }
 
+// Two devices can have one address by mistake, and both answer. lwIP would take the last answer; this keeps the first
+// one for a second, as Linux does. Else all packets to a gateway get lost if the other device is slower
+static bool second_answer(const uint8_t *arp) {
+    static struct {
+        uint8_t mac[6], ip[4];
+        uint32_t at;
+    } first;
+    enum { ANSWER = 2, KEEP_MS = 1000 };
+    const uint8_t *mac = arp + 8, *ip = arp + 14;
+    uint32_t now = cyw_time_ms();
+    if (arp[7] != ANSWER)
+        return false;
+    if (!memcmp(first.ip, ip, sizeof first.ip) && now - first.at < KEEP_MS)
+        return memcmp(first.mac, mac, sizeof first.mac);
+    memcpy(first.mac, mac, sizeof first.mac);
+    memcpy(first.ip, ip, sizeof first.ip);
+    first.at = now;
+    return false;
+}
+
 // The network belongs to this program. Only what is no IP goes on to the Pico: events of the firmware and keys.
 bool cyw_wifi_on_packet(const uint8_t *frame, uint32_t bytes) {
     uint32_t type = frame[12] << 8 | frame[13];
     if (type != 0x0800 && type != 0x0806)
         return type == 0x86dd;
     bool multicast = frame[0] & 1 && frame[0] != 0xff && !wanted_group(frame);
-    if (!started || multicast || unlucky())
+    if (!started || multicast || unlucky() || (type == 0x0806 && bytes >= 42 && second_answer(frame + 14)))
         return true;
     struct pbuf *p = bytes <= PBUF_POOL_BUFSIZE ? pbuf_alloc(PBUF_RAW, bytes, PBUF_POOL) : NULL;
     if (!p) {

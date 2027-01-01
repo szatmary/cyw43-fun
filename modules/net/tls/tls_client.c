@@ -199,8 +199,33 @@ void tls_client_setup(br_ssl_client_context *c, void *in, size_t in_bytes, void 
     g->log_max_frag_len = 14;  // else it asks the server for records as small as ours, which are slow
 }
 
-void tls_client_check(br_ssl_client_context *c, tls_find_root_t find) {
+// ---- Dates --------------------------------------------------------------------------------------
+
+static struct {
+    uint32_t now, until;  // Unix time. until: the session that this handshake makes may be used
+} dates;
+
+static int compare(uint32_t day, uint32_t second, uint32_t unix_time) {
+    uint32_t d = unix_time / 86400 + 719528, s = unix_time % 86400;  // BearSSL counts days from the year 0
+    return day != d ? (day > d ? 1 : -1) : second != s ? (second > s ? 1 : -1) : 0;
+}
+
+// BearSSL asks for each certificate
+static int check_dates(void *unused, uint32_t from_day, uint32_t from_second, uint32_t to_day, uint32_t to_second) {
+    if (compare(from_day, from_second, dates.now) > 0)
+        return -1;
+    if (compare(to_day, to_second, dates.now) < 0)
+        return 1;
+    if (compare(to_day, to_second, dates.until) < 0)
+        dates.until = (to_day - 719528) * 86400 + to_second;
+    return 0;
+}
+
+void tls_client_check(br_ssl_client_context *c, tls_find_root_t find, uint32_t now) {
     br_x509_minimal_init(&tls_checker, &br_sha256_vtable, anchors, 0);
+    dates.now = now;
+    dates.until = now + TLS_SESSION_S;
+    br_x509_minimal_set_time_callback(&tls_checker, NULL, check_dates);
     br_x509_minimal_set_minrsa(&tls_checker, 256);
     br_x509_minimal_set_rsa(&tls_checker, rsa_verify);
     br_x509_minimal_set_ecdsa(&tls_checker, &ec_impl, ec_verify);
@@ -219,6 +244,7 @@ void tls_client_check(br_ssl_client_context *c, tls_find_root_t find) {
 static struct {
     br_ssl_session_parameters p;
     tls_peer_t peer;
+    uint32_t until;
 } sessions[TLS_SESSIONS];
 static uint32_t next_session;
 
@@ -226,23 +252,30 @@ static int find_session(const tls_peer_t *peer) {
     for (int k = 0; k < TLS_SESSIONS; k++) {
         const tls_peer_t *p = &sessions[k].peer;
         if (sessions[k].p.session_id_len && p->port == peer->port && p->trust == peer->trust &&
-            p->dated == peer->dated && !strcmp(p->name, peer->name))
+            !strcmp(p->name, peer->name))
             return k;
     }
     return -1;
 }
 
-bool tls_client_resume(br_ssl_client_context *c, const tls_peer_t *peer) {
+bool tls_client_resume(br_ssl_client_context *c, const tls_peer_t *peer, uint32_t now) {
     int k = find_session(peer);
-    if (k >= 0)
-        br_ssl_engine_set_session_parameters(&c->eng, &sessions[k].p);
-    return k >= 0;
+    if (k < 0 || now > sessions[k].until)
+        return false;
+    br_ssl_engine_set_session_parameters(&c->eng, &sessions[k].p);
+    return true;
 }
 
 void tls_client_remember(const br_ssl_client_context *c, const tls_peer_t *peer) {
+    br_ssl_session_parameters p;
+    br_ssl_engine_get_session_parameters(&c->eng, &p);
     int k = find_session(peer);
+    if (k >= 0 && p.session_id_len == sessions[k].p.session_id_len &&
+        !memcmp(p.session_id, sessions[k].p.session_id, p.session_id_len))
+        return;  // went on with it, so it ends when it would have ended
     if (k < 0)
         k = next_session++ % TLS_SESSIONS;
-    br_ssl_engine_get_session_parameters(&c->eng, &sessions[k].p);
+    sessions[k].p = p;
     sessions[k].peer = *peer;
+    sessions[k].until = dates.until;
 }

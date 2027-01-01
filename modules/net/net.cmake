@@ -2,7 +2,8 @@
 #   include(/path/to/cyw43-fun/modules/net/net.cmake)
 #   target_link_libraries(my_project cyw_net)
 # CYW_NET_SOCKETS, CYW_NET_RX_BYTES, CYW_NET_TX_BYTES, CYW_NET_PACKETS and CYW_NET_TLS_CONNECTIONS change the size of
-# it, see cyw_net_types.h. CYW_NET_TLS needs BEARSSL_PATH and MICRO_ECC_PATH, see tls/tls.cmake.
+# it, see cyw_net_types.h, and HTTP_HEAD_MAX that of HTTP headers, see http/http_config.h. CYW_NET_TLS needs BEARSSL_PATH
+# and MICRO_ECC_PATH, see tls/tls.cmake.
 include_guard(GLOBAL)
 option(CYW_NET_BLUETOOTH "Bluetooth LE in the chip too, see ../bluetooth/cyw_bt.h" OFF)
 option(CYW_NET_MQTT "MQTT client in the chip, see mqtt/cyw_mqtt.h" OFF)
@@ -103,7 +104,8 @@ if(CYW_NET_ESPNOW)
   list(APPEND pico ${dir}/../espnow/espnow.c)
 endif()
 
-foreach(v CYW_NET_SOCKETS CYW_NET_RX_BYTES CYW_NET_TX_BYTES CYW_NET_PACKETS CYW_NET_MDNS_SERVICES CYW_NET_TLS_CONNECTIONS CYW_NET_ESPHOME_CLIENTS)
+foreach(v CYW_NET_SOCKETS CYW_NET_RX_BYTES CYW_NET_TX_BYTES CYW_NET_PACKETS CYW_NET_MDNS_SERVICES CYW_NET_TLS_CONNECTIONS CYW_NET_ESPHOME_CLIENTS
+    HTTP_HEAD_MAX)
   if(${v})
     list(APPEND definitions ${v}=${${v}})
   endif()

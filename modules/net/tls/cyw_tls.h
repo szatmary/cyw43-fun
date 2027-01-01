@@ -16,6 +16,10 @@
 //   ETIME    the chip does not know the time, see cyw_tls_time()
 //   EPROTO   the server speaks no TLS 1.2 with a cipher that we know, or breaks the rules
 //   ETIMEDOUT, ECONNRESET and the others of sockets
+//
+// The chip keeps the keys of the last two servers to connect faster the next time. The certificate is not looked at
+// again then, so they are used for 24 hours at most, and not after the end of a certificate of the server.
+//
 // cyw_print_log() prints the number that BearSSL has for the error.
 //
 // cyw_setsockopt() fails with ENFILE if CYW_NET_TLS_CONNECTIONS are in use, also by a socket that has failed

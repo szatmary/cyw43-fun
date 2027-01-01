@@ -181,9 +181,7 @@ static bool take_record(link_t *l, struct tcp_pcb *p) {
         if (work.link)
             return false;  // another handshake goes on
         begin_work(l);
-        tls_client_check(&l->client, find_root);
-        uint32_t now = clock_now();
-        br_x509_minimal_set_time(&tls_checker, now / 86400 + 719528, now % 86400);
+        tls_client_check(&l->client, find_root, clock_now());
         l->stage = TLS_SHAKES;
     }
     n = LWIP_MIN(n, l->queue->len - l->taken);
@@ -262,7 +260,7 @@ static void hello(int i) {
     br_ssl_engine_inject_entropy(&l->client.eng, seed, sizeof seed);
     l->peer.port = sockets[i].tcp->remote_port;
     l->stage = TLS_HELLO;
-    if (!br_ssl_client_reset(&l->client, l->peer.name, tls_client_resume(&l->client, &l->peer)))
+    if (!br_ssl_client_reset(&l->client, l->peer.name, tls_client_resume(&l->client, &l->peer, clock_now())))
         fail(i, br_ssl_engine_last_error(&l->client.eng));
 }
 
@@ -449,7 +447,7 @@ CYW_CALL(int, tls_name, uint32_t i, const char name[CYW_NET_NAME], uint32_t trus
         return NET_E_SOCKETS;
     link_t *l = link_of(i);
     l->used = true;
-    l->peer = (tls_peer_t){.dated = true, .trust = trust};
+    l->peer = (tls_peer_t){.trust = trust};
     memcpy(l->peer.name, name, CYW_NET_NAME - 1);
     return NET_OK;
 }
