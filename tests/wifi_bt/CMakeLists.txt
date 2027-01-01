@@ -1,5 +1,5 @@
 # Bluetooth in the Wi-Fi chip, at the same time as TCP/IP or alone; commands over USB, see main.c.
-#   cmake -B build -S tests/wifi_bt -DPICO_BOARD=pico_w [-DCYW_NET_BLUETOOTH_CLASSIC=ON] [-DALONE=ON]
+#   cmake -B build -S tests/wifi_bt -DPICO_BOARD=pico_w [-DCYW_BT_CLASSIC=ON] [-DALONE=ON]
 cmake_minimum_required(VERSION 3.20)
 include($ENV{PICO_SDK_PATH}/external/pico_sdk_import.cmake)
 project(wifi_bt C CXX ASM)
@@ -20,7 +20,7 @@ else()
   set(library cyw_net)
 endif()
 add_executable(wifi_bt main.c)
-target_link_libraries(wifi_bt ${library} hardware_watchdog)
+target_link_libraries(wifi_bt ${library} hardware_flash hardware_watchdog)
 pico_enable_stdio_usb(wifi_bt 1)
 pico_enable_stdio_uart(wifi_bt 0)
 pico_add_extra_outputs(wifi_bt)

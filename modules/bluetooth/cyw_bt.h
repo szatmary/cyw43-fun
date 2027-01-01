@@ -28,7 +28,7 @@ typedef struct {
     uint8_t io;
     bool need_passkey;   // refuse pairing that does not stop a man in the middle, and for LE everything
                          // before Secure Connections
-    bool classic;        // also classic Bluetooth, for RFCOMM. Needs the option CYW_NET_BLUETOOTH_CLASSIC
+    bool classic;        // also classic Bluetooth, for RFCOMM. Needs the option CYW_BT_CLASSIC
     uint32_t class_of_device;
 } cyw_bt_config_t;
 

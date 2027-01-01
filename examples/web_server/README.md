@@ -15,7 +15,7 @@ for (;;)
 
 ## Usage
 
-Enter the network name and password over USB; the commands are listed at the top of `main.c`. They are kept only in RAM. Then open the address that the program prints.
+Build the examples with `-DCYW_NET_HTTP=ON`. Enter the network name and password over USB; the commands are listed at the top of `main.c`. They are kept only in RAM. Then open the address that the program prints.
 
 | | |
 |---|---|
@@ -26,7 +26,7 @@ Enter the network name and password over USB; the commands are listed at the top
 
 ## Test results
 
-**Not run on a Pico yet**, and not in `examples/CMakeLists.txt`: the connection between HTTP and the sockets in the chip is still missing.
+The HTTP code was run on two boards (Pico W) with a test program: replies of 500 KB with known and unknown length, bodies of up to 100 KB, 100 requests on one connection, 100 connections, and downloads of 300 KB, all correct. This example itself is only built for the board.
 
 On a Mac, with stubs for the hardware and the HTTP code on the sockets of the system: all four pages with curl, 500 requests from 8 clients at once without a failure, and the command `g` with a local server. `tests/http_native.py` tests the HTTP code itself.
 

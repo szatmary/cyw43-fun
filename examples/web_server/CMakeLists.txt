@@ -1,5 +1,3 @@
-set(CYW_NET_HTTP ON)
-include(${CYW_ROOT}/modules/net/net.cmake)
 add_executable(web_server main.c ${CYW_GUARD_SRC})
 target_link_libraries(web_server cyw_net hardware_adc hardware_watchdog hardware_exception)
 pico_enable_stdio_usb(web_server 1)

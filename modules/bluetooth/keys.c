@@ -9,15 +9,6 @@
 #include "keys.h"
 #include "program.h"
 
-// The end of the flash. On an RP2350 its last sector can be lost when a UF2 file is loaded (erratum E10)
-#ifndef CYW_BT_KEYS_AT
-#if PICO_RP2350
-#define CYW_BT_KEYS_AT (PICO_FLASH_SIZE_BYTES - 3 * FLASH_SECTOR_SIZE)
-#else
-#define CYW_BT_KEYS_AT (PICO_FLASH_SIZE_BYTES - 2 * FLASH_SECTOR_SIZE)
-#endif
-#endif
-
 enum { MAGIC = 0x424b5943, SETTLED_MS = 300 };
 
 typedef struct {

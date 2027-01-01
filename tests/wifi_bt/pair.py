@@ -1,7 +1,6 @@
 """Pairing between two Pico W: tests/wifi_bt on one, tests/wifi_bt/peer on the other.
 
-CHIP and PEER are the serial ports, ADDRESS is the one that the chip prints:
- CHIP=/dev/... PEER=/dev/... ADDRESS=28cdc10840e3 python tests/wifi_bt/pair.py [classic] [case ...]
+CHIP and PEER are the serial ports: CHIP=/dev/... PEER=/dev/... python tests/wifi_bt/pair.py [classic] [case ...]
 Needs pyserial.
 """
 
@@ -75,6 +74,10 @@ def start(io, forget=True):
     order("b", r"start: 0")
     chip.at = chip.text.rindex("start: 0")
     chip.expect("ok: GATT server")
+    address = chip.expect("address ([0-9a-f:]{17})")[1]
+    if len(boards) > 1:
+        peer.send("@" + address.replace(":", "") + "\n")
+        peer.expect("device " + address.upper())
     if forget:
         order("f", "forget: 0")
     order("a", "advertise: 0")
@@ -214,6 +217,34 @@ def case_restart():
     end()
 
 
+def case_flash():
+    """Needs no peer: the keys survive a restart, and a power cut while they are written"""
+
+    def keys():
+        chip.send("l")
+        return chip.expect(r"bytes:(.*?), sum (\w+)")[0], chip.expect("END")
+
+    start(1)
+    order("w", r"test key \d+: 0")
+    for _ in range(3):
+        before = keys()[0]
+        chip.restart()
+        order("b", "start: 0")
+        assert keys()[0] == before, (before, chip.text[-300:])
+        order("w", r"test key \d+: 0")
+    newest = keys()[0]
+    assert newest != before
+    order("c", "is cut")
+    chip.restart()
+    order("b", "start: 0")
+    assert keys()[0] == before, "not the older copy"
+    order("w", r"test key \d+: 0")
+    after = keys()[0]
+    chip.restart()
+    order("b", "start: 0")
+    assert keys()[0] == after == newest, (after, newest)
+
+
 def case_no():
     start(2)
     peer.send("f\n")
@@ -310,6 +341,7 @@ CASES = {
     "enter": case_method(3, 0, "enter"),
     "just_works": case_method(0, 3, "just works"),
     "restart": case_restart,
+    "flash": case_flash,
     "no": case_no,
     "lost_by_peer": case_lost_by_peer,
     "lost_by_chip": case_lost_by_chip,
@@ -319,22 +351,24 @@ CLASSIC = {"classic": case_classic, "classic_no": case_classic_no}
 
 names = sys.argv[1:]
 todo = CLASSIC if names[:1] == ["classic"] else {n: CASES[n] for n in names or CASES}
-chip, peer = Board("chip", os.environ["CHIP"]), Board("peer", os.environ["PEER"])
-boards = [chip, peer]
-peer.expect("")
-peer.send("@" + os.environ["ADDRESS"] + "\n")
-peer.expect("device ..:")
+chip = Board("chip", os.environ["CHIP"])
+boards = [chip]
+if "PEER" in os.environ:
+    peer = Board("peer", os.environ["PEER"])
+    boards.append(peer)
 failed = 0
 for name, case in todo.items():
-    at = len(chip.text), len(peer.text)
+    at = [len(b.text) for b in boards]
     try:
         case()
         print("ok:", name, flush=True)
     except AssertionError as e:
         failed += 1
         print("FAILED:", name, e)
-        print("--- chip\n" + chip.text[at[0] :][-2500:] + "\n--- peer\n" + peer.text[at[1] :][-2500:], flush=True)
-        peer.send("x\n")
+        for b, start_of in zip(boards, at):
+            print(f"--- {b.name}\n{b.text[start_of:][-2500:]}", flush=True)
+        if "PEER" in os.environ:
+            peer.send("x\n")
         time.sleep(2)
 order("h", "HCI in")
 print(chip.text[chip.text.rindex("HCI in") - 90 :])

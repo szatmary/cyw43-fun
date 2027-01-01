@@ -8,16 +8,21 @@
 //   p  ask the last device to pair                            f  forget all bonds
 //   v  send a value            s  scan for networks           h  health and memory of the chip
 //   t  tests that need no other device                        l  keys that the chip has
+//   w  change a key that is only for the test, and wait until it is in the flash
+//   c  destroy the newest copy in the flash, like a power cut while it was written
 //   k123456  the passkey that the other device shows
 #include <stdio.h>
 #include <string.h>
 #include <sys/time.h>
+#include "hardware/flash.h"
+#include "hardware/sync.h"
 #include "hardware/watchdog.h"
 #if CYW_NET_BLUETOOTH
 #include "pico/cyw43_arch.h"
 #endif
 #include "pico/stdlib.h"
 #include "cyw_bt.h"
+#include "keys.h"
 #include "program.h"
 
 #define SERVICE "6e400001-b5a3-f393-e0a9-e50e24dcca9e"
@@ -195,8 +200,10 @@ static void tests(void) {
 #endif
 }
 
+enum { TEST_KEY = 0x54455354 };
+static bt_keys_t k;
+
 static void keys(void) {
-    static bt_keys_t k;
     if (CHIP(_read_bt_keys)(&k))
         return;
     printf("%lu changes, %lu bytes:", k.changes, k.used);
@@ -204,9 +211,53 @@ static void keys(void) {
         uint32_t r[2];
         memcpy(r, k.data + at, 8);
         printf(" %c%c%c%c(%lu)", (int)(r[0] >> 24), (int)(r[0] >> 16 & 255), (int)(r[0] >> 8 & 255), (int)(r[0] & 255), r[1]);
+        if (r[0] == TEST_KEY)
+            printf(" = %lu", *(uint32_t *)(k.data + at + 8));
         at += 8 + ((r[1] + 3) & ~3u);
     }
-    printf("\n");
+    uint32_t sum = 0;
+    for (uint32_t i = 0; i < k.used; i++)
+        sum = sum * 31 + k.data[i];
+    printf(", sum %08lx\n", sum);
+}
+
+// There is no function for it: the test does what the chip does, while the chip has nothing to do with keys
+static void change_key(void) {
+    uint32_t at = 0;
+    if (CHIP(_read_bt_keys)(&k))
+        return;
+    uint32_t *w = (uint32_t *)k.data;
+    while (at < k.used && w[at / 4] != TEST_KEY)
+        at += 8 + ((w[at / 4 + 1] + 3) & ~3u);
+    uint32_t value = at < k.used ? w[at / 4 + 2] + 1 : 1;
+    w[at / 4] = TEST_KEY;
+    w[at / 4 + 1] = 4;
+    w[at / 4 + 2] = value;
+    if (at == k.used)
+        k.used += 12;
+    k.changes += 2;
+    CHIP(_write_bt_keys)(&k);
+    int e = 0;
+    uint64_t longest = 0;
+    for (absolute_time_t end = make_timeout_time_ms(600); !e && !time_reached(end);) {
+        uint64_t t = time_us_64();
+        e = cyw_bt_keys_keep();
+        longest = MAX(longest, time_us_64() - t);
+    }
+    printf("test key %lu: %d, longest stop %llu us\n", value, e, longest);
+}
+
+static void cut(void) {
+    static uint8_t page[FLASH_PAGE_SIZE];
+    const uint32_t *a = (const uint32_t *)(XIP_BASE + CYW_BT_KEYS_AT), *b = a + FLASH_SECTOR_SIZE / 4;
+    bool second = a[0] != b[0] ? b[0] != ~0u : (int32_t)(b[1] - a[1]) > 0;  // magic, then number
+    uint32_t at = CYW_BT_KEYS_AT + second * FLASH_SECTOR_SIZE;
+    memcpy(page, second ? b : a, sizeof page);
+    uint32_t was = save_and_disable_interrupts();
+    flash_range_erase(at, FLASH_SECTOR_SIZE);
+    flash_range_program(at, page, sizeof page);  // the other pages are missing
+    restore_interrupts(was);
+    printf("copy %lu is cut\n", *(uint32_t *)(page + 4));
 }
 
 static void result(const char *what, int r) {
@@ -258,6 +309,8 @@ int main(void) {
         case 't': tests(); break;
         case 'k': enter(); break;
         case 'l': keys(); break;
+        case 'w': change_key(); break;
+        case 'c': cut(); break;
         default: printf("?\n");
         }
         printf("END\n");
