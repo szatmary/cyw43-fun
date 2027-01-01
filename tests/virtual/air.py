@@ -136,6 +136,10 @@ class World:
             return {"port": w.proxy.getsockname()[1]}
         elif command == "who":
             return {"board": g.sources.get((v["kind"], v["port"]))}
+        elif command == "window":
+            g.window(v["port"], v["bytes"])
+        elif command == "read":
+            g.was_read(tuple(v["board"]), v["bytes"])
         elif command == "port":
             return {"real": g.datagram_flow(v["ip"], v["port"], v["pc_port"]).real_port}
         elif command == "bind":

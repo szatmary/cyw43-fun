@@ -320,6 +320,7 @@ class Flow:
         f.source = None               # where sources has it, if the board has begun it
         f.id, f.answer = None, None
         f.data = bytearray()          # for the PC
+        f.room = None                 # so much of it may go on, if its program wants a small window
         f.board_ended = f.pc_ended = f.ends_told = f.reads = f.writes = f.over = False
 
     def begin(f, id):
@@ -341,9 +342,11 @@ class Flow:
 
     def write(f):
         try:
-            while f.data:
-                n = f.s.send(f.data)
+            while f.data and f.room != 0:
+                n = f.s.send(f.data[:f.room])
                 del f.data[:n]
+                if f.room is not None:
+                    f.room -= n
                 if f.id is not None:
                     f.g.library.gateway_read(f.id, n)
         except BlockingIOError:
@@ -355,7 +358,7 @@ class Flow:
             f.pc_failed(e)
             return
         f.stop_writing()
-        if f.board_ended and not f.ends_told:
+        if f.board_ended and not f.ends_told and not f.data:
             f.ends_told = True
             try:
                 f.s.shutdown(socket.SHUT_WR)
@@ -505,6 +508,7 @@ class Gateway:
     def __init__(g, network):
         g.n, g.loop, g.log = network, network.loop, network.log
         g.flows, g.asked, g.tasks, g.listens, g.bound, g.sources, g.events = {}, {}, set(), set(), {}, {}, []
+        g.windows = {}  # {port of the PC: bytes}, see windows in sockets.py
         g.datagrams = collections.OrderedDict()  # {(ip, port, port of the PC): Datagrams}
 
     def start(g, library):
@@ -554,7 +558,7 @@ class Gateway:
             if (*board, port) not in g.asked:
                 g.asked[*board, port] = None
                 g.tasks.add(task := g.loop.create_task(g.ask_pc(board, port, packet, segment)))
-                task.add_done_callback(g.tasks.discard)
+                task.add_done_callback(g.asked_pc)
             return
         g.library.gateway_input(packet, len(packet), g.now())
         g.work()
@@ -562,14 +566,29 @@ class Gateway:
     def known(g):
         return {(*f.board, f.pc_port) for f in g.flows.values()}
 
+    def asked_pc(g, task):
+        g.tasks.discard(task)
+        if not task.cancelled() and (e := task.exception()):
+            raise e
+
+    def stop_listening(g, port):
+        """If nobody asks for this port any more: lwIP has room for 1000 of them"""
+        if not any(asked[2] == port for asked in g.asked):
+            g.library.gateway_listen_no_more(port)
+            g.listens.discard(port)
+
     async def ask_pc(g, board, port, packet, segment):
         """Is there somebody at this port? Only then the board gets an answer"""
         s = socket.socket()
         s.setblocking(False)
+        s.bind((LOOPBACK, 0))
+        source = "tcp", s.getsockname()[1]
+        g.sources[source] = board  # first: the program may ask as soon as it has the connection
         try:
             await g.loop.sock_connect(s, (LOOPBACK, g.real("tcp", port)))
         except OSError as e:
             s.close()
+            del g.sources[source]
             del g.asked[*board, port]
             if e.errno == errno.ECONNREFUSED:
                 sequence, = struct.unpack_from(">I", segment, 4)
@@ -578,17 +597,18 @@ class Gateway:
             return
         g.prepare(s)
         f = Flow(g, s, board, port)
-        f.source = "tcp", s.getsockname()[1]
-        g.sources[f.source] = board
+        f.source, f.room = source, g.windows.get(port)
         g.asked[*board, port] = f
         if port not in g.listens:
             assert g.library.gateway_listen(port), "port %d" % port
             g.listens.add(port)
+        g.library.gateway_begins(number(board[0]), board[1], port)
         g.library.gateway_input(packet, len(packet), g.now())
         g.work()
         await asyncio.sleep(30)
         if g.asked.get((*board, port)) is f:  # the board did not go on
             del g.asked[*board, port]
+            g.stop_listening(port)
             f.close(True)
 
     def send_segment(g, board, port, sequence, acknowledged, flags):
@@ -616,6 +636,19 @@ class Gateway:
         g.work()
         return await f.answer
 
+    def window(g, port, size):
+        """Of connections that the board will begin to this port"""
+        g.windows[port] = size
+
+    def was_read(g, board, size):
+        """A program has read so much of a connection with a small window"""
+        for f in g.flows.values():
+            if f.board == board and f.room is not None:
+                f.room += size
+                f.write()
+                break
+        g.work()
+
     def go(g, s):
         next(f for f in g.flows.values() if f.s is s).read_more()
 
@@ -630,6 +663,8 @@ class Gateway:
                     f.begin(i)
                 else:  # the PC has given up already
                     g.library.gateway_abort(i)
+                if port in g.listens:
+                    g.stop_listening(port)
                 continue
             f = g.flows.get(i)
             if not f:
