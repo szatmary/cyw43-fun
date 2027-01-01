@@ -62,6 +62,9 @@ void tls_record_forget(void);  // when a connection is over: there is a copy of 
 // Takes some of the received bytes, *bytes says how many. Not more than `room` bytes of text
 tls_found_t tls_reader_take(tls_reader_t *r, uint8_t *data, uint32_t *bytes, uint32_t room);
 
+// Bytes until the end of the record in work. 0 = there is none, or its header is not complete
+uint32_t tls_reader_left(const tls_reader_t *r);
+
 // Makes a record of the text, in place. Returns where it starts; *bytes changes to its length
 uint8_t *tls_seal(tls_keys_t *k, int type, uint8_t *text, size_t *bytes);
 

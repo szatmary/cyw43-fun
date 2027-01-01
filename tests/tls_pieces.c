@@ -2,11 +2,12 @@
 // Received records with CYW_NET_TIGHT, for tests/tls_native.py: tls_pieces rounds seed. The records of two connections come
 // in segments of any size, and the Pico gets places in them from firmware/sockets/tls_tight.c. It must get the right text
 // in the right order, nothing of a record that somebody has changed or of what follows it, and the text must stay where it
-// is until the Pico has read it. At the end all blocks are free.
+// is until the Pico has read it. At the end all blocks are free. With TIP_RECORD there is memory for one record of 16 KB, and
+// the two have to share it.
 #include "../firmware/sockets/tls_tight.c"
 #include "tcpip/packets.h"
 
-enum { HEADERS = 54, MOST_BYTES = 60000, CONNECTIONS = 2 };
+enum { HEADERS = 54, MOST_BYTES = 12 * (TEXT_MAX + 1), CONNECTIONS = 2 };
 _Static_assert(CYW_NET_TLS_CONNECTIONS == CONNECTIONS, "");
 
 // What tls_tight.c and the pool need, but not in this test
@@ -53,7 +54,7 @@ static uint32_t chance(uint32_t below) {
 }
 
 static void add_record(side_t *d, int type, const uint8_t *text, size_t n) {
-    uint8_t record[TLS_BEFORE + TEXT_MAX + 1 + TLS_AFTER];
+    static uint8_t record[TLS_BEFORE + TEXT_MAX + 1 + TLS_AFTER];
     memcpy(record + TLS_BEFORE, text, n);
     const uint8_t *from = tls_seal(&d->keys, type, record + TLS_BEFORE, &n);
     MUST(d->wired + n <= sizeof d->wire);
@@ -70,7 +71,7 @@ static void add_text(side_t *d, uint32_t n) {
         d->good = d->texted;
 }
 
-static void begin(side_t *d) {
+static void begin(side_t *d) {  // a connection after its handshake
     memset(d, 0, sizeof *d);
     d->s = &tip.sockets[d - sides];
     d->s->state = TIP_OPEN;
@@ -83,6 +84,9 @@ static void begin(side_t *d) {
     d->tls->reader.keys = d->tls->writer = d->keys;
     d->tls->writer.key[0] ^= 1;
     d->tls->stage = READY;
+}
+
+static void add_records(side_t *d) {
     uint32_t change = chance(2) ? chance(12) : ~0u;  // the number of a record
     for (uint32_t i = 1 + chance(12), k = 0; i; i--, k++) {
         uint32_t start = d->wired;
@@ -104,6 +108,14 @@ static void begin(side_t *d) {
         add_record(d, TLS_ALERT, (const uint8_t[]){1, TLS_CLOSE_NOTIFY}, 2);
 }
 
+static void packet(tip_socket_t *s, const uint8_t *from, uint32_t n) {
+    uint8_t *p = packet_new(), *data = p + BEFORE + HEADERS;
+    MUST(p);
+    memcpy(data, from, n);
+    tip_in_t in = {.frame = p + BEFORE, .packet = p, .data = data, .bytes = n, .room = PACKET - BEFORE - HEADERS - n};
+    tip_join(s, tip_keep(s, &in));
+}
+
 static void segment(side_t *d, uint32_t n) {  // as data_in() in tcp.c
     const uint8_t *from = d->wire + d->sent;
     tip_piece_t *last = tip_last(d->s);
@@ -112,13 +124,13 @@ static void segment(side_t *d, uint32_t n) {  // as data_in() in tcp.c
         last->bytes += n;
         last->room -= n;
     } else if (tip_may_hold(d->s, d->s->rcv_nxt)) {
-        uint8_t *p = packet_new(), *data = p + BEFORE + HEADERS;
-        MUST(p);
-        memcpy(data, from, n);
-        tip_in_t in = {.frame = p + BEFORE, .packet = p, .data = data, .bytes = n, .room = PACKET - BEFORE - HEADERS - n};
-        tip_join(d->s, tip_keep(d->s, &in));
+        packet(d->s, from, n);
     } else
         return;
+    d->s->rcv_nxt += n;
+#if TIP_RECORD
+    d->s->new_at = tip.now;
+#endif
     d->sent += n;
 }
 
@@ -151,10 +163,20 @@ static bool over(const side_t *d) {
     return d->shown == d->good && (d->closed || (d->sent == d->wired && !d->s->held));
 }
 
-static void test(void) {
-    for (side_t *d = sides; d < sides + CONNECTIONS; d++)
+static void end(void) {
+    for (side_t *d = sides; d < sides + CONNECTIONS; d++) {
+        tls_close(d->tls);
+        tip_forget(d->s);
+    }
+    MUST(tip.free == TIP_BLOCKS);
+}
+
+static void random_records(void) {
+    for (side_t *d = sides; d < sides + CONNECTIONS; d++) {
         begin(d);
-    uint32_t mss = chance(3) ? 1460 : 1 + chance(700);
+        add_records(d);
+    }
+    uint32_t mss = chance(3) ? TIP_MSS : 30 + chance(700);
     for (uint32_t steps = 0; !over(&sides[0]) || !over(&sides[1]); steps++) {
         MUST(steps < 1000000);
         side_t *d = &sides[chance(CONNECTIONS)];
@@ -181,16 +203,127 @@ static void test(void) {
         MUST(tls_peer_goodbye(d->tls) == (d->goodbye && !d->changed) && d->closed == d->changed);
         shown += d->shown;
         changed += d->changed;
-        tls_close(d->tls);
-        tip_forget(d->s);
     }
-    MUST(tip.free == TIP_BLOCKS);
+    end();
 }
+
+#if TIP_RECORD
+static void come(side_t *d, uint32_t bytes) {  // as much of it as there is memory for
+    for (uint32_t end = least(d->sent + bytes, d->wired), before; d->sent < end;) {
+        before = d->sent;
+        look(d);  // it may ask for memory
+        segment(d, least(end - d->sent, TIP_MSS));
+        look(d);
+        if (d->sent == before)
+            return;
+    }
+}
+
+static bool pass(uint32_t ms) {  // true = the second one starves
+    bool starves = false;
+    for (; ms; ms--) {
+        tip.now++;
+        for (side_t *d = sides; d < sides + CONNECTIONS; d++)
+            look(d);
+        MUST(!tls_starves(sides[0].tls, sides[0].s));
+        starves = tls_starves(sides[1].tls, sides[1].s);
+    }
+    return starves;
+}
+
+static void read_all(side_t *d) {
+    for (uint32_t i = 0; d->s->rx; i++) {
+        MUST(i < 100);
+        pico_reads(d);
+        look(d);
+    }
+    MUST(d->shown == d->good && d->sent == d->wired);
+}
+
+static void two_long_records(void) {
+    for (side_t *d = sides; d < sides + CONNECTIONS; d++) {
+        begin(d);
+        add_text(d, TLS_RECORD_MAX);
+    }
+}
+
+// A server stops in the middle of its record. That only matters when somebody else waits for the memory
+static void server_stops(void) {
+    side_t *a = &sides[0], *b = &sides[1];
+    two_long_records();
+    come(a, 5000);
+    pass(60000);
+    come(b, b->wired);
+    MUST(b->sent < b->wired && !pass(5000 - 1) && !tls_error(a->tls));
+    pass(1);
+    MUST(tls_error(a->tls) == NET_E_TIMEOUT && !a->shown && !tls_error(b->tls));
+    tip_expect_over(a->s);  // as tcp.c does at the end of a connection
+    tls_read_all(a->tls, a->s);
+    come(b, b->wired);
+    read_all(b);
+    end();
+}
+
+// The program closes a connection in the middle of a record
+static void program_closes(void) {
+    side_t *a = &sides[0], *b = &sides[1];
+    two_long_records();
+    come(a, 5000);
+    come(b, b->wired);
+    MUST(b->sent < b->wired && tls_goodbye(a->tls, a->s));
+    come(b, b->wired);
+    read_all(b);
+    end();
+}
+
+// The record is complete, but the program does not read it. Nothing may get lost, and who waits for the other one is told
+static void program_does_not_read(void) {
+    side_t *a = &sides[0], *b = &sides[1];
+    two_long_records();
+    come(a, a->wired);
+    come(b, b->wired);
+    MUST(a->shown && b->sent < b->wired && !pass(STARVES_MS) && pass(60000));
+    MUST(!tls_error(a->tls) && !tls_error(b->tls));
+    read_all(a);
+    come(b, b->wired);
+    MUST(!pass(1));
+    read_all(b);
+    end();
+}
+
+// The rest of a record that waits for memory fits into the share. Then its connection must not keep its place in the line
+static void complete_without_memory(void) {
+    side_t *a = &sides[0], *b = &sides[1];
+    tip_socket_t *other = &tip.sockets[CONNECTIONS];
+    two_long_records();
+    come(a, 5000);
+    while (tip_may_hold(other, 0))  // another socket has all that is not guaranteed
+        packet(other, a->wire, 1);
+    tls_close(b->tls);
+    begin(b);
+    add_text(b, 2000);
+    come(b, 1000);
+    MUST(b->s->turn);
+    come(b, b->wired);
+    MUST(!b->s->turn && b->shown == b->good);
+    read_all(b);
+    come(a, a->wired);
+    read_all(a);
+    tip_forget(other);
+    end();
+}
+#endif
 
 int main(int n, char **a) {
     state = strtoul(a[2], NULL, 0) * 2654435761u | 1;
     tip_start();
+#if TIP_RECORD
+    server_stops();
+    program_closes();
+    program_does_not_read();
+    complete_without_memory();
+#endif
     for (uint32_t i = strtoul(a[1], NULL, 0); i; i--)
-        test();
+        random_records();
     printf("%u bytes, %u records changed\n", shown, changed);
 }

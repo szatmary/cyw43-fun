@@ -23,6 +23,11 @@ if [ -n "${BEARSSL_PATH:-}" ]; then
   cmake -S "$root/examples" -B "$out/tls" -G Ninja -DPICO_BOARD=$board -DCYW_GUARD=1 -DCYW_NET_TLS=ON -DCYW_NET_HTTP=ON -DCYW_NET_MQTT=ON \
     -DBEARSSL_PATH="$BEARSSL_PATH" -DMICRO_ECC_PATH="$MICRO_ECC_PATH"
   cmake --build "$out/tls" --target tls tls_test web_server
+  for o in OFF ON; do
+    cmake -S "$root/examples" -B "$out/tight_$o" -G Ninja -DPICO_BOARD=$board -DCYW_GUARD=1 -DCYW_NET_TIGHT=ON -DCYW_NET_BARE=$o -DCYW_NET_TLS=ON \
+      -DCYW_NET_HTTP=ON -DBEARSSL_PATH="$BEARSSL_PATH" -DMICRO_ECC_PATH="$MICRO_ECC_PATH"
+    cmake --build "$out/tight_$o" --target tls_test
+  done
 fi
 cmake -S "$root/examples" -B "$out/bare" -G Ninja -DPICO_BOARD=$board -DCYW_GUARD=1 -DCYW_NET_BARE=ON -DCYW_NET_HTTP=ON -DCYW_NET_MQTT=ON
 cmake --build "$out/bare" --target net_test
