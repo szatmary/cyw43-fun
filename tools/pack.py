@@ -22,32 +22,49 @@ FIRMWARE_END, STACK = 0x7C000, 0x7F000
 assert FIRMWARE_END + WORK + 1024 <= STACK
 
 
-def calls(data, absolute):
-    """Turns the relative targets of BL instructions into absolute ones, or back"""
-    data = bytearray(data)
-    i = 0
-    while i + 4 <= len(data):
-        a, b = struct.unpack_from("<HH", data, i)
-        if a & 0xF800 != 0xF000 or b & 0xD000 != 0xD000:
+def filter_code(data, packing, base=0):
+    """Makes code easier to pack, or undoes it as restore_code() in chip/unpack.c does. Targets of BL instructions become
+    absolute. LDR Rt, [pc, #n] gets the distance from the next unused literal, because compilers mostly use them in order.
+    Words known to be literals are left alone. base: address of the data in the chip, a multiple of 4"""
+    n = len(data) // 2
+    h = list(struct.unpack_from(f"<{n}H", data))
+    literals, following, i = set(), 0, 0  # numbers of words; following: the one after the last literal
+    while i < n:
+        a = h[i]
+        if i // 2 in literals:
+            i = (i | 1) + 1
+        elif a >> 11 == 9:
+            pc = (i + 2) // 2
+            known = 0 <= following - pc < 256
+            shift = following - pc if known else 0
+            to = pc + (a & 0xFF if packing else (a + shift) & 0xFF)
+            h[i] = a & 0xFF00 | ((a - shift) & 0xFF if packing else to - pc)
+            literals.add(to)
+            if not known or to >= following:
+                following = to + 1
+            i += 1
+        elif a >> 11 < 29:
+            i += 1
+        else:  # 32 bits long
+            b = h[i + 1] if i + 1 < n else 0
+            if a & 0xF800 == 0xF000 and b & 0xD000 == 0xD000:
+                s, j1, j2, low = a >> 10 & 1, b >> 13 & 1, b >> 11 & 1, (a & 0x3FF) << 11 | b & 0x7FF
+                here = base // 2 + i + 2
+                if packing:
+                    v = (s << 23 | (1 ^ j1 ^ s) << 22 | (1 ^ j2 ^ s) << 21 | low) + here
+                    s, j1, j2 = v >> 23 & 1, v >> 22 & 1, v >> 21 & 1
+                else:
+                    v = (s << 23 | j1 << 22 | j2 << 21 | low) - here
+                    s = v >> 23 & 1
+                    j1, j2 = 1 ^ s ^ v >> 22 & 1, 1 ^ s ^ v >> 21 & 1
+                h[i : i + 2] = 0xF000 | s << 10 | v >> 11 & 0x3FF, 0xD000 | j1 << 13 | j2 << 11 | v & 0x7FF
             i += 2
-            continue
-        s, j1, j2, low = a >> 10 & 1, b >> 13 & 1, b >> 11 & 1, (a & 0x3FF) << 11 | b & 0x7FF
-        here = (i + 4) // 2
-        if absolute:
-            v = (s << 23 | (1 ^ j1 ^ s) << 22 | (1 ^ j2 ^ s) << 21 | low) + here
-            s, j1, j2 = v >> 23 & 1, v >> 22 & 1, v >> 21 & 1
-        else:
-            v = (s << 23 | j1 << 22 | j2 << 21 | low) - here
-            s = v >> 23 & 1
-            j1, j2 = 1 ^ s ^ v >> 22 & 1, 1 ^ s ^ v >> 21 & 1
-        struct.pack_into("<HH", data, i, 0xF000 | s << 10 | v >> 11 & 0x3FF, 0xD000 | j1 << 13 | j2 << 11 | v & 0x7FF)
-        i += 4
-    return bytes(data)
+    return struct.pack(f"<{n}H", *h) + data[2 * n :]
 
 
 def pack(data):
-    packed = lzma.compress(calls(data, True), lzma.FORMAT_RAW, filters=FILTERS)
-    if calls(lzma.decompress(packed, lzma.FORMAT_RAW, filters=FILTERS), False) != data:
+    packed = lzma.compress(filter_code(data, True), lzma.FORMAT_RAW, filters=FILTERS)
+    if filter_code(lzma.decompress(packed, lzma.FORMAT_RAW, filters=FILTERS), False) != data:
         raise SystemExit("pack.py: the packed image does not unpack to the same bytes")
     return packed
 

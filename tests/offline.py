@@ -1,5 +1,6 @@
 """Run without a board: python tests/offline.py. Needs GCC and arm-none-eabi-gcc."""
 
+import json
 import os
 from pathlib import Path
 import random
@@ -15,8 +16,120 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "python"), str(ROOT / "tools")]
 import pack
+import rom_dump
+import rom_gain
 with patch.dict(sys.modules, serial=Mock()):
     from cyw import Chip, Program, CywError, ERR
+
+
+class FakeChip(Chip):
+    """A chip with a ROM, its patches and the batches of the monitor"""
+
+    def __init__(self, rom, chip_id=0x1595A9AF, hole=None):
+        self.rom_bytes, self.chip_id, self.hole = rom, chip_id, hole
+        self.regs = {self.addr("SOCSRAM_PATCH_CONTROL"): 0x80000003, 0xE000ED00: 0x412FC230}
+
+    def r32(self, a):
+        return self.chip_id if a == "CC_CHIP_ID" else None
+
+    def rom_hash(self):
+        return 0x09A90C09
+
+    def ops(self, l):
+        assert len(l) <= 1024
+        self.faults, out = 0, []
+        for op, a, v in l:
+            a = self.addr(a)
+            if op == 1:
+                self.regs[a] = v
+            elif a in self.regs:
+                v = self.regs[a]
+            elif self.hole and a >= self.hole:
+                self.faults += 1
+                v = 0xDEADDEAD
+            else:
+                patched = self.regs[self.addr("SOCSRAM_PATCH_CONTROL")] >> 31
+                i = a - rom_dump.START
+                v = 0 if patched else int.from_bytes(self.rom_bytes[i : i + 4], "little")
+            out.append(v)
+        return out
+
+
+class Rom(unittest.TestCase):
+    ROM = random.Random(1).randbytes(rom_dump.SIZE)
+
+    def read(self, *a, **k):
+        with patch.dict(sys.modules, serial=Mock()):
+            return rom_dump.read_rom(FakeChip(*a, **k))
+
+    def test_read(self):
+        report, rom = self.read(self.ROM)
+        self.assertEqual(rom, self.ROM)  # without the patches
+        self.assertEqual((report["chip"], report["revision"], len(report["crc32"])), (43439, 5, 160))
+        self.assertNotIn(None, report["crc32"])
+
+    def test_nothing_answers(self):
+        report, rom = self.read(self.ROM, hole=0x89F004)
+        self.assertEqual(report["crc32"].count(None), 1)
+        self.assertIsNone(report["crc32"][-1])
+        self.assertEqual(rom[:-4096], self.ROM[:-4096])
+
+    def test_unsteady(self):
+        c = FakeChip(self.ROM)
+        with patch.dict(sys.modules, serial=Mock()), patch.object(rom_dump, "read_block", side_effect=[b"a", b"b"]):
+            with self.assertRaises(SystemExit):
+                rom_dump.read_rom(c)
+
+    def test_compare(self):
+        other = bytearray(self.ROM)
+        for i in 0x1000, 0x2FFF, 0x9FFFF:
+            other[i] ^= 1
+        a, b = self.read(self.ROM)[0], self.read(bytes(other))[0]
+        self.assertEqual(rom_dump.differences(a, a), [])
+        self.assertEqual(rom_dump.differences(a, b), [(0x801000, 0x803000), (0x89F000, 0x8A0000)])
+
+    def test_command(self):
+        tool = [sys.executable, str(ROOT / "tools/rom_dump.py")]
+        with tempfile.TemporaryDirectory() as t:
+            other = bytes([self.ROM[0] ^ 1]) + self.ROM[1:]
+            for name, rom in ("a", self.ROM), ("b", self.ROM), ("c", other):
+                (Path(t) / name).write_text(json.dumps(self.read(rom)[0]))
+            run = lambda *a: subprocess.run([*tool, *a], cwd=t, capture_output=True, text=True)
+            self.assertEqual(run("compare", "a", "b").returncode, 0)
+            r = run("compare", "a", "b", "c")
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("0x800000 to 0x800fff", r.stdout)
+            self.assertIn("revision alone", r.stdout)
+            r = run("read", "no port", "r.json", "--dump", str(ROOT / "rom.bin"))
+            self.assertEqual(r.returncode, 2)
+            self.assertIn("outside of this repository", r.stderr)
+
+
+class RomGain(unittest.TestCase):
+    def test_calls_from_rom(self):
+        # a call of 0x800100 from RAM and one from the ROM look the same after the filter
+        def bl(at, to):
+            d = (to - at - 4) // 2 & 0xFFFFFF
+            s = d >> 23
+            return struct.pack("<HH", 0xF000 | s << 10 | d >> 11 & 0x3FF,
+                               0xD000 | (1 ^ d >> 22 & 1 ^ s) << 13 | (1 ^ d >> 21 & 1 ^ s) << 11 | d & 0x7FF)
+
+        self.assertEqual(pack.filter_code(bl(0, 0x800100), True), pack.filter_code(bl(0x800000, 0x800100), True, 0x800000))
+        code = bytes(6) + bl(0x800006, 0x100)
+        self.assertEqual(pack.filter_code(pack.filter_code(code, True, 0x800000), False, 0x800000), code)
+
+    def test_gain(self):
+        firmware = like_code(20000)
+        copied = bytes(2000) + firmware[4000:14000] + bytes(500)
+        noise = random.Random(2).randbytes(12500)
+        sizes = {n: rom_gain.measure(firmware, r) for n, r in (("copied", copied), ("noise", noise))}
+        now = len(pack.pack(firmware))
+        for r in sizes.values():
+            self.assertEqual(r["now"], now)
+        if "rom" not in sizes["copied"]:
+            self.skipTest("no liblzma")
+        self.assertLess(sizes["copied"]["rom"], now * 0.7)
+        self.assertGreater(sizes["noise"]["rom"], now * 0.98)
 
 
 class Monitor(unittest.TestCase):
@@ -253,13 +366,15 @@ def like_code(size):
     """Bytes like a program: repeated parts, calls and noise"""
     r, out = random.Random(1), bytearray()
     while len(out) < size:
-        kind = r.randrange(4)
+        kind = r.randrange(5)
         if kind == 0:
             out += r.randbytes(2 * r.randrange(1, 20))
         elif kind == 1:
             out += struct.pack("<HH", 0xF000 | r.randrange(0x800), 0xD000 | r.randrange(0x3000))
         elif kind == 2:
             out += struct.pack("<H", 0x4600 | r.randrange(256)) * r.randrange(1, 200)
+        elif kind == 3:  # loads of literals
+            out += struct.pack("<H", 0x4800 | r.randrange(0x800) & (0x70F if r.randrange(4) else 0x7FF)) * r.randrange(1, 4)
         elif out:
             i = r.randrange(len(out))
             out += out[i : i + r.randrange(2, 300)]
@@ -290,12 +405,20 @@ class Unpack(unittest.TestCase):
                 file.write_bytes(struct.pack("<3I", len(packed), len(data), zlib.crc32(data)) + packed + data)
                 subprocess.run([exe, file, str(rounds)], check=True)
 
+    def test_literals(self):
+        # two loads of literals in order, one of the first again, a BL that is a literal, one that is none
+        code = struct.pack("<8H", 0x4801, 0x4902, 0x4A00, 0xBF00, 0xF000, 0xF87E, 0xF000, 0xF87C)
+        a = struct.unpack("<8H", pack.filter_code(code, True))
+        self.assertEqual(a[:4], (0x4801, 0x4900, 0x4AFE, 0xBF00))  # the third: two before the next unused one
+        self.assertEqual(a[4:], struct.unpack("<8H", code)[4:])  # both words are literals
+        self.assertEqual(pack.filter_code(pack.filter_code(code, True), False), code)
+
     def test_calls(self):
         # bl to 0x100 at 0 and at 4: after the filter both have the same target, its address / 2
         code = bytes.fromhex("00f07ef8 00f07cf8")
-        a = struct.unpack("<4H", pack.calls(code, True))
+        a = struct.unpack("<4H", pack.filter_code(code, True))
         self.assertEqual(a, (0xF000, 0xD080, 0xF000, 0xD080))
-        self.assertEqual(pack.calls(pack.calls(code, True), False), code)
+        self.assertEqual(pack.filter_code(pack.filter_code(code, True), False), code)
 
 
 if __name__ == "__main__":
