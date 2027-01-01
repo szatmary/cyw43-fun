@@ -12,8 +12,8 @@
 #include "pico/stdlib.h"
 #include "lwip/apps/sntp.h"
 #include "cyw/host.h"
-#include "roots.h"
 #include "tls_chip.h"  // made from chip/tunnel.c
+#include "tls_roots.h"
 #include "tunnel.h"
 
 enum { SHOW = 1000, PATIENCE = 20000 };  // bytes, ms
@@ -101,7 +101,7 @@ static void explain(const status_t *s) {
         printf("TLS error %lu%s\n", s->tls_err,
                s->tls_err == BAD_NAME       ? ": the certificate is for another name"
                : s->tls_err == BAD_TIME     ? ": the certificate is too old, or not valid yet"
-               : s->tls_err == UNKNOWN_ROOT ? ": the root is not in roots.h"
+               : s->tls_err == UNKNOWN_ROOT ? ": the root is not in tls_roots.h"
                                             : "");
     else if (s->err == E_CUT)
         printf("the server ended without a goodbye\n");

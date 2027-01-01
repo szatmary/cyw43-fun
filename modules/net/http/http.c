@@ -45,6 +45,8 @@ int http_open(const char *method, const char *url, const char *headers, int32_t 
     int e = http_url_parse(url, &u);
     if (e || !http_lines_valid(headers) || strlen(method) >= sizeof q.method || length < -1)
         return net_fail(e ? e : EINVAL);
+    if (u.tls && !NET_HAS_TLS)
+        return net_fail(EPROTONOSUPPORT);
     if (u.name_bytes >= sizeof name)
         return net_fail(ENAMETOOLONG);
     bool no_slash = *u.path != '/';
@@ -62,6 +64,8 @@ int http_open(const char *method, const char *url, const char *headers, int32_t 
     int fd = cyw_socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0)
         return -1;
+    if (u.tls && cyw_setsockopt(fd, SOL_TLS, TLS_HOSTNAME, name, u.name_bytes))
+        return close_with(fd, errno);
     int r = 0;
     e = cyw_net_chip_http_request(fd, &q, &r);
     if (net_outcome(e, r) < 0 || send_text(fd, "/", no_slash) || send_text(fd, u.path, u.path_bytes) ||

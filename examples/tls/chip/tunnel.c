@@ -9,9 +9,7 @@
 #include "lwip/timeouts.h"
 #include "lwip/etharp.h"
 #include "netif/ethernet.h"
-#include "bearssl.h"
-#include "ec.h"
-#include "rsa.h"
+#include "tls_client.h"
 #include "../protocol.h"
 
 CYW_SHARED(shared_t, shared) = {.version = TUNNEL_VERSION};
@@ -220,7 +218,87 @@ static void hang_up(conn_t *c, bool abort) {
         tcp_abort(p);
 }
 
-#include "tls.h"
+// ---- TLS, see modules/net/tls/tls_client.h
+_Static_assert(KEY_BYTES == TLS_KEY_BYTES, "protocol.h and tls_client.h agree");
+
+void tls_pause(void) {}  // nothing else goes on during a handshake
+
+// From the Pico. Stops everything until it has answered
+static uint32_t find_root(const uint8_t name[32], uint32_t index, uint8_t key[TLS_KEY_BYTES]) {
+    int i = shaking;
+    uint32_t t = now;
+    for (int k = 0; k < 32; k++)
+        status[i].ask[k] = name[k];
+    status[i].ask_index = index;
+    __asm volatile("dmb");
+    status[i].ask_seq++;
+    while (control[i].key_seq != status[i].ask_seq) {
+        if (now - t > 1000 || control[i].want != T_OPEN)
+            return 0;
+        cyw_sleep();
+    }
+    uint32_t n = LWIP_MIN(control[i].key_len, KEY_BYTES);
+    memcpy(key, shared.key, n);
+    return n;
+}
+
+static int any_time(void *c, uint32_t a, uint32_t b, uint32_t d, uint32_t e) {
+    return 0;
+}
+
+static tls_peer_t peer_of(int i) {
+    tls_peer_t p = {.port = opens[i].port, .dated = opens[i].days, .trust = opens[i].trust};
+    memcpy(p.name, opens[i].sni[0] ? opens[i].sni : opens[i].host, sizeof p.name);
+    return p;
+}
+
+static int tls_start(int i) {
+    conn_t *c = &conns[i];
+    open_t *o = &opens[i];
+    br_ssl_engine_context *g = &c->cc.eng;
+    tls_peer_t peer = peer_of(i);
+    uint32_t any = 0;
+    for (int k = 0; k < SEED_BYTES; k++)
+        any |= o->seed[k];
+    if (!any)
+        return E_SEED;
+    tls_client_setup(&c->cc, c->in, sizeof c->in, c->out, sizeof c->out);
+    tls_client_check(&c->cc, find_root);
+    if (o->days)
+        br_x509_minimal_set_time(&tls_checker, o->days, o->secs);
+    else
+        br_x509_minimal_set_time_callback(&tls_checker, NULL, any_time);
+    br_ssl_engine_inject_entropy(g, o->seed, sizeof o->seed);
+    memset(o->seed, 0, sizeof o->seed);
+    bool old = o->resume && tls_client_resume(&c->cc, &peer);
+    if (!br_ssl_client_reset(&c->cc, peer.name, old)) {
+        status[i].tls_err = br_ssl_engine_last_error(g);
+        return E_TLS;
+    }
+    return 0;
+}
+
+static void tls_ready(int i) {
+    br_ssl_session_parameters p;
+    tls_peer_t peer = peer_of(i);
+    br_ssl_engine_get_session_parameters(&conns[i].cc.eng, &p);
+    status[i].suite = p.cipher_suite;
+    status[i].resumed = tls_checker.err == 0 && !tls_checker.num_certs;
+    tls_client_remember(&conns[i].cc, &peer);
+}
+
+static bool tls_out(conn_t *c) {
+    size_t l;
+    unsigned char *b = br_ssl_engine_sendrec_buf(&c->cc.eng, &l);
+    if (!b || !c->pcb)
+        return false;
+    l = LWIP_MIN(l, tcp_sndbuf(c->pcb));
+    if (!l || tcp_write(c->pcb, b, l, TCP_WRITE_FLAG_COPY) != ERR_OK)
+        return false;
+    br_ssl_engine_sendrec_ack(&c->cc.eng, l);
+    tcp_output(c->pcb);
+    return true;
+}
 
 static void take_text(int i) {  // from the Pico to TLS
     conn_t *c = of(i);

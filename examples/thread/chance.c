@@ -8,7 +8,7 @@
 #include "mbedtls/platform_util.h"
 #include "mbedtls/sha256.h"
 #include "pico/stdlib.h"
-#include "../oscillator.h"
+#include "cyw/oscillator.h"
 #include "cyw_154.h"  // modules/ieee802154
 
 enum { NOISE = 256, BITS = 1536 };  // samples, bits. Far more than the 256 bits that are needed

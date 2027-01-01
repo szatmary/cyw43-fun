@@ -1,7 +1,7 @@
 #include <string.h>
 #include "pico/cyw43_arch.h"
 #include "lwip/dns.h"
-#include "../oscillator.h"
+#include "cyw/oscillator.h"
 #include "tunnel.h"
 
 static struct {
