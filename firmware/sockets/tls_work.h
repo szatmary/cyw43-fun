@@ -18,11 +18,12 @@ typedef struct {
     void (*run)(br_ssl_engine_context *engine, size_t bytes);  // NULL = done
     size_t bytes;
     bool waits;         // for the Pico
+    const tls_peer_t *peer;
 } tls_shake_t;
 extern tls_shake_t work;
 extern bool work_seeded;  // the Pico has given random numbers
 
-// Begins a handshake. Before that nobody may have one, and the time has to be known. out: for what we send
+// Begins a handshake. Before that nobody may have one, and the time has to be known. out: for what we send. peer has to stay
 void work_begin(const void *owner, const tls_peer_t *peer, uint8_t *out, uint32_t out_bytes);
 void work_run(void (*what)(br_ssl_engine_context *, size_t), size_t bytes);  // next: br_ssl_engine_..._ack()
 bool work_round(void);      // goes on with it. True = it needs more rounds

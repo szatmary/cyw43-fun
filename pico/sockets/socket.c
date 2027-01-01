@@ -31,6 +31,8 @@ int net_fail(int e) {
 }
 
 int net_errno(int net_error) {
+    if (net_error <= NET_E_ERRNO)
+        return NET_E_ERRNO - net_error;
     switch (net_error) {
     case NET_E_SOCKETS: return ENFILE;
     case NET_E_IN_USE: return EADDRINUSE;
