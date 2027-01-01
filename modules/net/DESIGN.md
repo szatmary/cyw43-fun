@@ -3,6 +3,8 @@
 Goal: TCP, UDP, DHCP and DNS run in the CYW43439 next to its vendor firmware (`WIFI` mode). The Pico uses a small
 socket API, `cyw_net.h`, and links no network stack (`pico_cyw43_arch_none`).
 
+All network and Bluetooth protocol code runs in the chip. The Pico has only the POSIX-like calls.
+
 ## Parts
 
 | | |
@@ -11,7 +13,7 @@ socket API, `cyw_net.h`, and links no network stack (`pico_cyw43_arch_none`).
 | `cyw_net_types.h` | memory shared by both sides |
 | `chip/` | chip program `cyw_net_chip`: lwIP with the raw API, and the socket table |
 | `socket.c` | the API on the Pico |
-| `http/` | HTTP/1.1 client and server on top of `cyw_net.h` only, so it also builds on a PC with real sockets |
+| `http/` | HTTP/1.1 client and server engine. Runs in the chip; the Pico opens requests as file descriptors |
 | `net.cmake` | library `cyw_net` |
 
 ## Data path
