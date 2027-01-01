@@ -20,11 +20,13 @@ address space (code; host/Wi-Fi add 0x19000000):
 
 | range (BT CPU) | size | what it is |
 |---|---:|---|
-| 0x0d0200–0x0d0f90 | 3 472 B | a block of patch code/data low in the map |
-| 0x21e000–0x21e042 | 66 B | a small table |
-| 0x21f000–0x21fc80 | 3 200 B | the main block of patch code/data in RAM |
-| 0x2038d4 | 4 B | a pointer, set to 0x21e000 (the table above) |
+| 0x0d0200–0x0d0f90 | 3 472 B | the patch **code**: 16 ARM Thumb-2 functions (disassembled, below) |
+| 0x21e000–0x21e042 | 66 B | `BRCMcfgS` — the small config header, points at the block below |
+| 0x21f000–0x21fc80 | 3 200 B | `BRCMcfgD` — the config **data**: board/crystal descriptor, register-init list, and the patch-install table |
+| 0x2038d4 | 4 B | a pointer, set to 0x21e000 (the `BRCMcfgS` header) |
 | 0x204164 | 4 B | `BT_HOOK`, set to 0x0005f7ed (a ROM entry, odd = Thumb) |
+
+So only one of the five ranges is executable code; the two `BRCM…` ranges are Broadcom configuration, not instructions (the first round called them "code/data" — corrected here).
 
 The sequence the driver follows (code, `cybt_shared_bus_driver.c`):
 
@@ -37,14 +39,30 @@ The sequence the driver follows (code, `cybt_shared_bus_driver.c`):
 4. The host then waits for `CC_BT_CTRL.FW_READY` (bit 24), which the firmware sets about **0.29 s** after start
    (measured). `CC_BT_CTRL.AWAKE` (bit 8) tells whether the controller is awake.
 
-**What it changes, as far as visible.** The patch was not disassembled instruction by instruction (no Bluetooth
-disassembler was set up here, and its code is not reproduced). A scan of the two code blocks (private `bt_parse.py`) shows
-they reference ROM routines below 0x100000 (about 220 word-sized references), Bluetooth RAM at 0x20xxxx, the baseband and
-clock/AES/timer registers at 0x3xxxxx (about 30), and the radio block at 0x6xxxxx (about 40). In other words the patch is
-real controller glue that calls into the ROM and drives the radio, baseband, clock and timers — not just a data blob. It
-also carries two config blocks (the `BRCMcfgS`/`BRCMcfgD` markers are visible in the data): the standard Broadcom
-"config download" that sets things such as the crystal frequency (37 MHz, from the version string) and buffer addresses.
-The exact instruction-level changes and which ROM bugs they fix are **unknown** from this reading.
+**What it changes, as far as visible.** The Bluetooth CPU is an ARM Cortex-M running Thumb-2, so the code block *can* be
+disassembled with a standard ARM toolchain (`arm-none-eabi-objdump`, Thumb; the first round's "no disassembler" claim was
+wrong). The code is not reproduced; what follows is structure and behaviour in our own words.
+
+*The config blocks* (`BRCMcfgS` at 0x21e000, `BRCMcfgD` at 0x21f000) are the standard Broadcom "config download", not
+code. The header carries the version and a board/crystal descriptor string (a 37.4 MHz reference, a `wlbga` package, a
+Raspberry-Pi build) and points at the data block. The data block is mostly a list of `{address, value}` register writes
+into the radio/PMU region (0x6001xx…), i.e. the analogue/board trim the ROM does not know on its own.
+
+*The patch-install table* sits at the end of `BRCMcfgD`: **four 20-byte records**, each holding the address of one
+function in the code block — 0x0d02fb, 0x0d07e2, 0x0d09d8, 0x0d0dc4 — alongside a control word, a constant (0x000000fb)
+and two apparently-random words (a checksum or signature, not decoded here). These four are the entry points the ROM's
+apply routine (reached through `BT_HOOK` → 0x5f7ec, with the pointer at 0x2038d4 → the `BRCMcfgS` header) installs; the
+exact redirection mechanism (an FPB/branch table vs. a pointer swap) is not pinned down without the ROM. The other twelve
+functions in the block are helpers these four call.
+
+*The code block* is 16 functions. Each is a **replacement that does a little extra and then re-calls the original ROM
+helpers** rather than a standalone routine: across the sixteen they make about a hundred distinct calls into the ROM (all
+below 0xa0000) and a few calls among themselves, and they read RAM globals at 0x20xxxx and a handful of baseband registers
+(0x318xxx) directly. The sizes and call fan-out vary widely — for example one 336-byte function calls ~21 different ROM
+routines, and one 748-byte function calls ROM routines spread from 0x0fe24 to 0x81f6e — which is the shape of link-layer
+and HCI glue, not a data blob. **Which ROM function each one replaces, and what behaviour it fixes, cannot be named from
+the patch alone** because the ROM has no symbols here; that needs the ROM itself (see the dump attempt under *What is
+unknown*).
 
 ## Memory map of the Bluetooth CPU (measured, registers.md)
 
@@ -64,12 +82,15 @@ Host and controller do not share a UART here; HCI runs through **ring buffers in
 `cybt_shared_bus_driver.c`; registers measured):
 
 - Before start, the host writes the address of a packet buffer in Wi-Fi RAM to `CC_BT_BUFFER` (0x18000d68). After
-  `FW_READY`, the firmware publishes a small descriptor there: a **host→controller** buffer and a **controller→host**
-  buffer, each with separate in/out indices (offsets 0x2000–0x200C in that area). HCI command, event and ACL packets are
-  copied into the ring and the index advanced.
-- The **doorbell** is a toggle bit: `CC_BT_HOST_CTRL.DATA_VALID` (bit 1) flips each time the host writes or reads a
-  packet; the firmware flips its side likewise (measured). `CC_BT_HOST_CTRL.HOST_READY` (bit 24) and `WAKE_BT` (bit 17)
-  tell the controller the host is present and keep it awake.
+  `FW_READY`, the firmware publishes a small descriptor there: a **host→controller (H2B)** buffer and a
+  **controller→host (B2H)** buffer, each **0x1000 bytes (4 KB)** (`BTSDIO_FWBUF_SIZE`, code), laid out as two ring
+  halves. Four 32-bit in/out indices live at fixed offsets in that area — H2B-in at +0x2000, H2B-out at +0x2004, B2H-in
+  at +0x2008, B2H-out at +0x200C — and each index is a byte offset into its 4 KB ring, wrapping at the size. HCI command,
+  event and ACL packets are copied into the ring and the producing side advances its "in" index.
+- The **doorbell** is a toggle bit: `CC_BT_HOST_CTRL.DATA_VALID` (bit 1) flips each time the host hands over a packet; the
+  firmware flips its side likewise (measured). `CC_BT_HOST_CTRL.HOST_READY` (bit 24) and `WAKE_BT` (bit 17) tell the
+  controller the host is present and keep it awake; `CC_BT_CTRL.AWAKE` (bit 8) and `FW_READY` (bit 24) are the controller's
+  replies.
 - So from the host's view the controller is an ordinary HCI controller; the transport is just memory + a toggle, with no
   extra framing on the bus beyond SDPCM to reach the registers.
 
@@ -133,8 +154,16 @@ on the Bluetooth CPU. Our bare stack has no coexistence at all — only one radi
 
 ## What is unknown (Bluetooth)
 
-- The instruction-level content of the patch and which ROM behaviour it changes (structure and register classes only,
-  above; no Bluetooth disassembler was available and the code is not reproduced).
-- The exact layout the firmware publishes for the HCI rings beyond the in/out index offsets, and the maximum packet size.
-- The grant/priority handshake between the Bluetooth and Wi-Fi cores for the antenna.
-- Most of the Bluetooth ROM that the `BT_HOOK` entry (0x5f7ec) calls into.
+- **Which ROM function each of the four patches replaces, and what behaviour it fixes.** The patch code is disassembled
+  (structure above), but its ROM call targets and replace points are bare addresses; naming them needs the ROM itself. The
+  Bluetooth ROM is not in our hands. An authorized read-only board dump was attempted — a monitor program (`examples/monitor`)
+  reads any bus-window address, and the single allowed write (`BT_WLAN_PWRUP` 0x640894 = 3) clocks the BT bridge so
+  `c.read(0x19000000 + addr, …)` (python/cyw.py) can read the ROM through the window; the script is
+  `$B/vendorwork/btdump.py`. It did not complete: the shared test boards were saturated (both locked by other jobs, deep
+  queues), and when a board did free, `board.py` aborted because the connected boards' USB serial/location no longer match
+  its `SERIAL`/`PLACE` config, which is shared with other sessions and must not be edited here. So the ROM read is the main
+  piece still missing; with the ROM, the idle loop at 0x5f7ec, the HCI transport, the classic/LE scheduler, sleep and the
+  coexistence signalling could be read directly.
+- The grant/priority handshake between the Bluetooth and Wi-Fi cores for the antenna (needs the BT ROM and/or the `btc`
+  code in `wb.raw`).
+- The maximum HCI packet size the firmware accepts (the ring is 4 KB per direction; the per-packet cap is not read out).
