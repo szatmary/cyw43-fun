@@ -69,7 +69,7 @@ ROM of the chip, whose functions for radio, AES and SHA-1 we call, and one table
 | | does | rules |
 |---|---|---|
 | **interrupt**, each 10 us | `mac_poll()`: takes frames, acknowledges them, sends | never waits for the main loop. Is there memory for a frame? Else it is not acknowledged, and comes again |
-| **main loop** | everything else: opening frames, TCP/IP, TLS, joining | may take long. A round with TLS took up to 175 ms, and the radio goes on meanwhile |
+| **main loop** | everything else: opening frames, TCP/IP, TLS, joining | may take long. A round took up to 270 ms, and the radio goes on meanwhile |
 
 The time limit comes from Wi-Fi: an acknowledgement must begin 10 us after the end of a frame. The CPU prepares it while the
 frame is still on air. The longest time between two looks fell from 21 to 10 us (measured) since the DMA writes straight
@@ -207,12 +207,12 @@ firmware.
 | joining | WPA2, mixed WPA/WPA2, in the chip, coming back | board: after 2 and 12 s without the access point, and the Pico did nothing |
 | | new keys for the frames to everybody, and for ours | board: 44 and 27 new keys, one each second, all answered |
 | | WPA3, open networks, roaming | missing |
-| main loop | a round should be short | open: up to 134 ms were measured at home without TLS, 114 of them in the interrupt |
+| main loop | a round should be short | open: up to 134 ms were measured at home without TLS, 114 of them in the interrupt. With TLS up to 270 ms in one run of 12 transfers and handshakes; the two over 100 ms, 205 and 270 ms, were spent in `link_round()`, which goes on until no received frame is left, and not in TLS. A handshake alone makes rounds of up to 71 ms |
 | pool | received packets and data to send | board: all blocks came back. Never without a free one |
 | | TLS records of 16 KB | PC: random tests. Board: one connection, and two at once with 300 KB each way. Three or more at once: PC only |
 | TCP/IP | TCP, UDP, DHCP, DNS, ping | board: all with the pool, DNS before it. 1 MB at 195 to 410 KB/s each way, depending on the channel, with lwIP 190 to 290 in one run |
 | sockets | as with the vendor firmware | board: 7 cases of `tests/net.py` with the pool, more before it |
-| TLS | client 1.2, up to three connections | board: all of `tests/tls.py` but MQTT. 1 MB at 110 to 290 KB/s each way in two runs, a handshake in 0.33 s, 0.07 s with an old session. A long record is decrypted one packet at a time, and after 5 ms others get a turn |
+| TLS | client 1.2, up to three connections | board: all of `tests/tls.py` but MQTT, and the program that decides about a server (`verify`). 1 MB at 110 to 290 KB/s each way in two runs, a handshake in 0.33 s, 0.07 s with an old session. A long record is decrypted one packet at a time, and after 5 ms others get a turn |
 | HTTP | client, also over TLS, and server | board. Open: of 160 requests by 20 clients at once that keep their connections, 155 or 156 got an answer, with lwIP and the vendor firmware 138 |
 | MQTT | | not yet with our TCP/IP |
 | waiting | signal to the Pico | board: `on_ready`, 300 of 300 signals came |
