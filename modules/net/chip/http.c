@@ -130,10 +130,11 @@ static void receive(int i) {
     bool ready = http_conn_ready(c);
     if (c->closed || !(ready || c->accepted))
         return;
-    status[i].head = c->in.head_out;
     status[i].length = c->in.length;
     status[i].reply = c->in.status;
     status[i].rx_start = web[i].read;
+    publish();
+    status[i].head = c->in.head_out;  // the Pico takes it as the sign that the others are there
     publish();
     status[i].rx_in = web[i].rx.out;
     status[i].error = error_of(c);
