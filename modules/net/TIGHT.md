@@ -275,6 +275,58 @@ These numbers compare the two; they do not tell what the radio and the bus allow
 
 `--long MINUTES` goes on with new random cases and prints the ones that fail.
 
+## Next: one pool for everything that waits
+
+A decision, not built yet. Received packets, data to send and long TLS records then lie in blocks of **one** pool in
+`tcpip/pool.c`, TCP and UDP alike. Above it everything sees the same list of pieces (`s->rx`), wherever they are.
+
+**A block has 1600 bytes**: one whole frame, with what the radio puts in front of it, and its 1460 bytes of data. For
+sending, one can be cut into three parts of 528 bytes, 520 of them for data. Who wants to send more than a part gets a whole
+block for one segment: one transfer on the bus and not three, which saves about 100 of 850 us (calculated from the
+measured 53 us for each). A message of one byte takes a part, not 1600 bytes. A block with one used part is not free. So
+only whole free blocks and free parts count below, and nothing depends on how they are spread.
+
+**Guaranteed**, in this order; only the rest is shared as today ("Who gets how much"):
+
+1. `LINK_SPARE` blocks for frames that the radio receives now, so ACKs, ARP and DHCP always come in;
+2. for each socket of the build one block to receive and one part to send, two with TLS;
+3. with TLS, the blocks of one record of 16 KB. Only `tip_reserve()` gives them away. They cannot be lent for a window in
+   the meantime, because a window is never taken back.
+
+**The interface for TLS.** One reservation at a time may use the blocks of 3., others the rest if it is enough.
+
+    bool tip_reserve(tip_socket_t *s, uint32_t bytes);  // s->rx will have so many before any can be read: a record
+    void tip_proved(tip_socket_t *s);    // it is complete and genuine. Its blocks go back as they are read
+    bool tip_stalls(const tip_socket_t *s);  // the connection has to end, with ETIMEDOUT
+    bool tip_starves(const tip_socket_t *s); // it waits, and only text that the program does not read has the blocks
+
+- `tip_reserve()` is called when the header of a record has come, and in each round until it is true. All or nothing, first
+  come first served. Nothing is taken if the record fits into the share. The window grows by it only after that.
+- `tip_stalls()`: its record is not complete, somebody else waits, and since then no byte has come for 5 s or 20 s are over.
+- After 5 s of `tip_starves()` a call of the program that waits for this connection returns ENOBUFS. The connection stays.
+- `tip_forget()` gives everything back, and its place in the line too.
+
+**With the vendor firmware** packets come from its pool, and only 16 of them may wait. The difference is in one function,
+`tip_keep()`: for a socket with a reservation it copies the segment into blocks and gives the packet back at once. In all
+other cases, and always with `CYW_NET_BARE`, it keeps the packet. So TLS has nothing to copy and does not see it.
+
+Short segments: 16 KB in segments of 500 bytes would take 33 blocks. With a reservation `tip_keep()` therefore fills the last
+block before it begins another one. A record then takes at most 13 blocks (11 where everything is
+copied, as no headers are in between).
+
+Calculated, `CYW_NET_BLOCKS` is the only option for it. 8 sockets:
+
+| blocks | radio | to receive | to send | a record | rest | all | KB | two pools, KB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `CYW_NET_BARE` | 4 | 8 | 3 | | 9 | 24 | 37.5 | 42.7 |
+| with TLS | 4 | 8 | 6 | 13 | 9 | 40 | 62.5 | 58.7 |
+| vendor firmware | | its packets | 3 | | 7 | 10 | 15.6 | 12.2 |
+| with TLS | | its packets | 6 | 11 | 4 | 21 | 32.8 | 28.2 |
+
+"Two pools" is what is built now, and 16 KB for a record. So one pool does **not** save memory with TLS, it needs about 4 KB
+more: a record in packets needs 13 x 1600 bytes and not 16 KB. What it gives: no copy of a record with `CYW_NET_BARE`, and
+memory that is free can be used for whatever is going on.
+
 ## Next
 
 1. `KEEP_FREE` in `host/cyw_wifi.c` leaves 56 KB of the heap to the firmware. Measured by others: 251 KB are free without
