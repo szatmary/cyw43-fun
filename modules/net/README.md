@@ -75,6 +75,25 @@ All are off at first. `cmake -DCYW_NET_HTTP=ON`, for example, switches one on.
 | `CYW_NET_BLUETOOTH` | Bluetooth LE with pairing next to the sockets | [bluetooth](../bluetooth) |
 | `CYW_FIRMWARE_COMPRESSED` | packs the firmware: less flash, a slower start | [main README](../../README.md#less-flash) |
 
+Bluetooth has its own options, described in [bluetooth.cmake](../bluetooth/bluetooth.cmake):
+
+| Option | Default | |
+|---|---|---|
+| `CYW_BT_BONDING` | on | pairing, with keys that stay in flash |
+| `CYW_BT_HOMEKIT` | off | a HomeKit accessory over Bluetooth LE. Not together with `CYW_NET_HOMEKIT` |
+| `CYW_BT_CLASSIC` | off | classic Bluetooth too. Not together with TCP/IP |
+
+Some sizes can be changed the same way, for example `cmake -DHTTP_HEAD_MAX=3072`. Those of the sockets are in [Memory for sockets](../../README.md#memory-for-sockets).
+
+| Setting | Default | |
+|---|---:|---|
+| `HTTP_HEAD_MAX` | 2048 | bytes of all headers of a request or reply |
+| `CYW_NET_TLS_CONNECTIONS` | 1 | at a time, 22 KB of the chip each |
+| `CYW_NET_MDNS_SERVICES` | 3 | at a time |
+| `CYW_NET_ESPHOME_CLIENTS` | 3 | at a time |
+| `CYW_NET_AP_LEASES` | 16 | addresses that the DHCP server has |
+| `CYW_NET_AP_LEASE_S` | 600 | seconds for which it gives an address |
+
 Not every combination fits into the chip; the build prints what the program needs. [Memory for sockets](../../README.md#memory-for-sockets) tells how to make it smaller. TLS does not go together with Bluetooth, ESPHome or HomeKit.
 
 ## Examples
