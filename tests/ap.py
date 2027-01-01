@@ -121,7 +121,7 @@ def udp(p, alone=True):
                 good += receiver.call("recvfrom %d 1472" % into).ok
             if alone or sender is p.b:
                 ok("%s to everybody, %s" % (sender.name, to), good >= 8, "%d of 10" % good)
-            else:  # 2 to 10 were seen
+            else:  # 0 to 10 were seen
                 note("%s to everybody, %s: %d of 10" % (sender.name, to, good))
 
 
