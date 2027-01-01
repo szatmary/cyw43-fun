@@ -148,6 +148,9 @@
 #define   MAC_TX_RATE_SHORT_M          0x10u
 #define MAC_TX_STATUS            0x1800150eu
 #define   MAC_TX_STATUS_ON_AIR_M       0x80u
+#define MAC_TX_LSIG_RATE         0x18001510u
+#define   MAC_TX_LSIG_RATE_CODE_M      0xfu
+#define   MAC_TX_LSIG_RATE_CODE_S      0
 #define MAC_TX_LSIG              0x18001512u
 #define MAC_TX_OFDM              0x18001514u
 #define MAC_TX_FROM              0x1800154cu

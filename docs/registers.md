@@ -196,7 +196,8 @@ Direct access after `cyw_radio_start()`. Before that the core is in reset, and a
 | 0x1800150c | `MAC_TX_RATE` | 1:0 | KIND | 0 = 1 to 11 Mb/s, 1 = OFDM, 2 = HT | public | brcmsmac |
 | 0x1800150c | `MAC_TX_RATE` | 4 | SHORT | short preamble at 2 to 11 Mb/s; HT frames without the old header (greenfield) | public | brcmsmac |
 | 0x1800150e | `MAC_TX_STATUS` | 7 | ON_AIR | a frame is being transmitted | measured | PicoPad; Pico 2 W |
-| 0x18001512 | `MAC_TX_LSIG` |  |  | HT frames: length in the old header (L-SIG), so that old devices wait: 3 * (4 + data symbols of 4 us) - 3 | public | brcmsmac (txe_mmplcp1); microcode 7.95.49 |
+| 0x18001510 | `MAC_TX_LSIG_RATE` | 3:0 | CODE | HT frames: rate in the old header, 0xb = 6 Mb/s. Without it no receiver takes the frame; 0 after reset | measured | brcmsmac (txe_mmplcp0); Pico W |
+| 0x18001512 | `MAC_TX_LSIG` |  |  | HT frames: length in the old header (L-SIG), so that old devices wait: 3 * (4 + data symbols of 4 us) - 3 | measured | brcmsmac (txe_mmplcp1); Pico W |
 | 0x18001514 | `MAC_TX_OFDM` |  |  | OFDM settings: 2, bits 10:8 = coding rate (0 = 1/2, 1 = 2/3, 2 = 3/4, 4 = 5/6), 13:11 = BPSK, QPSK, 16-QAM, 64-QAM | measured | Pico 2 W |
 | 0x1800154c | `MAC_TX_FROM` |  |  | address of the frame in the sample memory, in 32-bit words | measured | PicoPad |
 | 0x18001552 | `MAC_CAPTURE_START` |  |  | first word of the capture | measured | PicoPad |

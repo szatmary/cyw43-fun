@@ -16,11 +16,7 @@ typedef struct {
     uint8_t head[96];  // only zeros if it is not ours and no beacon
 } heard_t;
 typedef struct {
-    uint16_t rate, ofdm, lsig, bytes, control, count, gap_us;
-    uint16_t busy;             // writes to the sample memory while it is on air
-    uint16_t word;             // takes this 16-bit word from a register, 0 = none
-    uint16_t late_us;          // the MAC gets the frame only so long after the start, 0 = before
-    uint16_t trace;            // what changes while the first one is on air goes to `steps`
+    uint16_t rate, ofdm, lsig, bytes, control, count, gap_us, answered;  // answered: wait for a Block Ack
 } send_t;
 typedef struct {
     uint16_t rate, ofdm, lsig, count, parts;

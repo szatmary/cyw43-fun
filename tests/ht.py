@@ -61,10 +61,10 @@ def allowed(n):
         sys.exit("stopped: the chip has heard no beacon of our access point for this channel and does not send")
 
 
-def send(p, w, rate, ofdm, lsig, count=50, checksum=True, gap=300, busy=0, word=0, late=0, trace=0):
+def send(p, w, rate, ofdm, lsig, count=50, checksum=True, gap=300, answered=0):
     p.write("frame", w + bytes(-len(w) % 4))
     control = START | LISTEN | (CHECKSUM if checksum else 0)
-    n = p.send(struct.pack("<11H", rate, ofdm, lsig, len(w) - 6, control, count, gap, busy, word, late, trace), timeout=20)
+    n = p.send(struct.pack("<8H", rate, ofdm, lsig, len(w) - 6, control, count, gap, answered), timeout=20)
     allowed(n)
     _, a, b = struct.unpack("<3I", p.read("aired", 0, 12))
     return n, a / 96, b / 96
@@ -142,46 +142,42 @@ def legacy(mbps, f):
     return struct.pack("<IH", v | (bin(v).count("1") & 1) << 17, 0) + f
 
 
-def while_on_air(a, b):
-    for name, w, rate, ofdm, lsig in (
-        ("24 Mb/s", legacy(24, mpdu(1, 1500)), 0x41, 2 | LEGACY[24][1] << 8, 0),
-        ("MCS 7", ht_sig(7, 0, 1504, 0) + mpdu(1, 1500), 0x42, 2 | CODING[7] << 8, l_sig(7, 0, 1504)),
-    ):
-        for busy in (0, 1, 0, 1):
-            heard(b)
-            n, _, _ = send(a, w, rate, ofdm, lsig, busy=busy)
-            got = [x for x in heard(b) if x["head"][10:16] == ME]
-            words, wrong = struct.unpack("<2I", a.read("aired", 12, 8))
-            print("sample memory written while %s is on air: %d, sent %d, good %d; %d words, %d of them wrong" % (name, busy, n, len(got), words, wrong))
-
-
 def power(a, b):  # only downwards
     print("1500 bytes, good of 50, by the transmit power")
     for dbm in (8, 5, 2, -1):
         a.power(dbm)
-        line, level = "", []
-        for mbps in (24, 36, 48, 54):
+        line, f = "", mpdu(1, 1500)
+        what = [("%d Mb/s" % r, legacy(r, f), 0x41, 2 | LEGACY[r][1] << 8, 0) for r in (24, 36, 48, 54)]
+        what += [("MCS %d" % m, ht_sig(m, 0, 1504, 0) + f, 0x42, 2 | CODING[m] << 8, l_sig(m, 0, 1504)) for m in (3, 4, 5, 6, 7)]
+        for name, *w in what:
             heard(b)
-            send(a, legacy(mbps, mpdu(1, 1500)), 0x41, 2 | LEGACY[mbps][1] << 8, 0)
-            got = [x["dbm"] for x in heard(b) if x["head"][10:16] == ME]
-            level += got
-            line += "  %d Mb/s %2d" % (mbps, len(got))
-        print("  %d dBm:%s, received at %s dBm" % (dbm, line, sorted(level)[len(level) // 2] if level else "?"), flush=True)
+            send(a, *w)
+            line += "  %s %2d" % (name, sum(x["head"][10:16] == ME for x in heard(b)))
+        print("  %d dBm:%s" % (dbm, line), flush=True)
     a.power(DBM)
 
 
-def late(a, b):
-    print("the MAC gets the frame so many us after the start: sent/good of 20; with a word from a register")
-    for name, w, rate, ofdm, lsig in (
-        ("24 Mb/s", legacy(24, mpdu(1, 40)), 0x41, 2 | LEGACY[24][1] << 8, 0),
-        ("6 Mb/s", legacy(6, mpdu(1, 40)), 0x41, 2, 0),
-    ):
-        line = ""
-        for us in (0, 1, 2, 4, 8, 12, 16, 20, 30):
-            heard(b)
-            n, _, _ = send(a, w, rate, ofdm, lsig, count=20, word=16, late=us)
-            line += "  %d: %d/%d" % (us, n, sum(x["head"][10:16] == ME and x["head"][26:28] == b"\x11\x11" for x in heard(b)))
-        print("  " + name + line, flush=True)
+def block_ack(number, good):
+    return legacy(24, struct.pack("<HH6s6sHHQ", 0x94, 0, ME, YOU, 5, number << 4, good))
+
+
+def results(a, b):  # of the answers: how many b gave, how many a heard, and when
+    given, least, most = struct.unpack("<3I", b.read("answers"))
+    began, soonest, latest = struct.unpack("<3I", a.read("gaps"))
+    good = [x for x in heard(a) if x["head"][:1] == b"\x94" and x["head"][10:16] == YOU]
+    us = lambda v, n: "%.1f" % (v / 96) if n else "-"
+    print("   answers given %d, %s to %s us after the end; heard %d good of %d, pause %s to %s us" % (
+        given, us(least, given), us(most, given), len(good), began, us(soonest, began), us(latest, began)), flush=True)
+
+
+def answers(a, b):
+    f = ht_sig(3, 0, 304, 0) + mpdu(1, 300)
+    for late in (0, 2, 4, 5, 6, 8, 12):
+        b.answer_with(block_ack(1, 1).ljust(36, b"\0"), late)
+        heard(a)
+        n, _, _ = send(a, f, 0x42, 2 | CODING[3] << 8, l_sig(3, 0, 304), answered=1, gap=1000)
+        print("frame, MCS 3, answered with a Block Ack at 24 Mb/s, %d us later than possible: sent %d" % (late, n))
+        results(a, b)
 
 
 def parts(a, b, m, sizes):
@@ -189,9 +185,10 @@ def parts(a, b, m, sizes):
     b.write("watch", struct.pack("<I", len(d)))
     b.write("part_count", bytes(4))
     b.write("step_count", bytes(4))
-    n, lo, hi = send(a, ht_sig(m, 0, len(d), 1) + d, 0x42, 2 | CODING[m] << 8, l_sig(m, 0, len(d)), 5, False, 3000)
+    n, lo, hi = send(a, ht_sig(m, 0, len(d), 1) + d, 0x42, 2 | CODING[m] << 8, l_sig(m, 0, len(d)), 5, False, 3000, answered=1)
     time.sleep(0.05)
     print("aggregate made by us, MCS %d of %s, %d bytes: sent %d, %.1f us (%.1f)" % (m, sizes, len(d), n, hi, air_us(m, 0, len(d))))
+    results(a, b)
     seen(b)
 
 
@@ -200,7 +197,7 @@ def seen(b):
     print("  parts seen:", k)
     for i in range(k):
         x = b.read("parts", 72 * i, 72)
-        print("   length %d bytes %d status %04x kind %04x" % struct.unpack("<4H", x[:8]), x[8:48].hex())
+        print("   length %d bytes %d status %04x kind %04x" % struct.unpack("<4H", x[:8]), x[8:56].hex())
     lines(b, "status %04x bytes %4d kind %04x part %04x", lambda x: (x[0], x[2], x[3]))
 
 
@@ -239,6 +236,7 @@ def by_mac(a, b, m, sizes, head=6, after=None):  # the MAC makes the aggregate. 
     print("aggregate made by the MAC, MCS %d of %s, %d bytes, header %d, after %s us: sent %d, %.1f us (%.1f)" % (m, sizes, total, head, after, sent, hi / 96, air_us(m, 0, total)))
     lines(a, "status %04x move %04x aggregate %04x bytes %4d", lambda x: x[:3])
     time.sleep(0.05)
+    results(a, b)
     seen(b)
 
 
@@ -253,19 +251,18 @@ if __name__ == "__main__":
     if b:
         b.start(channel, DBM)
     kinds(a, 2)
-    if b:
-        b.write("all", b"\1\0\0\0")
     singles(a, b)
     if b:
-        b.write("all", bytes(4))
+        a.write("watch", struct.pack("<I", 0xFFFF))  # its trace is that of the transmitter
+        b.write("network", network)
         kinds(b, 1)
+        answers(a, b)
+        b.answer_with(block_ack(0, 0xF).ljust(36, b"\0"), 0)
         for m, sizes in ((0, (100, 100)), (3, (100, 200, 300)), (7, (100, 200, 300, 400))):
             parts(a, b, m, sizes)
-        power(a, b)
-        while_on_air(a, b)
-        late(a, b)
-        send(a, ht_sig(3, 0, 1504, 0) + mpdu(1, 1500), 0x42, 2 | CODING[3] << 8, l_sig(3, 0, 1504), count=1, trace=1)
-        lines(a, "status %04x move %04x aggregate %04x bytes %4d", lambda x: x[:3])
         for head in (6, 0):
             by_mac(a, b, 0, (200, 200), head)
             by_mac(a, b, 3, (200, 300, 400), head)
+            by_mac(a, b, 7, (400, 400, 400, 400), head)
+        b.answer_with(bytes(36), 1000)
+        power(a, b)

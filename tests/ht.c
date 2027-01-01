@@ -5,13 +5,15 @@
 #include "ht_frames.h"
 #include "wifi_mac.h"
 
-enum { BUFFER = 0x100, ROOM = 512, HEAD = 8 };
+enum { BUFFER = 0x100, ROOM = 512, HEAD = 8, PLCP = 6 };
 enum { SIGNAL = MAC_RX_STATUS_SIGNAL_M, HEADER = MAC_RX_STATUS_HEADER_M };
-enum { ELSEWHERE = 16384 };  // in the sample memory
+enum { ANSWER_AT = 16384, ANSWER = 34, CHANGES = 20 };  // Block Ack in the sample memory; bytes; of them known only at the end
 
 CYW_QUEUE(heard_t, heard, 128);
 CYW_SHARED(uint32_t, frame[MOST / 4]);      // to send, from its PLCP header on
-CYW_SHARED(uint32_t, aired[5]);             // times on air, cycles on air: shortest, longest; words written meanwhile, wrong ones
+CYW_SHARED(uint32_t, aired[3]);             // times on air, cycles on air: shortest, longest
+CYW_SHARED(uint32_t, gaps[3]);              // the same for the pause until the answer begins
+CYW_SHARED(uint32_t, answers[3]);           // given; cycles from the end of a frame until it is handed over: shortest, longest
 CYW_SHARED(uint32_t, kinds[16]);           // frames of everybody by RX_KIND: all, good
 CYW_SHARED(part_t, parts[PARTS]);           // of the last aggregate of `watch` bytes
 CYW_SHARED(uint32_t, steps[3 * STEPS]);     // the same: cycles, RX_STATUS and RX_BYTES, RX_KIND and RX_PART
@@ -20,6 +22,8 @@ CYW_SHARED(uint32_t, part_count);
 CYW_SHARED(uint32_t, watch);
 CYW_SHARED(uint32_t, all);                  // 1 = PLCP header and state of every frame, without its contents
 CYW_SHARED(network_t, network);             // our access point, ht.py writes it at run time
+static uint32_t answer_frame[(ANSWER + 3) / 4], answer_late;
+static bool answering;
 static uint32_t tuned, allowed;             // channels; allowed: named by a beacon of `network`, 0 = none yet
 static uint32_t room[(CYW_RX_FRAME + MOST) / 4] __attribute__((aligned(16)));
 static uint32_t crcs[256];
@@ -50,6 +54,7 @@ static uint32_t length(const uint8_t *p, uint32_t kind) {  // with the checksum
 static void store(void) {
     REG16(MAC_RX_TO) = BUFFER;
     REG16(MAC_RX_MOST) = ROOM;
+    REG16(MAC_RX_EXPECT) = PLCP;  // first only this; what follows depends on it
     REG16(MAC_RX_QUEUE) = 0x40;
 }
 
@@ -59,6 +64,60 @@ static uint32_t note(bool on) {  // one line of `steps` if something changed; re
     if (on && step_count < STEPS && (!step_count || p[-2] != a || p[-1] != b))
         p[0] = cyw_cycles(), p[1] = a, p[2] = b, step_count++;
     return s;
+}
+
+// Our access point says with a beacon which channel it is on
+static void learn(const uint8_t *f, uint32_t bytes) {
+    const uint8_t *e = f + 36, *end = f + bytes - 4;
+    bool name = false;
+    if (f[0] != 0x80 || memcmp(f + 16, network.id, 6) || !network.name_bytes)
+        return;
+    for (; e + 2 <= end && e + 2 + e[1] <= end; e += 2 + e[1]) {
+        if (e[0] == 0)
+            name = e[1] == network.name_bytes && !memcmp(e + 2, network.name, e[1]);
+        if (e[0] == 3 && e[1] == 1 && name)
+            allowed = e[2] >= 1 && e[2] <= 11 ? e[2] : 0;
+    }
+}
+
+// The only place that starts the transmitter, and only on the channel of our access point
+static bool go(uint32_t control) {
+    if (!allowed || tuned != allowed) {
+        REG16(MAC_TX_MOVE) = 0;
+        return false;
+    }
+    REG16(MAC_TX_CONTROL) = control;
+    return true;
+}
+
+static void least_most(uint32_t *x, uint32_t v) {  // count, shortest, longest
+    x[1] = !x[0] || v < x[1] ? v : x[1], x[2] = !x[0] || v > x[2] ? v : x[2], x[0]++;
+}
+
+static bool for_us(const uint8_t *f) {  // and from the other board
+    const uint8_t *a = (const uint8_t *)answer_frame + PLCP;
+    return !memcmp(f + 4, a + 10, 6) && !memcmp(f + 10, a + 4, 6);
+}
+
+// A Block Ack, 24 Mb/s, right after a frame that ended at `end`
+static void answer(uint32_t end) {
+    if (!answering)
+        return;
+    while (cyw_cycles() - end < 96 * answer_late) {
+    }
+    mac_put(ANSWER_AT + CHANGES, answer_frame + CHANGES / 4, ANSWER - CHANGES);  // the bitmap
+    mac_ready(ANSWER_AT, ANSWER, true, 0x1002);
+    if (go(MAC_TX_CONTROL_START_M | MAC_TX_CONTROL_CHECKSUM_M))
+        least_most(answers, cyw_cycles() - end);
+    mac_on_air(40, 100);
+}
+
+CYW_CALL(void, answer_with, const uint8_t f[36], uint32_t late_us) {  // late_us: additional, 1000 = no answers
+    memcpy(answer_frame, f, sizeof answer_frame);
+    mac_put(ANSWER_AT, answer_frame, ANSWER);
+    answer_late = late_us;
+    answering = late_us < 1000;
+    answers[0] = 0;
 }
 
 // The parts of an aggregate, each up to ROOM bytes
@@ -88,30 +147,8 @@ static void in_parts(bool on, uint32_t t) {
         REG16(MAC_RX_QUEUE) = 0x40;
     }
     REG16(MAC_RX_EXPECT) = 0;
-}
-
-// Our access point says with a beacon which channel it is on
-static void learn(const uint8_t *f, uint32_t bytes) {
-    const uint8_t *e = f + 36, *end = f + bytes - 4;
-    bool name = false;
-    if (f[0] != 0x80 || memcmp(f + 16, network.id, 6) || !network.name_bytes)
-        return;
-    for (; e + 2 <= end && e + 2 + e[1] <= end; e += 2 + e[1]) {
-        if (e[0] == 0)
-            name = e[1] == network.name_bytes && !memcmp(e + 2, network.name, e[1]);
-        if (e[0] == 3 && e[1] == 1 && name)
-            allowed = e[2] >= 1 && e[2] <= 11 ? e[2] : 0;
-    }
-}
-
-// The only place that starts the transmitter, and only on the channel of our access point
-static bool go(uint32_t control) {
-    if (!allowed || tuned != allowed) {
-        REG16(MAC_TX_MOVE) = 0;
-        return false;
-    }
-    REG16(MAC_TX_CONTROL) = control;
-    return true;
+    if (on && part_count && for_us(parts[0].raw + HEAD))
+        answer(cyw_cycles());
 }
 
 static void hear(void) {
@@ -120,12 +157,14 @@ static void hear(void) {
     uint32_t t = cyw_time_us(), s;
     while (((s = REG16(MAC_RX_STATUS)) & (SIGNAL | HEADER)) == SIGNAL) {
     }
-    if (!(s & SIGNAL))
+    if (!(s & SIGNAL)) {
+        kinds[14]++;  // no PLCP header came
         return;
-    store();
-    while (REG16(MAC_RX_BYTES) < 8 && REG16(MAC_RX_STATUS) & SIGNAL) {
     }
-    from_shared(w, 8);
+    store();
+    while (REG16(MAC_RX_BYTES) < PLCP && REG16(MAC_RX_STATUS) & SIGNAL) {
+    }
+    from_shared(w, HEAD);
     h.us = t, h.kind = REG16(MAC_RX_KIND), h.part = REG16(MAC_RX_PART);
     memcpy(h.plcp, (uint8_t *)w + 2, 6);
     uint32_t kind = h.kind >> 10 & 7, bytes = length(h.plcp, kind), got;
@@ -135,14 +174,21 @@ static void hear(void) {
         mac_drop();
         return;
     }
+    REG16(MAC_RX_EXPECT) = 0;  // all of it
     bool dma = HEAD + bytes > ROOM && bytes <= MOST;
     while (dma && REG16(MAC_RX_BYTES) < 48 && REG16(MAC_RX_STATUS) & SIGNAL) {
     }
     if (dma)
-        cyw_rx_go_on();
+        cyw_rx_go_on(room, sizeof room);
     while (REG16(MAC_RX_STATUS) & SIGNAL && cyw_time_us() - t < 25000) {
     }
+    got = cyw_cycles();
     h.status = REG16(MAC_RX_STATUS), h.bytes = REG16(MAC_RX_BYTES);
+    if (answering && !dma && kind) {  // to frames for the address in the answer, as its sender
+        from_shared(w, HEAD + 16);
+        if (h.bytes == PLCP + bytes && for_us((uint8_t *)w + HEAD))
+            answer(got);
+    }
     h.dbm = REG16(MAC_RX_RSSI);
     const uint8_t *f = (const uint8_t *)w + HEAD;
     h.good = false;
@@ -153,7 +199,7 @@ static void hear(void) {
         if (cyw_time_us() - got < 80)
             f = (const uint8_t *)room + CYW_RX_FRAME;
         else
-            cyw_rx_start(room, sizeof room);
+            cyw_rx_start();
     } else if (HEAD + bytes <= ROOM)
         from_shared(w, HEAD + bytes);
     if (bytes >= 14 && bytes <= MOST)
@@ -192,7 +238,7 @@ CYW_CALL(int, start, uint32_t channel, int dbm) {
             v = v >> 1 ^ (v & 1 ? 0xedb88320u : 0);
         crcs[i] = v;
     }
-    cyw_rx_start(room, sizeof room);
+    cyw_rx_start();
     mac_setup();
     mac_timing();
     cyw_radio_power(dbm > 10 ? 10 : dbm);
@@ -222,13 +268,19 @@ static void watch_air(void) {  // lines of `steps`: cycles, TX_STATUS and TX_MOV
     }
 }
 
+static void wait_answer(void) {  // a frame of ours has just ended
+    uint32_t c = cyw_cycles();
+    while (!(REG16(MAC_RX_STATUS) & SIGNAL) && cyw_cycles() - c < 96 * 60) {
+    }
+    if (REG16(MAC_RX_STATUS) & SIGNAL) {
+        least_most(gaps, cyw_cycles() - c);
+        hear();
+    }
+}
+
 // `frame`, count times, each when the channel is free. Returns how often, -1 = not allowed on this channel
 CYW_CALL(int, send, const send_t *s) {
-    aired[0] = aired[2] = aired[3] = aired[4] = 0, aired[1] = ~0u;
-    REG16(MAC_TX_REPLACE_LOW) = s->word && s->word < 16 ? 1 << s->word : 0;
-    if (s->word)
-        REG16(MAC_TX_WORD_BITS + 2 * s->word) = 0xffff;
-    REG16(MAC_TX_REPLACE_HIGH) = s->word >= 16 ? 1 << (s->word - 16) : 0;
+    aired[0] = gaps[0] = 0;
     mac_put(0, frame, 6 + s->bytes);
     for (uint32_t n = 0; n < s->count; n++) {
         uint32_t t = cyw_time_us();
@@ -241,17 +293,10 @@ CYW_CALL(int, send, const send_t *s) {
             mac_ready(0, 6 + s->bytes, true, s->ofdm);
             REG16(MAC_TX_RATE) = s->rate;
             REG16(MAC_TX_LSIG) = s->lsig;
-            if (s->word)
-                REG16(MAC_TX_WORD + 2 * s->word) = 0x1111;
-            if (s->late_us)
-                REG16(MAC_TX_MOVE) = 0;
+            REG16(MAC_TX_LSIG_RATE) = 0xb;
             if (!go(s->control))
                 return -1;
             uint32_t a = cyw_time_us(), c;
-            if (s->late_us) {
-                cyw_wait_us(s->late_us);
-                REG16(MAC_TX_MOVE) = 0x826;
-            }
             while (!(REG16(MAC_TX_STATUS) & MAC_TX_STATUS_ON_AIR_M) && cyw_time_us() - a < 20) {
             }
             if (!(REG16(MAC_TX_STATUS) & MAC_TX_STATUS_ON_AIR_M)) {
@@ -259,29 +304,17 @@ CYW_CALL(int, send, const send_t *s) {
                 continue;
             }
             c = cyw_cycles();
-            if (s->trace && !n)
-                watch_air();
-            uint32_t k = 0;
-            for (; s->busy && k < 1000 && REG16(MAC_TX_STATUS) & MAC_TX_STATUS_ON_AIR_M; k++) {
-                REG32(MAC_SAMPLE_ADDR) = ELSEWHERE + 4 * k;
-                REG32(MAC_SAMPLE_DATA) = n * 0x10001 ^ k * 0x9e3779b9;
-            }
-            aired[3] += k;
             while (REG16(MAC_TX_STATUS) & MAC_TX_STATUS_ON_AIR_M && cyw_time_us() - a < 20000) {
             }
             c = cyw_cycles() - c;
-            while (k--) {
-                REG32(MAC_SAMPLE_ADDR) = ELSEWHERE + 4 * k;
-                aired[4] += REG32(MAC_SAMPLE_DATA) != (n * 0x10001 ^ k * 0x9e3779b9);
-            }
-            aired[0]++;
-            aired[1] = c < aired[1] ? c : aired[1], aired[2] = c > aired[2] ? c : aired[2];
+            least_most(aired, c);
+            if (s->answered)
+                wait_answer();
             break;
         } while (cyw_time_us() - t < 50000);
         cyw_wait_us(s->gap_us);
     }
     REG16(MAC_TX_LSIG) = 0;
-    REG16(MAC_TX_REPLACE_LOW) = REG16(MAC_TX_REPLACE_HIGH) = 0;
     return aired[0];
 }
 
@@ -296,7 +329,7 @@ static void part(const send_parts_t *s, uint32_t i) {  // the MAC puts the delim
 
 // An aggregate that the MAC puts together from frames in the sample memory
 CYW_CALL(int, send_parts, const send_parts_t *s) {
-    aired[0] = aired[2] = 0, aired[1] = ~0u;
+    aired[0] = gaps[0] = 0;
     for (uint32_t i = 0; i < s->parts; i++)
         mac_put(s->at[i], frame + s->at[i] / 4, s->bytes[i]);
     for (uint32_t n = 0; n < s->count; n++) {
@@ -311,6 +344,7 @@ CYW_CALL(int, send_parts, const send_parts_t *s) {
         REG16(MAC_TX_RATE) = s->rate;
         REG16(MAC_TX_OFDM) = s->ofdm;
         REG16(MAC_TX_LSIG) = s->lsig;
+        REG16(MAC_TX_LSIG_RATE) = 0xb;
         part(s, 0);
         if (!go(MAC_TX_CONTROL_START_M | MAC_TX_CONTROL_LISTEN_M | MAC_TX_CONTROL_CHECKSUM_M)) {
             cyw_unlock(lock);
@@ -330,8 +364,8 @@ CYW_CALL(int, send_parts, const send_parts_t *s) {
             while (REG16(MAC_TX_STATUS) & MAC_TX_STATUS_ON_AIR_M && cyw_time_us() - a < 6000) {
             }
             c = cyw_cycles() - c;
-            aired[0]++;
-            aired[1] = c < aired[1] ? c : aired[1], aired[2] = c > aired[2] ? c : aired[2];
+            least_most(aired, c);
+            wait_answer();
         } else
             REG16(MAC_TX_CONTROL) = 0;
         cyw_unlock(lock);

@@ -131,7 +131,8 @@ MAC,0x50c,TX_RATE,,,"0x40 = 1 to 11 Mb/s, 0x41 = OFDM; the data rate is set in t
 MAC,0x50c,TX_RATE,1:0,KIND,"0 = 1 to 11 Mb/s, 1 = OFDM, 2 = HT",public,brcmsmac
 MAC,0x50c,TX_RATE,4,SHORT,short preamble at 2 to 11 Mb/s; HT frames without the old header (greenfield),public,brcmsmac
 MAC,0x50e,TX_STATUS,7,ON_AIR,a frame is being transmitted,measured,PicoPad; Pico 2 W
-MAC,0x512,TX_LSIG,,,"HT frames: length in the old header (L-SIG), so that old devices wait: 3 * (4 + data symbols of 4 us) - 3",public,brcmsmac (txe_mmplcp1); microcode 7.95.49
+MAC,0x510,TX_LSIG_RATE,3:0,CODE,"HT frames: rate in the old header, 0xb = 6 Mb/s. Without it no receiver takes the frame; 0 after reset",measured,brcmsmac (txe_mmplcp0); Pico W
+MAC,0x512,TX_LSIG,,,"HT frames: length in the old header (L-SIG), so that old devices wait: 3 * (4 + data symbols of 4 us) - 3",measured,brcmsmac (txe_mmplcp1); Pico W
 MAC,0x514,TX_OFDM,,,"OFDM settings: 2, bits 10:8 = coding rate (0 = 1/2, 1 = 2/3, 2 = 3/4, 4 = 5/6), 13:11 = BPSK, QPSK, 16-QAM, 64-QAM",measured,Pico 2 W
 MAC,0x54c,TX_FROM,,,"address of the frame in the sample memory, in 32-bit words",measured,PicoPad
 MAC,0x552,CAPTURE_START,,,first word of the capture,measured,PicoPad
