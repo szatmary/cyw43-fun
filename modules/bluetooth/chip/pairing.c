@@ -17,6 +17,7 @@ static struct {
     bd_addr_t address;
     bool ends;  // at end_ms
     uint32_t end_ms;
+    bool paired;  // classic: done, but the key and the encryption are still to come
 } links[LINKS];
 
 static uint32_t failures, failed_ms;
@@ -96,7 +97,7 @@ static void connected(hci_con_handle_t handle, const bd_addr_t address, uint8_t 
         links[i].used = true;
         links[i].classic = classic;
         links[i].asks = ASKS_NOTHING;
-        links[i].ends = false;
+        links[i].ends = links[i].paired = false;
         links[i].handle = handle;
         links[i].address_type = address_type;
         memcpy(links[i].address, address, 6);
@@ -148,12 +149,21 @@ static void on_classic(uint8_t *p) {
         pairing_starts(link_of(gap_event_pairing_started_get_con_handle(p)));
         return;
     case GAP_EVENT_PAIRING_COMPLETE:
-        pairing_ended(link_of(gap_event_pairing_complete_get_con_handle(p)), gap_event_pairing_complete_get_status(p));
+        i = link_of(gap_event_pairing_complete_get_con_handle(p));
+        if (i >= 0 && !gap_event_pairing_complete_get_status(p))
+            links[i].paired = true;
+        else
+            pairing_ended(i, gap_event_pairing_complete_get_status(p));
         return;
     case HCI_EVENT_ENCRYPTION_CHANGE:
         i = link_of(hci_event_encryption_change_get_connection_handle(p));
-        if (i >= 0 && links[i].classic)
+        if (i < 0 || !links[i].classic)
+            return;
+        if (links[i].paired)
+            pairing_ended(i, hci_event_encryption_change_get_status(p));
+        else
             tell(i, CYW_BT_ENCRYPTED, hci_event_encryption_change_get_status(p), 0);
+        links[i].paired = false;
         return;
     }
 }

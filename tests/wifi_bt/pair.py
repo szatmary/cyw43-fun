@@ -338,6 +338,7 @@ def case_classic():
     chip.expect(r"paired: link \d classic, error 0x00, authenticated 1")
     use_serial_port()
     peer.send("C\n")  # with the keys
+    chip.expect(r"encrypted: link \d classic, error 0x00, authenticated 1", 20)
     use_serial_port()
 
 
@@ -395,7 +396,10 @@ for name, case in todo:
     at = [len(b.text) for b in boards]
     try:
         case()
-        print("ok:", name, flush=True)
+        chip.send("h")
+        longest, before = chip.expect(r"longest round (\d+) us, before the start was over (\d+) us").groups()
+        chip.expect("END")
+        print(f"ok: {name}, longest round {before} us during the last start, {longest} us after it", flush=True)
     except AssertionError as e:
         failed += 1
         print("FAILED:", name, e)
