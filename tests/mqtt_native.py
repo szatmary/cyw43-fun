@@ -3,10 +3,13 @@
 Needs a C compiler with AddressSanitizer. The broker is in this file; mosquitto is used too if it is installed."""
 
 from collections import deque
+import contextlib
+import errno
 import os
 from pathlib import Path
 import queue
 import random
+import select
 import shutil
 import socket
 import subprocess
@@ -18,6 +21,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 LIMIT = 20  # seconds, for everything that should happen soon
 TIMEOUT, CUT, PROTOCOL, CLIENT_ID, UNAVAILABLE, ACCESS = range(1, 7)  # mqtt_error_t
+REPLY_MS = 1500  # of the whole client, shorter than normal
 QOS1, RETAIN, AGAIN, TOO_BIG = 1, 2, 4, 8  # flags of a message
 
 
@@ -25,11 +29,16 @@ def setUpModule():
     global folder, program
     folder = tempfile.TemporaryDirectory()
     program = Path(folder.name) / "mqtt_native"
-    engine = ROOT / "modules/net/mqtt"
+    net = ROOT / "modules/net"
+    engine, pc = net / "mqtt", ROOT / "tests/pc"
     sources = [p for p in engine.glob("*.c") if p.name != "mqtt.c"]  # that one needs the chip
-    subprocess.run(["cc", "-std=gnu11", "-g", "-O1", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
-                    "-fno-sanitize-recover=all", f"-I{engine}", ROOT / "tests/mqtt_native.c", *sources,
-                    "-o", program], check=True)
+    compiler = ["cc", "-std=gnu11", "-g", "-O1", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+                "-fno-sanitize-recover=all", f"-I{engine}"]
+    subprocess.run([*compiler, ROOT / "tests/mqtt_native.c", *sources, "-o", program], check=True)
+    flags = ["-DCYW_NET_MQTT=1", "-DCYW_NET_RX_BYTES=4096", f"-DMQTT_REPLY_MS={REPLY_MS}", "-Wno-unused-parameter",
+             "-Wno-sign-compare", f"-I{pc}", f"-I{net}"]
+    subprocess.run([*compiler, *flags, ROOT / "tests/mqtt/program.c", engine / "mqtt.c", *sources, *pc.glob("*.c"),
+                    net / "others.c", net / "chip/ping.c", "-o", folder.name + "/client"], check=True)
 
 
 def tearDownModule():
@@ -455,7 +464,7 @@ class Messages(Test):
                 self.assertEqual(peer.packet(), (0x40, number(1 + i)))
 
     def test_backpressure(self):
-        e, peer = self.connected(keep_alive=10)
+        e, peer = self.connected()
         count, size = 3000, 900
         sender = threading.Thread(target=lambda: [peer.send(publish("x", number(i) * (size // 2), 1, 1 + i))
                                                   for i in range(count)])
@@ -463,9 +472,8 @@ class Messages(Test):
         e.until(lambda s: s[2] < 200)
         time.sleep(0.2)
         self.assertTrue(sender.is_alive())  # 2.7 MB do not fit in the buffers of the PC
-        for _ in range(4):  # silence of a broker that has to wait is no failure, and we go on with pings
+        for _ in range(4):  # silence of a broker that has to wait is no failure
             e.do("time", 9000)
-            self.assertEqual(peer.packet(), PINGREQ)
         self.assertEqual(e.status()[:2], (1, 0))
         e.do("read", count)
         for i in range(count):
@@ -482,38 +490,13 @@ class Messages(Test):
         e.do("close")
         peer.send(publish("later", bytes(5000), 1, 10))
         for i in range(10):
-            peer.puback(peer.message()[2])
+            self.assertEqual(peer.message()[1], bytes([i]))
         self.assertEqual(peer.packet(), DISCONNECT)
         self.assertEqual(e.event("closed"), ["0"])
         self.assertRaises((EOFError, ConnectionError), peer.packet)
 
 
 class Failures(Test):
-    def test_keep_alive(self):
-        e, peer = self.connected(keep_alive=20)
-        for _ in range(3):
-            e.do("time", 14999)
-            self.assertTrue(peer.silent())
-            e.do("time", 1)
-            self.assertEqual(peer.packet(), PINGREQ)
-            peer.send(packet(0xD0))
-            time.sleep(0.05)
-        e.do("time", 15000)
-        self.assertEqual(peer.packet(), PINGREQ)
-        e.do("time", 14999)
-        self.assertEqual(e.status()[1], 0)
-        e.do("time", 1)
-        self.assertEqual(e.event("failed"), [str(TIMEOUT)])
-
-    def test_dead_broker_while_sending(self):
-        """Messages with QoS 0 replace our pings, but not the sign of life of the broker"""
-        e, peer = self.connected(keep_alive=20)
-        for _ in range(5):
-            e.do("time", 4000)
-            e.publish("x", b"")
-            e.status()
-        self.assertEqual([peer.packet()[0] for _ in range(5)].count(0xC0), 1)
-
     def test_lost_acknowledgement(self):
         e, peer = self.connected(persistent=1)
         e.publish("t", b"zero", 0)
@@ -693,6 +676,230 @@ class Together(Test):
         self.exchange(e, 300, 3)
         e.do("close")
         e.event("closed")
+
+
+class Client:
+    """tests/mqtt/program.c: one call after the other"""
+
+    def __init__(self, port, slow=0):
+        env = {**os.environ, "SLOW": str(slow)} if slow else None
+        self.port = port
+        self.p = subprocess.Popen([folder.name + "/client"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env)
+
+    def begin(self, *words):
+        self.p.stdin.write(" ".join(map(str, words)) + "\n")
+        self.p.stdin.flush()
+
+    def finish(self):
+        """The result, or the error"""
+        first, *message = self.p.stdout.readline().rstrip("\n").split("\t")
+        number, why = first.split(" ", 1)
+        if message:
+            return message[0], bytes.fromhex(message[2]) if int(number) >= 0 else why
+        return int(number) if int(number) >= 0 else why
+
+    def do(self, *words):
+        self.begin(*words)
+        return self.finish()
+
+    def end(self):
+        self.p.stdin.close()
+        code = self.p.wait(LIMIT)
+        self.p.stdout.close()
+        assert not code, code
+
+
+def pattern(n):
+    return bytes((n + i % 251) & 255 for i in range(n))
+
+
+class Whole(unittest.TestCase):
+    """The calls of cyw_mqtt.h, and the pings that the chip sends alone"""
+
+    def setUp(self):
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.listener.settimeout(LIMIT)
+        self.addCleanup(self.listener.close)
+
+    def client(self, slow=0):
+        c = Client(self.listener.getsockname()[1], slow)
+        self.addCleanup(c.end)
+        return c
+
+    def connected(self, keep=60, persistent=0):
+        c = self.client()
+        c.begin("open", c.port, keep, persistent)
+        peer = Peer(self.listener)
+        self.addCleanup(peer.close)
+        peer.accept()
+        return c, c.finish(), peer
+
+    def test_echo(self):
+        for slow in 0, 100:
+            broker = Broker(self.listener)
+            c = self.client(slow)
+            fd = c.do("open", c.port, 60, 0)
+            self.assertEqual(c.do("subscribe", fd, "echo/#", 1), 1)
+            sizes = [0, 1, 1000, 2500, 4080, 5] * 5
+            for n in sizes:
+                self.assertEqual(c.do("publish", fd, "echo/x", n, 1), 0)
+                self.assertEqual(c.do("receive", fd), ("echo/x", pattern(n)))
+            self.assertEqual(c.do("flush", fd), 0)
+            self.assertEqual(c.do("close", fd), 0)
+            c.do("busy", 300)
+            broker.join(LIMIT)
+            self.assertFalse(broker.is_alive() or broker.failed)
+            self.assertEqual(len(broker.got), len(sizes))
+
+    def test_pings_while_busy(self):
+        c, fd, peer = self.connected(keep=1)
+        c.begin("busy", 4000)
+        for _ in range(4):
+            self.assertEqual(peer.packet(), PINGREQ)
+            peer.send(packet(0xD0))
+        self.assertEqual(c.finish(), 0)
+        peer.send(publish("x", b"there?"))
+        self.assertEqual(c.do("receive", fd), ("x", b"there?"))
+
+    def test_pings_with_full_ring(self):
+        """Nobody reads, so the broker cannot answer. What it sends before its PINGRESP waits too"""
+        c, fd, peer = self.connected(keep=1)
+        count = 3000
+        sender = threading.Thread(target=lambda: [peer.send(publish("x", number(i) * 450)) for i in range(count)])
+        sender.start()
+        c.begin("busy", 5000)
+        for _ in range(5):
+            self.assertEqual(peer.packet(), PINGREQ)
+        self.assertEqual(c.finish(), 0)
+        self.assertTrue(sender.is_alive())
+        for i in range(count):
+            self.assertEqual(c.do("receive", fd), ("x", number(i) * 450))
+        sender.join()
+
+    def test_dead_broker(self):
+        c, fd, peer = self.connected(keep=1)
+        self.assertEqual(c.do("busy", 4000), 0)
+        pings = 0
+        with self.assertRaises((EOFError, ConnectionError)):
+            while True:
+                self.assertEqual(peer.packet(), PINGREQ)
+                pings += 1
+        self.assertIn(pings, (2, 3))
+        self.assertEqual(c.do("receive", fd), os.strerror(errno.ETIMEDOUT))
+        c, fd, peer = self.connected(keep=1)
+        start = time.monotonic()
+        self.assertEqual(c.do("receive", fd), os.strerror(errno.ETIMEDOUT))  # the same while it waits
+        self.assertAlmostEqual(time.monotonic() - start, 0.75 + REPLY_MS / 1000, delta=0.5)
+
+    def test_silent_broker_while_sending(self):
+        """Messages with QoS 0 replace our pings, but not the sign of life of the broker"""
+        c, fd, peer = self.connected(keep=1)
+        kinds = []
+        for _ in range(10):
+            self.assertEqual(c.do("publish", fd, "x", 10, 0), 0)
+            c.do("busy", 100)
+        for _ in range(11):
+            kinds.append(peer.packet()[0])
+        self.assertEqual(kinds.count(0xC0), 1)
+
+    def test_no_ping_inside_of_a_packet(self):
+        """The longest message has a few bytes more than the ring. They only go out with the next call"""
+        c, fd, peer = self.connected(keep=1)
+        most = 4096 - 4 - 1
+        self.assertEqual(c.do("publish", fd, "x", most + 1, 0), os.strerror(errno.EMSGSIZE))
+        self.assertEqual(c.do("publish", fd, "x", most, 0), 0)
+        c.do("busy", 1200)
+        self.assertEqual(c.do("flush", fd), 0)
+        c.do("busy", 300)
+        self.assertEqual(peer.message()[1], pattern(most))
+        self.assertEqual(peer.packet(), PINGREQ)
+
+    def test_late_look(self):
+        """The acknowledgement came long before the program looks"""
+        c, fd, peer = self.connected()
+        self.assertEqual(c.do("publish", fd, "x", 10, 1), 0)
+        peer.puback(peer.message()[2])
+        c.do("busy", REPLY_MS + 500)
+        self.assertEqual(c.do("flush", fd), 0)
+
+    def test_close_and_nothing_more(self):
+        """The chip alone takes the rest to the broker, and answers that come do not break the connection"""
+        c, fd, peer = self.connected()
+        for i in range(8):
+            self.assertEqual(c.do("publish", fd, "x", 300 + i, 1), 0)
+        peer.send(publish("unread", bytes(3000)))
+        self.assertEqual(c.do("close", fd), 0)
+        c.begin("busy", 1000)
+        for i in range(8):
+            _, data, id, _ = peer.message()
+            self.assertEqual(data, pattern(300 + i))
+            with contextlib.suppress(ConnectionError):  # the PC, unlike lwIP, refuses what comes after its end
+                peer.puback(id)
+        self.assertEqual(peer.packet(), DISCONNECT)
+        self.assertRaises((EOFError, ConnectionError), peer.packet)
+        self.assertEqual(c.finish(), 0)
+        self.assertEqual(c.do("receive", fd), os.strerror(errno.EBADF))
+
+    def test_close_with_many_waiting(self):
+        """More messages than may be without an acknowledgement at a time"""
+        c, fd, peer = self.connected()
+        for i in range(14):
+            self.assertEqual(c.do("publish", fd, "x", i, 1), 0)
+        self.assertEqual([peer.message()[1] for i in range(8)], [pattern(i) for i in range(8)])
+        self.assertTrue(peer.silent())
+        self.assertEqual(c.do("close", fd), 0)
+        self.assertEqual([peer.message()[1] for i in range(8, 14)], [pattern(i) for i in range(8, 14)])
+        self.assertEqual(peer.packet(), DISCONNECT)
+
+    def test_reconnect(self):
+        c, fd, peer = self.connected(persistent=1)
+        for n in 20, 30:
+            self.assertEqual(c.do("publish", fd, "x", n, 1), 0)
+        ids = [peer.message()[2] for _ in range(2)]
+        peer.puback(ids[0])
+        peer.send(publish("x", b"before") + publish("x", b"half")[:-2])
+        time.sleep(0.1)
+        self.assertEqual(c.do("events", fd) & select.POLLIN, select.POLLIN)
+        peer.close()
+        self.assertEqual(c.do("receive", fd), ("x", b"before"))
+        self.assertEqual(c.do("receive", fd), os.strerror(errno.ECONNRESET))
+        self.assertEqual(c.do("publish", fd, "x", 1, 1), os.strerror(errno.ECONNRESET))
+        for nonblock in 0, 1:
+            c.do("nonblock", fd, nonblock)
+            c.begin("reconnect", fd)
+            peer = Peer(self.listener)
+            self.addCleanup(peer.close)
+            if nonblock:
+                self.assertEqual(c.finish(), os.strerror(errno.EINPROGRESS))
+                c.begin("busy", 200)
+                c.begin("reconnect", fd)
+                self.assertEqual(c.finish(), 0)
+                self.assertEqual(c.finish(), os.strerror(errno.EINPROGRESS))
+            peer.accept(session=True)
+            if nonblock:
+                time.sleep(0.1)
+                c.begin("reconnect", fd)
+            self.assertEqual(c.finish(), 1)
+            c.do("events", fd)
+            self.assertEqual(peer.message(), ("x", pattern(30), ids[1], True))
+            peer.send(publish("x", b"after"))
+            time.sleep(0.1)
+            self.assertEqual(c.do("receive", fd), ("x", b"after"))
+            peer.close()
+            time.sleep(0.1)
+            self.assertEqual(c.do("receive", fd), os.strerror(errno.ECONNRESET))
+
+    def test_refused(self):
+        self.listener.close()
+        c = Client(self.listener_port())
+        self.addCleanup(c.end)
+        for _ in range(3):  # no place stays in use
+            self.assertEqual(c.do("open", c.port, 60, 0), os.strerror(errno.ECONNREFUSED))
+
+    @staticmethod
+    def listener_port():
+        with socket.create_server(("127.0.0.1", 0)) as s:
+            return s.getsockname()[1]
 
 
 if __name__ == "__main__":

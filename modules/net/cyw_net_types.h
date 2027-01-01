@@ -4,7 +4,6 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "homekit/homekit_record.h"
-#include "mqtt/mqtt_record.h"
 
 #ifdef CYW_NET_TLS
 #ifndef CYW_NET_TLS_CONNECTIONS
@@ -94,11 +93,9 @@ typedef struct {
     uint16_t local_port, remote_port;  // host byte order
     uint32_t rx_start;         // an accepted socket is read from here
     uint32_t lost;             // UDP datagrams that did not fit
-    uint32_t head;             // MQTT: 0 = not connected, 2 = the broker has the subscriptions
-                               // ESPHome: clients that get the states
+    uint32_t head;             // ESPHome: clients that get the states
                                // HomeKit: bits HOMEKIT_HAS_...
-    uint32_t reply;            // MQTT: subscription << 16 | its answer
-                               // HomeKit: 1 = paired
+    uint32_t reply;            // HomeKit: 1 = paired
 } net_status_t;
 
 // Written by the Pico
@@ -106,6 +103,10 @@ typedef struct {
     uint32_t spare;  // 1: the chip may give the connection up when a new one needs its place. Before rx_out, so that it
                      // never gives up one of which the Pico has just read a part of a request
     uint32_t rx_out, tx_in;
+#ifdef CYW_NET_MQTT
+    uint32_t whole;  // up to here there are whole packets, so a ping may stand there, see chip/ping.h. In whatever order
+                     // the chip sees this and tx_in change, they are only equal to what it has sent if that is true
+#endif
 } net_control_t;
 
 // Before each UDP datagram in a ring; the data is filled up to 4 bytes

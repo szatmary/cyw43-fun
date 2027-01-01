@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT
-// Inside of the chip program: what net.c shares with the protocols on top of TCP (mqtt.c ...).
+// Inside of the chip program: what net.c shares with the protocols on top of TCP (homekit.c ...).
 #pragma once
 #include "cyw_chip.h"
 #include "lwip/netif.h"
 #include "lwip/tcp.h"
 #include "lwip/udp.h"
 #include "../cyw_net_types.h"
+#include "ping.h"
 
 // A protocol between a connection and the rings. All functions run in the main loop.
 typedef struct {
@@ -33,7 +34,6 @@ typedef struct {
     const net_protocol_t *protocol;  // NULL = the plain bytes
 #ifdef CYW_NET_TLS
     struct net_tls *tls;         // NULL = without
-    uint32_t room;               // for the plain text of a protocol, from net_window()
 #endif
     union {
         struct tcp_pcb *tcp;
@@ -45,6 +45,9 @@ typedef struct {
     uint32_t unacked;   // bytes from net_write() not acknowledged yet. lwIP may need them in the ring
     uint32_t closes_at;  // 0 = not closing
     uint32_t spare_since;
+#ifdef CYW_NET_MQTT
+    net_ping_t ping;
+#endif
 } net_socket_t;
 
 extern net_socket_t sockets[CYW_NET_SOCKETS];
@@ -66,7 +69,7 @@ int net_error(err_t e);
 bool net_used(uint32_t i);                // the Pico may use it
 void net_ring_put(int i, uint32_t count, const void *data, uint32_t bytes);  // into the receive ring
 
-// What a protocol uses of a connection, the same with and without TLS
+// What a protocol uses of a connection
 void net_window(int i, uint32_t room);    // free bytes of the receive ring
 uint32_t net_writable(int i);             // net_write() takes so many bytes now
 bool net_write(int i, const void *data, uint32_t bytes, uint8_t flags);  // false = not now
@@ -76,11 +79,8 @@ void net_end(int i);                      // sends our FIN once
 void net_over(int i, int error);          // lwIP has no connection any more
 void net_give_up(int i, int error);       // resets it
 void net_finish(int i, bool reset);       // closes it when everything is acknowledged. Call it in every round
-int net_connect(int i, uint32_t ip, uint32_t port);
-int net_renew(int i);                     // a new connection for a socket whose last one ended
 
 // What TLS uses of it
-void net_received(int i, const uint8_t *data, uint32_t bytes);  // not more than net_window() said
 void net_ended(int i);                    // the other side sends no more
 
 // ---- TLS between TCP and all of this (tls.c) -----------------------------------------------------
@@ -95,13 +95,22 @@ static inline bool net_tls(int i) {  // so the calls of the functions below go a
 }
 #endif
 
+// After close() the other side still answers the last messages. For plain bytes that would be a reason for a reset; with a
+// ping the Pico has said that it may close before it has all answers
+static inline bool net_swallows(int i) {
+#ifdef CYW_NET_MQTT
+    return status[i].state == NET_CLOSING && sockets[i].ping.every_ms;
+#else
+    return false;
+#endif
+}
+
 // Only for sockets with net_tls()
 void tls_connected(int i);                  // TCP is
 err_t tls_received(int i, struct pbuf *b);  // takes it. NULL = the end
 uint32_t tls_acknowledged(int i, uint32_t bytes);  // gives how many bytes from net_write() that were
 void tls_round(int i);                      // before the round of what is above. Can end the connection
 bool tls_busy(int i);                       // another round can do something at once
-void tls_window(int i, uint32_t room);
 uint32_t tls_uncollected(int i);            // text in the ring that the Pico has not read, genuine or not
 uint32_t tls_room(int i);
 void tls_write(int i, const void *data, uint32_t bytes);  // takes what tls_room() says

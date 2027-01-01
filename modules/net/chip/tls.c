@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // TLS between TCP and what is above it, see "TLS" in ../DESIGN.md. BearSSL does the handshake, tls_record.c the rest.
-// net.c calls this for sockets with a name from tls_name(); HTTP, MQTT and the plain sockets only see plain text.
+// net.c calls this for sockets with a name from tls_name(); what is above it only sees plain text.
 #include "net.h"
 #include "clock.h"
 #include "lwip/priv/tcp_priv.h"
@@ -50,11 +50,6 @@ typedef struct net_tls {
     uint32_t filled;         // text in out[]
     uint32_t at, left;       // a finished record there, and what TCP does not have of it
     uint8_t out[TLS_BEFORE + TEXT_BYTES + TLS_AFTER];  // BearSSL has it in the handshake
-#if TLS_KEEPS  // whole records, for protocols that run in the chip
-    uint32_t kept, kept_out;
-    bool kept_sure;
-    uint8_t keep[TLS_RECORD_MAX];
-#endif
 } link_t;
 static link_t links[CYW_NET_TLS_CONNECTIONS];
 
@@ -267,70 +262,31 @@ static bool send_record(int i) {
 }
 
 static uint32_t ring_room(int i) {
-    return CYW_NET_RX_BYTES - tls_uncollected(i);
+    return CYW_NET_RX_BYTES - (net_swallows(i) ? 0 : tls_uncollected(i));
 }
-
-#if TLS_KEEPS
-static uint32_t text_room(int i) {
-    return sockets[i].protocol ? TLS_RECORD_MAX - link_of(i)->kept : ring_room(i);
-}
-
-static bool give_kept(int i) {
-    link_t *l = link_of(i);
-    uint32_t n = LWIP_MIN(l->kept - l->kept_out, sockets[i].room);
-    if (n)
-        net_received(i, l->keep + l->kept_out, n);
-    sockets[i].room -= n;
-    l->kept_out += n;
-    if (l->kept_out < l->kept)
-        return n;
-    l->kept = l->kept_out = 0;
-    l->kept_sure = false;
-    return true;
-}
-#else
-static uint32_t text_room(int i) {
-    return ring_room(i);
-}
-#endif
 
 // Text goes into the ring at once. The Pico may use it when rx_in gets there
 static void give_text(int i, const uint8_t *data, uint32_t bytes) {
-#if TLS_KEEPS
-    if (sockets[i].protocol) {
-        memcpy(link_of(i)->keep + link_of(i)->kept, data, bytes);
-        link_of(i)->kept += bytes;
-        return;
-    }
-#endif
     net_ring_put(i, status[i].rx_ahead, data, bytes);
     publish();
     status[i].rx_ahead += bytes;
 }
 
 static void text_is_genuine(int i) {
-#if TLS_KEEPS
-    if (sockets[i].protocol) {
-        link_of(i)->kept_sure = true;
-        return;
-    }
-#endif
     publish();
     status[i].rx_in = status[i].rx_ahead;
 }
 
 static bool take_text(int i) {
     link_t *l = link_of(i);
-#if TLS_KEEPS
-    if (l->kept_sure)
-        return give_kept(i);
-#endif
     if (!l->queue || l->peer_goodbye || l->unread)
         return false;
     uint32_t n;
     uint8_t *data = packet(l, &n);
-    switch (tls_reader_take(&l->reader, data, &n, text_room(i))) {
+    switch (tls_reader_take(&l->reader, data, &n, ring_room(i))) {
     case TLS_TEXT:
+        if (net_swallows(i))
+            break;
         l->unread = status[i].state == NET_CLOSING;
         give_text(i, data, n);
         break;
@@ -420,14 +376,6 @@ uint32_t tls_acknowledged(int i, uint32_t bytes) {
     return plain;
 }
 
-static bool keeps(const link_t *l) {
-#if TLS_KEEPS
-    return l->kept_sure;
-#else
-    return false;
-#endif
-}
-
 static bool handshake_failed(int i) {
     uint32_t ms = cyw_time_ms() - link_of(i)->begun;
     if (!work.run && br_ssl_engine_current_state(&work.client.eng) & BR_SSL_CLOSED) {
@@ -470,9 +418,9 @@ void tls_round(int i) {
         net_give_up(i, NET_OK);  // nobody will read it: the other side gets a reset
     else if (l->peer_goodbye && !sockets[i].end_received)
         net_ended(i);
-    else if (l->peer_goodbye && !sockets[i].protocol)
+    else if (l->peer_goodbye)
         net_finish(i, false);  // the goodbye of the server ends both directions
-    else if (l->tcp_ended && !l->queue && !l->peer_goodbye && !keeps(l))
+    else if (l->tcp_ended && !l->queue && !l->peer_goodbye)
         net_give_up(i, NET_E_RESET);  // without a goodbye: somebody else may have cut it
 }
 
@@ -484,11 +432,7 @@ bool tls_busy(int i) {
         return clock_now() && !work.link;
     if (work.link == l && work.run)
         return !work.waits;
-    return l->more || (sockets[i].room && keeps(l));
-}
-
-void tls_window(int i, uint32_t room) {
-    sockets[i].room = room;
+    return l->more;
 }
 
 uint32_t tls_uncollected(int i) {

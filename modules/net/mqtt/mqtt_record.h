@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
-// What stands in the rings between the Pico and the chip: records without space between them. Both sides
-// move their index only by whole records.
+// What stands in the rings between the calls of the application (mqtt.c) and the engine (mqtt_conn.c): records without
+// space between them. Both sides move their index only by whole records.
 //
-//   to the chip:    header, topic, data
-//   from the chip:  header, topic, 2 bytes for the chip if MQTT_QOS1 is set, data
+//   to the engine:    header, topic, data
+//   from the engine:  header, topic, 2 bytes for the engine if MQTT_QOS1 is set, data
 //
 // A record is never longer than the MQTT packet it stands for, see mqtt_in.c and mqtt_conn_tx_out().
 #pragma once
@@ -18,10 +18,10 @@ enum {
     MQTT_TOPIC_BYTES = 0x0fff,
     MQTT_QOS1 = 0x1000,
     MQTT_RETAIN = 0x2000,
-    // To the chip. Neither of them = a message
+    // To the engine. Neither of them = a message
     MQTT_SUBSCRIBE = 0x4000,
     MQTT_UNSUBSCRIBE = 0x8000,
-    // From the chip
+    // From the engine
     MQTT_AGAIN = 0x4000,    // may have come before
     MQTT_TOO_BIG = 0x8000,  // message that does not fit: the data is only its length, a uint32_t
 };

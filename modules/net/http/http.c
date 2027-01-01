@@ -19,7 +19,6 @@ _Static_assert(HTTP_HEAD_MAX <= RING_BYTES, "HTTP_HEAD_MAX is at most 8192");
 enum {
     AROUND = 16,           // more than stands before the bytes of a chunk
     HEAD_BYTES = HTTP_OWN_MAX + AROUND,  // of a reply, without the texts of the application
-    OTHERS_US = 1000,      // a call that waits for one socket looks at the others this often
 };
 
 typedef struct {
@@ -201,19 +200,6 @@ int net_http_round(int first, int count, const net_status_t *s) {
             return -1;
     }
     return 0;
-}
-
-int net_http_others(void) {
-    static uint32_t last;
-    uint32_t now = time_us_32();
-    bool any = false;
-    for (int i = 0; i < CYW_NET_SOCKETS; i++)
-        any |= net_fds[i].open && net_fds[i].http;
-    if (!any || now - last < OTHERS_US)
-        return 0;
-    last = now;
-    net_status_t all[CYW_NET_SOCKETS];
-    return net_look_at(0, CYW_NET_SOCKETS, all);
 }
 
 // ---- Calls of cyw_net.h for these sockets -------------------------------------------------------

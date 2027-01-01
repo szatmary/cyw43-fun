@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// What is below http.c, on the sockets of a PC: the chip with its rings, and the part of socket.c that http.c uses.
+// What is below http.c and mqtt.c, on the sockets of a PC: the chip with its rings, and the part of socket.c that they use.
 // In one thread, so each look at the chip also runs a round of it.
 // The environment variable SLOW=n limits every read and write of TCP to 1 to n bytes.
 #include "pico/stdlib.h"
@@ -7,6 +7,7 @@
 #include "socket.h"
 #include "driver.h"
 #include "os.h"
+#include "chip/ping.h"
 
 enum { EVICT_MS = 400 };
 
@@ -16,6 +17,7 @@ static struct {
     int os;
     bool owned, end_wanted, end_sent;
     uint32_t spare_since;
+    net_ping_t ping;
 } chips[CYW_NET_SOCKETS];
 static net_status_t status[CYW_NET_SOCKETS];
 static net_control_t pico[CYW_NET_SOCKETS];
@@ -73,6 +75,17 @@ static int take_free(int state) {
     return i;
 }
 
+static bool swallows(int i) {  // net_swallows() in chip/net.h
+    return status[i].state == NET_CLOSING && chips[i].ping.every_ms;
+}
+
+static void swallow(int i) {
+    uint8_t lost[1000];
+    int n = os_recv(chips[i].os, lost, sizeof lost);
+    if (n == OS_BROKEN)
+        over(i, NET_E_RESET, true);
+}
+
 static void receive(int i) {
     net_status_t *s = &status[i];
     uint32_t at = s->rx_in % CYW_NET_RX_BYTES, room = CYW_NET_RX_BYTES - (s->rx_in - pico[i].rx_out);
@@ -84,6 +97,7 @@ static void receive(int i) {
     else if (n >= 0) {
         s->eof = !n;
         s->rx_in += n;
+        chips[i].ping.heard = true;
         moved = true;
     }
 }
@@ -96,14 +110,29 @@ static void transmit(int i) {
         if (n <= 0)
             return;  // receive() sees a broken connection
         s->tx_out += n;
+        chips[i].ping.sent = true;
         moved = true;
     }
     if (chips[i].end_wanted && !chips[i].end_sent)
         os_end(chips[i].os);
     chips[i].end_sent = chips[i].end_wanted;
     if (s->state == NET_CLOSING && !os_unacked(chips[i].os))
-        over(i, NET_OK, s->rx_in != pico[i].rx_out);
+        over(i, NET_OK, !swallows(i) && s->rx_in != pico[i].rx_out);
 }
+
+#ifdef CYW_NET_MQTT
+static void step_ping(int i) {  // as in chip/net.c
+    net_ping_t *p = &chips[i].ping;
+    if (!os_unacked(chips[i].os))
+        ping_acknowledged(p, p->left);
+    if (!ping_round(p, status[i].rx_in - pico[i].rx_out > CYW_NET_RX_BYTES / 2, os_ms()))
+        over(i, NET_E_TIMEOUT, true);
+    else if (ping_due(p) && pico[i].whole == status[i].tx_out && os_send(chips[i].os, &p->bytes, 2) == 2)
+        ping_sent(p, 0);
+}
+#else
+static void step_ping(int i) {}
+#endif
 
 static void round_of(int i) {
     if (!pico[i].spare)
@@ -119,6 +148,10 @@ static void round_of(int i) {
         receive(i);
     if (status[i].state == NET_CONNECTED || status[i].state == NET_CLOSING)
         transmit(i);
+    if (status[i].state == NET_CONNECTED)
+        step_ping(i);
+    if (swallows(i))
+        swallow(i);
     if (status[i].state != NET_LISTENS)
         return;
     int child = find_free(), os = child < 0 ? OS_LATER : os_accept(chips[i].os);
@@ -164,6 +197,31 @@ int cyw_net_chip_close(uint32_t i, int *r) {
     return 0;
 }
 
+#ifdef CYW_NET_MQTT
+int cyw_net_chip_again(uint32_t i, uint32_t ip, uint32_t port, int *r) {
+    uint32_t rx = pico[i].rx_out;
+    status[i] = (net_status_t){.rx_start = rx, .rx_in = rx, .tx_out = pico[i].tx_in};
+    memset(&chips[i], 0, sizeof chips[i]);
+    chips[i].owned = true;
+    return cyw_net_chip_connect(i, ip, port, r);
+}
+
+int cyw_net_chip_ping(uint32_t i, uint32_t every_ms, uint32_t reply_ms, uint32_t bytes, int *r) {
+    ping_start(&chips[i].ping, every_ms, reply_ms, bytes, os_ms());
+    return 0;
+}
+#endif
+
+static void chip_round(void) {
+    for (int i = 0; i < CYW_NET_SOCKETS; i++)
+        round_of(i);
+}
+
+void driver_busy(uint32_t ms) {
+    for (uint32_t start = os_ms(); os_ms() - start < ms; os_wait())
+        chip_round();
+}
+
 // ---- socket.c -----------------------------------------------------------------------------------
 
 net_fd_t net_fds[CYW_NET_SOCKETS];
@@ -174,7 +232,7 @@ int net_fail(int e) {
 }
 
 int net_errno(int e) {
-    return e == NET_E_REFUSED ? ECONNREFUSED : ECONNRESET;
+    return e == NET_E_REFUSED ? ECONNREFUSED : e == NET_E_TIMEOUT ? ETIMEDOUT : ECONNRESET;
 }
 
 int net_outcome(int bus, int result) {
@@ -182,16 +240,16 @@ int net_outcome(int bus, int result) {
 }
 
 bool net_valid(int fd) {
-    return fd >= 0 && fd < CYW_NET_SOCKETS && net_fds[fd].open && net_fds[fd].http != HTTP_WAITS;
+    return fd >= 0 && fd < CYW_NET_SOCKETS && net_fds[fd].open && net_fds[fd].http != HTTP_WAITS &&
+           net_fds[fd].records != NET_MQTT_ENDS;
 }
 
 int net_look_at(int first, int count, net_status_t *s) {
-    if (count < CYW_NET_SOCKETS && net_http_others())
+    if (count < CYW_NET_SOCKETS && net_others())
         return -1;
-    for (int i = 0; i < CYW_NET_SOCKETS; i++)
-        round_of(i);
+    chip_round();
     memcpy(s, status + first, count * sizeof *s);
-    return net_http_round(first, count, s);
+    return net_round(first, count, s);
 }
 
 int net_look(int fd, net_status_t *s) {
@@ -199,7 +257,10 @@ int net_look(int fd, net_status_t *s) {
 }
 
 int net_tell(int fd) {
-    pico[fd] = (net_control_t){net_fds[fd].spare, net_fds[fd].rx_out, net_fds[fd].tx_in};
+    pico[fd] = (net_control_t){.spare = net_fds[fd].spare, .rx_out = net_fds[fd].rx_out, .tx_in = net_fds[fd].tx_in};
+#ifdef CYW_NET_MQTT
+    pico[fd].whole = net_fds[fd].whole;
+#endif
     moved = true;
     return 0;
 }
@@ -264,6 +325,36 @@ int cyw_resolve(const char *name, uint32_t *ip) {
     return os_resolve(name, ip) ? net_fail(ENOENT) : 0;
 }
 
+int cyw_net_info(cyw_net_info_t *info) {
+    *info = (cyw_net_info_t){0};
+    return 0;
+}
+
+int driver_events(int fd) {
+    net_status_t s;
+    if (!net_valid(fd) || net_look(fd, &s))
+        return -1;
+    HTTP_HAS(fd, net_http_events(fd, &s));
+    MQTT_HAS(fd, net_mqtt_events(fd, &s));
+    return 0;
+}
+
+int cyw_nonblock(int fd, bool on) {
+    net_fds[fd].nonblocking = on;
+    return 0;
+}
+
+int cyw_closesocket(int fd) {
+    int r;
+    if (!net_valid(fd))
+        return net_fail(EBADF);
+    HTTP_HAS(fd, net_http_close(fd));
+    MQTT_HAS(fd, net_mqtt_close(fd));
+    net_fds[fd].open = false;
+    return cyw_net_chip_close(fd, &r);
+}
+
+#ifdef CYW_NET_HTTP
 int cyw_send(int fd, const void *data, size_t bytes, int flags) {
     return net_valid(fd) ? net_http_send(fd, data, bytes, flags) : net_fail(EBADF);
 }
@@ -275,7 +366,4 @@ int cyw_recv(int fd, void *data, size_t bytes, int flags) {
 int cyw_shutdown(int fd, int how) {
     return net_valid(fd) ? net_http_end(fd) : net_fail(EBADF);
 }
-
-int cyw_closesocket(int fd) {
-    return net_valid(fd) ? net_http_close(fd) : net_fail(EBADF);
-}
+#endif

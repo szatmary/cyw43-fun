@@ -90,6 +90,10 @@ uint32_t net_tls_read(int fd, void *to, uint32_t n, bool peek) {
     return n;
 }
 
+void net_tls_forget(int fd) {
+    net_fds[fd].held = net_fds[fd].held_at = 0;
+}
+
 // ---- Handshake ----------------------------------------------------------------------------------
 
 int net_tls_name(int fd, const char *name, uint32_t bytes) {

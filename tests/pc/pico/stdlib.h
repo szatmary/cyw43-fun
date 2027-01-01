@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// What http.c uses of the Pico SDK.
+// What http.c, mqtt.c and others.c use of the Pico SDK.
 #pragma once
 #include <stdint.h>
 #include "../pc.h"

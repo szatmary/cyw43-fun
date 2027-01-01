@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // The receiving half of MQTT 3.1.1: cuts the bytes of the broker into packets and writes messages as records
-// (mqtt_record.h) to the ring of the Pico. All input may be hostile.
+// (mqtt_record.h) to the ring of the application. All input may be hostile.
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
@@ -31,7 +31,7 @@ typedef struct {
     uint16_t topic, topic_left;
     uint16_t flags;   // of the record
     uint8_t phase, first, count;
-    bool mute;        // no more messages for the Pico
+    bool mute;        // no more messages for the application
     bool drops;       // this message
     uint8_t body[3];  // of a packet that is no message
 } mqtt_in_t;
