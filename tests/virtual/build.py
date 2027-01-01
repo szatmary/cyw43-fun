@@ -14,7 +14,7 @@ import chip_build
 FLAGS = ["clang", "-std=gnu11", "-g", "-O1", "-Wall", "-Wno-unused", "-Wno-format", "-fno-common", "-Werror",
          "-D_FORTIFY_SOURCE=0"]
 HALF = [*FLAGS, "-fno-builtin", "-fsanitize=undefined", "-fsanitize-trap=undefined", "-fno-sanitize=alignment"]
-SWITCH = ["-fsanitize-coverage=bb,trace-pc,trace-loads,trace-stores"]  # see board.h
+SWITCH = ["-fsanitize-coverage=bb,no-prune,trace-pc,trace-loads,trace-stores"]  # see board.h
 SDK = ["pico/" + n for n in ("stdlib", "time", "rand", "unique_id", "bootrom", "platform")]
 SDK += ["hardware/" + n for n in ("clocks", "dma", "pio", "sync", "watchdog")] + ["malloc", "cyw_gspi.pio"]
 PROGRAM = 0x400  # VB_PROGRAM in board.h

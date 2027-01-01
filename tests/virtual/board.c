@@ -218,7 +218,7 @@ static void change(void) {
 
 static void take_interrupts(void) {
     struct side *s = &sides[now];
-    while (!s->interrupted && (now == CHIP ? !chip.locked && chip_due() : pico_due())) {
+    if (!s->interrupted && (now == CHIP ? !chip.locked && chip_due() : pico_due())) {
         int e = errno;
         s->interrupted = true;
         now == CHIP ? chip_interrupt() : pico_interrupt();

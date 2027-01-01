@@ -124,10 +124,7 @@ void vb_serial_open(void) {
     typed_in = typed_out = 0;
     if (replays)
         return;
-    if (serial >= 0) {
-        close(serial);
-        close(serial_end);
-    }
+    int old = serial, old_end = serial_end;
     serial = posix_openpt(O_RDWR | O_NOCTTY);
     if (serial < 0 || grantpt(serial) || unlockpt(serial))
         vb_fail("no pseudo terminal: %s", strerror(errno));
@@ -144,10 +141,13 @@ void vb_serial_open(void) {
     unlink(fresh);
     if (symlink(name, fresh) || rename(fresh, path))
         vb_fail("%s: %s", path, strerror(errno));
-    static bool told;
-    if (!told)
-        printf("%s\n", path), fflush(stdout);
-    told = true;
+    if (old < 0) {
+        printf("%s\n", path);
+        fflush(stdout);
+    } else {  // only now, or the new one could get its name
+        close(old);
+        close(old_end);
+    }
 }
 
 int vb_serial_get(void) {
