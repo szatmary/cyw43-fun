@@ -5,7 +5,7 @@
 #include "lwip/netif.h"
 #include "lwip/tcp.h"
 #include "lwip/udp.h"
-#include "../cyw_net_types.h"
+#include "loop.h"
 
 // A protocol between a connection and the rings. All functions run in the main loop.
 typedef struct {
@@ -53,12 +53,6 @@ extern net_ring_t rings[CYW_NET_SOCKETS];
 extern net_health_t health;
 extern volatile net_control_t *const pico;  // changes at any time
 
-// What was written before must be there before what is written next: the Pico reads at any time
-static inline void publish(void) {
-    __asm volatile("dmb" ::: "memory");
-}
-
-bool key_round(void);                     // key.c. True = has more to do: no sleep now
 extern struct netif *net_interfaces[2];   // by the number of the firmware: station, access point. NULL = off
 err_t net_link_init(struct netif *n);     // for netif_add()
 

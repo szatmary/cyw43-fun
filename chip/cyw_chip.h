@@ -267,7 +267,12 @@ static inline bool cyw_pin_in(uint32_t pin) {
 // Pico. Return true to consume the frame. It runs in interrupt context of the firmware: copy what
 // you need and process it in cyw_loop(). A crash in this function also stops Wi-Fi.
 bool cyw_wifi_on_packet(const uint8_t *frame, uint32_t bytes) __attribute__((weak));
-// Only in cyw_wifi_on_packet(): who got the frame, 0 = the station, 1 = the access point of the Pico
+// The same, called before it. Return true to keep the frame without a copy: it stays where it is until
+// cyw_wifi_free_packet(packet), which cyw_loop() may call. A program can keep 20 packets at a time. packet is NULL when it
+// has so many: the firmware stops receiving for good when about 30 of its 50 are missing. Needs cyw_wifi_on_packet() too
+bool cyw_wifi_keep_packet(uint8_t *frame, uint32_t bytes, void *packet) __attribute__((weak));
+void cyw_wifi_free_packet(void *packet);
+// Only in these two functions: who got the frame, 0 = the station, 1 = the access point of the Pico
 uint32_t cyw_wifi_interface(void);
 
 // Sends an Ethernet frame of up to 1514 bytes as a station. The source address must be the MAC address of the

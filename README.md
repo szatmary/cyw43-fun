@@ -479,6 +479,7 @@ To build the examples, set `PICO_SDK_PATH` and run `cmake -S examples -B build -
 | `tests/mqtt.py` | MQTT of `modules/net` with Mosquitto on the PC and `tests/net` on the board, `--tls` with TLS. Needs the programs of Mosquitto in `PATH`; without them it says that nothing was tested |
 | `tests/ap_native.py` | DHCP and DNS server of the access point of `modules/net` with clients of its own, and with random input. Needs a C compiler with sanitizers |
 | `tests/mdns_native.py` | multicast DNS of `modules/net` with lwIP on a PC. Needs `PICO_SDK_PATH` |
+| `tests/tcpip_native.py` | our own small TCP/IP, which will replace lwIP in `modules/net` ([TIGHT.md](modules/net/TIGHT.md)), on a PC: against itself and lwIP through a simulated network, and with random input. Needs `PICO_SDK_PATH` |
 | `tests/esphome_native.py` | ESPHome native API of `modules/net` against aioesphomeapi on the PC, and with random input |
 | `tests/homekit_native.py` | HomeKit of `modules/net/homekit` on a PC, with a controller of its own, and with random input. Needs the Python package `cryptography` |
 | `tests/homekit_ble_native.py` | the same over Bluetooth LE |

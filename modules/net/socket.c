@@ -185,6 +185,7 @@ int net_look_at(int first, int count, net_status_t *s) {
         return -1;
     if (cyw_net_chip_read_status(first, count, s))
         return net_fail(EIO);
+    net_seen(first, count, s);
     for (int i = 0; i < count; i++)
         if (net_tls_collect(first + i, &s[i]))
             return -1;
@@ -200,7 +201,12 @@ bool net_valid(int fd) {
 }
 
 int net_tell(int fd) {
+#ifdef CYW_NET_TIGHT
+    net_places_used(fd);
+    net_control_t c = {net_fds[fd].spare, net_fds[fd].rx_out, net_fds[fd].tx_in, net_fds[fd].tx_wanted};
+#else
     net_control_t c = {net_fds[fd].spare, net_fds[fd].rx_out, net_fds[fd].tx_in};
+#endif
     if (cyw_net_chip_write_control(fd, 1, &c))
         return net_fail(EIO);
     cyw_w32(SDIO_MAILBOX, SDIO_MAILBOX_INT_ACK_M);  // wakes the program
@@ -209,6 +215,7 @@ int net_tell(int fd) {
 
 // ---- Rings --------------------------------------------------------------------------------------
 
+#ifndef CYW_NET_TIGHT  // else in places.c
 static uint32_t ring_at(int fd, bool rx) {
     return cyw_net_chip_rings + fd * sizeof(net_ring_t) + (rx ? offsetof(net_ring_t, rx) : offsetof(net_ring_t, tx));
 }
@@ -225,6 +232,15 @@ void net_ring_write(int fd, uint32_t count, const void *from, uint32_t n) {
     cyw_write(ring_at(fd, false), (const uint8_t *)from + first, n - first);
 }
 
+uint32_t net_room(int fd, const net_status_t *s) {
+    return CYW_NET_TX_BYTES - (net_fds[fd].tx_in - s->tx_out);
+}
+
+bool net_want(int fd, uint32_t bytes) {
+    return false;  // all the room there can be is there
+}
+#endif
+
 // ---- Sockets ------------------------------------------------------------------------------------
 
 int net_adopt(int fd, int kind, const net_status_t *s) {
@@ -236,6 +252,9 @@ int net_adopt(int fd, int kind, const net_status_t *s) {
     net_fds[fd].kind = kind;
     net_fds[fd].rx_out = s->rx_start;
     net_fds[fd].tx_in = c.tx_in;
+#ifdef CYW_NET_TIGHT
+    net_places_begin(fd);
+#endif
     return net_tell(fd);
 }
 
@@ -374,15 +393,15 @@ static int send_stream(int fd, const uint8_t *data, size_t bytes, int flags) {
             return -1;
         if (s.state != NET_CONNECTED || s.error)
             return sent ? (int)sent : net_fail(s.error ? net_errno(s.error) : s.state != NET_ENDED ? ENOTCONN : EPIPE);
-        uint32_t n = MIN(bytes - sent, CYW_NET_TX_BYTES - (net_fds[fd].tx_in - s.tx_out));
+        uint32_t n = MIN(bytes - sent, net_room(fd, &s));
         if (n) {
             net_ring_write(fd, net_fds[fd].tx_in, data + sent, n);
             net_fds[fd].tx_in += n;
-            if (net_tell(fd))
-                return -1;
             sent += n;
             w = net_wait_begin(net_fds[fd].tx_timeout_ms);
         }
+        if ((net_want(fd, bytes - sent) || n) && net_tell(fd))
+            return -1;
         if (sent == bytes)
             return sent;
         if (net_fds[fd].nonblocking || flags & MSG_DONTWAIT)
@@ -395,7 +414,7 @@ static int send_stream(int fd, const uint8_t *data, size_t bytes, int flags) {
 static int send_datagram(int fd, const void *data, size_t bytes, int flags, uint32_t ip, uint16_t port) {
     if (bytes > CYW_NET_DATAGRAM)
         return net_fail(EMSGSIZE);
-    uint32_t size = sizeof(net_datagram_t) + ((bytes + 3) & ~3u);
+    uint32_t size = net_datagram_size(bytes);
     for (net_wait_t w = net_wait_begin(net_fds[fd].tx_timeout_ms);;) {
         net_status_t s;
         if (net_look(fd, &s))
@@ -408,13 +427,15 @@ static int send_datagram(int fd, const void *data, size_t bytes, int flags, uint
         }
         if (ip == INADDR_BROADCAST && !(net_fds[fd].options & 1 << NET_BROADCAST))
             return net_fail(EACCES);
-        if (size <= CYW_NET_TX_BYTES - (net_fds[fd].tx_in - s.tx_out)) {
+        if (size <= net_room(fd, &s)) {
             net_datagram_t h = {ip, port, bytes};
             net_ring_write(fd, net_fds[fd].tx_in, &h, sizeof h);
             net_ring_write(fd, net_fds[fd].tx_in + sizeof h, data, bytes);
             net_fds[fd].tx_in += size;
             return net_tell(fd) ? -1 : (int)bytes;
         }
+        if (net_want(fd, size) && net_tell(fd))
+            return -1;
         if (net_fds[fd].nonblocking || flags & MSG_DONTWAIT)
             return net_fail(EAGAIN);
         if (net_wait_more(&w, EAGAIN))
@@ -456,14 +477,14 @@ int net_recv_stream(int fd, const net_status_t *s, void *data, size_t bytes, int
 }
 
 static int recv_datagram(int fd, void *data, size_t bytes, int flags, struct sockaddr *from, socklen_t *from_bytes) {
-    net_datagram_t h;
+    net_received_t h;
     net_ring_read(fd, net_fds[fd].rx_out, &h, sizeof h);
     uint32_t n = MIN(bytes, h.bytes);  // the rest of a longer one is lost, as in POSIX
-    net_ring_read(fd, net_fds[fd].rx_out + sizeof h, data, n);
+    net_ring_read(fd, net_fds[fd].rx_out + net_received_start(&h), data, n);
     give_address(from, from_bytes, h.ip, h.port);
     if (flags & MSG_PEEK)
         return n;
-    net_fds[fd].rx_out += sizeof h + ((h.bytes + 3) & ~3u);
+    net_fds[fd].rx_out += net_received_size(&h);
     return net_tell(fd) ? -1 : (int)n;
 }
 
@@ -624,9 +645,9 @@ static short events_of(int fd, const net_status_t all[CYW_NET_SOCKETS]) {
     const net_status_t *s = &all[fd];
     HTTP_HAS(fd, net_http_events(fd, s));
     bool data = net_readable(fd, s);
-    uint32_t room = CYW_NET_TX_BYTES - (net_fds[fd].tx_in - s->tx_out);
+    uint32_t room = net_room(fd, s);
     if (net_fds[fd].kind == NET_UDP)
-        return (data ? POLLIN : 0) | (room >= sizeof(net_datagram_t) + CYW_NET_DATAGRAM ? POLLOUT : 0);
+        return (data ? POLLIN : 0) | (room >= NET_ROOM_FOR_ANY ? POLLOUT : 0);
     switch (s->state) {
     case NET_LISTENS:
         if (net_fds[fd].records == NET_ESPHOME)
@@ -675,6 +696,8 @@ int cyw_resolve(const char *text, uint32_t *to) {
     enum { LIMIT_MS = 15000 };  // longer than all tries of lwIP
     char padded[CYW_NET_NAME] = {0};
     net_name_t n;
+    if (inet_pton(AF_INET, text, to) == 1)
+        return 0;
     if (!started)
         return net_fail(ENETDOWN);
     if (strlen(text) >= sizeof padded)
