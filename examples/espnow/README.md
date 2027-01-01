@@ -6,8 +6,10 @@ It also works while the Pico is connected to a Wi-Fi network; the ESP32 must the
 
 ## Usage
 
-Copy `espnow.c`, `espnow.h` and the `--wrap` line from `CMakeLists.txt` into your project. The commands of the example are listed at the top of `main.c`. The default channel is 1, as on ESP32 boards.
+Copy `espnow.c` and `espnow.h` from [modules/espnow](../../modules/espnow) and the `--wrap` line from `CMakeLists.txt` into your project. With the sockets of [modules/net](../../modules/net) set `CYW_NET_ESPNOW` instead. The commands of the example are listed at the top of `main.c`. The default channel is 1, as on ESP32 boards.
 
 ## Test results
 
 Pico 2 W against ESP-NOW from ESP-IDF on an ESP32-C6, channel 6: 120 of 120 messages were delivered and acknowledged in each direction while connected to a network with a ping running. At -90 dBm some acknowledgements were lost. Broadcast messages are not retransmitted, and 2 to 16 of 100 were lost. On a Pico W the example was only compiled.
+
+Two Pico W with `CYW_NET_ESPNOW`, both joined to a network, 200 bytes there and back: all 800 messages were acknowledged and 797 of them answered within 50 ms, half of them with UDP traffic to both boards. That version was not tried with an ESP32.
