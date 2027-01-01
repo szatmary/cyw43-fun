@@ -1252,10 +1252,15 @@ def broadcast(d):
     fd, port = d.open("udp"), s.getsockname()[1]
     d.fails("sendto %d 255.255.255.255 %d 50 1" % (fd, port), "EACCES")
     d.do("option %d broadcast 1" % fd)
-    d.do("sendto %d 255.255.255.255 %d 50 1" % (fd, port))
+    sent, good = 20, set()  # the access point sends a broadcast once, whoever misses it
+    for seed in range(1, sent + 1):
+        d.do("sendto %d 255.255.255.255 %d 50 %d" % (fd, port, seed))
     s.settimeout(3)
-    data, address = s.recvfrom(2000)
-    ok("arrives", data == pattern(1, 50) and address[0] == d.ip, *address)
+    with contextlib.suppress(TimeoutError):
+        while len(good) < sent:
+            data, address = s.recvfrom(2000)
+            good |= {seed for seed in range(1, sent + 1) if data == pattern(seed, 50) and address[0] == d.ip}
+    ok("most arrive", len(good) > sent // 2, "%d of %d" % (len(good), sent))
 
 
 ANSWERS = {"one.test": ["192.0.2.1"], "two.test": ["192.0.2.2", "192.0.2.3"], "alias.test": ["one.test", "192.0.2.1"],
