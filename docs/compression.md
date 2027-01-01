@@ -56,7 +56,7 @@ The matches stay as in LZMA, but are counted in halfwords. Everything that is no
 
 The three columns on the right come from real unpackers. In an emulator they gave back every byte of the firmware, and with 2 and 3 contexts of the TLS program too; the other sizes come from the same code on a PC. 150 KB fit between the unpacked and the packed firmware, with Bluetooth 8 KB are left. Programs have that much room only if their variables are large enough; with smaller tables they get larger. "LZMA with kinds" only counts bits. It takes the literal contexts of LZMA from the kind of the halfword instead of the address. "About": these unpackers still lack the filter and the CRC, 450 bytes are added for them.
 
-Time on a Pico W, without the filter and the CRC for the new ones (LZMA with them, except the CRC of the firmware), counted in cycles of the chip at 96 MHz:
+Time on a Pico W, without the filter and the CRC (only the TLS program with LZMA has them in it), counted in cycles of the chip at 96 MHz:
 
 | | Wi-Fi firmware | TLS program | both |
 |---|---:|---:|---:|
