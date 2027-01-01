@@ -7,7 +7,7 @@
 //   EPROTO      the other side does not follow HTTP/1.1
 //   EMSGSIZE    headers over HTTP_HEAD_MAX, our own ones too, a body of 2 GB, or a buffer is too small. Some websites send more than
 //               the 2048 bytes of headers that are the default; the CMake option -DHTTP_HEAD_MAX=3072 makes room
-//   ETIMEDOUT   the other side was silent for HTTP_STALL_MS
+//   ETIMEDOUT   the other side was silent for HTTP_STALL_MS, or a client slower than HTTP_RATE_BYTES says
 //   ECONNRESET  the connection ended too early
 //
 // HTTP itself runs on the Pico, inside of the calls of this file and of cyw_net.h. Any call that looks at a socket, or

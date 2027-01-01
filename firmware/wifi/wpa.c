@@ -2,6 +2,7 @@
 #include <string.h>
 #include "ccmp.h"
 #include "tkip.h"
+#include "wipe.h"
 #include "wpa_crypto.h"
 
 enum { GROUP_CIPHER = 7, TKIP = 2 };  // where rsn has the cipher of the frames to everybody
@@ -23,6 +24,12 @@ static bool same(const uint8_t *a, const uint8_t *b, uint32_t n) {
 
 void wpa_pmk(const uint8_t key[32]) {
     memcpy(pmk, key, 32);
+}
+
+void wpa_forget(void) {
+    wipe(pmk, sizeof pmk), wipe(ptk, sizeof ptk), wipe(wanted, sizeof wanted);
+    wpa_ready = made = false;
+    ccmp_forget();
 }
 
 void wpa_seed(const uint8_t s[32]) {
@@ -78,15 +85,12 @@ static bool unwrap(const uint8_t *in, uint32_t n, uint8_t *out) {
         back(&b, block);
         memcpy(part, block + 8, 8);
     }
+    wipe(&b, sizeof b);
     return same(block, right, 8);
 }
 
-// From the encrypted part of a message. first: it is the one that also has to repeat the offer
-static bool group_key(const uint8_t *in, uint32_t n, bool first) {
-    uint8_t d[256];
-    if (n > sizeof d || n < 24 || n % 8 || !unwrap(in + DATA, n, d))
-        return false;
-    uint32_t bytes = n - 8;
+// d: the encrypted part of the message `in`, opened. first: it is the one that also has to repeat the offer
+static bool take_group_key(const uint8_t *in, const uint8_t *d, uint32_t bytes, bool first) {
     static const uint8_t type[4] = {0, 0x0f, 0xac, 1};
     uint32_t key_bytes = rsn[GROUP_CIPHER] == TKIP ? TKIP_KEY : 16;
     const uint8_t *key = NULL;
@@ -103,6 +107,15 @@ static bool group_key(const uint8_t *in, uint32_t n, bool first) {
         last = last << 8 | in[65 + k];
     ccmp_key(CCMP_GROUP + (key[0] & 3), key + 2, key_bytes, last);
     return true;
+}
+
+static bool group_key(const uint8_t *in, uint32_t n, bool first) {
+    uint8_t d[256];
+    if (n > sizeof d || n < 24 || n % 8)
+        return false;
+    bool good = unwrap(in + DATA, n, d) && take_group_key(in, d, n - 8, first);
+    wipe(d, sizeof d);
+    return good;
 }
 
 int wpa_message(const uint8_t *in, uint32_t bytes, uint8_t *out, bool *new_keys) {

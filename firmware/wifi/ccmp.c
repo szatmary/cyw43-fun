@@ -2,6 +2,7 @@
 #include <stdbool.h>
 #include <string.h>
 #include "tkip.h"
+#include "wipe.h"
 
 enum { HEAD = 24 };    // of a frame
 enum { FORGERIES = 2 };  // with TKIP, then its key is not used any more
@@ -34,8 +35,9 @@ static uint8_t mac_number;  // of the key the MAC has
 uint32_t ccmp_wrong, ccmp_old;
 
 void ccmp_forget(void) {
-    for (int i = 0; i < CCMP_KEYS; i++)
-        keys[i].on = false;
+    static const uint8_t none[16];
+    wipe(keys, sizeof keys);
+    tell_mac(none, 0);
 }
 
 void ccmp_key(uint32_t i, const uint8_t *k, uint32_t bytes, uint64_t last) {

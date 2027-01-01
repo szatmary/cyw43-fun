@@ -32,7 +32,7 @@ ON, BRIGHTNESS, NAME, TEMPERATURE_NOW = (0x43, 0x25), (0x43, 0x08), (0x3E, 0x23)
 SERVICE_NUMBER = UUID("E604E95D-A759-4817-87D3-AA005083A0D1")
 NUMBER = UUID("DC46F0FE-81D2-4616-B5D9-6ABDD796939A")
 BASE = UUID("00000000-0000-1000-8000-0026BB765291").to_bytes()[:12]  # of all of Apple's
-SLOT, PART = 9, 544
+SLOT, PART, RANDOM = 9, 544, 32
 WRITTEN, IDENTIFY, PAIRED, STORE = range(1, 5)
 
 
@@ -102,7 +102,7 @@ class Accessory(Chip):
         for at in range(0, size, PART):
             part = whole[at : at + PART]
             assert self.call("bt_homekit_part", at, len(part), part.ljust(PART, b"\0")) == 0
-        slot = self.call("bt_homekit_begin", os.urandom(PART))
+        slot = self.call("bt_homekit_begin", os.urandom(RANDOM))
         assert slot == SLOT, slot
         self.store_bytes = size - len(self.table)
 

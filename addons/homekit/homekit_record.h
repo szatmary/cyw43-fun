@@ -10,10 +10,10 @@ enum {  // net_status_t.head of HomeKit's socket: what waits for the Pico
     HOMEKIT_HAS_NEWS = 2,   // for homekit_next()
 };
 
-enum { HOMEKIT_RANDOM = 544 };  // bytes that the chip gets at the start
+enum { HOMEKIT_RANDOM = 32, HOMEKIT_PART = 544 };
 
-typedef struct {  // with Bluetooth: of the table, of the pairings, or the random numbers
-    uint8_t data[HOMEKIT_RANDOM];
+typedef struct {  // with Bluetooth: of the table or of the pairings
+    uint8_t data[HOMEKIT_PART];
 } homekit_part_t;
 
 enum {  // homekit_news_t.kind
