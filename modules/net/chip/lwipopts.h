@@ -47,6 +47,12 @@
 #define TCP_WND                   (CYW_NET_RX_BYTES / CYW_NET_MSS * CYW_NET_MSS)  // always fits into the ring
 #define TCP_SND_BUF               CYW_NET_TX_BYTES
 #define TCP_SND_QUEUELEN          (2 * TCP_SND_BUF / TCP_MSS + 3)  // 8 for 4096 bytes
+#if MEMP_NUM_TCP_SEG < TCP_SND_QUEUELEN  // one socket alone must be able to fill its send ring
+#undef MEMP_NUM_TCP_SEG
+#undef MEMP_NUM_PBUF
+#define MEMP_NUM_TCP_SEG          TCP_SND_QUEUELEN
+#define MEMP_NUM_PBUF             (TCP_SND_QUEUELEN + CYW_NET_SOCKETS)
+#endif
 #define TCP_OOSEQ_MAX_PBUFS       4
 #define MEMP_NUM_SYS_TIMEOUT      (LWIP_NUM_SYS_TIMEOUT_INTERNAL + MDNS_TIMEOUTS + 2 * TLS_CLOCK)
 #if CYW_NET_MDNS

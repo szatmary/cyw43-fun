@@ -28,3 +28,6 @@ typedef struct {
 enum { UNPACK_LC = 1, UNPACK_LP = 1, UNPACK_PB = 1 };
 enum { UNPACK_WORK = 0x2100 };
 enum { UNPACK_CODE = 2048 };  // the unpacker at most
+
+// Images that the Pico unpacks, host/cyw_unpack.c, because the chip has no room: how far back they copy from, a power of 2
+enum { UNPACK_WINDOW = 4096 };

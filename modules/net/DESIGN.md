@@ -15,7 +15,7 @@ All network and Bluetooth protocol code runs in the chip. The Pico has only the 
 | `socket.c` | the API on the Pico |
 | `http/` | HTTP/1.1 client and server engine. Runs in the chip; the Pico opens requests as file descriptors |
 | `mqtt/` | MQTT 3.1.1 client engine, with the CMake option `CYW_NET_MQTT`. Runs in the chip; the Pico has a file descriptor for each broker |
-| `tls/` | TLS 1.2 client, with the CMake option `CYW_NET_TLS`: `tls_client.c` with BearSSL, micro-ecc and the chip's ROM, also used by `examples/tls`; roots, names and random numbers on the Pico |
+| `tls/` | TLS 1.2 client, with the CMake option `CYW_NET_TLS`: `tls_client.c` with BearSSL, micro-ecc and the chip's ROM; roots, names and random numbers on the Pico |
 | `mdns/` | the device's name and services in the local network (multicast DNS, DNS-SD), with the CMake option `CYW_NET_MDNS`. Runs in the chip, for the Pico (`cyw_mdns.h`) and for protocols in the chip (`net_mdns.h`) |
 | `esphome/` | the device side of ESPHome's native API for Home Assistant, with the CMake option `CYW_NET_ESPHOME`. Runs in the chip; the Pico has one file descriptor for the device |
 | `crypto/` | Monocypher, X25519 in slices, random numbers, and SHA-256 with the chip's ROM |
@@ -29,6 +29,8 @@ All network and Bluetooth protocol code runs in the chip. The Pico has only the 
 
 - The chip takes **all** IPv4 and ARP frames in `cyw_wifi_on_packet()`, which runs in an interrupt: it only copies
   the frame into a pbuf. `cyw_loop()` does the protocol work.
+- Of two ARP answers for one address within a second the first one counts, as in Linux; lwIP would take the last. In the
+  network of the tests a second device has the gateway's address: after joining, everything went to it for 5 s.
 - Each socket has a receive and a send ring in chip RAM. Each index has one writer. TCP sends straight from the send
   ring (`tcp_write()` without copy); bytes leave the ring when the peer acknowledges them. The receive window is the
   free room of the receive ring, so a slow Pico slows the sender down and nothing is dropped.
@@ -83,6 +85,9 @@ with the ring of 4096, did not help enough to be an option.
   looks at a socket answers with `tls_root()`.
 - **Time** comes from SNTP in the chip (`chip/clock.c`) or from `cyw_tls_time()`. SNTP is not authenticated: who can forge
   its answers can make an old certificate look valid, but not one of another name or root.
+- **Sessions** of the last two servers stay in the chip, to go on with them. The certificate is not checked again then, so
+  a session is used for 24 hours at most, the limit that RFC 5246 suggests, and not after the first end of a certificate
+  in the chain. Going on with it does not extend that.
 - **Random numbers** start from 1536 bits of the Pico's ring oscillator, at the first use of TLS, in an HMAC-DRBG.
   `pico_rand` is not used for this: on the RP2040 it has one reading of 64 bits of the oscillator, and a generator
   that can be calculated backwards.

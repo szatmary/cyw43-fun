@@ -37,6 +37,8 @@ static int close_with(int fd, int e) {
 
 // ---- Client -------------------------------------------------------------------------------------
 
+static const char agent[] = "User-Agent: pico-http\r\n";  // some servers refuse requests without one
+
 int http_open(const char *method, const char *url, const char *headers, int32_t length) {
     http_url_t u;
     char name[CYW_NET_NAME];
@@ -50,7 +52,8 @@ int http_open(const char *method, const char *url, const char *headers, int32_t 
     if (u.name_bytes >= sizeof name)
         return net_fail(ENAMETOOLONG);
     bool no_slash = *u.path != '/';
-    if (no_slash + u.path_bytes + u.host_bytes + header_bytes > CYW_NET_TX_BYTES)
+    uint32_t agent_bytes = http_lines_have(headers, "User-Agent:") ? 0 : strlen(agent);
+    if (no_slash + u.path_bytes + u.host_bytes + agent_bytes + header_bytes > CYW_NET_TX_BYTES)
         return net_fail(EMSGSIZE);
     memcpy(name, u.host, u.name_bytes);
     name[u.name_bytes] = 0;
@@ -60,7 +63,7 @@ int http_open(const char *method, const char *url, const char *headers, int32_t 
     q.port = u.port;
     q.path = no_slash + u.path_bytes;
     q.host = u.host_bytes;
-    q.headers = header_bytes;
+    q.headers = agent_bytes + header_bytes;
     int fd = cyw_socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0)
         return -1;
@@ -69,7 +72,8 @@ int http_open(const char *method, const char *url, const char *headers, int32_t 
     int r = 0;
     e = cyw_net_chip_http_request(fd, &q, &r);
     if (net_outcome(e, r) < 0 || send_text(fd, "/", no_slash) || send_text(fd, u.path, u.path_bytes) ||
-        send_text(fd, u.host, u.host_bytes) || send_text(fd, headers, header_bytes))
+        send_text(fd, u.host, u.host_bytes) || send_text(fd, agent, agent_bytes) ||
+        send_text(fd, headers, header_bytes))
         return close_with(fd, errno);
     return fd;
 }

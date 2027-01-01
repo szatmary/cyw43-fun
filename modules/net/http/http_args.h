@@ -16,4 +16,5 @@ int http_url_parse(const char *url, http_url_t *u);  // 0 or EINVAL
 
 // True if every line is "Name: value\r\n" and none is one that the chip makes itself. NULL is right too
 bool http_lines_valid(const char *lines);
+bool http_lines_have(const char *lines, const char *name);  // name with the ':'. For valid lines
 bool http_value_valid(const char *value);  // has no end of line or other control characters

@@ -47,16 +47,16 @@ static net_control_t seen[CYW_NET_SOCKETS];  // what the last round of the main 
 enum { LINGER_MS = 20000 };  // after close: as long the rest may take
 enum { YOUNG_MS = 1500 };    // the first request of a new connection should be here by then
 
+void cyw_start(void);  // the first function of the program
 static struct netif nif;
 static bool started;
 static uint32_t secret[8], random_state;
 
 // ---- Platform of lwIP ---------------------------------------------------------------------------
 
-void net_assert(const char *file, int line) {
+__attribute__((noinline)) void net_assert(void) {
     if (!health.lwip_assert)
-        printf("lwIP: %s:%d\n", file, line);
-    health.lwip_assert = line;
+        health.lwip_assert = ((uint32_t)__builtin_return_address(0) & ~1u) - 2 - ((uint32_t)cyw_start & ~1u);
 }
 
 static void digest(uint32_t to[4], const uint32_t from[4]) {
@@ -115,13 +115,33 @@ static bool wanted_group(const uint8_t *to) {
 #endif
 }
 
+// Two devices can have one address by mistake, and both answer. lwIP would take the last answer; this keeps the first
+// one for a second, as Linux does. Else all packets to a gateway get lost if the other device is slower
+static bool second_answer(const uint8_t *arp) {
+    static struct {
+        uint8_t mac[6], ip[4];
+        uint32_t at;
+    } first;
+    enum { ANSWER = 2, KEEP_MS = 1000 };
+    const uint8_t *mac = arp + 8, *ip = arp + 14;
+    uint32_t now = cyw_time_ms();
+    if (arp[7] != ANSWER)
+        return false;
+    if (!memcmp(first.ip, ip, sizeof first.ip) && now - first.at < KEEP_MS)
+        return memcmp(first.mac, mac, sizeof first.mac);
+    memcpy(first.mac, mac, sizeof first.mac);
+    memcpy(first.ip, ip, sizeof first.ip);
+    first.at = now;
+    return false;
+}
+
 // The network belongs to this program. Only what is no IP goes on to the Pico: events of the firmware and keys.
 bool cyw_wifi_on_packet(const uint8_t *frame, uint32_t bytes) {
     uint32_t type = frame[12] << 8 | frame[13];
     if (type != 0x0800 && type != 0x0806)
         return type == 0x86dd;
     bool multicast = frame[0] & 1 && frame[0] != 0xff && !wanted_group(frame);
-    if (!started || multicast || unlucky())
+    if (!started || multicast || unlucky() || (type == 0x0806 && bytes >= 42 && second_answer(frame + 14)))
         return true;
     struct pbuf *p = bytes <= PBUF_POOL_BUFSIZE ? pbuf_alloc(PBUF_RAW, bytes, PBUF_POOL) : NULL;
     if (!p) {

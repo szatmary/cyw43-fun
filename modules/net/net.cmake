@@ -2,7 +2,8 @@
 #   include(/path/to/cyw43-fun/modules/net/net.cmake)
 #   target_link_libraries(my_project cyw_net)
 # CYW_NET_SOCKETS, CYW_NET_RX_BYTES, CYW_NET_TX_BYTES, CYW_NET_PACKETS and CYW_NET_TLS_CONNECTIONS change the size of
-# it, see cyw_net_types.h. CYW_NET_TLS needs BEARSSL_PATH and MICRO_ECC_PATH, see tls/tls.cmake.
+# it, see cyw_net_types.h, and HTTP_HEAD_MAX that of HTTP headers, see http/http_config.h. CYW_NET_TLS needs BEARSSL_PATH
+# and MICRO_ECC_PATH, see tls/tls.cmake.
 include_guard(GLOBAL)
 option(CYW_NET_BLUETOOTH "Bluetooth LE in the chip too, see ../bluetooth/cyw_bt.h" OFF)
 option(CYW_NET_MQTT "MQTT client in the chip, see mqtt/cyw_mqtt.h" OFF)
@@ -18,6 +19,7 @@ set(headers ${dir}/cyw_net_types.h)     # types that chip and Pico share
 set(libraries cyw_net_lwip)
 set(options -Os -DCYW_PRINTF_NO_FLOAT)
 set(stack 4096)
+include(${dir}/sizes.cmake)
 set(pico ${dir}/socket.c)               # sources for the Pico
 set(links cyw_wifi)                     # its libraries
 set(definitions)
@@ -103,11 +105,13 @@ if(CYW_NET_ESPNOW)
   list(APPEND pico ${dir}/../espnow/espnow.c)
 endif()
 
-foreach(v CYW_NET_SOCKETS CYW_NET_RX_BYTES CYW_NET_TX_BYTES CYW_NET_PACKETS CYW_NET_MDNS_SERVICES CYW_NET_TLS_CONNECTIONS CYW_NET_ESPHOME_CLIENTS)
+foreach(v CYW_NET_SOCKETS CYW_NET_RX_BYTES CYW_NET_TX_BYTES CYW_NET_PACKETS CYW_NET_MDNS_SERVICES CYW_NET_TLS_CONNECTIONS CYW_NET_ESPHOME_CLIENTS
+    HTTP_HEAD_MAX)
   if(${v})
     list(APPEND definitions ${v}=${${v}})
   endif()
 endforeach()
+cyw_net_check_sizes()
 set(lwip)
 foreach(f core/init core/def core/dns core/inet_chksum core/ip core/mem core/memp core/netif core/pbuf core/tcp
     core/tcp_in core/tcp_out core/timeouts core/udp core/ipv4/dhcp core/ipv4/etharp core/ipv4/icmp core/ipv4/ip4

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
-// Unpacks LZMA, undoes the filter for calls of tools/pack.py and checks the CRC. No constants in memory and no absolute
+// Unpacks LZMA, undoes the filter for code of tools/pack.py and checks the CRC. No constants in memory and no absolute
 // addresses, so that it runs anywhere. The format: LZMA specification of Igor Pavlov, public domain.
+// host/cyw_unpack.c includes this file and defines UNPACK_ON_HOST: the output is a ring there and goes on in parts.
 #include <stdbool.h>
 #include <stddef.h>
 #include "unpack.h"
@@ -25,7 +26,7 @@ typedef struct {
 _Static_assert(sizeof(probs_t) <= UNPACK_WORK && 256 * 4 <= UNPACK_WORK, "UNPACK_WORK is too small");
 
 // The state of the range decoder, used for every bit. In the chip it stays in registers, which makes it much faster
-#ifdef __arm__
+#if defined __arm__ && !defined UNPACK_ON_HOST
 #define STATE(type, name, where) register type name __asm(where)
 #else
 #define STATE(type, name, where) static type name
@@ -35,11 +36,25 @@ STATE(uint32_t, code, "r9");
 STATE(const uint8_t *, in, "r10");  // goes on after `end`; zeros follow there
 STATE(const uint8_t *, end, "r11");
 
+#ifdef UNPACK_ON_HOST
+static void more_in(void);          // called when `in` is at `end`
+static void came_out(uint32_t at);  // everything before `at` is in the ring
+#define OUT(i) ((i) & (UNPACK_WINDOW - 1))
+enum { REACH = UNPACK_WINDOW };
+#else
+#define more_in()    ((void)0)
+#define came_out(at) ((void)0)
+#define OUT(i)       (i)
+#define REACH        (~0u)
+#endif
+
 static inline void refill(void) {
     if (range >> 24)
         return;
     range <<= 8;
     code <<= 8;
+    if (in == end)
+        more_in();
     if (in < end)
         code |= *in;
     in++;
@@ -115,7 +130,8 @@ static __attribute__((noinline)) uint32_t literal(prob_t *p, uint32_t matched, b
     return s;
 }
 
-// True if exactly `bytes` came out of the packed ones. Never reads or writes outside of the two
+// True if exactly `bytes` came out of the packed ones. Never reads or writes outside of the two. `packed`: what lies at
+// `from`, at least the first 5 bytes
 static bool unpack_lzma(const uint8_t *from, uint32_t packed, uint8_t *out, uint32_t bytes, probs_t *p) {
     for (uint32_t i = 0; i < sizeof *p / sizeof(prob_t); i++)
         ((prob_t *)p)[i] = 1024;
@@ -128,13 +144,14 @@ static bool unpack_lzma(const uint8_t *from, uint32_t packed, uint8_t *out, uint
     uint32_t state = 0, d0 = 0, d1 = 0, d2 = 0, d3 = 0;  // distances - 1
     for (uint32_t at = 0; at < bytes;) {
         uint32_t pos_state = at & (POS_STATES - 1);
+        came_out(at);
         if (in > end)
             return false;
         if (!bit(&p->match[state][pos_state])) {
-            uint32_t before = at ? out[at - 1] : 0;
+            uint32_t before = at ? out[OUT(at - 1)] : 0;
             uint32_t context = (at & ((1 << UNPACK_LP) - 1)) << UNPACK_LC | before >> (8 - UNPACK_LC);
             bool after_match = state >= 7;
-            out[at] = literal(p->literal[context], after_match ? out[at - d0 - 1] : 0, after_match);
+            out[OUT(at)] = literal(p->literal[context], after_match ? out[OUT(at - d0 - 1)] : 0, after_match);
             at++;
             state = state < 4 ? 0 : state < 10 ? state - 3 : state - 6;
             continue;
@@ -167,31 +184,61 @@ static bool unpack_lzma(const uint8_t *from, uint32_t packed, uint8_t *out, uint
             len = one ? 1 : length(&p->rep_len, pos_state);
             state = one ? (state < 7 ? 9 : 11) : state < 7 ? 8 : 11;
         }
-        if (d0 >= at || len > bytes - at)
+        if (d0 >= at || d0 >= REACH || len > bytes - at)
             return false;
-        const uint8_t *old = out + at - d0 - 1;
-        for (uint32_t i = 0; i < len; i++)
-            out[at + i] = old[i];
-        at += len;
+        for (uint32_t to = at + len; at < to; at++)
+            out[OUT(at)] = out[OUT(at - d0 - 1)];
     }
     return in <= end;
 }
 
-// The packer made the targets of calls (BL) absolute, so that two calls of the same function look the same
-static void restore_calls(uint8_t *out, uint32_t bytes) {
-    for (uint32_t i = 0; i + 4 <= bytes; i += 2) {
-        uint16_t *h = (uint16_t *)(out + i);
-        uint32_t a = h[0], b = h[1];
-        if ((a & 0xf800) != 0xf000 || (b & 0xd000) != 0xd000)
-            continue;
-        uint32_t to = (a >> 10 & 1) << 23 | (b >> 13 & 1) << 22 | (b >> 11 & 1) << 21 | (a & 0x3ff) << 11 | (b & 0x7ff);
-        uint32_t d = to - (i + 4) / 2, s = d >> 23 & 1;
-        h[0] = 0xf000 | s << 10 | (d >> 11 & 0x3ff);
-        h[1] = 0xd000 | (~(d >> 22 ^ s) & 1) << 13 | (~(d >> 21 ^ s) & 1) << 11 | (d & 0x7ff);
-        i += 2;
-    }
+// Undoes filter_code() of tools/pack.py, which makes code easier to pack: targets of calls (BL) are absolute there, and a
+// load from the literal pool (LDR Rt, [pc, #n]) has the distance from the next unused literal. Words that are known to be
+// literals are left alone.
+typedef struct {
+    uint32_t at, next;     // the halfword to go on with; number of the word after the last literal
+    uint32_t literal[16];  // one bit for each of the next 512 words of the image; a load reaches 256
+} code_t;
+
+static void restore_start(code_t *c) {
+    c->at = c->next = 0;
+    for (uint32_t i = 0; i < 16; i++)
+        c->literal[i] = 0;
 }
 
+// Up to halfword `end` of `all`; `h`: from halfword `first` on. An instruction may end one halfword after `end`
+static inline void restore_code(code_t *c, uint16_t *h, uint32_t first, uint32_t end, uint32_t all) {
+    uint32_t i = c->at, next = c->next, *literal = c->literal;
+    h -= first;
+    while (i < end) {
+        uint32_t a = h[i], *l = &literal[i / 2 / 32 % 16], m = 1u << (i / 2 % 32);
+        if (*l & m) {
+            *l &= ~m;
+            i = (i | 1) + 1;
+        } else if (a >> 11 == 9) {
+            uint32_t pc = (i + 2) / 2, known = next - pc < 256, to = pc + ((a + (known ? next - pc : 0)) & 0xff);
+            h[i++] = (a & 0xff00) | (to - pc);
+            literal[to / 32 % 16] |= 1u << (to % 32);
+            if (!known || to >= next)
+                next = to + 1;
+        } else if (a >> 11 < 29) {
+            i++;
+        } else {  // 32 bits long
+            uint32_t b = i + 1 < all ? h[i + 1] : 0;
+            if ((a & 0xf800) == 0xf000 && (b & 0xd000) == 0xd000) {
+                uint32_t to = (a >> 10 & 1) << 23 | (b >> 13 & 1) << 22 | (b >> 11 & 1) << 21 | (a & 0x3ff) << 11 | (b & 0x7ff);
+                uint32_t d = to - (i + 2), s = d >> 23 & 1;
+                h[i] = 0xf000 | s << 10 | (d >> 11 & 0x3ff);
+                h[i + 1] = 0xd000 | (~(d >> 22 ^ s) & 1) << 13 | (~(d >> 21 ^ s) & 1) << 11 | (d & 0x7ff);
+            }
+            i += 2;
+        }
+    }
+    c->at = i;
+    c->next = next;
+}
+
+#ifndef UNPACK_ON_HOST
 static uint32_t crc32(const uint8_t *p, uint32_t bytes, uint32_t *table) {
     for (uint32_t i = 0; i < 256; i++) {
         uint32_t v = i;
@@ -209,11 +256,13 @@ static uint32_t crc32(const uint8_t *p, uint32_t bytes, uint32_t *table) {
 static uint32_t unpack(const uint8_t *from, uint32_t packed, uint8_t *out, uint32_t bytes, uint32_t crc, void *work) {
     if (!unpack_lzma(from, packed, out, bytes, work))
         return UNPACK_BAD_DATA;
-    restore_calls(out, bytes);
+    restore_start(work);
+    restore_code(work, (uint16_t *)out, 0, bytes / 2, bytes / 2);
     return crc32(out, bytes, work) == crc ? UNPACK_OK : UNPACK_BAD_CRC;
 }
+#endif
 
-#ifdef __arm__
+#if defined __arm__ && !defined UNPACK_ON_HOST
 #include "../include/cyw/regs.h"
 #define REG(a) (*(volatile uint32_t *)(a))
 
