@@ -21,6 +21,7 @@
 #endif
 
 enum { POLL_US = 20, CHECK_US = 10000, LEAVE_MS = 1000 };
+enum { NO_KEYS_STATUS = 4, NO_KEYS_REASON = 15 };  // of CYW43_EV_PSK_SUP: the access point sent no keys in time
 
 net_fd_t net_fds[CYW_NET_SOCKETS];
 
@@ -71,13 +72,14 @@ static uint32_t link_seen;
 // CYW43_LINK_JOIN of the driver also means that it still tries, and it does not tell when it is back in an open network
 static volatile bool associated, keyed;
 static bool open_network;
+static volatile bool renews;  // the link ends and begins anew, see on_link_event()
 
 bool net_joined(void) {
     return associated && (keyed || open_network);
 }
 
 static void unlinked(void) {
-    associated = keyed = false;
+    associated = keyed = renews = false;
     link_changes++;
 }
 
@@ -96,6 +98,18 @@ static void on_link_event(const cyw43_async_event_t *event) {
     }
     if (net_joined() != was)
         link_changes++;
+    // After a loss the firmware asks the access point to take it back. Some do and then send no keys, like that of a
+    // Pico W, and the driver would ask the same again for ever. Leaving first makes it a new connection. The firmware
+    // only takes the request after the end of the old one
+    if (event->event_type == CYW43_EV_PSK_SUP && event->status == NO_KEYS_STATUS && event->reason == NO_KEYS_REASON) {
+        cyw43_state.pend_rejoin = false;
+        cyw43_state.pend_disassoc = true;  // the driver has just asked for its poll function, which does this
+        renews = true;
+    } else if (renews && !associated) {
+        renews = false;
+        cyw43_state.pend_rejoin = true;
+        cyw43_schedule_internal_poll_dispatch(cyw43_poll);
+    }
 }
 
 // Frames that are no IP. The firmware and the driver handle what matters of them
@@ -177,6 +191,7 @@ static int disconnect(void) {
         sleep_ms(50);
     }
 #endif
+    renews = cyw43_state.pend_rejoin = false;
     if (cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA))
         return net_fail(EIO);
     for (absolute_time_t late = make_timeout_time_ms(LEAVE_MS); there && associated;) {
@@ -277,8 +292,10 @@ int net_wait_more(net_wait_t *w, int late) {
     return 0;
 }
 
+// All calls for a socket come through here. Without follow_link() a program that never waits, for example one that only
+// tries connect() again and again, would not get back into the network after a loss
 static int look(int first, int count, net_status_t *s) {
-    if (net_tls_serve())
+    if (follow_link() || net_tls_serve())
         return -1;
     return cyw_net_chip_read_status(first, count, s) ? net_fail(EIO) : 0;
 }
