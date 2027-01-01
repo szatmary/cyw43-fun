@@ -17,6 +17,9 @@
 #if CYW_NET_HTTP
 #include "cyw_http.h"
 #endif
+#if CYW_NET_MQTT
+#include "mqtt_ops.h"
+#endif
 #include "ops.h"
 
 enum { WATCHDOG_MS = 3000, FEED_MS = 250, IDLE_LIMIT = 10 };
@@ -125,13 +128,6 @@ static void do_static(char **a, int n) {  // ip mask gateway dns
 }
 
 #if CYW_NET_AP
-static void result(int r) {
-    if (r < 0)
-        ops_errno("");
-    else
-        ops_ok("");
-}
-
 // Name and password as for join, an empty password opens the network to everybody
 static void do_ap(char **a, int n) {  // channel portal
     char name[34], password[65];
@@ -141,13 +137,13 @@ static void do_ap(char **a, int n) {  // channel portal
     int r = whole ? cyw_net_ap(name, password, atoi(a[0])) : 0;
     wipe(password, sizeof password);
     if (whole)
-        result(r);
+        ops_result(r);
     else
         ops_fail("USAGE", " name or password too long");
 }
 
 static void do_ap_stop(char **a, int n) {
-    result(cyw_net_ap_stop());
+    ops_result(cyw_net_ap_stop());
 }
 
 static void do_ap_address(char **a, int n) {  // ip mask
@@ -276,6 +272,9 @@ const command_t platform_commands[] = {
     {"http_serve", 2, do_http_serve},
     {"http_get", 1, do_http_get},
     {"http_form", 2, do_http_form},
+#endif
+#if CYW_NET_MQTT
+    {"mqtt", 1, mqtt_command},
 #endif
     {"hold", 1, do_hold},
     {"memory", 0, do_memory},

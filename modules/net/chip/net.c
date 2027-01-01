@@ -290,6 +290,14 @@ void net_window(int i, uint32_t room) {
     room = LWIP_MIN(room, TCP_WND);
     if (room > p->rcv_wnd)
         tcp_recved(p, room - p->rcv_wnd);
+    // lwIP tells the other side about new room only when it is a whole segment. If the ring has a part of a message, and
+    // nothing that the Pico could read, no more room comes: the rest of the message needs what there is
+    bool waits = room < TCP_WND && status[i].rx_in == pico[i].rx_out;
+    if (waits && p->rcv_ann_wnd < CYW_NET_MSS && p->rcv_ann_wnd < p->rcv_wnd) {
+        p->rcv_ann_wnd = p->rcv_wnd;
+        tcp_ack_now(p);
+        tcp_output(p);
+    }
 }
 
 uint32_t net_writable(int i) {

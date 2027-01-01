@@ -6,3 +6,10 @@ pico_add_extra_outputs(net_test)
 if(CYW_NET_HTTP)
   target_compile_definitions(net_test PRIVATE CYW_NET_HTTP=1)  # commands for tests/ap.py
 endif()
+if(CYW_NET_MQTT)
+  target_sources(net_test PRIVATE mqtt_ops.c)  # commands for tests/mqtt.py
+  target_compile_definitions(net_test PRIVATE CYW_NET_MQTT=1)
+  if(CYW_NET_TLS)
+    target_compile_definitions(net_test PRIVATE CYW_NET_TLS=1)
+  endif()
+endif()
