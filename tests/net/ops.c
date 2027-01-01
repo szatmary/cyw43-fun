@@ -206,16 +206,16 @@ static void do_say(char **a, int n) {  // fd digits [ip port]
         block[i] = strtoul(digits, NULL, 16);
     }
     if (n < 4)
-        result(send_all(number(a[0]), block, bytes) ? (int)bytes : -1);
+        ops_result(send_all(ops_number(a[0]), block, bytes) ? (int)bytes : -1);
     else if (address(&to, a[2], a[3]))
-        result(sendto(number(a[0]), block, bytes, 0, (struct sockaddr *)&to, sizeof to));
+        ops_result(sendto(ops_number(a[0]), block, bytes, 0, (struct sockaddr *)&to, sizeof to));
     else
         ops_fail("USAGE", " address");
 }
 
 static void do_hear(char **a, int n) {  // fd
     static char text[2 * SLOT + 1];
-    int r = recv(number(a[0]), block, SLOT, 0);
+    int r = recv(ops_number(a[0]), block, SLOT, 0);
     if (r < 0) {
         ops_errno("");
         return;
