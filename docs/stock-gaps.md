@@ -38,7 +38,7 @@ The idea was: first the acknowledgement in the PSM, then channel access and retr
 - **What it is good for** is the time while data flows: 27 to 34 % of the CPU when receiving (measured), which TLS could use. And an
   access point, or a Block Ack if the CPU turns out to be too slow for it.
 - **An interrupt for each frame without any PSM code does not work for the acknowledgement** (public, code): the hardware's own interrupts
-  come from the DMA, after the frame. All others in the MAC are set by the microcode. But a PSM program of some ten instructions can
+  come from the DMA, after the frame, or from timers and errors. None is known that comes when a frame begins. But a PSM program of some ten instructions can
   be the missing bell, and all decisions stay in `wmac.c`. That is the first step of 4.
 
 ## 1. Rules of the air
