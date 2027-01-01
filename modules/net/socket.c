@@ -14,8 +14,8 @@
 enum { POLL_US = 20, CHECK_US = 10000 };
 
 static struct {
-    bool open, nonblocking, read_ended, write_ended;
-    uint8_t kind;
+    bool open, nonblocking, read_ended, write_ended, error_taken;
+    uint8_t kind, options;   // options: a bit for each of NET_REUSE and so on
     uint32_t rx_out, tx_in;  // as in net_control_t
     uint32_t rx_timeout_ms, tx_timeout_ms;  // 0 = none
 } sockets[CYW_NET_SOCKETS];
@@ -512,6 +512,15 @@ int cyw_closesocket(int fd) {
 
 // ---- Options and addresses ----------------------------------------------------------------------
 
+// NET_REUSE and so on, or -1
+static int option_of(int level, int option) {
+    return level == IPPROTO_TCP && option == TCP_NODELAY     ? NET_NODELAY
+           : level == SOL_SOCKET && option == SO_REUSEADDR ? NET_REUSE
+           : level == SOL_SOCKET && option == SO_KEEPALIVE ? NET_KEEPALIVE
+           : level == SOL_SOCKET && option == SO_BROADCAST ? NET_BROADCAST
+                                                           : -1;
+}
+
 int cyw_setsockopt(int fd, int level, int option, const void *value, socklen_t bytes) {
     if (!valid(fd))
         return fail(EBADF);
@@ -523,31 +532,37 @@ int cyw_setsockopt(int fd, int level, int option, const void *value, socklen_t b
         *(option == SO_RCVTIMEO ? &sockets[fd].rx_timeout_ms : &sockets[fd].tx_timeout_ms) = ms;
         return 0;
     }
-    int what = level == IPPROTO_TCP && option == TCP_NODELAY     ? NET_NODELAY
-               : level == SOL_SOCKET && option == SO_REUSEADDR ? NET_REUSE
-               : level == SOL_SOCKET && option == SO_KEEPALIVE ? NET_KEEPALIVE
-               : level == SOL_SOCKET && option == SO_BROADCAST ? NET_BROADCAST
-                                                               : -1;
+    int what = option_of(level, option);
     if (what < 0)
         return fail(ENOPROTOOPT);
     if (bytes < sizeof(int))
         return fail(EINVAL);
-    int r = 0, e = cyw_net_chip_option(fd, what, *(const int *)value != 0, &r);
-    return outcome(e, r);
+    bool on = *(const int *)value;
+    int r = 0, e = cyw_net_chip_option(fd, what, on, &r);
+    if (outcome(e, r) < 0)
+        return -1;
+    sockets[fd].options = (sockets[fd].options & ~(1 << what)) | on << what;
+    return 0;
 }
 
 int cyw_getsockopt(int fd, int level, int option, void *value, socklen_t *bytes) {
     net_status_t s;
     if (!valid(fd))
         return fail(EBADF);
-    if (level != SOL_SOCKET || option != SO_ERROR)
+    int what = option_of(level, option);
+    if (what < 0 && (level != SOL_SOCKET || option != SO_ERROR))
         return fail(ENOPROTOOPT);
     if (*bytes < sizeof(int))
         return fail(EINVAL);
+    *bytes = sizeof(int);
+    if (what >= 0) {
+        *(int *)value = sockets[fd].options >> what & 1;
+        return 0;
+    }
     if (look(fd, &s))
         return -1;
-    *(int *)value = s.error ? errno_of(s.error) : 0;
-    *bytes = sizeof(int);
+    *(int *)value = s.error && !sockets[fd].error_taken ? errno_of(s.error) : 0;
+    sockets[fd].error_taken = s.error;  // it is told once, as in POSIX
     return 0;
 }
 
