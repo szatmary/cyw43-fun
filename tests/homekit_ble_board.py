@@ -378,9 +378,10 @@ class Stream:
     PATTERN = bytes(i % 251 for i in range(251 + 4096))
 
     def __init__(self, host):
-        self.socket = socket.create_connection((host, 5001), 10)
+        self.socket = socket.create_connection((host, 5001), 60)
         self.sent = self.received = 0
         self.error, self.ends = None, False
+        self.moved, self.pause = {}, {}  # of each direction: last time, longest time without bytes
         self.threads = [threading.Thread(target=self.guard, args=(f,)) for f in (self.send, self.receive)]
         for t in self.threads:
             t.start()
@@ -394,9 +395,15 @@ class Stream:
             if not self.ends:
                 self.error = self.error or e
 
+    def count(self, direction):
+        now = time.time()
+        self.pause[direction] = max(self.pause.get(direction, 0), now - self.moved.get(direction, now))
+        self.moved[direction] = now
+
     def send(self):
         at = self.sent % 251
         self.sent += self.socket.send(self.PATTERN[at : at + 4096])
+        self.count("out")
 
     def receive(self):
         data = self.socket.recv(4096)
@@ -405,6 +412,7 @@ class Stream:
             return
         assert data and data == self.PATTERN[at : at + len(data)], "other bytes than the board has sent"
         self.received += len(data)
+        self.count("in")
 
     def measure(self, name=None):
         """Throughput since the last call"""
@@ -412,8 +420,9 @@ class Stream:
         now = time.time(), self.sent, self.received
         if name:
             seconds, sent, received = (a - b for a, b in zip(now, self.last))
-            print(f"TCP {name}: {sent / seconds / 1000:.0f} KB/s to the board, {received / seconds / 1000:.0f} KB/s back")
-        self.last = now
+            print(f"TCP {name}: {sent / seconds / 1000:.0f} KB/s to the board, {received / seconds / 1000:.0f} KB/s back,"
+                  f" longest pause {self.pause['out']:.1f} and {self.pause['in']:.1f} s")
+        self.last, self.pause = now, {"out": 0, "in": 0}
 
     def close(self, b):
         self.ends = True

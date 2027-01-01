@@ -41,6 +41,8 @@ On a Pico W, with the controller of `tests/` on a Mac in the same network, or wi
 | Use without a break | 60 s, 92 changes | 300 s, 475 changes |
 | TCP to the board and back, at the same time | | 111 and 131 KB/s during use, 107 and 116 KB/s with advertisements only |
 
+  Later runs had 52 to 92 KB/s. TCP then sometimes paused, mostly from the board: up to 2.6 s, also with advertisements only, and once over 10 s while new Bluetooth connections were made without a break. Without Bluetooth this was not compared. About one or two in 70 Bluetooth connections fail to begin (reason 3e), with and without TCP; the next try worked.
+
 - When saving fails or the application does nothing for 7 s, the phone gets an error, after 5 s at the latest, and the pairings are the same as before, also after a restart. Tested with pairing, adding and removing, over Wi-Fi and over Bluetooth.
 - This example takes 410 KB of flash with Wi-Fi, 225 KB of it the Wi-Fi firmware, 140 KB with Bluetooth alone, and 432 KB with Bluetooth next to TCP/IP. Of the Pico's RAM it uses 8, 6 and 8 KB, without the stacks and the heap.
 
