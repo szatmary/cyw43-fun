@@ -454,7 +454,7 @@ The DOI [10.5281/zenodo.25691660](https://doi.org/10.5281/zenodo.25691660) cover
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE). Three files on the Pico side are based on pico-sdk code and also keep its licence, see [LICENSE-pico-sdk.txt](LICENSE-pico-sdk.txt). In `examples/matter`, the matter-c patch and `identity.h` are Apache-2.0, see [LICENSE-Apache-2.0.txt](examples/matter/LICENSE-Apache-2.0.txt). The font in `examples/picopad` is under the SIL Open Font License 1.1, see [LICENSE-Terminus.txt](examples/picopad/LICENSE-Terminus.txt).
+MIT, see [LICENSE](LICENSE). Three files on the Pico side are based on pico-sdk code and also keep its licence, see [LICENSE-pico-sdk.txt](LICENSE-pico-sdk.txt). In `examples/matter`, the matter-c patch and `identity.h` are Apache-2.0, see [LICENSE-Apache-2.0.txt](examples/matter/LICENSE-Apache-2.0.txt). Monocypher in `modules/net/crypto` has the 2-clause BSD licence or CC0, see [LICENSE-monocypher.md](modules/net/crypto/LICENSE-monocypher.md). The font in `examples/picopad` is under the SIL Open Font License 1.1, see [LICENSE-Terminus.txt](examples/picopad/LICENSE-Terminus.txt).
 
 This repository contains no vendor firmware. The build takes it from your pico-sdk and includes it in the UF2 file; in `WIFI` mode it is also modified. Check the firmware licence before distributing such a UF2 file.
 
