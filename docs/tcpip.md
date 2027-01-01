@@ -208,8 +208,8 @@ The third one is new, in place of a timer that wakes the chip every 10 ms, also 
 
 As today, interrupts are off between the last look at the queue and WFI, so no reason can slip in between.
 
-**The Pico.** Today a call that waits asks over the bus again and again: 20 us of pause, then a read of more than 50 us.
-Instead the chip tells it, and the Pico sleeps until then (WFE).
+**The Pico**, built for `CYW_NET_BARE` in `pico/sockets/signal.c`. Without it a call that waits asks over the bus again and
+again: 20 us of pause, then a read of more than 50 us. With it the chip tells the Pico, which sleeps until then (WFE).
 
 - **For the program** `cyw_poll()` stays the call to wait for several sockets, and there are no functions like epoll. One is
   new: `cyw_net_on_ready(f, context)`, for programs that do not want to wait in a call. If `cyw_poll()` with no time to wait
@@ -224,7 +224,7 @@ Instead the chip tells it, and the Pico sleeps until then (WFE).
 - **The line.** The chip sets `SDIO_HOST_MAILBOX`, and that makes the data line of the bus high while CS is high. During a
   transfer it carries data. So the interrupt of the pin is off while one runs, and the handler switches it off too. It never
   uses the bus: who waits clears the signal, before writing the next number.
-- **Who has the line.** Without the vendor firmware we do, in `host/cyw_host.c`. With it the driver cyw43-driver has the pin,
+- **Who has the line.** Without the vendor firmware we do, in `pico/bus/cyw_host.c`. With it the driver cyw43-driver has the pin,
   its interrupt and the bus, and it does not clear this signal: the line would stay high, and its interrupt come again and
   again. There the chip has to send a frame on the firmware's own way, which the driver already waits for. That
   is not built; until then calls ask again and again there, and `cyw_net_on_ready()` says EOPNOTSUPP.
@@ -232,8 +232,9 @@ Instead the chip tells it, and the Pico sleeps until then (WFE).
   that is how often a call that waits looks after the Wi-Fi and the chip (`CHECK_US`). The limits of HTTP and MQTT are
   looked at then too. Once the chip alone keeps the connection to the access point this can be much longer.
 
-To be measured: bus transfers and the time asleep while `recv()` waits for 10 s, before and after, and the time from a packet
-to the program.
+**Measured** with `CYW_NET_BARE`, while `recv()` waits for 10 s: 3,001 transfers on the bus in place of 393,295, and the Pico sleeps
+99.4 % of the time in place of 39 %. What is left are the looks each 10 ms. An echo of 20
+bytes is not slower: medians of 7.1 and 7.0 ms, and 7.7 and 7.3 ms without signals, in turns with 600 each.
 
 ## What lwIP does today
 

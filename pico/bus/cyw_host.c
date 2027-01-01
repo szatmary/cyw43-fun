@@ -144,6 +144,14 @@ static inline void take_pin(uint pin) {
 // add_read() and add_write() collect them in job[], go() starts them and returns at once. The next
 // add waits until they are over, so does bus_wait().
 
+// While no transfer runs, a signal of the chip makes the data pin high, see cyw_signal()
+static void (*on_signal)(void);
+static volatile bool listens;  // for the next signal
+
+static void hear_pin(bool on) {
+    gpio_set_irq_enabled(CYW_PIN_DATA, GPIO_IRQ_LEVEL_HIGH, on);
+}
+
 bool cyw_bus_busy(void) {
     return pio && (dma_channel_is_busy(ch_tx) || dma_channel_is_busy(ch_rx));
 }
@@ -157,6 +165,8 @@ static __noinline void bus_wait(void) {
     pio->fdebug = stall;
     while (!(pio->fdebug & stall))
         tight_loop_contents();
+    if (listens)
+        hear_pin(true);
 }
 
 static __noinline uint32_t *add(uint32_t words) {
@@ -189,6 +199,8 @@ static __noinline void go(uint32_t *to, uint32_t words) {
             memset(to, 0, words * 4);
         return;
     }
+    if (listens)
+        hear_pin(false);
     take_pin(CYW_PIN_DATA);
     take_pin(CYW_PIN_CLK);
     if (words)
@@ -333,6 +345,32 @@ void cyw_bus_write(uint32_t a, const void *from, size_t len) {
     bus_wait();
 }
 
+static void pin_high(void) {
+    if (!(gpio_get_irq_event_mask(CYW_PIN_DATA) & GPIO_IRQ_LEVEL_HIGH))
+        return;
+    hear_pin(false);
+    if (listens) {
+        listens = false;
+        on_signal();
+    }
+}
+
+void cyw_signal_begin(void (*f)(void)) {
+    enum { INTERRUPT_ENABLE = 6, FROM_F1 = 0x2000 };
+    if (!on_signal)
+        gpio_add_raw_irq_handler(CYW_PIN_DATA, pin_high);
+    on_signal = f;
+    irq_set_enabled(IO_IRQ_BANK0, true);
+    cyw_w32(SDIO_HOST_MASK, SDIO_HOST_MASK_NOTIFY_M);
+    reg_w(F0, INTERRUPT_ENABLE, FROM_F1, 2);
+}
+
+void cyw_signal_next(void) {
+    cyw_w32(SDIO_HOST_STATUS, SDIO_HOST_STATUS_NOTIFY_M);  // the last one is over
+    listens = true;
+    hear_pin(true);
+}
+
 static void core_reset(uint32_t wrap) {
     cyw_w32(wrap + AI_RESETCTRL, 1);
     sleep_us(10);
@@ -347,6 +385,8 @@ static void core_start(uint32_t wrap) {
 
 void cyw_down(void) {
     cyw_cancel_pop();
+    listens = false;
+    hear_pin(false);
     bus_free();
     gpio_init(CYW_PIN_ON);  // leaves the output low
     gpio_set_dir(CYW_PIN_ON, true);
