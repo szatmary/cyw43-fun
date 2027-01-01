@@ -411,7 +411,7 @@ class Build(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             exe = Path(t) / "log"
             subprocess.run([
-                "gcc", "-std=c11", "-Wall", "-Itests/mock", "-Iinclude", "-Ihost", "tests/log.c", "host/cyw_log.c", "-o", exe,
+                "gcc", "-std=c11", "-Wall", "-Itests/mock", "-Iinclude", "-Ipico/bus", "tests/log.c", "pico/bus/cyw_log.c", "-o", exe,
             ], cwd=ROOT, check=True)
             self.assertEqual(
                 subprocess.run([exe], capture_output=True, text=True, check=True).stdout,
@@ -443,29 +443,9 @@ class Build(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             exe = Path(t) / ("host.exe" if os.name == "nt" else "host")
             subprocess.run([
-                "gcc", "-std=c11", "-O2", "-Wall", "-Itests/mock", "-Iinclude", "-Ihost",
-                "tests/host.c", "host/cyw_program.c", "host/cyw_hci.c", "host/cyw_bt_air.c",
+                "gcc", "-std=c11", "-O2", "-Wall", "-Itests/mock", "-Iinclude", "-Ipico/bus",
+                "tests/host.c", "pico/bus/cyw_program.c", "pico/bus/cyw_hci.c", "pico/bus/cyw_bt_air.c",
                 "-o", exe,
-            ], cwd=ROOT, check=True)
-            subprocess.run([exe], check=True)
-
-    def test_ble_bare(self):
-        with tempfile.TemporaryDirectory() as t:
-            exe = Path(t) / ("gatt.exe" if os.name == "nt" else "gatt")
-            subprocess.run([
-                "gcc", "-std=c11", "-O2", "-Wall", "-Werror", "-fsanitize=undefined",
-                "-fsanitize-undefined-trap-on-error", "-Iexamples/ble_bare",
-                "tests/gatt.c", "examples/ble_bare/gatt.c", "-o", exe,
-            ], cwd=ROOT, check=True)
-            subprocess.run([exe], check=True)
-
-    def test_classic_bare(self):
-        with tempfile.TemporaryDirectory() as t:
-            exe = Path(t) / ("classic.exe" if os.name == "nt" else "classic")
-            subprocess.run([
-                "gcc", "-std=c11", "-O2", "-Wall", "-Werror", "-fsanitize=undefined",
-                "-fsanitize-undefined-trap-on-error", "-Iexamples/classic_bare",
-                "tests/classic.c", "examples/classic_bare/proto.c", "-o", exe,
             ], cwd=ROOT, check=True)
             subprocess.run([exe], check=True)
 
@@ -518,7 +498,7 @@ class Unpack(unittest.TestCase):
             exe, file = Path(t) / "unpack_host", Path(t) / "image"
             subprocess.run([
                 "gcc", "-std=c11", "-O2", "-Wall", "-Werror", "-DCYW_FIRMWARE_COMPRESSED=1", "-Itests/mock", "-Iinclude",
-                "-Ihost", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "tests/unpack_host.c", "-o", exe,
+                "-Ipico/bus", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "tests/unpack_host.c", "-o", exe,
             ], cwd=ROOT, check=True)
             small = [(like_code(n), 20) for n in (4, 8, 252, 256, 260, 512, 516, 4096, 4100, 8192)]
             # instructions of 32 bits over every border of the parts, and a literal over one

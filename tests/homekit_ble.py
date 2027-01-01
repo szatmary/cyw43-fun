@@ -39,18 +39,18 @@ WRITTEN, IDENTIFY, PAIRED, STORE = range(1, 5)
 def build_native():
     """The table as the Pico gives it to the chip, and SHA-256, which the chip has in its ROM."""
     with tempfile.TemporaryDirectory() as folder:
-        homekit, program = ROOT / "modules/net/homekit", Path(folder) / "table"
+        homekit, program = ROOT / "addons/homekit", Path(folder) / "table"
         flags = ["-DHK_BLE=1", f"-I{homekit}", f"-I{ROOT / 'tests/homekit'}", f"-I{ROOT / 'tests/mock'}"]
         subprocess.run(["cc", *flags, ROOT / "tests/homekit/table.c", homekit / "homekit_table.c", "-o", program], check=True)
         library = Path(folder) / "sha256.so"
-        crypto = ROOT / "modules/net/crypto"
+        crypto = ROOT / "firmware/crypto"
         flags = ["-shared", "-fPIC", f"-I{crypto}"]
         subprocess.run(["cc", *flags, ROOT / "tests/sha256_blocks.c", "-o", library], check=True)
         return subprocess.check_output([program]), ctypes.CDLL(library).sha256_blocks
 
 
 class Accessory(Chip):
-    """The chip, with what modules/bluetooth/homekit.c does on the Pico"""
+    """The chip, with what addons/bluetooth/homekit.c does on the Pico"""
 
     table, sha256_blocks = build_native()
 

@@ -1,4 +1,4 @@
-// Runs in the Wi-Fi CPU of the CYW43439. What you can use here is in chip/cyw_chip.h of cyw43-fun.
+// Runs in the Wi-Fi CPU of the CYW43439. What you can use here is in firmware/base/cyw_chip.h of cyw43-fun.
 #include "cyw_chip.h"
 
 static uint32_t half_ms = 250, timer;

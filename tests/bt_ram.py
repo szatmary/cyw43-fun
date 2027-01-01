@@ -1,4 +1,4 @@
-"""How much RAM does the vendor Bluetooth firmware leave free? Needs pyserial and a board that runs examples/monitor.
+"""How much RAM does the vendor Bluetooth firmware leave free? Needs pyserial and a board that runs tools/monitor.
 
     python tests/bt_ram.py PORT [--report bt_ram.json] [--seconds 10] [--connect 60]
 
@@ -15,7 +15,7 @@ BLOCK = 1024
 PART = 240  # bytes in one command; the answer must fit in an event of 255
 NAME = b"bt_ram"
 READ_RAM, WRITE_RAM = 0xFC4D, 0xFC4C
-NEED = 60 * 1024  # BTstack with pairing, as measured in modules/bluetooth
+NEED = 60 * 1024  # BTstack with pairing, as measured in addons/bluetooth
 
 
 class Dead(Exception):

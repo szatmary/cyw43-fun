@@ -10,7 +10,7 @@
 #include "cyw43_internal.h"
 #include "cyw43_spi.h"
 #include "cyw/program.h"
-#include "../../chip/unpack.h"
+#include "../../firmware/base/unpack.h"
 #include "firmware_echo.h"
 #include "programs.h"
 

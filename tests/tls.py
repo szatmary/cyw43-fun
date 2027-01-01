@@ -1,4 +1,4 @@
-"""TLS of modules/net:  python tests/tls.py PORT [case ...]     with the program tests/tls on the board
+"""TLS for the sockets:  python tests/tls.py PORT [case ...]     with the program tests/tls on the board
 The PC is the server and has to be on the same network; its certificates are made for the run, and only the board gets
 their root. The name of the network is line 1 of ~/.cyw43-test-wifi, the password line 2; they only go to the board over
 USB. The case "web" uses the internet. --list shows the cases; "notime" is only for a program

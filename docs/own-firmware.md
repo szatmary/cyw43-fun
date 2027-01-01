@@ -7,9 +7,9 @@ TLS, built with `-DCYW_NET_BARE=ON -DCYW_NET_TIGHT=ON`. This page is the overvie
 commit. "Measured" means on a board, "PC" in a test on a computer, "planned" that it is not built.
 
 Details are in
-[TIGHT.md](../modules/net/TIGHT.md) (TCP/IP and the pool),
+[tcpip.md](tcpip.md) (TCP/IP and the pool),
 [net-without-firmware.md](net-without-firmware.md) (the study it began with: measurements, what is missing, security),
-[registers.md](registers.md) (the hardware) and [DESIGN.md](../modules/net/DESIGN.md) (protocols above the sockets).
+[registers.md](registers.md) (the hardware) and [protocols.md](protocols.md) (protocols above the sockets).
 
 ## Goal
 
@@ -42,22 +42,22 @@ It is one program for one chip, not a set of layers for reuse: what makes it sma
 
 | part | where | files |
 |---|---|---|
-| radio: start, channel, power | chip | `chip/cyw_radio.c`, calls functions in the ROM of the chip |
-| frames: receive, acknowledge, send, repeat | chip, interrupt | `examples/wifi_bare/wmac.c`, `modules/wifi_mac` |
-| DMA for received frames, AES of the MAC | chip | `chip/cyw_rx.c`, `chip/cyw_ccmp.c` |
-| search, join, come back, keys | chip, main loop | `examples/wifi_bare/join.c`, `wpa.c`, `ccmp.c`, `tkip.c` |
-| between frames and TCP/IP | chip | `modules/net/bare/link.c` |
-| ARP, IP, ping, UDP, TCP, DHCP, DNS, the pool | chip, main loop | `modules/net/tcpip` |
-| sockets, TLS, what the Pico sees | chip, main loop | `modules/net/chip/tight.c`, `tls_tight.c`, `tls_work.c` |
-| the calls for programs, HTTP, MQTT | Pico | `modules/net/socket.c`, `http`, `mqtt` |
-| the bus | Pico | `host/cyw_host.c` |
+| radio: start, channel, power | chip | `firmware/radio/cyw_radio.c`, calls functions in the ROM of the chip |
+| frames: receive, acknowledge, send, repeat | chip, interrupt | `firmware/radio/wmac.c`, `firmware/radio` |
+| DMA for received frames, AES of the MAC | chip | `firmware/radio/cyw_rx.c`, `firmware/radio/cyw_ccmp.c` |
+| search, join, come back, keys | chip, main loop | `firmware/wifi/join.c`, `wpa.c`, `ccmp.c`, `tkip.c` |
+| between frames and TCP/IP | chip | `firmware/wifi/link.c` |
+| ARP, IP, ping, UDP, TCP, DHCP, DNS, the pool | chip, main loop | `firmware/ip` |
+| sockets, TLS, what the Pico sees | chip, main loop | `firmware/sockets/tight.c`, `tls_tight.c`, `tls_work.c` |
+| the calls for programs, HTTP, MQTT | Pico | `pico/sockets/socket.c`, `http`, `mqtt` |
+| the bus | Pico | `pico/bus/cyw_host.c` |
 
 No code of the vendor is loaded for the Wi-Fi CPU, and no microcode for the small processor in the MAC (PSM). What stays is the
 ROM of the chip, whose functions for radio, AES and SHA-1 we call, and one table of 462 numbers for tuning.
 
 ## Start
 
-1. The Pico switches the chip on, writes the program over the bus into its RAM and starts the CPU (`host/cyw_host.c`).
+1. The Pico switches the chip on, writes the program over the bus into its RAM and starts the CPU (`pico/bus/cyw_host.c`).
 2. `radio_start()` starts radio, DMA and the interrupt. The address is made of the board's ID.
 3. The Pico passes the name and the key of the network. From here on the chip is alone: it searches channels 1 to 13 by listening
    only, joins the strongest access point of that name, makes the keys, asks DHCP for an address, and comes back into the
@@ -229,4 +229,5 @@ firmware.
 | the chip keeps data until it is acknowledged | it cannot read the RAM of the Pico, and a busy program must not stop repeats |
 | TLS in the chip, HTTP and MQTT on the Pico | keys and checks belong where the data is. The place of HTTP and MQTT is to be compared once this is stable |
 | a look each 10 us, no microcode of our own | works, and was quick to build. It costs CPU time and sleep, see "Later" |
+| the standard headers stay | `stdint.h`, `stdbool.h` and `stddef.h` contain no code. Of the C library about 2 KB are in the program (measured), and `memcpy()`, `memset()` and `printf()` are our own |
 | no update over the air | not wanted |

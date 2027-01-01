@@ -1,5 +1,5 @@
 """Keys of WPA2 on the PC:  python tests/wpa_native.py     needs clang or gcc and the package cryptography
-examples/wifi_bare/wpa.c as modules/net/bare has it in the chip. The access point is written here from IEEE 802.11, with
+firmware/wifi/wpa.c as firmware/wifi has it in the chip. The access point is written here from IEEE 802.11, with
 the HMAC of Python and the key wrap of cryptography."""
 import ctypes
 import hashlib
@@ -80,7 +80,7 @@ void ccmp_key(uint32_t i, const uint8_t *k, uint32_t n, uint64_t last) { test_ke
 void ccmp_forget(void) {}
 ''')
     subprocess.run(["cc", "-shared", "-fPIC", "-Wall", "-Werror", "-DCYW_NET_BARE=1", "-DWPA_OF_TEST",
-                    "-I", ROOT / "examples/wifi_bare", stub, ROOT / "examples/wifi_bare/wpa.c", "-o", out], check=True)
+                    "-I", ROOT / "firmware/wifi", stub, ROOT / "firmware/wifi/wpa.c", "-o", out], check=True)
     return ctypes.CDLL(out)
 
 

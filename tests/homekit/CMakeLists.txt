@@ -1,6 +1,6 @@
 # The cryptography of HomeKit in the chip: is it right, and how long does it take?
-include(${CYW_ROOT}/modules/net/crypto/crypto.cmake)
-set(hk ${CYW_ROOT}/modules/net/homekit)
+include(${CYW_ROOT}/firmware/crypto/crypto.cmake)
+set(hk ${CYW_ROOT}/addons/homekit)
 cyw_add_program(homekit_speed SOURCES speed.c vectors.c ${hk}/hk_srp.c INCLUDES ${hk} HEADERS speed.h
   LIBRARIES cyw_crypto WIFI STACK 8192 OPTIONS -Os)
 add_executable(homekit_speed_test speed_main.c)
@@ -14,10 +14,10 @@ set(cuts -Wl,--wrap=flash_range_erase -Wl,--wrap=flash_range_program)  # see boa
 if(CYW_BT_HOMEKIT)
   if(CYW_NET_BLUETOOTH)  # next to TCP/IP
     set(hk cyw_net)
-    include(${CYW_ROOT}/modules/net/net.cmake)
+    include(${CYW_ROOT}/cmake/net.cmake)
   else()
     set(hk cyw_bt)
-    include(${CYW_ROOT}/modules/bluetooth/bluetooth.cmake)
+    include(${CYW_ROOT}/addons/bluetooth/bluetooth.cmake)
   endif()
   add_executable(homekit_ble_board board.c board_ble.c)
   if(CYW_NET_BLUETOOTH)
@@ -32,7 +32,7 @@ if(CYW_BT_HOMEKIT)
 endif()
 
 if(CYW_NET_HOMEKIT)
-  include(${CYW_ROOT}/modules/net/net.cmake)
+  include(${CYW_ROOT}/cmake/net.cmake)
   add_executable(homekit_board board.c board_ip.c ${net}/board_net.c)
   target_include_directories(homekit_board PRIVATE ${net})
   target_link_options(homekit_board PRIVATE ${cuts})

@@ -6,7 +6,7 @@ It also works while the Pico is connected to a Wi-Fi network; the ESP32 must the
 
 ## Usage
 
-Copy `espnow.c` and `espnow.h` from [modules/espnow](../../modules/espnow) and the `--wrap` line from `CMakeLists.txt` into your project. With the sockets of [modules/net](../../modules/net) set `CYW_NET_ESPNOW` instead. The commands of the example are listed at the top of `main.c`. The default channel is 1, as on ESP32 boards.
+Copy `espnow.c` and `espnow.h` from [addons/espnow](../../addons/espnow) and the `--wrap` line from `CMakeLists.txt` into your project. With the sockets of [the sockets](../../docs/api.md) set `CYW_NET_ESPNOW` instead. The commands of the example are listed at the top of `main.c`. The default channel is 1, as on ESP32 boards.
 
 ## Test results
 

@@ -1,8 +1,8 @@
-// For tests/rekey.py, part of the program of modules/net with CYW_NET_REKEY: lets the access point of the vendor firmware
+// For tests/rekey.py, part of the program in the chip with CYW_NET_REKEY: lets the access point of the vendor firmware
 // renew its keys. Its WPA2 authenticator, in the ROM, has a timer for the group key and can repeat a handshake, but the
 // firmware has no command for either: it sets the time between two renewals to 0 = never, and then forgets its state with
 // a device after the handshake. The addresses were found by reverse engineering and hold for both firmwares, see
-// chip/firmware.h.
+// firmware/vendor/firmware.h.
 #include <stddef.h>
 #include "cyw_chip.h"
 #include "firmware.h"

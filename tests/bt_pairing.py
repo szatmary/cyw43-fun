@@ -1,4 +1,4 @@
-"""Pairing, keys and GATT of modules/bluetooth against another implementation (Bumble), without a board.
+"""Pairing, keys and GATT of addons/bluetooth against another implementation (Bumble), without a board.
 
 The compiled chip program runs in an emulator. Its packet rings lead to a simulated Bluetooth controller,
 on whose simulated radio Bumble is the other side.
