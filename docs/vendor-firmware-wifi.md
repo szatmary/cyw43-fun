@@ -38,6 +38,38 @@ The host never touches this loop directly. It exchanges frames and commands over
 raises the interrupt on the CPU; the CPU raises `SDIO_HOST_STATUS.NOTIFY` (measured, [registers.md](registers.md)) to wake
 the host.
 
+### Start, interrupts and the idle loop (CPU level)
+
+The Wi-Fi CPU is a standard **ARM Cortex-M3** (CPUID 0x412fc230, r2p0, from the ROM analysis). This is the machinery under the
+RTE model above; all addresses here are in the resident RAM image `w.raw` (0x00xxxx) unless marked ROM, read with
+`arm-none-eabi-objdump`.
+
+- **Vector table and reset.** The vector table is at RAM **0x0**: the reset handler is at **0x1464**, and a single shared
+  default handler at **0x1390** backs NMI, HardFault and every IRQ without its own handler. The initial-SP slot (0x0) is
+  **0**, so the reset path loads the main stack pointer itself rather than from the table. The reset handler reads the
+  reset cause and walks the backplane core list before entering the C runtime (code).
+- **System init (0x17404, code).** Sets the Cortex-M3 control registers directly: **CCR** (`0xe000ed14`) turns on the
+  divide-by-zero trap and selects 4-byte stack alignment; **DEMCR** (`0xe000edfc`) turns on trace/DWT and the debug
+  monitor, and a **DWT** watchpoint-function register (`0xe0001024`) is programmed; a baseline NVIC priority is written
+  through **IPR** (`0xe000e400`, value 0x20).
+- **Interrupt lines.** The **NVIC** drives the low **16** lines only (every enable/disable is masked with `0x0000ffff`).
+  Per-line enable is a write to **ISER0** (`0xe000e100`), disable to **ICER0** (`0xe000e180`); a critical section masks
+  everything through **PRIMASK** (`cpsie i` / `cpsid i`, the one-instruction helpers at RAM 0x13d4 / 0x13d8). The line
+  numbers are **not fixed**: each backplane core (the d11 MAC, the SDIO/gSPI bus, the timers) is mapped to an NVIC line at
+  run time by the SI out-of-band routing (`1 << line`, the loop at 0x174d0), and its priority is programmed through IPR.
+  So "which line is the MAC" is assigned during bring-up, not a constant in the image.
+- **The idle loop sleeps.** The idle path ends in a **`wfi`** primitive (ROM **0x809e40**: `wfi; bx lr`): the single main
+  context puts the CPU to sleep until the next interrupt instead of busy-spinning. (`wfe` appears separately, for
+  bus/spin-wait loops, ROM 0x81578c and others.) This is why the CPU draws little between events even though the RTE is
+  not a tickless RTOS.
+- **The tick is hardware, not SysTick.** The Cortex-M3 **SysTick** (`0xe000e010`) is never referenced in either image; the
+  RTE's time base is a **backplane hardware timer** (the PMU/ChipCommon timer) plus the d11 **TSF**, which is why the MAC
+  keeps the TSF running while the CPU naps (see *The MAC microcode*). The ~1 s software watchdog above is a timer callback
+  on top of that, not a CPU tick.
+- **Stacks.** The RTE runs one main context (no pre-emptive threads). The concrete stack sizes are set by the HND boot
+  code — the vector table carries no usable initial-SP value — and are **not recoverable as constants** from the shipped
+  image here, so they are left unknown.
+
 ## Receiving a packet, step by step
 
 The chain is (names from strings, order confirmed in the call graph and by reading `wlc_dpc` and `wlc_recv`):
