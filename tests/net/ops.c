@@ -66,7 +66,7 @@ void ops_errno(const char *format, ...) {
     va_end(v);
 }
 
-static void result(int r) {
+void ops_result(int r) {
     if (r < 0)
         ops_errno("");
     else
@@ -75,7 +75,7 @@ static void result(int r) {
 
 // ---- Arguments ----------------------------------------------------------------------------------
 
-static uint32_t number(const char *text) {
+uint32_t ops_number(const char *text) {
     return strtoul(text, NULL, 0);
 }
 
@@ -86,7 +86,7 @@ static int message_flags(const char *letters) {
 static bool address(struct sockaddr_in *to, const char *ip, const char *port) {
     memset(to, 0, sizeof *to);
     to->sin_family = AF_INET;
-    to->sin_port = htons(number(port));
+    to->sin_port = htons(ops_number(port));
     return inet_pton(AF_INET, ip, &to->sin_addr) == 1;
 }
 
@@ -96,14 +96,13 @@ static const char *ip_text(const struct sockaddr_in *a) {
 }
 
 static size_t block_size(const char *text) {
-    size_t n = number(text);
+    size_t n = ops_number(text);
     return n < sizeof block ? n : sizeof block;
 }
 
 // ---- Data ---------------------------------------------------------------------------------------
 
-// Byte number `at` of an endless stream, a different one for each seed. net.py has the same function
-static void pattern(uint8_t *to, size_t bytes, uint32_t seed, uint32_t at) {
+void ops_pattern(uint8_t *to, size_t bytes, uint32_t seed, uint32_t at) {
     uint32_t word = (at >> 2) * 0x9e3779b1 + seed * 0x85ebca6b;
     for (size_t i = 0; i < bytes; i++, at++) {
         to[i] = word >> 8 * (at & 3);
@@ -124,8 +123,7 @@ static size_t pattern_length(const uint8_t *data, size_t bytes, uint32_t seed, u
     return bytes;
 }
 
-// As zlib.crc32() in Python
-static uint32_t crc32_of(const uint8_t *data, size_t bytes) {
+uint32_t ops_crc32(const uint8_t *data, size_t bytes) {
     uint32_t crc = ~0u;
     while (bytes--) {
         crc ^= *data++;
@@ -152,7 +150,7 @@ static void do_echo_text(char **a, int n) {
 }
 
 static void do_socket(char **a, int n) {
-    result(socket(AF_INET, strcmp(a[0], "udp") ? SOCK_STREAM : SOCK_DGRAM, 0));
+    ops_result(socket(AF_INET, strcmp(a[0], "udp") ? SOCK_STREAM : SOCK_DGRAM, 0));
 }
 
 static void do_bind(char **a, int n) {
@@ -160,17 +158,17 @@ static void do_bind(char **a, int n) {
     if (!address(&to, a[1], a[2]))
         ops_fail("USAGE", " address");
     else
-        result(bind(number(a[0]), (struct sockaddr *)&to, sizeof to));
+        ops_result(bind(ops_number(a[0]), (struct sockaddr *)&to, sizeof to));
 }
 
 static void do_listen(char **a, int n) {
-    result(listen(number(a[0]), number(a[1])));
+    ops_result(listen(ops_number(a[0]), ops_number(a[1])));
 }
 
 static void do_accept(char **a, int n) {
     struct sockaddr_in from;
     socklen_t size = sizeof from;
-    int fd = accept(number(a[0]), (struct sockaddr *)&from, &size);
+    int fd = accept(ops_number(a[0]), (struct sockaddr *)&from, &size);
     if (fd < 0)
         ops_errno("");
     else
@@ -182,21 +180,21 @@ static void do_connect(char **a, int n) {
     if (!address(&to, a[1], a[2]))
         ops_fail("USAGE", " address");
     else
-        result(connect(number(a[0]), (struct sockaddr *)&to, sizeof to));
+        ops_result(connect(ops_number(a[0]), (struct sockaddr *)&to, sizeof to));
 }
 
 static void do_send(char **a, int n) {  // fd bytes seed [d]
     size_t bytes = block_size(a[1]);
-    pattern(block, bytes, number(a[2]), 0);
-    result(send(number(a[0]), block, bytes, n > 3 ? message_flags(a[3]) : 0));
+    ops_pattern(block, bytes, ops_number(a[2]), 0);
+    ops_result(send(ops_number(a[0]), block, bytes, n > 3 ? message_flags(a[3]) : 0));
 }
 
 static void do_recv(char **a, int n) {  // fd bytes [pd]
-    int r = recv(number(a[0]), block, block_size(a[1]), n > 2 ? message_flags(a[2]) : 0);
+    int r = recv(ops_number(a[0]), block, block_size(a[1]), n > 2 ? message_flags(a[2]) : 0);
     if (r < 0)
         ops_errno("");
     else
-        ops_ok("%d %08lx", r, (unsigned long)crc32_of(block, r));
+        ops_ok("%d %08lx", r, (unsigned long)ops_crc32(block, r));
 }
 
 static void do_sendto(char **a, int n) {  // fd ip port bytes seed
@@ -206,37 +204,37 @@ static void do_sendto(char **a, int n) {  // fd ip port bytes seed
         ops_fail("USAGE", " address");
         return;
     }
-    pattern(block, bytes, number(a[4]), 0);
-    result(sendto(number(a[0]), block, bytes, 0, (struct sockaddr *)&to, sizeof to));
+    ops_pattern(block, bytes, ops_number(a[4]), 0);
+    ops_result(sendto(ops_number(a[0]), block, bytes, 0, (struct sockaddr *)&to, sizeof to));
 }
 
 static void do_recvfrom(char **a, int n) {  // fd bytes [pd]
     struct sockaddr_in from;
     socklen_t size = sizeof from;
     int flags = n > 2 ? message_flags(a[2]) : 0;
-    int r = recvfrom(number(a[0]), block, block_size(a[1]), flags, (struct sockaddr *)&from, &size);
+    int r = recvfrom(ops_number(a[0]), block, block_size(a[1]), flags, (struct sockaddr *)&from, &size);
     if (r < 0)
         ops_errno("");
     else
-        ops_ok("%d %08lx %s %u", r, (unsigned long)crc32_of(block, r), ip_text(&from), ntohs(from.sin_port));
+        ops_ok("%d %08lx %s %u", r, (unsigned long)ops_crc32(block, r), ip_text(&from), ntohs(from.sin_port));
 }
 
 static void do_shutdown(char **a, int n) {  // fd r|w|rw
-    result(shutdown(number(a[0]), !strcmp(a[1], "r") ? SHUT_RD : !strcmp(a[1], "w") ? SHUT_WR : SHUT_RDWR));
+    ops_result(shutdown(ops_number(a[0]), !strcmp(a[1], "r") ? SHUT_RD : !strcmp(a[1], "w") ? SHUT_WR : SHUT_RDWR));
 }
 
 static void do_close(char **a, int n) {
-    result(close(number(a[0])));
+    ops_result(close(ops_number(a[0])));
 }
 
 static void do_nonblock(char **a, int n) {
-    result(cyw_nonblock(number(a[0]), number(a[1])));
+    ops_result(cyw_nonblock(ops_number(a[0]), ops_number(a[1])));
 }
 
 static void do_timeout(char **a, int n) {  // fd r|w ms
-    uint32_t ms = number(a[2]);
+    uint32_t ms = ops_number(a[2]);
     struct timeval t = {.tv_sec = ms / 1000, .tv_usec = ms % 1000 * 1000};
-    result(setsockopt(number(a[0]), SOL_SOCKET, *a[1] == 'r' ? SO_RCVTIMEO : SO_SNDTIMEO, &t, sizeof t));
+    ops_result(setsockopt(ops_number(a[0]), SOL_SOCKET, *a[1] == 'r' ? SO_RCVTIMEO : SO_SNDTIMEO, &t, sizeof t));
 }
 
 static const struct {
@@ -253,11 +251,11 @@ static void do_option(char **a, int n) {  // fd name [value]
     for (size_t i = 0; i < sizeof options / sizeof *options; i++) {
         if (strcmp(a[1], options[i].name))
             continue;
-        int value = n > 2 ? (int)number(a[2]) : 0;
+        int value = n > 2 ? (int)ops_number(a[2]) : 0;
         socklen_t size = sizeof value;
         if (n > 2)
-            result(setsockopt(number(a[0]), options[i].level, options[i].option, &value, size));
-        else if (getsockopt(number(a[0]), options[i].level, options[i].option, &value, &size) < 0)
+            ops_result(setsockopt(ops_number(a[0]), options[i].level, options[i].option, &value, size));
+        else if (getsockopt(ops_number(a[0]), options[i].level, options[i].option, &value, &size) < 0)
             ops_errno("");
         else
             ops_ok("%d", value != 0);
@@ -269,7 +267,7 @@ static void do_option(char **a, int n) {  // fd name [value]
 static void do_error(char **a, int n) {  // SO_ERROR
     int value = 0;
     socklen_t size = sizeof value;
-    if (getsockopt(number(a[0]), SOL_SOCKET, SO_ERROR, &value, &size) < 0)
+    if (getsockopt(ops_number(a[0]), SOL_SOCKET, SO_ERROR, &value, &size) < 0)
         ops_errno("");
     else
         ops_ok("%s", value ? errno_name(value) : "0");
@@ -285,14 +283,14 @@ static void print_name(int r, const struct sockaddr_in *at) {
 static void do_sockname(char **a, int n) {
     struct sockaddr_in at;
     socklen_t size = sizeof at;
-    int r = getsockname(number(a[0]), (struct sockaddr *)&at, &size);
+    int r = getsockname(ops_number(a[0]), (struct sockaddr *)&at, &size);
     print_name(r, &at);
 }
 
 static void do_peername(char **a, int n) {
     struct sockaddr_in at;
     socklen_t size = sizeof at;
-    int r = getpeername(number(a[0]), (struct sockaddr *)&at, &size);
+    int r = getpeername(ops_number(a[0]), (struct sockaddr *)&at, &size);
     print_name(r, &at);
 }
 
@@ -347,12 +345,12 @@ static void do_info(char **a, int n) {
 // ---- Commands that move a lot of data -----------------------------------------------------------
 
 static void do_push(char **a, int n) {  // fd bytes seed chunk
-    uint32_t total = number(a[1]), at = 0;
+    uint32_t total = ops_number(a[1]), at = 0;
     size_t chunk = block_size(a[3]);
     while (at < total) {
         size_t some = total - at < chunk ? total - at : chunk;
-        pattern(block, some, number(a[2]), at);
-        if (!send_all(number(a[0]), block, some)) {
+        ops_pattern(block, some, ops_number(a[2]), at);
+        if (!send_all(ops_number(a[0]), block, some)) {
             ops_errno(" at %lu", (unsigned long)at);
             return;
         }
@@ -362,10 +360,10 @@ static void do_push(char **a, int n) {  // fd bytes seed chunk
 }
 
 static void do_pull(char **a, int n) {  // fd bytes seed chunk [ms to wait after each]
-    uint32_t total = number(a[1]), at = 0;
+    uint32_t total = ops_number(a[1]), at = 0;
     size_t chunk = block_size(a[3]);
     while (at < total) {
-        int r = recv(number(a[0]), block, total - at < chunk ? total - at : chunk, 0);
+        int r = recv(ops_number(a[0]), block, total - at < chunk ? total - at : chunk, 0);
         if (r < 0) {
             ops_errno(" at %lu", (unsigned long)at);
             return;
@@ -374,14 +372,14 @@ static void do_pull(char **a, int n) {  // fd bytes seed chunk [ms to wait after
             ops_fail("EOF", " at %lu", (unsigned long)at);
             return;
         }
-        size_t right = pattern_length(block, r, number(a[2]), at);
+        size_t right = pattern_length(block, r, ops_number(a[2]), at);
         at += right;
         if (right < (size_t)r) {
             ops_fail("DATA", " at %lu", (unsigned long)at);
             return;
         }
         if (n > 4)
-            platform_wait_ms(number(a[4]));
+            platform_wait_ms(ops_number(a[4]));
     }
     ops_ok("%lu", (unsigned long)at);
 }
@@ -390,8 +388,8 @@ static void do_pull(char **a, int n) {  // fd bytes seed chunk [ms to wait after
 static void do_fill(char **a, int n) {  // fd seed chunk
     size_t chunk = block_size(a[2]);
     for (uint32_t at = 0;;) {
-        pattern(block, chunk, number(a[1]), at);
-        int r = send(number(a[0]), block, chunk, MSG_DONTWAIT);
+        ops_pattern(block, chunk, ops_number(a[1]), at);
+        int r = send(ops_number(a[0]), block, chunk, MSG_DONTWAIT);
         if (r < 0) {
             if (errno == EAGAIN)
                 ops_ok("%lu", (unsigned long)at);
@@ -405,8 +403,8 @@ static void do_fill(char **a, int n) {  // fd seed chunk
 
 // Both directions at once in one loop, with the same bytes each way
 static void do_duplex(char **a, int n) {  // fd bytes seed chunk
-    int fd = number(a[0]);
-    uint32_t total = number(a[1]), seed = number(a[2]), sent = 0, got = 0;
+    int fd = ops_number(a[0]);
+    uint32_t total = ops_number(a[1]), seed = ops_number(a[2]), sent = 0, got = 0;
     size_t chunk = block_size(a[3]);
     while (sent < total || got < total) {
         struct pollfd p = {.fd = fd, .events = (sent < total ? POLLOUT : 0) | (got < total ? POLLIN : 0)};
@@ -417,7 +415,7 @@ static void do_duplex(char **a, int n) {  // fd bytes seed chunk
         }
         if (r > 0 && p.revents & POLLOUT) {
             size_t some = total - sent < chunk ? total - sent : chunk;
-            pattern(block, some, seed, sent);
+            ops_pattern(block, some, seed, sent);
             r = send(fd, block, some, MSG_DONTWAIT);
             sent += r > 0 ? r : 0;
         } else if (r > 0) {
@@ -443,7 +441,7 @@ static void do_duplex(char **a, int n) {  // fd bytes seed chunk
 
 // Returns what it receives until the other side ends
 static void do_echo(char **a, int n) {  // fd chunk
-    int fd = number(a[0]);
+    int fd = ops_number(a[0]);
     size_t chunk = block_size(a[1]);
     for (uint32_t total = 0;;) {
         int r = recv(fd, block, chunk, 0);
@@ -484,8 +482,8 @@ static int serve_client(client_t *c, uint8_t *buffer, bool *ended) {
 // An echo server for many connections with one poll(), until `connections` have come and ended
 static void do_serve(char **a, int n) {  // fd connections
     static client_t clients[FDS - 1];
-    int listener = number(a[0]), open = 0, most = 0;
-    uint32_t left = number(a[1]), bytes = 0, errors = 0;
+    int listener = ops_number(a[0]), open = 0, most = 0;
+    uint32_t left = ops_number(a[1]), bytes = 0, errors = 0;
     while (left || open) {
         struct pollfd p[FDS];
         for (int i = 0; i < open; i++)
@@ -535,11 +533,11 @@ static void do_serve(char **a, int n) {  // fd connections
 
 // Returns datagrams to their senders
 static void do_udp_echo(char **a, int n) {  // fd count ms: ends after this many, or this long without one
-    int fd = number(a[0]);
-    uint32_t count = number(a[1]), done = 0;
+    int fd = ops_number(a[0]);
+    uint32_t count = ops_number(a[1]), done = 0;
     while (done < count) {
         struct pollfd p = {.fd = fd, .events = POLLIN};
-        int r = poll(&p, 1, number(a[2]));
+        int r = poll(&p, 1, ops_number(a[2]));
         if (!r)
             break;
         struct sockaddr_in from;
@@ -557,12 +555,12 @@ static void do_udp_echo(char **a, int n) {  // fd count ms: ends after this many
 
 // Round trips to an echo server, each after the one before
 static void do_ping(char **a, int n) {  // fd rounds bytes
-    int fd = number(a[0]);
-    uint32_t rounds = number(a[1]), least = ~0u, most = 0;
+    int fd = ops_number(a[0]);
+    uint32_t rounds = ops_number(a[1]), least = ~0u, most = 0;
     uint64_t sum = 0;
     size_t bytes = block_size(a[2]);
     for (uint32_t i = 0; i < rounds; i++) {
-        pattern(block, bytes, i, 0);
+        ops_pattern(block, bytes, i, 0);
         uint64_t t = platform_us();
         if (!send_all(fd, block, bytes)) {
             ops_errno(" round %lu", (unsigned long)i);
@@ -611,7 +609,7 @@ static void do_cycles(char **a, int n) {  // ip port count
         ops_fail("USAGE", " address");
         return;
     }
-    uint32_t count = number(a[2]);
+    uint32_t count = ops_number(a[2]);
     for (uint32_t i = 0; i < count; i++) {
         errno = 0;
         if (!cycle(&to, i)) {
@@ -664,6 +662,17 @@ static const command_t *find(const command_t *list, const char *name) {
     return list->name ? list : NULL;
 }
 
+static void run_command(const command_t *c, char **argument, int count) {
+    if (!c || count < c->arguments)
+        ops_fail("USAGE", " %s", c ? "arguments" : "command");
+    else
+        c->run(argument, count);
+}
+
+void ops_choose(const command_t *list, char **word, int count) {
+    run_command(find(list, word[0]), word + 1, count - 1);
+}
+
 static void run_line(char *line) {
     char *word[WORDS];
     int count = 0;
@@ -679,12 +688,8 @@ static void run_line(char *line) {
     const command_t *c = find(commands, first[0]);
     if (!c)
         c = find(platform_commands, first[0]);
-    if (!c || count - 1 < c->arguments) {
-        ops_fail("USAGE", " %s", c ? "arguments" : "command");
-        return;
-    }
-    platform_limit(limited ? number(word[0]) : DEFAULT_LIMIT);
-    c->run(first + 1, count - 1);
+    platform_limit(limited ? ops_number(word[0]) : DEFAULT_LIMIT);
+    run_command(c, first + 1, count - 1);
 }
 
 void ops_run(void) {

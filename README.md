@@ -474,7 +474,8 @@ To build the examples, set `PICO_SDK_PATH` and run `cmake -S examples -B build -
 | `tools/rom_gain.py` | how much smaller the packed Wi-Fi firmware gets with the ROM of a board as a dictionary |
 | `tests/offline.py` | generator, Python API and host tests with a simulated bus, using GCC and arm-none-eabi-gcc |
 | `tests/http_native.py` | HTTP of `modules/net/http` on a PC, with its sockets and with random input. Needs a C compiler with sanitizers |
-| `tests/mqtt_native.py` | MQTT engine of `modules/net` against a broker on the PC, and with random input |
+| `tests/mqtt_native.py` | MQTT engine of `modules/net` against a broker on the PC, and with random input. Also against Mosquitto if it is in `PATH` |
+| `tests/mqtt.py` | MQTT of `modules/net` with Mosquitto on the PC and `tests/net` on the board, `--tls` with TLS. Needs the programs of Mosquitto in `PATH`; without them it says that nothing was tested |
 | `tests/ap_native.py` | DHCP and DNS server of the access point of `modules/net` with clients of its own, and with random input. Needs a C compiler with sanitizers |
 | `tests/mdns_native.py` | multicast DNS of `modules/net` with lwIP on a PC. Needs `PICO_SDK_PATH` |
 | `tests/esphome_native.py` | ESPHome native API of `modules/net` against aioesphomeapi on the PC, and with random input |
