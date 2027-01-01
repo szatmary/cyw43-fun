@@ -45,6 +45,7 @@ enum {  // types in pairing
     TLV_ERROR = 7,
     TLV_SIGNATURE = 10,
     TLV_PERMISSIONS = 11,
+    TLV_SESSION = 14,
     TLV_SEPARATOR = 255,
 };
 

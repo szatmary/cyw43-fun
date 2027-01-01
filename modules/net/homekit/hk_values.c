@@ -12,7 +12,9 @@ static bool allowed(const hk_characteristic_t *c, hk_value_t v) {
         return v.f >= (c->limited ? c->min.f : -3.4e38f) &&
                v.f <= (c->limited ? c->max.f : 3.4e38f);
     case HK_STRING:
-        return false;  // texts are fixed
+    case HK_TLV8:
+    case HK_DATA:
+        return false;  // texts are fixed, and the others belong to the transport
     case HK_UINT32:
         return !c->limited ||
                ((uint32_t)v.i >= (uint32_t)c->min.i && (uint32_t)v.i <= (uint32_t)c->max.i);
@@ -49,7 +51,7 @@ static bool sound(const hk_table_t *t) {
     good = good && sum == t->characteristics && text_sound(t, t->name) && text_sound(t, t->model);
     for (int i = 0; good && i < t->characteristics; i++) {
         const hk_characteristic_t *c = &t->characteristic[i];
-        good = c->format <= HK_STRING && c->unit <= HK_SECONDS;
+        good = c->format <= (HK_BLE ? HK_DATA : HK_STRING) && c->unit <= HK_SECONDS;
         if (good && c->format == HK_STRING)
             good = text_sound(t, c->value.text);
         if (good && c->format == HK_BOOL)
@@ -92,6 +94,9 @@ bool hk_start(hk_t *hk, const hk_table_t *table, const hk_store_t *store, const 
         s->format = HK_STORE_FORMAT;
         crypto_random(&hk->random, s->seed, sizeof s->seed);
         crypto_random(&hk->random, s->device_id, sizeof s->device_id);
+#if HK_BLE
+        memcpy(s->ble.advertising_id, s->device_id, sizeof s->device_id);
+#endif
         hk->store_wanted++;
     }
     for (int i = 0; i < HK_PAIRINGS; i++)
@@ -99,6 +104,9 @@ bool hk_start(hk_t *hk, const hk_table_t *table, const hk_store_t *store, const 
             return false;
     if (memcmp(hash, s->table, sizeof hash)) {
         memcpy(s->table, hash, sizeof hash);
+#if HK_BLE
+        memset(s->ble.interval, 0, sizeof s->ble.interval);  // the places are others now
+#endif
         s->configuration = s->configuration >= 65535 ? 1 : s->configuration + 1;
         hk->store_wanted++;
     }
@@ -111,11 +119,22 @@ bool hk_start(hk_t *hk, const hk_table_t *table, const hk_store_t *store, const 
 
 // ---- Values -------------------------------------------------------------------------------------
 
-uint32_t hk_characteristic_iid(const hk_t *hk, uint32_t i) {
+uint32_t hk_service_of(const hk_t *hk, uint32_t i) {
     uint32_t service = 0, end = hk->table.service[0].count;
     while (i >= end)
         end += hk->table.service[++service].count;
-    return i + service + 2;
+    return service;
+}
+
+uint32_t hk_service_iid(const hk_t *hk, uint32_t service) {
+    uint32_t n = service + 1;
+    for (uint32_t i = 0; i < service; i++)
+        n += hk->table.service[i].count;
+    return n;
+}
+
+uint32_t hk_characteristic_iid(const hk_t *hk, uint32_t i) {
+    return i + hk_service_of(hk, i) + 2;
 }
 
 int hk_find(const hk_t *hk, uint32_t iid) {
@@ -138,6 +157,9 @@ static void change(hk_t *hk, const hk_session_t *by, uint32_t i, hk_value_t v) {
     hk_characteristic_t *c = &hk->table.characteristic[i];
     bool news = c->value.i != v.i || c->permissions & HK_EVENT_ONLY;
     c->value = v;
+#if HK_BLE
+    hk->changed |= (uint64_t)news << i;
+#endif
     for (int k = 0; news && k < HK_SESSIONS; k++)
         if (hk->sessions[k] && hk->sessions[k] != by)
             hk->sessions[k]->news |= hk->sessions[k]->events & 1ull << i;
