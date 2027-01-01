@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Prints what speed.c finds, again and again. The time of the Pico next to the chip's checks its clock.
+// Prints what speed.c finds, again and again. The time of the Pico next to the chip's checks its
+// clock.
 #include <stdio.h>
 #include "hardware/watchdog.h"
 #include "pico/cyw43_arch.h"
@@ -20,9 +21,10 @@ void cyw43_cb_tcpip_set_link_down(cyw43_t *self, int itf) {}
 void cyw43_cb_process_ethernet(void *self, int itf, size_t bytes, const uint8_t *frame) {}
 
 static const char *const names[SPEED_COUNT] = {
-    "X25519",           "Ed25519 key pair",  "Ed25519 sign",       "Ed25519 check",
-    "SHA-512 1 KB",     "ChaCha20-Poly1305 1 KB", "HKDF",          "SRP prepare",
-    "SRP prepare again", "SRP secret",       "SRP check"};
+    "X25519",        "Ed25519 key pair", "Ed25519 sign",
+    "Ed25519 check", "SHA-512 1 KB",     "ChaCha20-Poly1305 1 KB",
+    "HKDF",          "SRP prepare",      "SRP prepare again",
+    "SRP secret",    "SRP check"};
 
 int main(void) {
     stdio_init_all();

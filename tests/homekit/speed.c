@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Chip program: runs the test vectors and measures the cryptography of HomeKit next to the Wi-Fi firmware.
+// Chip program: runs the test vectors and measures the cryptography of HomeKit next to the Wi-Fi
+// firmware.
 #include "cyw_chip.h"
 #include "hk_srp.h"
 #include "monocypher-ed25519.h"
