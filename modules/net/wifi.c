@@ -6,9 +6,6 @@
 #include "pico/stdlib.h"
 #include "cyw/program.h"
 #include "socket.h"
-#if CYW_NET_AP
-#include "ap/net_ap.h"
-#endif
 
 enum { LEAVE_MS = 1000 };
 enum { NO_KEYS_STATUS = 4, NO_KEYS_REASON = 15 };  // of CYW43_EV_PSK_SUP: the access point sent no keys in time
@@ -80,10 +77,6 @@ void __wrap_cyw43_cb_process_async_event(void *self, const cyw43_async_event_t *
 #endif
     if (event->interface == CYW43_ITF_AP)
         return;  // the driver would take a device that leaves our access point for the end of our own connection
-#if CYW_NET_AP
-    if (event->event_type == CYW43_EV_LINK && event->flags & 1)
-        net_ap_on_link();
-#endif
     __real_cyw43_cb_process_async_event(self, event);
     on_link_event(event);
     if (event->event_type != CYW43_EV_PSK_SUP)

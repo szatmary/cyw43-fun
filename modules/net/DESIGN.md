@@ -242,12 +242,21 @@ chip together with Bluetooth, ESPHome or HomeKit; CMake refuses that.
   the board, and broadcasts.
 - The driver of pico-sdk takes events of the access point for its own connection, for example a device that leaves.
   `wifi.c` keeps them from it.
-- When the board joins another network, the firmware still hears the devices of the access point, but what it sends does
-  not reach them until they join again. Measured with a second Pico W in 8 of 9 tries, also without a change of the
-  channel; with power saving switched off in the second one it went on. So `ap/ap.c` signs all devices off then.
-- Not solved: the same can happen to a device that joins after the board has gone from one network to another with the
-  access point open. Its DHCP requests arrive and the offers are sent, but do not reach it. In 2 of 40 tries a
-  cyw_net_join() of 10 s ended with ETIMEDOUT because of that; the next one worked.
+- `ap/ap.c` gives the access point a MAC of its own, that of the station with other bits in the first byte. The driver of
+  pico-sdk leaves both the same one. That works until the board joins a network; from then on the chip reports no more
+  when a device of the access point falls asleep or wakes up (the register with these reports, 0x18001140, does not
+  change any more), and the firmware keeps what it knew last. A device that was asleep gets nothing: its packets wait in
+  a queue and expire. One that joins later counts as awake, so what comes while it sleeps is lost, broadcasts too, and
+  sometimes the offer of the DHCP server. Measured with a second Pico W that is silent and saves power, while the board
+  is in another network:
+
+  | arrived | the same MAC | its own MAC |
+  |---|---|---|
+  | datagrams, device was there before | 0 of 40 | 139 of 140 |
+  | datagrams, device joined later | 14 of 100 | 390 of 390 |
+  | broadcasts, device joined later | 0 of 100 | 183 of 190 |
+
+  With the same MAC 2 of 90 joins within 10 s failed, with its own none of 71; that difference alone would prove nothing.
 - A Pico W that has lost an access point asks for a reassociation when it is back. The firmware of our access point
   accepts that, but never sends keys. `wifi.c` notices that none came, leaves and joins anew.
 - `cyw_net_ap_stations()` asks the firmware for the devices that have their keys. The list of the driver also has those
