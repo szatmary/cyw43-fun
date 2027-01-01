@@ -1,4 +1,4 @@
-// For tests/board.py: long frames of the Wi-Fi networks around through the DMA, chip/cyw_rx.h.
+// For tests/board.py: long frames of the Wi-Fi networks around through the DMA, firmware/radio/cyw_rx.h.
 // Only listens. Also the shortest example of how to receive a frame with it.
 #include "cyw_rx.h"
 

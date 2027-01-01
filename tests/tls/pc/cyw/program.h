@@ -1,4 +1,4 @@
-// What modules/net/places.c needs of the library, for tests/tls_words.c
+// What pico/sockets/places.c needs of the library, for tests/tls_words.c
 #pragma once
 #include <stddef.h>
 #include <stdint.h>

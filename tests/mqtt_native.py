@@ -1,4 +1,4 @@
-"""Tests the MQTT engine of modules/net/mqtt on this PC, without a board: python tests/mqtt_native.py.
+"""Tests the MQTT engine of pico/mqtt on this PC, without a board: python tests/mqtt_native.py.
 
 Needs a C compiler with AddressSanitizer. The broker is in this file; mosquitto is used too if it is installed."""
 
@@ -29,16 +29,15 @@ def setUpModule():
     global folder, program
     folder = tempfile.TemporaryDirectory()
     program = Path(folder.name) / "mqtt_native"
-    net = ROOT / "modules/net"
-    engine, pc = net / "mqtt", ROOT / "tests/pc"
+    sockets, engine, pc = ROOT / "pico/sockets", ROOT / "pico/mqtt", ROOT / "tests/pc"
     sources = [p for p in engine.glob("*.c") if p.name != "mqtt.c"]  # that one needs the chip
     compiler = ["cc", "-std=gnu11", "-g", "-O1", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
                 "-fno-sanitize-recover=all", f"-I{engine}"]
     subprocess.run([*compiler, ROOT / "tests/mqtt_native.c", *sources, "-o", program], check=True)
     flags = ["-DCYW_NET_MQTT=1", "-DCYW_NET_RX_BYTES=4096", f"-DMQTT_REPLY_MS={REPLY_MS}", "-Wno-unused-parameter",
-             "-Wno-sign-compare", f"-I{pc}", f"-I{net}"]
+             "-Wno-sign-compare", f"-I{pc}", f"-I{sockets}"]
     subprocess.run([*compiler, *flags, ROOT / "tests/mqtt/program.c", engine / "mqtt.c", *sources, *pc.glob("*.c"),
-                    net / "others.c", net / "chip/ping.c", "-o", folder.name + "/client"], check=True)
+                    sockets / "others.c", ROOT / "firmware/sockets/ping.c", "-o", folder.name + "/client"], check=True)
 
 
 def tearDownModule():

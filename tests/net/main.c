@@ -1,4 +1,4 @@
-// Test program for modules/net, driven by tests/net.py over USB. The commands are in ops.h; here are those that only the
+// Test program for the sockets, driven by tests/net.py over USB. The commands are in ops.h; here are those that only the
 // board has. A command over its time limit, a crash and a stopped timer interrupt end in a restart by the watchdog.
 #include <malloc.h>
 #include <stdio.h>

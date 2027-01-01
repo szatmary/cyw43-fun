@@ -4,11 +4,11 @@
 // get the right text.
 #include <stdio.h>
 #include <stdlib.h>
-#include "../modules/net/chip/tls_tight.c"
+#include "../firmware/tls/tls_tight.c"
 #undef MIN
 #include "pico/stdlib.h"
 #include "cyw/program.h"
-#include "../modules/net/socket.h"
+#include "../pico/sockets/socket.h"
 
 enum { FD = 0, TOTAL = 200000, PLACES = 0x70000 };  // PLACES: where the list is in the chip
 

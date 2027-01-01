@@ -1,6 +1,6 @@
-// How modules/net/chip/tight.c ends connections with TLS. TLS itself is only imagined here: one connection at a time may
+// How firmware/sockets/tight.c ends connections with TLS. TLS itself is only imagined here: one connection at a time may
 // have it, and its goodbye is 31 bytes.
-#include "../../modules/net/chip/tight.c"
+#include "../../firmware/sockets/tight.c"
 #include "frames.h"
 
 enum { GOODBYE = 31, TLS_PLACES = 1 };

@@ -1,4 +1,4 @@
-"""Tests the record layer of modules/net/tls on this PC, without a board: python tests/tls_native.py. tls_words.c has the
+"""Tests the record layer of firmware/tls on this PC, without a board: python tests/tls_native.py. tls_words.c has the
 way from the Pico into the blocks of the chip.
 
 The records come from the Python package cryptography. Needs a C compiler with AddressSanitizer, and BEARSSL_PATH."""
@@ -26,16 +26,16 @@ def setUpModule():
     global folder, program, words
     folder = tempfile.TemporaryDirectory()
     program, words = Path(folder.name) / "tls_native", Path(folder.name) / "tls_words"
-    bear, net = Path(os.environ["BEARSSL_PATH"]), ROOT / "modules/net"
+    bear, firmware = Path(os.environ["BEARSSL_PATH"]), ROOT / "firmware"
     flags = ["-g", "-O1", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", f"-I{bear}/inc", f"-I{bear}/src",
-             f"-I{net}/tls", f"-I{net}/crypto"]
+             f"-I{firmware}/tls", f"-I{firmware}/crypto"]
     strict = ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter"]
-    ours = [ROOT / "tests/tls_native.c", net / "tls/tls_record.c"]
+    ours = [ROOT / "tests/tls_native.c", firmware / "tls/tls_record.c"]
     tight = [*strict, "-Wno-sign-compare", "-Wno-missing-field-initializers", "-Wno-unused-function", "-Wno-unused-variable",
-             "-Wno-pointer-to-int-cast", "-DTIP_ASKERS=2", "-DTIP_SHARE_PARTS=2", "-DCYW_NET_TIGHT", "-DCYW_NET_TLS", f"-I{net}",
-             f"-I{net}/tcpip", *(f"-I{ROOT}/tests/{f}" for f in ("tls/pc", "tcpip/chip", "pc"))]
-    sealed = [ROOT / "tests/tls_words.c", net / "places.c", net / "tls/tls_put.c", net / "tcpip/pool.c"]
-    theirs = [net / "crypto/monocypher.c", *(bear / "src" / f for f in (
+             "-Wno-pointer-to-int-cast", "-DTIP_ASKERS=2", "-DTIP_SHARE_PARTS=2", "-DCYW_NET_TIGHT", "-DCYW_NET_TLS", f"-I{ROOT}/pico/sockets",
+             f"-I{firmware}/ip", *(f"-I{ROOT}/tests/{f}" for f in ("tls/pc", "tcpip/chip", "pc"))]
+    sealed = [ROOT / "tests/tls_words.c", ROOT / "pico/sockets/places.c", ROOT / "pico/tls/tls_put.c", firmware / "ip/pool.c"]
+    theirs = [firmware / "crypto/monocypher.c", *(bear / "src" / f for f in (
         "ssl/ssl_rec_gcm.c", "ssl/ssl_rec_chapol.c", "symcipher/aes_big_ctr.c", "symcipher/aes_big_enc.c",
         "symcipher/aes_common.c", "symcipher/chacha20_ct.c", "symcipher/poly1305_ctmul.c", "hash/ghash_ctmul.c",
         "codec/enc32be.c", "codec/dec32be.c"))]

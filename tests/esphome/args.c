@@ -1,4 +1,4 @@
-// What esphome_open() accepts: modules/net/esphome/esphome_args.c on a PC
+// What esphome_open() accepts: addons/esphome/esphome_args.c on a PC
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

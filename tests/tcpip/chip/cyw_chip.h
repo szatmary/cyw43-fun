@@ -1,4 +1,4 @@
-// What modules/net/chip/tight.c needs of the chip, for a program on a PC
+// What firmware/sockets/tight.c needs of the chip, for a program on a PC
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>

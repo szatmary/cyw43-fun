@@ -1,4 +1,4 @@
-"""Tests of modules/net/homekit on a PC: python tests/homekit_native.py. Needs a C compiler with sanitizers and the
+"""Tests of addons/homekit on a PC: python tests/homekit_native.py. Needs a C compiler with sanitizers and the
 Python package cryptography.
 
 The engine, which normally runs in the chip, works here on 127.0.0.1, see tests/homekit/program.c. The controller,
@@ -37,8 +37,7 @@ def setUpModule():
     folder = tempfile.TemporaryDirectory()
     unittest.addModuleCleanup(folder.cleanup)
     build = Path(folder.name)
-    net, test = ROOT / "modules/net", ROOT / "tests/homekit"
-    homekit, crypto, http = net / "homekit", net / "crypto", net / "http"
+    test, homekit, crypto, http = (ROOT / d for d in ("tests/homekit", "addons/homekit", "firmware/crypto", "pico/http"))
     flags = "-g -O1 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-sign-compare".split()
     flags += ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
     flags += [f"-I{p}" for p in (homekit, test, crypto, ROOT / "tests/mock")]

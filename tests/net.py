@@ -1,4 +1,4 @@
-"""Sockets of modules/net:  python tests/net.py PORT [case ...]     with the program tests/net on the board
+"""Sockets, pico/sockets:  python tests/net.py PORT [case ...]     with the program tests/net on the board
                           python tests/net.py --native [case ...]   the same commands with the sockets of this PC
 The PC is the peer and has to be on the same network. The name of the network is line 1 of ~/.cyw43-test-wifi, the
 password line 2; they only go to the board over USB. --list shows the cases."""

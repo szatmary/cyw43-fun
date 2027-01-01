@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Runs modules/net/tls/tls_record.c on a PC for tests/tls_native.py. Each job on stdin is a job_t and the bytes of the
+// Runs firmware/tls/tls_record.c on a PC for tests/tls_native.py. Each job on stdin is a job_t and the bytes of the
 // other side; each answer on stdout an answer_t, the genuine text, and a record of our own with the same text.
 #include <stdio.h>
 #include <stdlib.h>
