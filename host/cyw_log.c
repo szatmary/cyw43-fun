@@ -54,50 +54,23 @@ static void print_text(int cpu) {
     }
 }
 
-static const cyw_line_t *find_line(const cyw_program_t *p, uint32_t address) {
+// Where the address is in the program, as in its .json file, or 0
+static uint32_t in_program(const cyw_program_t *p, uint32_t address) {
     if (p->wifi)
         address -= cyw_wifi_base;
-    const cyw_line_t *found = NULL;
     uint32_t begin = p->bt ? CYW_BT_RAM : p->wifi ? 0 : 0x400;
-    if (address < begin || address >= begin + p->len)
-        return NULL;
-    for (uint32_t i = 0; i < p->line_count; i++)
-        if (p->line_base + p->lines[i].half * 2 <= address)
-            found = &p->lines[i];
-    return found && found->line ? found : NULL;
-}
-
-static void print_place(const cyw_program_t *p, uint32_t address) {
-    const cyw_line_t *l = find_line(p, address);
-    if (l)
-        printf("%s:%u", p->files[l->file], l->line);
-    else
-        printf("address 0x%lx", (unsigned long)address);
-}
-
-// Address where the function around this address starts
-static uint32_t function_of(const cyw_program_t *p, uint32_t address) {
-    uint32_t start = 0;
-    bool known = find_line(p, address);
-    if (p->wifi)
-        address -= cyw_wifi_base;
-    if (known)
-        for (uint32_t i = 0; i < p->line_count; i++) {
-            uint32_t at = p->line_base + p->lines[i].half * 2;
-            if (at <= address && p->lines[i].start)
-                start = at;
-        }
-    return start;
+    return address >= begin && address < begin + p->len ? address : 0;
 }
 
 static const char *print_caller(const cyw_program_t *p, uint32_t address, const char *text) {
-    const cyw_line_t *l = find_line(p, address);
-    if (!l || !strcmp(p->files[l->file], "start.c"))
+    uint32_t at = in_program(p, address);
+    if (!at)
         return text;
-    printf("%s%s:%u", text, p->files[l->file], l->line);
+    printf("%s0x%lx", text, (unsigned long)at);
     return ", ";
 }
 
+// Only addresses: tools/where.py finds the source lines
 static void print_crash(int cpu) {
     cyw_box_t b = cyw_box(cyw_running[cpu]);
     if (b.state != CYW_FAULT)
@@ -105,8 +78,11 @@ static void print_crash(int cpu) {
     const cyw_program_t *p = cyw_running[cpu];
     uint32_t s = b.fault_status;
     end_line();
-    printf("[%s] crashed at ", p->name);
-    print_place(p, b.fault_pc);
+    uint32_t at = in_program(p, b.fault_pc);
+    if (at)
+        printf("[%s] crashed at 0x%lx", p->name, (unsigned long)at);
+    else
+        printf("[%s] crashed outside of the program at 0x%lx", p->name, (unsigned long)b.fault_pc);
     if (s & CYW_NULL)
         printf(" or just before: a null pointer, address 0 to 0x7f");
     else if (s & CYW_STACK_FULL)
@@ -123,18 +99,15 @@ static void print_crash(int cpu) {
         printf(": not an instruction, a wrong function pointer or an overwritten stack");
     else
         printf(": status 0x%lx", (unsigned long)s);
-    // lr says who called this function, or only where this function made its last call
+    // The first one is lr: who called this function, or only where this function made its last call
     uint32_t lr = (b.result & ~1u) - 2;
-    const char *text = ", called from ";
-    if (function_of(p, lr) != function_of(p, b.fault_pc))
-        text = print_caller(p, lr, text);
+    const char *text = print_caller(p, lr, ", called from ");
     for (int i = 0; i < 4; i++)
         if (b.arg[i] && b.arg[i] != lr)
             text = print_caller(p, b.arg[i], text);
-    // A guard can report so late that the function has already returned to start.c: name the function
-    const cyw_line_t *at = find_line(p, b.fault_pc), *call = find_line(p, b.cmd);
-    if (at && call && b.seq != b.done && !strcmp(p->files[at->file], "start.c"))
-        printf(", in the call of the function at %s:%u", p->files[call->file], call->line);
+    // A guard can report so late that the function has already returned
+    if (b.seq != b.done)
+        print_caller(p, b.cmd, ", in the call of ");
     putchar('\n');
     crash_told[cpu] = true;
 }

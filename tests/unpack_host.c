@@ -49,7 +49,7 @@ int main(int argc, char **argv) {
     uint8_t *in_file = malloc(packed), *bad = malloc(packed), *plain = malloc(bytes);
     assert(fread(in_file, packed, 1, f) == 1 && fread(plain, bytes, 1, f) == 1);
     fclose(f);
-    cyw_program_t p = {.len = bytes - 4, .crc = h[2], .move_count = 2, .moved = (uint16_t *)(void *)(plain + bytes - 4)};
+    cyw_program_t p = {.len = bytes - 4, .crc = h[2], .move_count = 4, .moved = plain + bytes - 4};
     for (int by_read = 0; by_read < 2; by_read++) {
         assert(run(&p, in_file, packed, by_read) == CYW_OK);
         assert(came == p.len && !memcmp(out, plain, p.len));

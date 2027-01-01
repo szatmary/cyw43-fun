@@ -72,9 +72,12 @@ cyw_check(chip_blink(100));                     // calls blink() on the chip
 cyw_print_log();                                // [chip] now 100 ms
 ```
 
-Crashes are reported with the source line and call stack:
+Crashes are reported with the address and the call stack. The source lines are not stored in flash; `tools/where.py` finds them on the computer. Give it the build folder of the program that crashed, and the output of the Pico:
 
 ```
+[chip] crashed at 0x5d2: nothing answers at address 0x30000000, called from 0x60e, 0x63a
+
+python tools/where.py build "[chip] crashed at 0x5d2: nothing ..."
 [chip] crashed at chip.c:31: nothing answers at address 0x30000000, called from chip.c:44, chip.c:52
 ```
 
@@ -178,7 +181,7 @@ The build generates `chip.h` from `chip.c`, with a host function for each declar
 
 ### Troubleshooting
 
-- **"the program crashed"**: call `cyw_print_log()`, then `cyw_run()` to restart. Compiler optimization can shift the reported line by one and hide small functions from the call stack. Null pointer accesses (addresses 0 to 0x7f) and stack overflows are detected just after the line that caused them. A large local array can skip over the stack guard.
+- **"the program crashed"**: call `cyw_print_log()`, then `cyw_run()` to restart. `tools/where.py` turns the addresses into source lines. Compiler optimization can shift the reported line by one and hide small functions from the call stack. Null pointer accesses (addresses 0 to 0x7f) and stack overflows are detected just after the line that caused them. A large local array can skip over the stack guard.
 - **"no answer in time"**: the call takes longer than `cyw_set_timeout()` allows, `cyw_loop()` does not return, or the CPU hangs. Writing to an unmapped address usually hangs the CPU without a crash report; narrow it down with `printf()`. If the call is only slow, wait again; until it finishes, other calls return "the program still works on the call before".
 - **"the chip does not answer on the bus any more"**: reads return stale data. The usual cause is a host access to a block still in reset, such as the MAC before `cyw_radio_start()`. Recover with `cyw_up()`, or alongside Wi-Fi with `cyw43_arch_deinit()` and `cyw43_arch_init()`. Accesses to unmapped addresses are not detected.
 - **"the chip was reset by its watchdog"**: the program did not call `cyw_watchdog()` in time. The crash report is lost with the reset; to find the cause, run without the watchdog.

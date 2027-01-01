@@ -26,12 +26,6 @@ extern const cyw_program_t cyw_image;
 
 // ---- Used by generated files --------------------------------------------------------------------
 
-typedef struct {
-    uint32_t half : 18, start : 1, file : 13;  // (address - line_base) / 2, a function starts
-                                               // here, index into files
-    uint16_t line;
-} __attribute__((packed)) cyw_line_t;
-
 #if CYW_FIRMWARE_COMPRESSED
 // What unpacks packed images in the chip, see chip/unpack.h
 typedef struct {
@@ -51,12 +45,11 @@ struct cyw_program {
     bool bt, wifi;
     const char *name;
     uint32_t *timeout_ms;
-    const char *const *files;
-    const cyw_line_t *lines;
-    uint32_t line_count, line_base;
-    // WIFI only. Offsets from the start of the program; moved[] lists the words to relocate
+    // WIFI only. Offsets from the start of the program; moved[] lists the words to relocate: each
+    // of its move_count bytes says how many words after the last one; 255 = go on by 255 words only
     uint32_t total, box, log, move_count;
-    const uint16_t *moved;  // NULL if the chip unpacks the image: the list is part of it then
+    const uint8_t *moved;  // NULL if the chip unpacks the image: the list is part of it then,
+                           // move_count numbers of words with 16 bits each
     // WIFI only. Reads the next bytes of an image stored outside memory, for example in a file;
     // false = read error
     bool (*read)(void *to, uint32_t bytes);

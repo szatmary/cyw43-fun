@@ -89,7 +89,7 @@ int cyw_unpack(const cyw_program_t *p, cyw_part_t *write) {
         came_out(p->len);
         if (u->have)
             send(u->have);
-        good = ~crc32(u->crc, p->moved, p->move_count * 2) == p->crc;
+        good = ~crc32(u->crc, p->moved, p->move_count) == p->crc;
     }
     int e = u->failed ? CYW_E_NO_START : good ? CYW_OK : CYW_E_DAMAGED;
     free(u);
