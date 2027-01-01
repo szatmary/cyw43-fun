@@ -43,7 +43,7 @@ static bool busy;  // a listening socket has more to do
 static net_control_t seen[CYW_NET_SOCKETS];  // what the last round of the main loop worked with
 
 enum { LINGER_MS = 20000 };  // after close: as long the rest may take
-enum { YOUNG_MS = 500 };     // the first request of a new connection should be here by then
+enum { YOUNG_MS = 1500 };    // the first request of a new connection should be here by then
 
 static struct netif nif;
 static bool started;
@@ -412,6 +412,7 @@ void net_finish(int i, bool reset) {
         net_give_up(i, NET_OK);
     else {
         forget(p);
+        tcp_setprio(p, TCP_PRIO_MIN);  // the other side may take long to close. A new connection can have its place
         if (tcp_close(p) == ERR_OK)
             net_over(i, NET_OK);
         else
