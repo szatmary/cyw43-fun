@@ -301,7 +301,7 @@ This lets the chip answer network requests while the Pico is busy or stopped. `t
 | Setting | Default | Allowed | |
 |---|---:|---|---|
 | `CYW_NET_SOCKETS` | 8 (9) | 1 to 32 | open at a time, also the ones that listen |
-| `CYW_NET_RX_BYTES` | 8192 (2048) | 2048 to 16384, a power of two | receive buffer of each socket; a small one makes downloads slower |
+| `CYW_NET_RX_BYTES` | 8192 (2048) | 2048 to 16384, a power of two | receive buffer of each socket; a small one makes downloads slower. Also the longest MQTT message that can be received |
 | `CYW_NET_TX_BYTES` | 4096 (2048) | 2048 to 32768, a power of two | send buffer of each socket; also the longest head of an HTTP reply or MQTT message |
 | `CYW_NET_PACKETS` | 12 (8) | 4 to 15 | received packets that can wait, 1.5 KB each |
 
@@ -474,7 +474,8 @@ To build the examples, set `PICO_SDK_PATH` and run `cmake -S examples -B build -
 | `tools/rom_gain.py` | how much smaller the packed Wi-Fi firmware gets with the ROM of a board as a dictionary |
 | `tests/offline.py` | generator, Python API and host tests with a simulated bus, using GCC and arm-none-eabi-gcc |
 | `tests/http_native.py` | HTTP of `modules/net/http` on a PC, with its sockets and with random input. Needs a C compiler with sanitizers |
-| `tests/mqtt_native.py` | MQTT engine of `modules/net` against a broker on the PC, and with random input |
+| `tests/mqtt_native.py` | MQTT engine of `modules/net` against a broker on the PC, and with random input. Also against Mosquitto if it is in `PATH` |
+| `tests/mqtt.py` | MQTT of `modules/net` with Mosquitto on the PC and `tests/net` on the board, `--tls` with TLS. Needs the programs of Mosquitto in `PATH`; without them it says that nothing was tested |
 | `tests/ap_native.py` | DHCP and DNS server of the access point of `modules/net` with clients of its own, and with random input. Needs a C compiler with sanitizers |
 | `tests/mdns_native.py` | multicast DNS of `modules/net` with lwIP on a PC. Needs `PICO_SDK_PATH` |
 | `tests/esphome_native.py` | ESPHome native API of `modules/net` against aioesphomeapi on the PC, and with random input |

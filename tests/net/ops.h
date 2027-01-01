@@ -29,3 +29,9 @@ void ops_run(void);  // never returns
 void ops_ok(const char *format, ...) __attribute__((format(printf, 1, 2)));
 void ops_fail(const char *reason, const char *format, ...) __attribute__((format(printf, 2, 3)));
 void ops_errno(const char *format, ...) __attribute__((format(printf, 1, 2)));  // ops_fail() with the name of errno
+void ops_result(int r);  // of a call that gives -1 and errno on failure
+void ops_choose(const command_t *list, char **word, int count);  // runs word[0] of the list with the words after it
+uint32_t ops_number(const char *text);
+// Byte number `at` of an endless stream, a different one for each seed. net.py has the same function
+void ops_pattern(uint8_t *to, size_t bytes, uint32_t seed, uint32_t at);
+uint32_t ops_crc32(const uint8_t *data, size_t bytes);  // as zlib.crc32() in Python

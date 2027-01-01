@@ -75,7 +75,24 @@ bytes for the choice of the interface. On the Pico, `socket.h` is the inside of 
 - Messages that do not fit in a ring: sending fails with `EMSGSIZE`. Received ones are skipped and acknowledged, or the
   broker would send them again forever; the Pico gets topic, length and `EMSGSIZE`.
 
-`tests/mqtt_native.py` tests the engine on the PC.
+- A message reaches the Pico when it is complete, so a long one needs nearly the whole receive ring, 8192 bytes by default.
+  The window of TCP is made of whole segments, 7300 bytes then, and lwIP tells the other side about new room only when it is
+  a segment or half the window. So the end of messages of more than 7300 bytes with their header never came: 0 of 40, and
+  40 of 40 since `net_window()` tells about less if the ring has a part of a message and the Pico has nothing to read.
+
+`tests/mqtt_native.py` tests the engine on the PC, `tests/mqtt.py` the whole with Mosquitto and a board: refused users, QoS
+0 and 1, kept messages, the will, silence, lengths up to the limit, a broker that restarts, connections that break, and a
+second client with the same id. What was seen with Mosquitto 2.1.4:
+
+- A broker that went silent was noticed after 22.5 s with a keepalive of 10 s: 7.5 s until the ping, and `MQTT_REPLY_MS`.
+- When connections break, messages come twice if their acknowledgement got lost, as QoS 1 allows: with 3000 in each
+  direction and 7 or 8 breaks about 100 to the Pico and up to 21 to the PC. None was lost.
+- Its ACL file refuses no subscription: `mqtt_subscribe()` succeeds for a topic that the user may not read.
+- By its manual it keeps 1000 messages with QoS 1 for a client that is away or slow, unless `max_queued_messages` is set.
+  The test sets it to no limit.
+
+Mochi MQTT 2.7.9, another broker, does two things that MQTT 3.1.1 does not allow: it sends DISCONNECT when it ends a
+connection, which is `EPROTO` here, and after a reconnect it sends what was not acknowledged in another order.
 
 ### More clients than sockets
 
