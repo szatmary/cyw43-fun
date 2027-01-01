@@ -1,6 +1,6 @@
 """Keys of WPA2 on the PC:  python tests/wpa_native.py     needs clang or gcc and the package cryptography
-firmware/wifi/wpa.c as firmware/wifi has it in the chip. The access point is written here from IEEE 802.11, with
-the HMAC of Python and the key wrap of cryptography."""
+firmware/wifi/wpa.c as firmware/wifi has it in the chip. The messages of the access point are made by
+tests/virtual/access_point.py."""
 import ctypes
 import hashlib
 import hmac
@@ -11,12 +11,13 @@ import subprocess
 import sys
 import tempfile
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-from cryptography.hazmat.primitives.keywrap import aes_key_wrap
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tests/virtual"))
+from access_point import (ACK, AES, ENCRYPTED, INSTALL, MIC, PAIR as PAIRWISE, SECURE, TKIP, group_element, key_message,
+                          pair_keys, sign, wrapped)
+
 PAIR, GROUP = 0, 1
-ACK, MIC, SECURE, ENCRYPTED, PAIRWISE, INSTALL = 0x80, 0x100, 0x200, 0x1000, 8, 0x40
-AES, TKIP = 4, 2
 AP, ME = bytes.fromhex("02aabbccdd01"), bytes.fromhex("021122334455")
 bad = 0
 
@@ -33,10 +34,6 @@ def rsn(group, abilities=b"\0\0"):
     return bytes([48, len(body)]) + body
 
 
-def sign(message, kck):
-    return message[:81] + hmac.new(kck, message, hashlib.sha1).digest()[:16] + message[97:]
-
-
 class AccessPoint:
     def __init__(self, r, pmk, offer):
         self.r, self.pmk, self.offer = r, pmk, offer
@@ -44,26 +41,17 @@ class AccessPoint:
 
     def message(self, info, data=b"", nonce=None, last=0, kck=None, counter=None):
         self.counter += 1
-        m = bytes([2, 3]) + (95 + len(data)).to_bytes(2, "big") + b"\2" + (info | 2).to_bytes(2, "big") + b"\0\x10"
-        m += (counter or self.counter).to_bytes(8, "big") + (nonce or self.nonce) + bytes(16)
-        m += last.to_bytes(6, "little") + bytes(2) + bytes(8) + bytes(16) + len(data).to_bytes(2, "big") + data
-        return sign(m, kck or self.ptk[:16]) if info & MIC else m
+        return key_message(info, counter or self.counter, nonce or self.nonce, last, data,
+                           (kck or self.ptk[:16]) if info & MIC else None)
 
     def derive(self, theirs):
-        content = min(AP, ME) + max(AP, ME) + min(self.nonce, theirs) + max(self.nonce, theirs)
-        out = b"".join(hmac.new(self.pmk, b"Pairwise key expansion\0" + content + bytes([i]), hashlib.sha1).digest()
-                       for i in range(3))
-        self.ptk = out[:48]
+        self.ptk = b"".join(pair_keys(self.pmk, AP, ME, self.nonce, theirs))
 
     def wrap(self, key, number, offer=None):
-        data = (self.offer if offer is None else offer) + bytes([0xdd, 6 + len(key)]) + b"\0\x0f\xac\1"
-        data += bytes([number, 0]) + key
-        if len(data) % 8:
-            data += b"\xdd" + bytes(-len(data) - 1 & 7)
-        return aes_key_wrap(self.ptk[16:32], data)
+        return wrapped(self.ptk[16:32], (self.offer if offer is None else offer) + group_element(key, number))
 
     def signed(self, answer):
-        return sign(answer[:81] + bytes(16) + answer[97:], self.ptk[:16]) == answer
+        return sign(answer, self.ptk[:16]) == answer
 
 
 def library(folder):
