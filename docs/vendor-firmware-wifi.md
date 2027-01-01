@@ -471,38 +471,47 @@ rate-dependent power, and the HT (802.11n) PHY settings.
 
 ## What the vendor does better, and worse, for our use
 
-**Better (for efficiency):**
+**Better (for efficiency).** The "ours" column is no longer the old single-frame, copy-everything client of
+[net-without-firmware.md](net-without-firmware.md): our work has split into two branches that each close part of the gap —
+`chip-sockets-tight` (a pool and our own TCP/IP on top of the vendor firmware, lending its packets;
+`modules/net/tcpip`, `modules/net/TIGHT.md`) and `chip-sockets-bare` (our own chip firmware `wmac.c` replacing the vendor
+microcode; `examples/wifi_bare`, `modules/net/bare`). Neither is merged to the main branch yet.
 
-| | vendor | ours today |
+| | vendor | ours now (by branch) |
 |---|---|---|
-| copies on receive | zero (DMA → pool buffer → bus) | three (DMA buffer → queue → lwIP → ring) |
-| send path | queue, non-blocking, MAC retries | copy per try, main loop blocks for the ACK |
-| acknowledgements on air | Block-Ack over a burst | one per (few) frames |
-| rate on a weak link | adapts from feedback | fixed 24→6→1 after fixed tries |
-| sleep | PM2 between beacons, radio off | never sleeps |
-| air time for bulk | A-MPDU at HT rates (~145 ms/MB calc) | single frames (~450 ms/MB calc) |
+| copies on receive | zero (DMA → pool buffer → bus) | **tight: zero/one** — the firmware's packet is lent and read in place (`tip_input`, `pool.c`); was three with lwIP |
+| send path | queue, non-blocking, MAC retries | **tight: data kept in chip blocks, cut per segment** (no per-try host copy); **bare: on-chip retries in `wmac.c`** — the main loop no longer blocks for the ACK |
+| acknowledgements on air | Block-Ack over a burst | **bare: per-frame ACK on our own microcode** (`wmac.c`); still one per frame, no Block-Ack |
+| rate on a weak link | adapts from feedback | **bare: retry-count fallback 24→6→1** (`wmac.c`); not yet feedback-driven |
+| contention | — | **bare: random backoff** added (measured: TX failures 51 %→16–18 %, ~11 % more delivered) |
+| sleep | PM2 between beacons, radio off | never sleeps (neither branch) |
+| air time for bulk | A-MPDU at HT rates (~145 ms/MB calc) | single frames (~450 ms/MB calc); no A-MPDU in either branch |
 | calibration over time | periodic, temperature-tracked, TSSI power | oscillator + DC once at start |
 | legality | CLM country/power limits | none |
 
-**Worse (for our use):** it keeps ~130 KB of the chip's RAM that we could use for sockets and buffers; it carries a large
-feature set we do not need (p2p, fbt, wowl, aoe, the whole supplicant) that we cannot strip; the host cannot see or change
-when a frame is sent or where a received one lands; and it is a black box for debugging. Our bare stack joins a mixed
-WPA/WPA2 network the same way (via TKIP broadcast) only once step 2 of [net-without-firmware.md](net-without-firmware.md)
-is done — the firmware already does.
+**Worse (for our use):** it keeps ~130 KB of the chip's RAM that we could use for sockets and buffers (the pool work in
+`TIGHT.md` quantifies the win — e.g. 8 sockets drop from ~170 KB to ~41 KB by lending firmware packets); it carries a
+large feature set we do not need (p2p, fbt, wowl, aoe, the whole supplicant) that we cannot strip; the host cannot see or
+change when a frame is sent or where a received one lands; and it is a black box for debugging. The "only the firmware
+joins a mixed WPA/WPA2 network (TKIP broadcast) until our step 2" caveat is now **out of date**: the `chip-sockets-bare`
+client already reads broadcast TKIP frames in a mixed network (it still refuses AES-less networks and only sends with
+AES), measured against macOS/router/ESP32 APs over hours.
 
 ### Take over, ordered by use for efficiency
 
-| # | idea | why | needs vendor code? |
-|---|---|---|---|
-| 1 | one pool buffer from the DMA to the host, a buffer per descriptor | removes 2–3 CPU copies per frame; biggest win | no |
-| 2 | non-blocking send queue, MAC does the retries, completion frees the buffer | main loop stops waiting for the air | no |
-| 3 | let the MAC/microcode acknowledge and back off; wake the CPU once per frame | frees the 10 µs-deadline work from the CPU | a PSM program (ours) |
-| 4 | PM2-style sleep between beacons | only path to battery use | no, but needs a clock that runs while asleep |
-| 5 | rate control from transmit status; periodic temperature calibration | fewer retransmissions; stable over hours | no |
-| 6 | A-MPDU / Block-Ack (802.11n) | least air time for bulk | no; see `docs/80211n.md` |
+Status reflects the `chip-sockets-tight` and `chip-sockets-bare` branches, neither merged to main yet.
 
-None of these require running vendor code; they are patterns to copy. Items 1–3 are the first for speed and power and do
-not touch the radio.
+| # | idea | why | needs vendor code? | status |
+|---|---|---|---|---|
+| 1 | one pool buffer from the DMA to the host, a buffer per descriptor | removes 2–3 CPU copies per frame; biggest win | no | **done (tight):** `pool.c`, `tip_input` lend/read-in-place |
+| 2 | non-blocking send queue, MAC does the retries, completion frees the buffer | main loop stops waiting for the air | no | **done (tight):** data in chip blocks, cut per segment; on-chip retries in bare's `wmac.c` (bare's send *queue* not yet committed) |
+| 3 | let the MAC/microcode acknowledge and back off; wake the CPU once per frame | frees the 10 µs-deadline work from the CPU | a PSM program (ours) | **done (bare):** `wmac.c` does ACK, retries and random backoff on the chip |
+| 4 | PM2-style sleep between beacons | only path to battery use | no, but needs a clock that runs while asleep | **not started** |
+| 5 | rate control from transmit status; periodic temperature calibration | fewer retransmissions; stable over hours | no | **partial (bare):** retry-count rate fallback done; feedback-driven control and temperature calibration not |
+| 6 | A-MPDU / Block-Ack (802.11n) | least air time for bulk | no; see `docs/80211n.md` | **not started** (studied on `chip-sockets-11n`) |
+
+None of these require running vendor code; they are patterns to copy. Items 1–3 — the first for speed and power, and the
+ones that do not touch the radio — are now substantially built across the two branches; items 4–6 remain.
 
 ## What is unknown (Wi-Fi)
 

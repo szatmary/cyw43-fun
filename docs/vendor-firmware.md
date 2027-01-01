@@ -108,7 +108,8 @@ at 0x851800, channels/country at 0x856000–0x859000, events at 0x85b000, key ma
   carry any of this.
 - **Packet pool.** A guaranteed pool (`g-pool`) of **50** buffers of **1920** bytes, **33** of them in a fixed 64 KB region
   at 0x70000 (earlier). The buffer count is set during the start and can be changed by a patch at `init` offset 0x169e0
-  (the `var.py` tool does this to study the effect). The RX DMA refills itself from this pool.
+  (the `var.py` tool does this to study the effect). The RX ring is re-posted from this pool in batches (`dma64`'s
+`dma_rxfill` at a fill threshold, not a hardware self-refill).
 - **Stacks and RTE.** The firmware runs on the HND "RTE" runtime (strings `rte_*`): a single main context with a
   hardware-interrupt → deferred-work (DPC) split, software timers, and a console. It is not a pre-emptive multitasking OS;
   long work is broken into timer callbacks. Details and the DPC are in the Wi-Fi document.
@@ -116,24 +117,31 @@ at 0x851800, channels/country at 0x856000–0x859000, events at 0x85b000, key ma
 ## What to take over first (summary)
 
 The full reasoning and a per-item table are in each document. Ordered by use for efficiency (less time on air, fewer
-retransmissions, sleep, fewer copies):
+retransmissions, sleep, fewer copies); the status is from the `chip-sockets-tight` and `chip-sockets-bare` branches,
+neither merged to main yet:
 
 1. **One buffer from the air to the host** — the firmware's RX DMA writes each frame straight into a pool buffer and the
-   hardware has already decrypted it; the CPU does not copy the payload. We copy three times today. This is the single
-   biggest win and does not need any vendor code. (Wi-Fi doc, "Receiving".)
+   hardware has already decrypted it; the CPU does not copy the payload. **Done on `chip-sockets-tight`**: our pool lends
+   the firmware's packet and reads it in place (`tip_input`, `pool.c`), where lwIP copied three times. (Wi-Fi doc,
+   "Receiving".)
 2. **A send queue that does not block the main loop** — the firmware hands a finished frame to the DMA and moves on; a
-   completion interrupt frees it. We wait for each acknowledgement. (Wi-Fi doc, "Sending".)
+   completion interrupt frees it. **Done on `chip-sockets-tight`** (data kept in chip blocks, cut per segment) and on
+   `chip-sockets-bare` (`wmac.c` retries on the chip); bare's send *queue* is not committed yet. (Wi-Fi doc, "Sending".)
 3. **Let the MAC acknowledge and back off** — the microcode answers within the 10 µs deadline and does the random backoff,
-   so the CPU is free during a frame. We can drive the same MAC from a PSM program. (Wi-Fi doc + [psm.md](psm.md).)
+   so the CPU is free during a frame. **Done on `chip-sockets-bare`**: our own `wmac.c` runs on the chip and does the ACK,
+   retries and random backoff (measured). (Wi-Fi doc + [psm.md](psm.md).)
 4. **Sleep between beacons (PM2)** — the firmware tells the AP it sleeps, wakes for the beacon, and shuts the radio off in
-   between. We never sleep. This is the only path to battery use. (Wi-Fi doc, "Power saving".)
+   between. **Not started**; we never sleep. This is the only path to battery use. (Wi-Fi doc, "Power saving".)
 5. **Rate control from transmit feedback**, and **periodic calibration tied to temperature** — the firmware adapts the rate
-   to the link and re-calibrates as the chip warms. Ours is fixed. (Wi-Fi doc, "Rate" and "Calibration".)
+   to the link and re-calibrates as the chip warms. **Partial on `chip-sockets-bare`** (retry-count fallback 24→6→1);
+   feedback-driven rate and temperature calibration are not done. (Wi-Fi doc, "Rate" and "Calibration".)
 
 ## What stays unknown (summary)
 
 - The exact number of hardware key slots and the MAC shared-memory key table layout (Wi-Fi doc).
-- How the microcode signals the CPU per frame, and its internal state — we read the CPU side, not the 44 KB of microcode.
+- The 44 KB of MAC microcode is now disassembled (Wi-Fi doc, "The MAC microcode"), read at the level of the registers and
+  shared-memory words it touches; the meaning of many of its shared-memory words (timers, flags) is still inferred from
+  use, not certain.
 - The contents and format of the CLM (country/power) blob beyond its role.
 - Most of the Bluetooth ROM that the patch calls into; we see the patch, not the ROM it extends.
 
