@@ -31,6 +31,8 @@
 #define IP_SOF_BROADCAST          1
 #define LWIP_TCP_KEEPALIVE        1
 #define TCP_LISTEN_BACKLOG        1
+#define LWIP_HOOK_FILENAME        "lwip_hooks.h"
+#define LWIP_HOOK_TCP_INPACKET_PCB(pcb, header, ...) net_segment(pcb, header)
 #define TCP_MSS                   CYW_NET_MSS
 #define TCP_WND                   (CYW_NET_RX_BYTES / CYW_NET_MSS * CYW_NET_MSS)  // always fits into the ring
 #define TCP_SND_BUF               CYW_NET_TX_BYTES

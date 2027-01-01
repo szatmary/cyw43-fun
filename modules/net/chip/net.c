@@ -5,6 +5,7 @@
 #include "net.h"
 #include "firmware.h"
 #include "rom.h"
+#include "lwip_hooks.h"
 #include "lwip/dhcp.h"
 #include "lwip/dns.h"
 #include "lwip/etharp.h"
@@ -31,6 +32,7 @@ net_socket_t sockets[CYW_NET_SOCKETS];
 static net_control_t seen[CYW_NET_SOCKETS];  // what the last round of the main loop worked with
 
 enum { LINGER_MS = 20000 };  // after close: as long the rest may take
+enum { YOUNG_MS = 500 };     // the first request of a new connection should be here by then
 
 static struct netif nif;
 static bool started;
@@ -307,6 +309,22 @@ static void use_tcp(int i, struct tcp_pcb *p) {
     tcp_err(p, on_error);
 }
 
+// How long nobody has used a connection that may go if somebody else needs its socket. 0 = it must stay
+static uint32_t spare_ms(int i) {
+    bool stays = !sockets[i].protocol || sockets[i].owned || sockets[i].unacked;  // the end of a reply is on its way
+    return status[i].state == NET_FREE || stays ? 0 : sockets[i].protocol->spare(i);
+}
+
+// For one more client? A new connection is not given up for the next one before its first request can arrive
+bool net_room(void) {
+    int room = 0;
+    for (int i = 0; i < CYW_NET_SOCKETS; i++)
+        room += status[i].state == NET_FREE || spare_ms(i) > YOUNG_MS;
+    for (const struct tcp_pcb *p = tcp_active_pcbs; p; p = p->next)
+        room -= p->state == SYN_RCVD;  // will need one soon
+    return room > 0;
+}
+
 static int find_free(void) {
     for (int i = 0; i < CYW_NET_SOCKETS; i++)
         if (status[i].state == NET_FREE)
@@ -314,8 +332,7 @@ static int find_free(void) {
     int spare = NET_E_SOCKETS;
     uint32_t longest = 0;
     for (int i = 0; i < CYW_NET_SOCKETS; i++) {
-        bool busy = !sockets[i].protocol || sockets[i].owned || sockets[i].unacked;  // the end of a reply is on its way
-        uint32_t ms = busy ? 0 : sockets[i].protocol->spare(i);
+        uint32_t ms = spare_ms(i);
         if (ms > longest) {
             longest = ms;
             spare = i;
