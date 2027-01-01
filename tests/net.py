@@ -105,7 +105,7 @@ class Device:
     def fails(d, command, *reasons, limit=30):
         """Checks that a command fails for one of the reasons"""
         r = d.call(command, limit)
-        ok("%s: %s" % (command, " or ".join(reasons)), not r.ok and r.words[0] in reasons, *r.words)
+        ok("%s: %s" % (command, " or ".join(reasons)), not r.ok and r.words[0] in reasons, *r.words, "%.1f ms" % (r.us / 1000))
         return r
 
     def values(d, command):
@@ -234,6 +234,9 @@ class Native(Device):
         d.launch()
         return "native"
 
+    def check(d):
+        """Errors in memory have ended the program already"""
+
     def end(d):
         d.s.close()
         d.process.kill()
@@ -267,6 +270,15 @@ class Board(Device):
     def join(d, name=None, password=None):
         d.start("join", 100, credentials(d.wifi, name, password))
         note("joined in %.1f s" % (d.good().us / 1e6))
+
+    def check(d):
+        """Looks after a case if the program in the chip still works. If not, the board restarts"""
+        r = d.call("memory")
+        alive = r.ok and "lwip_assert=0" in r.words
+        if not alive:
+            ok("the chip works", False, *r.words)
+            d.start("restart")
+            d.recover()
 
     def recover(d):
         """Waits until the board is back after a restart by its watchdog"""
@@ -409,7 +421,7 @@ def tcp_server(d):
         s = d.peer()
         s.connect((d.ip, port))
         fd, address = d.accept(listener)
-        d.start("echo %d %d" % (fd, size % 5000 + 1), 60)
+        d.start("echo %d %d" % (fd, size // 3 % 5000 + 1), 60)
         sent = go(lambda: (s.sendall(pattern(seed, size)), s.shutdown(socket.SHUT_WR)))
         got = read(s, size)
         sent.result()
@@ -680,6 +692,56 @@ def udp_echo(d):
             good, wrong = good + right, wrong + (not right)
         d.good()
         ok("%d bytes" % size, good >= rounds - 1 and not wrong, "%d of %d, %d wrong" % (good, rounds, wrong))
+
+
+@case
+def udp_ring(d):
+    """So many datagrams that one starts just before the end of each ring of the chip"""
+    fd, port = d.bound("udp")
+    s = d.udp_peer()
+    s.settimeout(0.5)
+    rounds, good = 1600, 0  # 12 bytes each in the rings of 4096 and 8192 bytes
+    d.start("udp_echo %d %d 3000" % (fd, rounds), 60)
+    for first in range(0, rounds, 4):
+        want = {pattern(i, 4) for i in range(first, first + 4)}
+        for data in want:
+            s.sendto(data, (d.ip, port))
+        with contextlib.suppress(TimeoutError):
+            while want:
+                want.remove(s.recv(2000))
+        good += 4 - len(want)
+        if len(want) == 4:
+            break
+    d.good()
+    ok("returned and right", good >= rounds * 0.98, good, "of", rounds)
+
+
+@case
+def udp_sizes(d):
+    """Every size, on a socket whose place in the chip had a TCP connection before"""
+    fd, s = d.outgoing()
+    d.start("push %d 5003 1 1000" % fd)  # an odd number of bytes: the datagrams start anywhere in the ring
+    got = read(s, 5003)
+    d.good()
+    same("TCP before", got, pattern(1, 5003))
+    s.close()
+    d.close(fd)
+    time.sleep(0.5)
+    udp, port = d.bound("udp")
+    ok("the same place", udp == fd, udp)
+    s = d.udp_peer()
+    s.settimeout(0.5)
+    sizes, good, wrong = range(1473), 0, 0
+    d.start("udp_echo %d %d 3000" % (udp, len(sizes)), 90)
+    for size in sizes:
+        s.sendto(pattern(size, size), (d.ip, port))
+        with contextlib.suppress(TimeoutError):
+            right = s.recv(2000) == pattern(size, size)
+            good, wrong = good + right, wrong + (not right)
+        if size > 50 and not good:
+            break
+    d.good()
+    ok("0 to 1472 bytes", good >= len(sizes) * 0.98 and not wrong, "%d of %d, %d wrong" % (good, len(sizes), wrong))
 
 
 @case
@@ -1187,6 +1249,7 @@ def run(d, name, f):
             d.clean()
         except Lost as e:
             note("it is back, reset: " + d.recover())
+    d.check()
     note("%.1f s" % (time.time() - t))
 
 

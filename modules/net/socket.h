@@ -6,8 +6,8 @@
 #include "cyw_net_chip.h"  // made from chip/net.c
 
 typedef struct {
-    bool open, nonblocking, read_ended, write_ended;
-    uint8_t kind;
+    bool open, nonblocking, read_ended, write_ended, error_taken;
+    uint8_t kind, options;   // options: a bit for each of NET_REUSE and so on
     bool mqtt, reconnects;   // for mqtt_reconnect()
     uint32_t rx_out, tx_in;  // as in net_control_t
     uint32_t rx_timeout_ms, tx_timeout_ms;  // 0 = none
