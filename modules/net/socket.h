@@ -26,6 +26,7 @@ int net_errno(int net_error);
 int net_outcome(int bus, int result);   // of a call of the chip: bus = error of the call itself
 bool net_valid(int fd);
 bool net_joined(void);                  // the station is in a network, with or without an address
+int net_key(const char *name, const char *password, char key[65]);  // for the firmware. "" = open network
 int net_look(int fd, net_status_t *s);  // also answers the chip's questions for roots
 int net_tell(int fd);                   // rx_out and tx_in to the chip
 void net_ring_read(int fd, uint32_t count, void *to, uint32_t n);

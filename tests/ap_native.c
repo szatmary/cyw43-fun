@@ -87,11 +87,15 @@ static void commands(void) {
             free(p);
         } else if (!strcmp(word, "key") && sscanf(line, "%*s %127s %127s", who_name, who_password) == 2) {
             uint8_t name[32], password[63];
-            char key[64];
             a = from_hex(who_name, name, sizeof name);
             b = from_hex(who_password, password, sizeof password);
-            wpa_key((char *)name, a, (char *)password, b, key);
-            printf("%.64s\n", key);
+            wpa_key_t k;
+            wpa_key_start(&k, name, a, password, b);
+            while (!wpa_key_step(&k))
+                ;
+            for (int i = 0; i < 8; i++)
+                printf("%08x", k.key[i]);
+            printf("\n");
         } else {
             abort();
         }

@@ -16,13 +16,13 @@ option(CYW_NET_MDNS "Names and services for the local network (multicast DNS), s
 option(CYW_NET_ESPHOME "ESPHome native API for Home Assistant, see esphome/cyw_esphome.h; switches CYW_NET_MDNS on" OFF)
 option(CYW_NET_ESPNOW "ESP-NOW messages next to the sockets, see ../espnow/espnow.h" OFF)
 set(dir ${CMAKE_CURRENT_LIST_DIR})
-set(chip ${dir}/chip/net.c)             # sources for the chip
+set(chip ${dir}/chip/net.c ${dir}/chip/key.c ${dir}/wpa_key.c)  # sources for the chip
 set(headers ${dir}/cyw_net_types.h)     # types that chip and Pico share
 set(libraries cyw_net_lwip)
 set(options -Os -DCYW_PRINTF_NO_FLOAT)
 set(stack 4096)
 include(${dir}/sizes.cmake)
-set(pico ${dir}/socket.c ${dir}/wpa_key.c)  # sources for the Pico
+set(pico ${dir}/socket.c)               # sources for the Pico
 set(links cyw_wifi)                     # its libraries
 set(definitions)
 set(lwip_more)                          # of lwIP, for an option

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // The Pico side of the sockets: moves bytes to and from the rings in the chip, and waits.
+#include <ctype.h>
 #include <string.h>
 #include "pico/cyw43_arch.h"
 #include "pico/rand.h"
@@ -7,7 +8,6 @@
 #include "cyw/program.h"
 #include "cyw/regs.h"
 #include "socket.h"
-#include "wpa_key.h"
 #if CYW_NET_AP
 #include "ap/net_ap.h"
 #endif
@@ -20,7 +20,7 @@
 #define BLUETOOTH_HAS(fd, call)
 #endif
 
-enum { POLL_US = 20, CHECK_US = 10000, LEAVE_MS = 1000 };
+enum { POLL_US = 20, CHECK_US = 10000, LEAVE_MS = 1000, KEY_MS = 20000 };
 enum { NO_KEYS_STATUS = 4, NO_KEYS_REASON = 15 };  // of CYW43_EV_PSK_SUP: the access point sent no keys in time
 
 net_fd_t net_fds[CYW_NET_SOCKETS];
@@ -203,16 +203,45 @@ static int disconnect(void) {
     return follow_link();
 }
 
+static int make_key(const char *name, size_t name_bytes, const char *password, size_t bytes, char key[65]) {
+    net_key_t k = {name_bytes, bytes};
+    memcpy(k.name, name, name_bytes);
+    memcpy(k.text, password, bytes);
+    if (cyw_net_chip_write_wpa(&k) || cyw_net_chip_key_make())
+        return net_fail(EIO);
+    for (absolute_time_t late = make_timeout_time_ms(KEY_MS);;) {
+        if (cyw_net_chip_read_wpa(&k) || (!k.text_bytes && time_reached(late)))
+            return net_fail(EIO);
+        if (k.text_bytes)
+            break;
+        sleep_ms(5);
+    }
+    if (cyw_net_chip_key_wipe())
+        return net_fail(EIO);
+    memcpy(key, k.text, sizeof k.text);
+    key[sizeof k.text] = 0;
+    return 0;
+}
+
+int net_key(const char *name, const char *password, char key[65]) {
+    size_t name_bytes = strlen(name), bytes = password ? strlen(password) : 0, digits = 0;
+    while (digits < bytes && isxdigit((unsigned char)password[digits]))
+        digits++;
+    if (!name_bytes || name_bytes > 32 || (bytes && bytes < 8) || bytes > 64 || (bytes == 64 && digits < 64))
+        return net_fail(EINVAL);
+    if (bytes && bytes < 64)
+        return make_key(name, name_bytes, password, bytes, key);
+    memcpy(key, bytes ? password : "", bytes + 1);  // the key itself
+    return 0;
+}
+
 int cyw_net_join(const char *ssid, const char *password, uint32_t timeout_ms) {
     if (!started)
         return net_fail(ENETDOWN);
     absolute_time_t end = make_timeout_time_ms(timeout_ms);
-    char key[65] = "";
-    size_t name_bytes = strlen(ssid), password_bytes = password ? strlen(password) : 0;
-    if (!name_bytes || name_bytes > 32 || (password_bytes && (password_bytes < 8 || password_bytes > 63)))
-        return net_fail(EINVAL);
-    if (password_bytes)
-        wpa_key(ssid, name_bytes, password, password_bytes, key);
+    char key[65];
+    if (net_key(ssid, password, key))
+        return -1;
     if (disconnect())  // otherwise an old address looks like a success, and a wrong password stays in use
         return -1;
     key_failed = false;

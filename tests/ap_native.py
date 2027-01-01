@@ -400,7 +400,12 @@ class Key(unittest.TestCase):
     def test_key(self):
         s = Server()
         self.addCleanup(s.close)
-        pairs = [(b"IEEE", b"password"), (b"x", b"8 digits"), (b"n" * 32, b"p" * 63)]  # the first: IEEE 802.11, annex J
+        for name, password, key in [  # IEEE 802.11, annex J
+                (b"IEEE", b"password", "f42c6fc52df0ebef9ebb4b90b38a5f902e83fe1b135a70e23aed762e9710a12e"),
+                (b"ThisIsASSID", b"ThisIsAPassword", "0dc0d6eb90555ed6419756b9a15ec3e3209b63df707dd508d14581f8982721af"),
+                (b"Z" * 32, b"a" * 32, "becb93866bb8c3832cb777c2f559807c8c59afcb6eae734885001300a981cc62")]:
+            self.assertEqual(s.ask(f"key {name.hex()} {password.hex()}"), [key])
+        pairs = [(b"x", b"8 digits"), (b"n" * 32, b"p" * 63)]
         pairs += [(random.randbytes(random.randint(1, 32)), random.randbytes(random.randint(8, 63))) for _ in range(20)]
         for name, password in pairs:
             key = hashlib.pbkdf2_hmac("sha1", password, name, 4096, 32).hex()

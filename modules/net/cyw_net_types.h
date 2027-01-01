@@ -132,6 +132,11 @@ typedef struct {
     uint32_t state, ip;
 } net_name_t;
 
+typedef struct {  // name and password of a network, then only its key
+    uint32_t name_bytes, text_bytes;  // text_bytes 0 = the key is not ready. Before text, so a reader sees it first
+    uint8_t name[32], text[64];       // the key as hexadecimal digits
+} net_key_t;
+
 typedef struct {
     uint32_t frames_in, frames_out, no_room, no_send;
     uint32_t lwip_assert;  // where the first failed check of lwIP is in the program, see tools/where.py; 0 = none
