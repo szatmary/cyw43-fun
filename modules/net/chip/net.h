@@ -18,6 +18,7 @@ typedef struct {
     int (*gone)(int i, int error);             // the connection ended. Gives the error for the Pico
     uint32_t (*spare)(int i);                  // may go if somebody else needs the socket: ms without use. 0 = no
     bool (*listens)(int i);                    // round of a listening socket. True = has more to do: no sleep now
+    void (*unlistens)(int i);                  // the Pico has closed it, and its connections are gone
 } net_protocol_t;
 
 typedef struct {

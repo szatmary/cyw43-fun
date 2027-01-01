@@ -15,7 +15,14 @@
 #ifndef CYW_NET_TX_BYTES
 #define CYW_NET_TX_BYTES 4096  // the same
 #endif
+#ifndef CYW_NET_PACKETS
+#define CYW_NET_PACKETS 12     // received ones that wait for the chip program, at most 15. 1.5 KB each
+#endif
+#if CYW_NET_RX_BYTES < 2 * 1460 || CYW_NET_TX_BYTES < 2 * 1460
+#define CYW_NET_MSS      1024  // TCP needs room for two segments
+#else
 #define CYW_NET_MSS      1460
+#endif
 #define CYW_NET_DATAGRAM 1472  // longest UDP payload, there are no fragments
 #define CYW_NET_NAME     128   // longest host name and its end
 

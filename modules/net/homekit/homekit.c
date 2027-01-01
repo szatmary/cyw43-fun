@@ -20,11 +20,6 @@ static int check(int fd) {
     return net_valid(fd) && net_fds[fd].homekit ? 0 : net_fail(EBADF);
 }
 
-static void put(int fd, const void *data, uint32_t bytes) {
-    net_ring_write(fd, net_fds[fd].tx_in, data, bytes);
-    net_fds[fd].tx_in += bytes;
-}
-
 // ---- Random numbers -----------------------------------------------------------------------------
 
 // The chip hashes this to 256 bits. Most of it are raw bits of the ring oscillator, far more than
@@ -50,19 +45,23 @@ static int make_random(uint8_t to[HOMEKIT_RANDOM]) {
 
 // ---- Start --------------------------------------------------------------------------------------
 
+static int put(int fd, const void *data, uint32_t bytes, bool first) {
+    int r = 0;
+    net_ring_write(fd, net_fds[fd].tx_in, data, bytes);
+    net_fds[fd].tx_in += bytes;
+    return net_tell(fd) ? -1 : net_outcome(cyw_net_chip_homekit_part(fd, first, &r), r);
+}
+
 static int give_all(int fd, const homekit_accessory_t *accessory) {
     int e = homekit_table(accessory, &shared.table);
     if (e)
         return net_fail(e);
-    put(fd, &shared.table, sizeof shared.table);
+    if (put(fd, &shared.table, sizeof shared.table, true))
+        return -1;
     memset(&shared, 0, sizeof shared);
-    if (storage->load(&shared.store, sizeof shared.store) < 0)
+    if (storage->load(&shared.store, sizeof shared.store) < 0 || put(fd, &shared.store, sizeof shared.store, false))
         return -1;
-    put(fd, &shared.store, sizeof shared.store);
-    if (make_random(shared.random))
-        return -1;
-    put(fd, shared.random, sizeof shared.random);
-    return net_tell(fd);
+    return make_random(shared.random) || put(fd, shared.random, sizeof shared.random, false) ? -1 : 0;
 }
 
 static int start(int fd, const homekit_accessory_t *accessory) {
@@ -72,11 +71,10 @@ static int start(int fd, const homekit_accessory_t *accessory) {
     if (e || net_outcome(cyw_net_chip_homekit_begin(fd, &r), r) < 0)
         return -1;
     net_fds[fd].homekit = true;
-    return cyw_setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one) ||
-                   cyw_bind(fd, (const struct sockaddr *)&any, sizeof any) ||
-                   cyw_listen(fd, CYW_NET_SOCKETS)
-               ? -1
-               : 0;
+    if (cyw_setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one) ||
+        cyw_bind(fd, (const struct sockaddr *)&any, sizeof any) || cyw_listen(fd, CYW_NET_SOCKETS))
+        return -1;
+    return net_outcome(cyw_net_chip_homekit_announce(fd, &r), r);
 }
 
 int homekit_open(const homekit_accessory_t *accessory, const homekit_storage_t *where) {

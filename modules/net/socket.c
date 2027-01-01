@@ -110,6 +110,12 @@ int cyw_net_start(void) {
     int e = cyw_run(&cyw_net_chip);
     if (e)
         return e;
+#if CYW_NET_MDNS
+    static uint8_t groups[2][6] = {{1, 0, 0x5e, 0, 0, 1}, {1, 0, 0x5e, 0, 0, 251}};  // the firmware drops others
+    for (int i = 0; i < 2; i++)
+        if (cyw43_wifi_update_multicast_filter(&cyw43_state, groups[i], true))
+            return CYW_E_NO_CHIP;
+#endif
     net_setup_t setup;
     cyw43_wifi_get_mac(&cyw43_state, CYW43_ITF_STA, mac);
     memcpy(setup.mac, mac, sizeof mac);
@@ -150,6 +156,12 @@ int cyw_net_join(const char *ssid, const char *password, uint32_t timeout_ms) {
 }
 
 void cyw_net_leave(void) {
+#if CYW_NET_MDNS
+    for (int i = 0; i < 2; i++) {  // access points do not repeat multicast packets that get lost
+        cyw_net_chip_mdns_goodbye();
+        sleep_ms(50);
+    }
+#endif
     cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA);
     link_changes++;
     follow_link();

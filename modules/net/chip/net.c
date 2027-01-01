@@ -11,6 +11,9 @@
 #include "lwip/init.h"
 #include "lwip/timeouts.h"
 #include "netif/ethernet.h"
+#if CYW_NET_MDNS
+#include "../mdns/net_mdns.h"
+#endif
 
 _Static_assert(!(CYW_NET_RX_BYTES & (CYW_NET_RX_BYTES - 1)) && !(CYW_NET_TX_BYTES & (CYW_NET_TX_BYTES - 1)),
                "the rings need a power of two");
@@ -91,12 +94,22 @@ static bool unlucky(void) {  // not for secrets, and it must be fast
     return x >> 24 < loss;
 }
 
+// Multicast groups of this network that somebody here wants: all hosts (IGMP asks there) and multicast DNS
+static bool wanted_group(const uint8_t *to) {
+#if CYW_NET_MDNS
+    static const uint8_t start[5] = {0x01, 0x00, 0x5e, 0x00, 0x00};
+    return !memcmp(to, start, sizeof start) && (to[5] == 1 || to[5] == 251);
+#else
+    return false;
+#endif
+}
+
 // The network belongs to this program. Only what is no IP goes on to the Pico: events of the firmware and keys.
 bool cyw_wifi_on_packet(const uint8_t *frame, uint32_t bytes) {
     uint32_t type = frame[12] << 8 | frame[13];
     if (type != 0x0800 && type != 0x0806)
         return type == 0x86dd;
-    bool multicast = frame[0] & 1 && frame[0] != 0xff;
+    bool multicast = frame[0] & 1 && frame[0] != 0xff && !wanted_group(frame);
     if (!started || multicast || unlucky())
         return true;
     struct pbuf *p = bytes <= PBUF_POOL_BUFSIZE ? pbuf_alloc(PBUF_RAW, bytes, PBUF_POOL) : NULL;
@@ -139,7 +152,7 @@ static err_t link_init(struct netif *n) {
     n->name[1] = 'l';
     n->hostname = "cyw43-fun";
     n->mtu = 1500;
-    n->flags = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP | NETIF_FLAG_ETHERNET;
+    n->flags = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP | NETIF_FLAG_ETHERNET | NETIF_FLAG_IGMP;
     n->output = etharp_output;
     n->linkoutput = link_out;
     return ERR_OK;
@@ -150,6 +163,9 @@ static void tell_address(struct netif *n) {
     address.gateway = n->gw.addr;
     address.dns = dns_getserver(0)->addr;
     address.ip = netif_is_link_up(n) ? n->ip_addr.addr : 0;
+#if CYW_NET_MDNS
+    net_mdns_address(address.ip);
+#endif
 }
 
 // ---- TCP ----------------------------------------------------------------------------------------
@@ -478,6 +494,9 @@ CYW_CALL(void, begin, const net_setup_t *setup) {
     netif_set_status_callback(&nif, tell_address);
     netif_set_default(&nif);
     netif_set_up(&nif);
+#if CYW_NET_MDNS
+    net_mdns_begin(&nif);
+#endif
     started = true;
 }
 
@@ -637,6 +656,8 @@ static void close_listener(int i) {
         if (!sockets[k].owned)
             net_give_up(k, NET_OK);
     }
+    if (sockets[i].protocol && sockets[i].protocol->unlistens)
+        sockets[i].protocol->unlistens(i);
     release(i);
 }
 
