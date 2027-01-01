@@ -441,6 +441,7 @@ To build the examples, set `PICO_SDK_PATH` and run `cmake -S examples -B build -
 | `tests/rx.c` | receiving long Wi-Fi frames by DMA |
 | `tests/elrs.py` | the decoder and hop tracking of `examples/elrs` on a PC, needs gcc |
 | `tests/beside.py` | test of the `WIFI` mode, with `tests/beside` on the board |
+| `tests/tls.py` | TLS of `modules/net`, with `tests/tls` on the board; the PC makes certificates, good and bad ones, and is the server |
 | `tests/net.py` | sockets of `modules/net`, with `tests/net` on the board and the PC as the peer; `--native` checks the tests with the sockets of a Mac |
 | `tests/api`, `tests/host_log` | host–chip communication tests; `host_log` prints the result on USB |
 | `tests/bt_bus` | passive BLE reception interleaved with RAM transfers. Build with `-DCYW_GUARD=1` and open USB serial to run |

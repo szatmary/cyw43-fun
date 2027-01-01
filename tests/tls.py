@@ -1,0 +1,562 @@
+"""TLS of modules/net:  python tests/tls.py PORT [case ...]     with the program tests/tls on the board
+The PC is the server and has to be on the same network; its certificates are made for the run, and only the board gets
+their root. The name of the network is line 1 of ~/.cyw43-test-wifi, the password line 2; they only go to the board over
+USB. The case "web" uses the internet. --list shows the cases; "notime" is only for a program
+built with -DCYW_NET_TIME_SERVER=none.test, "two" for one with -DCYW_NET_TLS_CONNECTIONS=2 -DCYW_NET_SOCKETS=2 and
+without HTTP and MQTT. Needs pyserial and openssl."""
+
+import contextlib, hashlib, http.server, os, pathlib, socket, ssl, struct, subprocess, sys, tempfile, threading, time
+import serial
+
+MB = 1 << 20
+NAME = "board.test"
+# errno of the Pico
+EPERM, EIO, ENXIO, ENFILE, ESTALE, EPROTO, EBADMSG, EOPNOTSUPP, ECONNRESET, ETIME = 1, 5, 6, 23, 133, 71, 77, 95, 104, 62
+EINVAL, EPROTONOSUPPORT, ECONNREFUSED, ETIMEDOUT, ENODATA = 22, 123, 111, 116, 61
+REFUSED = EPERM, ENXIO, ESTALE, EPROTO, EBADMSG
+bad = 0
+
+
+def ok(name, good, *info):
+    global bad
+    bad += not good
+    print("ok  " if good else "FAIL", name, *info, flush=True)
+
+
+def pattern(at, n):
+    return bytes((i * 7 + (i >> 8) * 13 + (i >> 16)) & 255 for i in range(at, at + n))
+
+
+BIG = pattern(0, MB)
+
+# ---- Certificates -----------------------------------------------------------------------------------------------
+
+
+def openssl(*a, data=None):
+    r = subprocess.run(["openssl", *map(str, a)], input=data, capture_output=True)
+    assert not r.returncode, r.stderr.decode()
+    return r.stdout
+
+
+class Authority:
+    def __init__(c, folder, name, kind):
+        c.folder, c.name, c.serial = pathlib.Path(folder), name, 0
+        c.pem, c.key = c.folder / (name + ".pem"), c.folder / (name + ".key")
+        c.make_key(c.key, kind)
+        openssl("req", "-x509", "-new", "-key", c.key, "-out", c.pem, "-days", 3650, "-subj", "/CN=Test root " + name,
+                "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign")
+
+    @staticmethod
+    def make_key(path, kind):
+        alg, opt = ("RSA", "rsa_keygen_bits:" + kind[3:]) if kind[:3] == "rsa" else ("EC", "ec_paramgen_curve:" + kind)
+        openssl("genpkey", "-algorithm", alg, "-pkeyopt", opt, "-out", path)
+
+    def server(c, kind="P-256", name=NAME, start="20250101000000Z", end="20400101000000Z", intermediate=None):
+        """A certificate for a server. Returns the files of the chain and of the key"""
+        c.serial += 1
+        at = c.folder / ("%s%d" % (c.name, c.serial))
+        key, chain, ext = at.with_suffix(".key"), at.with_suffix(".pem"), at.with_suffix(".ext")
+        c.make_key(key, kind)
+        ca_pem, ca_key, more = c.pem, c.key, b""
+        if intermediate:
+            ca_key, ca_pem = at.with_suffix(".ik"), at.with_suffix(".ip")
+            c.make_key(ca_key, intermediate)
+            ext.write_text("basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign\n")
+            request = openssl("req", "-new", "-key", ca_key, "-subj", "/CN=Test intermediate")
+            openssl("x509", "-req", "-CA", c.pem, "-CAkey", c.key, "-not_before", "20250101000000Z",
+                    "-not_after", "20400101000000Z", "-extfile", ext, "-out", ca_pem,
+                    "-sha384", data=request)
+            more = ca_pem.read_bytes()
+        ext.write_text("subjectAltName=DNS:%s\nbasicConstraints=CA:FALSE\n" % name)
+        request = openssl("req", "-new", "-key", key, "-subj", "/CN=server")
+        openssl("x509", "-req", "-CA", ca_pem, "-CAkey", ca_key, "-not_before", start, "-not_after", end, "-extfile",
+                ext, "-out", chain, data=request)
+        chain.write_bytes(chain.read_bytes() + more)
+        return chain, key
+
+    def root(c):
+        """For the command "root" of the board: hash of the name, and the public key"""
+        der = openssl("x509", "-in", c.pem, "-outform", "DER")
+
+        def element(at):
+            n, size = der[at + 1], 2
+            if n & 128:
+                size += n & 127
+                n = int.from_bytes(der[at + 2 : at + size], "big")
+            return at + size, at + size + n
+
+        at = element(element(0)[0])[0]
+        for _ in range(5):  # version, number, algorithm, issuer, dates
+            at = element(at)[1]
+        name = der[at : element(at)[1]]
+        public = openssl("x509", "-in", c.pem, "-pubkey", "-noout")
+        key = openssl("pkey", "-pubin", "-outform", "DER", data=public)
+        return "%s %s" % (hashlib.sha256(name).hexdigest(), key.hex())
+
+
+def context(files, ciphers=None, groups=None):
+    c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    c.maximum_version = ssl.TLSVersion.TLSv1_2
+    c.load_cert_chain(*files)
+    if ciphers:
+        c.set_ciphers(ciphers)
+    if groups:
+        c.set_ecdh_curve(groups)
+    return c
+
+
+# ---- Servers ----------------------------------------------------------------------------------------------------
+
+
+class Listener:
+    """Calls serve(connection, number) in a thread for each connection"""
+
+    def __init__(l, serve, tls=None):
+        l.serve, l.tls, l.count, l.resumed, l.seen = serve, tls, 0, 0, []
+        l.s = socket.create_server(("", 0), backlog=20)
+        l.port = l.s.getsockname()[1]
+        threading.Thread(target=l.run, daemon=True).start()
+
+    def run(l):
+        while True:
+            try:
+                c, _ = l.s.accept()
+            except OSError:
+                return
+            l.count += 1
+            threading.Thread(target=l.one, args=(c, l.count), daemon=True).start()
+
+    def one(l, c, n):
+        c.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        try:
+            with c:
+                if l.tls:
+                    with l.tls.wrap_socket(c, server_side=True) as t:
+                        l.resumed += t.session_reused
+                        l.cipher = t.cipher()[0]
+                        l.serve(t, n)
+                        l.seen.append("end")
+                else:
+                    l.serve(c, n)
+                    l.seen.append("end")
+        except (OSError, EOFError) as e:
+            l.seen.append(repr(e))
+
+
+def commands(c, n):
+    """What the board asks for, until it says goodbye"""
+    f = c.makefile("rb")
+    while line := f.readline():
+        what, size = line.decode().split()
+        size = int(size)
+        if what == "give":
+            c.sendall(BIG[:size])
+        elif what == "take":
+            good = f.read(size) == BIG[:size]
+            c.sendall(b"y" if good else b"no")
+        elif what == "echo":
+            while size:
+                data = f.read1(min(size, 16384))
+                if not data:
+                    raise EOFError
+                c.sendall(data)
+                size -= len(data)
+        elif what == "end":  # with a goodbye
+            c.sendall(BIG[:size])
+            c.unwrap() if isinstance(c, ssl.SSLSocket) else None
+            return
+        elif what == "cut":  # without
+            c.sendall(BIG[:size])
+            s = socket.socket(fileno=os.dup(c.fileno()))
+            s.shutdown(socket.SHUT_RDWR)
+            return
+
+
+class Web(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def reply(w, data, length=True):
+        w.send_response(200)
+        if length:
+            w.send_header("Content-Length", str(len(data)))
+        else:
+            w.close_connection = True
+        w.end_headers()
+        w.wfile.write(data)
+
+    def do_GET(w):
+        w.reply(BIG[: int(w.path[1:].split("-")[0])], "-" not in w.path)
+
+    def do_POST(w):
+        w.reply(w.rfile.read(int(w.headers["Content-Length"])))
+
+    def log_message(w, *a):
+        pass
+
+
+def web(c, n):
+    Web(c, ("", 0), None)
+    if isinstance(c, ssl.SSLSocket):
+        with contextlib.suppress(OSError):
+            c.unwrap()
+
+
+def broker(c, n):
+    """A small broker, strict about what it gets"""
+    f, subscribed, number = c.makefile("rb"), False, 0
+
+    def need(n):
+        b = f.read(n)
+        if len(b) < n:
+            raise EOFError
+        return b
+
+    while True:
+        kind, size, shift = need(1)[0], 0, 0
+        while True:
+            b = need(1)[0]
+            size |= (b & 127) << shift
+            shift += 7
+            if b < 128:
+                break
+        d = need(size)
+        if kind >> 4 == 1:
+            assert d[:7] == b"\0\4MQTT\4" and d.endswith(b"\0\1u\0\5right")
+            c.sendall(b"\x20\2\0\0")
+        elif kind >> 4 == 3:
+            n = struct.unpack(">H", d[:2])[0]
+            topic, rest = d[2 : 2 + n], d[2 + n :]
+            if kind & 6:
+                c.sendall(b"\x40\2" + rest[:2])
+                rest = rest[2:]
+            if topic == b"cmd/drop":
+                return
+            body = d[: 2 + n] + rest
+            head = bytes([0x30])
+            n = len(body)
+            while True:
+                head += bytes([n & 127 | (128 if n > 127 else 0)])
+                n >>= 7
+                if not n:
+                    break
+            if subscribed:
+                c.sendall(head + body)
+        elif kind >> 4 == 8:
+            subscribed = True
+            c.sendall(b"\x90\3" + d[:2] + b"\1")
+        elif kind >> 4 == 12:
+            c.sendall(b"\xd0\0")
+        elif kind >> 4 == 14:
+            return
+
+
+def changing(port, at):
+    """In front of a server: changes the byte `at` of what it sends"""
+
+    def serve(c, n):
+        s = socket.create_connection(("127.0.0.1", port))
+
+        def up():
+            with contextlib.suppress(OSError):
+                while d := c.recv(65536):
+                    s.sendall(d)
+                s.shutdown(socket.SHUT_WR)
+
+        threading.Thread(target=up, daemon=True).start()
+        sent = 0
+        while d := bytearray(s.recv(65536)):
+            if sent <= at < sent + len(d):
+                d[at - sent] ^= 1
+            sent += len(d)
+            c.sendall(d)
+
+    return Listener(serve)
+
+
+class Dns:
+    """Gives the address of this PC for names in .test, and for others what the PC knows"""
+
+    def __init__(d, me):
+        d.me, d.clock, d.asked = me, None, []
+        d.s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        d.s.bind(("", 53))
+        threading.Thread(target=d.run, daemon=True).start()
+
+    def run(d):
+        while True:
+            q, who = d.s.recvfrom(1500)
+            at, labels = 12, []
+            while q[at]:
+                labels.append(q[at + 1 : at + 1 + q[at]].decode())
+                at += 1 + q[at]
+            name = ".".join(labels)
+            d.asked.append(name)
+            ip = None
+            if name.endswith(".test"):
+                ip = d.me
+            elif name != "pool.ntp.org" or d.clock:
+                with contextlib.suppress(OSError):
+                    ip = socket.gethostbyname(name)
+            head = q[:2] + (b"\x81\x80" if ip else b"\x81\x83") + b"\0\1" + (b"\0\1" if ip else b"\0\0") + bytes(4)
+            answer = b"\xc0\x0c\0\1\0\1\0\0\0\1\0\4" + socket.inet_aton(ip) if ip else b""
+            d.s.sendto(head + q[12 : at + 5] + answer, who)
+
+
+# ---- The board --------------------------------------------------------------------------------------------------
+
+
+class Board:
+    def __init__(b, path):
+        b.s = serial.Serial(path, 115200, timeout=0.1)
+        b.hidden = []
+        time.sleep(0.3)
+        b.s.reset_input_buffer()
+
+    def do(b, command, limit=65, show=False):
+        b.s.write(command.encode() + b"\n")
+        b.text, end = [], time.time() + limit
+        line = b""
+        while time.time() < end:
+            line += b.s.readline()
+            if not line.endswith(b"\n"):
+                continue
+            text, line = line.decode(errors="replace").strip(), b""
+            for secret, name in b.hidden:
+                text = text.replace(secret, name)
+            if text.startswith("= "):
+                b.result, b.errno, b.us = map(int, text[2:].split())
+                return b.result
+            b.text.append(text)
+            if show:
+                print("    ", text, flush=True)
+        sys.exit("no answer to '%s', it said %s" % (command.split("\n")[0].split(" ")[0], b.text))
+
+    def state(b):
+        b.do("state")
+        w = b.text[-1].split()
+        return dict(zip(w[::2], map(int, w[1::2])))
+
+
+class Test:
+    def __init__(t, board):
+        t.b = board
+        u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        u.connect(("192.0.2.1", 9))  # sends nothing
+        t.me = u.getsockname()[0]
+        name, password = (pathlib.Path.home() / ".cyw43-test-wifi").read_text().split("\n")[:2]
+        board.hidden = [(password, "***"), (name, "<network>"), (t.me, "<PC>")]
+        r = board.do("join\n%s\n%s" % (name, password), 50)
+        joined = [l for l in board.text if l.startswith("ip ")]
+        ok("joined", r == 0, board.errno, *([joined[0].split(", ")[1]] if joined else board.text))
+        if r:
+            sys.exit(1)
+        t.folder = tempfile.TemporaryDirectory()
+        t.ca = Authority(t.folder.name, "a", "P-256")
+        t.files = t.ca.server()
+        t.server = Listener(commands, context(t.files))
+        t.plain = Listener(commands)
+        t.dns = Dns(t.me)
+        board.do("dns " + t.me)
+        board.do("root " + t.ca.root())
+        if "notime" not in sys.argv:
+            board.do("time %d" % time.time())
+
+    def open(t, server=None, name=NAME):
+        return t.b.do("open %s %s %d" % (name, t.me, (server or t.server).port))
+
+    def one(t, server=None, name=NAME):
+        return t.b.do("one %s %s %d" % (name, t.me, (server or t.server).port))
+
+    def fails(t, what, errno, server, name=NAME):
+        r = t.one(server, name)
+        ok(what, r == -1 and t.b.errno == errno, "errno %d, %d ms" % (t.b.errno, t.b.us / 1000), *t.b.text)
+
+    # ---- Cases
+
+    def case_right(t):
+        t.b.do("root " + t.ca.root())  # forgets the sessions
+        t.b.state()
+        ok("right name", t.one() == 0, "errno %d, %d ms" % (t.b.errno, t.b.us / 1000), *t.b.text, t.b.state())
+        before = t.server.resumed
+        ok("again, with the old session", t.one() == 0 and t.server.resumed == before + 1, "%d ms" % (t.b.us / 1000))
+
+    def case_clock(t):
+        ok("a time before 2026", t.b.do("time 1000000000") == -1 and t.b.errno == EINVAL, t.b.errno)
+        begins = time.time() + 8
+        start = time.strftime("%Y%m%d%H%M%SZ", time.gmtime(begins))
+        s = Listener(commands, context(t.ca.server(start=start)))
+        t.fails("valid in a few seconds", ESTALE, s)
+        time.sleep(max(0, begins + 5 - time.time()))
+        ok("valid now", t.one(s) == 0, t.b.errno)
+
+    def case_wrong(t):
+        make, listen = t.ca.server, lambda files: Listener(commands, context(files))
+        t.fails("wrong name", ENXIO, t.server, "other.test")
+        t.fails("the PC's address as the name", ENXIO, t.server, t.me)
+        t.fails("expired", ESTALE, listen(make(end="20251231000000Z")))
+        t.fails("not valid yet", ESTALE, listen(make(start="20390101000000Z")))
+        t.fails("unknown root", EPERM, listen(Authority(t.folder.name, "b", "P-256").server()))
+        fake = Authority(t.folder.name, "fake", "P-256")
+        openssl("req", "-x509", "-new", "-key", fake.key, "-out", fake.pem, "-days", 3650, "-subj", "/CN=Test root a",
+                "-addext", "basicConstraints=critical,CA:TRUE")
+        t.fails("another root with the same name", EPERM, listen(fake.server()))
+        own = pathlib.Path(t.folder.name) / "own"
+        Authority.make_key(own.with_suffix(".key"), "P-256")
+        openssl("req", "-x509", "-new", "-key", own.with_suffix(".key"), "-out", own.with_suffix(".pem"), "-days", 99,
+                "-subj", "/CN=" + NAME, "-addext", "subjectAltName=DNS:" + NAME)
+        t.fails("signed by itself", EPERM, listen((own.with_suffix(".pem"), own.with_suffix(".key"))))
+        new = context(t.files)
+        new.maximum_version = ssl.TLSVersion.TLSv1_3
+        new.minimum_version = ssl.TLSVersion.TLSv1_3
+        t.fails("server with TLS 1.3 only", EPROTO, Listener(commands, new))
+        t.fails("server without TLS", EPROTO, Listener(lambda c, n: (c.sendall(b"HTTP/1.1 400 no\r\n\r\n" * 9), c.recv(999))))
+        t.fails("server that ends at once", ECONNRESET, Listener(lambda c, n: None))
+        ok("right name after all that", t.one() == 0, t.b.errno)
+
+    def case_changed(t):
+        for at in 50, 300, 500, 700:  # the error depends on what is there, for example the name of the root
+            t.b.do("root " + t.ca.root())  # forgets the sessions
+            p = changing(t.server.port, at)
+            ok("byte %d of the handshake changed" % at, t.one(p) == -1 and t.b.errno in REFUSED, t.b.errno, *t.b.text)
+        t.b.do("root " + t.ca.root())
+        fd = t.open(changing(t.server.port, 50000))
+        r = t.b.do("give %d 100000" % fd)
+        ok("byte 50000 changed", r == -1 and t.b.errno == EBADMSG, t.b.errno, *t.b.text)
+        t.b.do("close %d" % fd)
+
+    def case_end(t):
+        fd = t.open()
+        t.b.do("ask %d end 5000" % fd)
+        got = []
+        while (r := t.b.do("recv %d" % fd)) > 0:
+            got.append(r)
+        ok("server ends with a goodbye", sum(got) == 5000 and r == 0, got, r, t.b.errno)
+        ok("sending after it", t.b.do("send %d 100" % fd) == -1, t.b.errno)
+        t.b.do("close %d" % fd)
+        fd = t.open()
+        t.b.do("ask %d cut 5000" % fd)
+        got = []
+        while (r := t.b.do("recv %d" % fd)) > 0:
+            got.append(r)
+        ok("server ends without one", sum(got) == 5000 and r == -1 and t.b.errno == ECONNRESET, got, r, t.b.errno)
+        t.b.do("close %d" % fd)
+
+    def case_api(t):
+        fd = t.b.do("socket")
+        ok("empty name", t.b.do("name %d" % fd) == -1 and t.b.errno == EINVAL, t.b.errno)
+        ok("name with a slash", t.b.do("name %d a/b" % fd) == -1 and t.b.errno == EINVAL, t.b.errno)
+        ok("name", t.b.do("name %d %s" % (fd, NAME)) == 0, t.b.errno)
+        ok("listen()", t.b.do("listen %d" % fd) == -1 and t.b.errno == EOPNOTSUPP, t.b.errno)
+        other = t.b.do("socket")
+        ok("one connection too many", t.b.do("name %d %s" % (other, NAME)) == -1 and t.b.errno == ENFILE, t.b.errno)
+        t.b.do("close %d" % fd)
+        t.b.do("close %d" % other)
+        fd = t.open()
+        ok("shutdown()", t.b.do("shutdown %d" % fd) == -1 and t.b.errno == EOPNOTSUPP, t.b.errno)
+        ok("name when connected", t.b.do("name %d %s" % (fd, NAME)) == -1 and t.b.errno == EINVAL, t.b.errno)
+        t.b.do("close %d" % fd)
+
+    def case_data(t):
+        for cipher in "CHACHA20", "AES128-GCM-SHA256", "AES256-GCM-SHA384":
+            s = Listener(commands, context(t.files, "ECDHE+" + cipher if cipher == "CHACHA20" else "ECDHE-ECDSA-" + cipher))
+            fd = t.open(s)
+            for what in "give", "take", "echo":
+                r = t.b.do("%s %d %d" % (what, fd, MB))
+                ok("1 MB %s, %s" % (what, s.cipher), r == 0, "errno %d, %d KB/s" % (t.b.errno, 1e6 * 1024 / t.b.us), *t.b.text)
+            t.b.do("close %d" % fd)
+        print("    ", t.b.state())
+
+    def case_slow(t):
+        fd = t.open()
+        ok("slow reader, 200 KB", t.b.do("give %d 200000 50" % fd) == 0, "errno %d, %d ms" % (t.b.errno, t.b.us / 1000))
+        t.b.do("close %d" % fd)
+        fd = t.open()
+        t.b.do("ask %d give 300000" % fd)
+        time.sleep(3)
+        r = t.b.do("close %d" % fd)
+        ok("closed with 300 KB on their way", r == 0 and t.one() == 0, t.b.errno)
+
+    def case_kinds(t):
+        for root, server, middle, groups in [("rsa4096", "rsa2048", "rsa2048", None), ("P-384", "P-384", "P-384", None),
+                                             ("rsa4096", "rsa4096", "rsa4096", "secp384r1"), ("P-384", "P-256", "P-384", "prime256v1")]:
+            ca = Authority(t.folder.name, "k" + root + server, root)
+            t.b.do("root " + ca.root())
+            t.b.state()
+            s = Listener(commands, context(ca.server(server, intermediate=middle), groups=groups))
+            r = t.one(s)
+            ok("root %s, server %s %s" % (root, server, groups or ""), r == 0, "errno %d, %d ms" % (t.b.errno, t.b.us / 1000),
+               *t.b.text, t.b.state())
+        t.b.do("root " + t.ca.root())
+
+    def case_many(t):
+        before, times = t.b.state(), []
+        fine = 0
+        for i in range(30):
+            if i % 5 == 0:
+                t.b.do("root " + t.ca.root())
+            fine += t.one() == 0
+            times.append(t.b.us / 1000)
+        after = t.b.state()
+        ok("30 connections in a row", fine == 30, "%d good, %d to %d ms" % (fine, min(times), max(times)))
+        ok("nothing lost", abs(before["free"] - after["free"]) < 3000 and not after["assert"], before["free"], after["free"])
+
+    def case_beside(t):
+        t.b.do("root " + t.ca.root())
+        t.b.state()
+        r = t.b.do("beside %s %s %d %d" % (NAME, t.me, t.server.port, t.plain.port))
+        ok("a plain connection during a handshake", r > 0, "longest answer %d us, errno %d" % (r, t.b.errno), *t.b.text, t.b.state())
+
+    def case_http(t):
+        s = Listener(web, t.server.tls)
+        url = "https://%s:%d/" % (NAME, s.port)
+        for path, size in ("100", 100), ("300000", 300000), ("50000-", 50000):
+            r = t.b.do("get " + url + path)
+            ok("GET " + path, r == 200 and t.b.text[-1] == "%d bytes" % size, r, t.b.errno, "%d ms" % (t.b.us / 1000), *t.b.text)
+        ok("POST 200000", t.b.do("post %s 200000" % url) == 0, t.b.errno, "%d ms" % (t.b.us / 1000), *t.b.text)
+        r = t.b.do("get https://other.test:%d/100" % s.port)
+        ok("GET, wrong name", r == -1 and t.b.errno == ENXIO, r, t.b.errno)
+        r = t.b.do("get http://%s:%d/100" % (NAME, Listener(web).port))
+        ok("GET without TLS", r == 200, r, t.b.errno)
+
+    def case_mqtt(t):
+        s = Listener(broker, t.server.tls)
+        r = t.b.do("mqtt %s %d %s 50" % (NAME, s.port, NAME))
+        ok("MQTT, 50 messages", r >= 0, r, t.b.errno, "%d ms" % (t.b.us / 1000), *t.b.text)
+        ok("the broker saw a goodbye", (time.sleep(0.5), s.seen[-1:] == ["end"])[1], s.seen)
+        r = t.b.do("mqtt %s %d other.test 1" % (NAME, s.port))
+        ok("MQTT, wrong name", r == -1 and t.b.errno == ENXIO, r, t.b.errno)
+
+    def special_two(t):
+        t.b.do("root " + t.ca.root())
+        r = t.b.do("two %s %s %d" % (NAME, t.me, t.server.port))
+        ok("two connections at once, 300 KB in both directions of each", r == 0, t.b.errno, "%d ms" % (t.b.us / 1000), *t.b.text)
+
+    def special_notime(t):
+        t.fails("no time known", ETIME, t.server)
+        t.b.do("time %d" % time.time())
+        ok("with the time of the Pico", t.one() == 0, t.b.errno)
+
+    def case_web(t):
+        t.b.do("roots")
+        r = t.b.do("get https://www.raspberrypi.com/")
+        ok("www.raspberrypi.com", r > 0, "status", r, t.b.errno, "%d ms" % (t.b.us / 1000), *t.b.text)
+        r = t.b.do("get https://www.example.com/")
+        ok("www.example.com, its root is not in tls_roots.h", r == -1 and t.b.errno == EPERM, r, t.b.errno)
+        t.b.do("root " + t.ca.root())
+
+
+def main():
+    cases = [n[5:] for n in dir(Test) if n.startswith("case_")]
+    if "--list" in sys.argv:
+        print(*cases)
+        return
+    t = Test(Board(sys.argv[1]))
+    for name in sys.argv[2:] or cases:
+        getattr(t, ("special_" if name in ("notime", "two") else "case_") + name)()
+    print("    ", t.b.state())
+    ok("all", not bad)
+    sys.exit(bool(bad))
+
+
+if __name__ == "__main__":
+    main()

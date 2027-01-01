@@ -1,0 +1,5 @@
+add_executable(tls_test main.c)
+target_link_libraries(tls_test cyw_net hardware_watchdog)
+pico_enable_stdio_usb(tls_test 1)
+pico_enable_stdio_uart(tls_test 0)
+pico_add_extra_outputs(tls_test)
