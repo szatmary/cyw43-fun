@@ -18,6 +18,12 @@ if [ -n "${MATTER_C_PATH:-}" ]; then
   cmake -S "$root/examples/matter" -B "$out/matter" -G Ninja -DPICO_BOARD=$board -DOPENTHREAD_PATH="$OPENTHREAD_PATH" -DMATTER_C_PATH="$MATTER_C_PATH"
   cmake --build "$out/matter"
 fi
+for o in "" -DALONE=ON "-DALONE=ON -DCYW_BT_CLASSIC=ON"; do
+  cmake -S "$root/tests/wifi_bt" -B "$out/wifi_bt" -G Ninja -DPICO_BOARD=$board -DALONE=OFF -DCYW_BT_CLASSIC=OFF $o
+  cmake --build "$out/wifi_bt"
+done
+cmake -S "$root/tests/wifi_bt/peer" -B "$out/bt_peer" -G Ninja -DPICO_BOARD=$board
+cmake --build "$out/bt_peer"
 cmake -S "$root/examples" -B "$out/no_psm" -G Ninja -DPICO_BOARD=$board -DCYW_154_PSM=OFF
 cmake --build "$out/no_psm" --target ieee802154 sniffer
 python3 "$root/tools/new_project.py" "$out/blink" --board $board

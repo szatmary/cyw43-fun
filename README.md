@@ -234,6 +234,8 @@ In `examples/bluetooth`, the Wi-Fi CPU scans the 13 Wi-Fi channels and the Pico 
 - Call the library from the same context as BTstack.
 - If a PC cannot connect over Bluetooth Classic, increase the page scan activity with `gap_set_page_scan_activity()`, as in the example.
 
+[modules/bluetooth](modules/bluetooth) runs BTstack in the chip instead, alone or next to TCP/IP, and gives the Pico file descriptors.
+
 ### Custom packets and LE advertisements
 
 With the vendor firmware running, the Bluetooth radio can also send and receive raw 1 Mb/s GFSK packets with a chosen frequency and access address, up to 250 bytes and a CRC. No pairing or Bluetooth stack is involved.
@@ -444,6 +446,9 @@ To build the examples, set `PICO_SDK_PATH` and run `cmake -S examples -B build -
 | `tests/net.py` | sockets of `modules/net`, with `tests/net` on the board and the PC as the peer; `--native` checks the tests with the sockets of a Mac |
 | `tests/api`, `tests/host_log` | host–chip communication tests; `host_log` prints the result on USB |
 | `tests/bt_bus` | passive BLE reception interleaved with RAM transfers. Build with `-DCYW_GUARD=1` and open USB serial to run |
+| `tests/bt_pairing.py` | chip program of `modules/bluetooth` in an emulator, pairing with Bumble |
+| `tests/wifi_bt` | `modules/bluetooth` on a board; `pair.py` pairs it with a second one that runs `peer` |
+| `tests/bt_mac.py` | pairs a Mac with `tests/wifi_bt`. Not run yet |
 | `tests/bt.py` | connects from a Windows PC to `examples/bluetooth` or `tests/bt_echo` |
 
 Wi-Fi CPU memory map: vectors at 0, mailbox at 0xc0, 0x100 to 0x3ff reserved for the ROM, program from 0x400, stack below 0x7f7c0, then the log buffer and the Bluetooth CPU mailbox.
