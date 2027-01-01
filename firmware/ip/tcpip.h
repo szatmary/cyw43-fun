@@ -25,8 +25,11 @@
 #ifndef TIP_RADIO
 #define TIP_RADIO     (TIP_LENT ? 0 : 4)  // blocks that are always there for frames that come in
 #endif
+#ifndef TIP_RECORD
+#define TIP_RECORD    0     // blocks kept for what has to be there as a whole, see tip_expect(). Not with TIP_LENT
+#endif
 #ifndef TIP_BLOCKS
-#define TIP_BLOCKS    (TIP_LENT ? 10 : 32)  // of 1600 bytes: everything that waits for something, of all sockets together
+#define TIP_BLOCKS    (TIP_LENT ? 10 : TIP_RECORD ? 56 : 32)  // of 1600 bytes: everything that waits for something, of all sockets together
 #endif
 #ifndef TIP_WINDOW
 #define TIP_WINDOW    6     // the most received packets that one connection gets, at most 44
@@ -62,12 +65,13 @@ enum {
     TIP_PART_BYTES = 528,
     TIP_PART = TIP_PART_BYTES - 16,  // for data
     TIP_WHOLE = TIP_PARTS * TIP_PART_BYTES - 16,
+    TIP_RECORD_MOST = 16384 + 5 + 8 + 16,  // of TLS
     // Each socket can always have so many packets, whatever the others do
     TIP_SHARE_SENDING = (TIP_SOCKETS * TIP_SHARE_PARTS + TIP_PARTS - 1) / TIP_PARTS,  // blocks for the shares of all
-    TIP_TO_RECEIVE = TIP_LENT ? TIP_LENT : TIP_BLOCKS - TIP_RADIO - TIP_SHARE_SENDING,
+    TIP_TO_RECEIVE = TIP_LENT ? TIP_LENT : TIP_BLOCKS - TIP_RADIO - TIP_SHARE_SENDING - TIP_RECORD,
     TIP_SHARE_PACKETS = TIP_TO_RECEIVE >= 3 * TIP_SOCKETS ? 2 : 1,
 };
-_Static_assert(TIP_BLOCKS > TIP_RADIO + TIP_SHARE_SENDING + (TIP_LENT ? 0 : TIP_SOCKETS * TIP_SHARE_PACKETS) &&
+_Static_assert(TIP_BLOCKS > TIP_RADIO + TIP_SHARE_SENDING + TIP_RECORD + (TIP_LENT ? 0 : TIP_SOCKETS * TIP_SHARE_PACKETS) &&
                (!TIP_LENT || TIP_LENT >= TIP_SOCKETS), "there must be a share for each socket, and one block more");
 _Static_assert(TIP_WINDOW >= 2 && TIP_WINDOW <= 44 && TIP_SENDING >= TIP_SHARE_PARTS, "");
 
@@ -166,10 +170,17 @@ typedef struct {
     // Receiving
     uint32_t rcv_nxt, rcv_adv;  // rcv_adv: end of the window we told them
     uint32_t end_at;
-    uint32_t heard_at, data_at, ack_at, challenge_at;
+    uint32_t heard_at, data_at, ack_at, challenge_at;  // data_at: also what came again
     uint16_t unacked;        // bytes since our last ACK
     tip_piece_t *rx;         // to read
     tip_piece_t *later;      // segments after a gap
+#if TIP_RECORD
+    uint32_t turn, asked_at;     // it waits for memory for a record since then. 0 = it does not
+    uint8_t record;              // blocks it may have for one, 0 = none
+    bool proved;
+    uint32_t record_end;
+    uint32_t granted_at, new_at;  // new_at: the last new byte
+#endif
 } tip_socket_t;
 
 typedef struct {  // a request for a connection that got our answer, but not theirs yet. No socket until then
@@ -211,6 +222,10 @@ typedef struct {
     bool cookies;             // there can be connections that only know of them
     uint16_t ip_id;
     uint8_t held;
+#if TIP_RECORD
+    const tip_socket_t *owner;  // who has the blocks that are kept for a record
+    uint32_t turns;
+#endif
 } tip_t;
 extern tip_t tip;
 extern tip_block_t tip_blocks[TIP_BLOCKS];
@@ -241,6 +256,18 @@ void tip_break(tip_socket_t *s);   // resets it, and what was received can still
 // The data is in s->rx, with s->rx->bytes at tip_piece_data(). Gives `bytes` of it back
 void tip_read(tip_socket_t *s, uint32_t bytes);
 void tip_read_datagram(tip_socket_t *s);  // the first one
+
+#if TIP_RECORD
+// For a record that nobody may read before all of it is there: `bytes` from the first one in s->rx on, at most
+// TIP_RECORD_MOST. True = it will have the memory for it, and the window is open so far. Call it again until then, all get it
+// in the order of their first call. It ends when the record was read, or the connection is over.
+// Only when everything before the record was read: what is in s->rx moves, and the Pico may have addresses of it
+bool tip_expect(tip_socket_t *s, uint32_t bytes);
+void tip_proved(tip_socket_t *s);         // the record is complete and may be read
+// It has memory, others wait for that, and for 5 s nothing has come or after 20 s the record is not complete: end it
+bool tip_stalls(const tip_socket_t *s);
+bool tip_starves(const tip_socket_t *s);  // it waits, and only records that the program does not read have the memory
+#endif
 
 // Data to send: where the next bytes go, and how many fit there. Before, *bytes says how many there are. 0 = not now
 uint8_t *tip_space(tip_socket_t *s, uint32_t *bytes);
@@ -368,10 +395,15 @@ void tip_forget(tip_socket_t *s);   // frees its memory and the socket
 // pool.c
 tip_piece_t *tip_keep(tip_socket_t *s, tip_in_t *in);  // the packet in work. Asks tip_may_hold() before
 tip_piece_t *tip_keep_small(tip_socket_t *s, const tip_in_t *in);  // copied into the last packet. NULL = no room there
-void tip_join(tip_socket_t *s, tip_piece_t *p);    // to what can be read
+void tip_join(tip_socket_t *s, tip_piece_t *p);    // to what can be read. rcv_nxt is its first byte
 tip_piece_t *tip_last(const tip_socket_t *s);      // of that
 void tip_drop(tip_socket_t *s, tip_piece_t *p);
-bool tip_may_hold(const tip_socket_t *s);
+bool tip_drop_latest(tip_socket_t *s);             // of those after a gap. False = there are none
+bool tip_may_hold(const tip_socket_t *s, uint32_t seq);  // of the first byte
+// For a segment after a gap when that is filled. False = what is left of it is behind the record, and there is no memory
+bool tip_may_join(const tip_socket_t *s, uint32_t seq);
+void tip_expect_over(tip_socket_t *s);            // the record does not come any more
+uint32_t tip_record_end(const tip_socket_t *s);   // of the record that has memory, or rcv_nxt
 uint32_t tip_may_promise(const tip_socket_t *s);   // packets, in addition to what it has promised
 void tip_copy_out(const tip_socket_t *s, uint32_t at, uint8_t *to, uint32_t bytes);  // from the blocks
 void tip_sent_bytes(tip_socket_t *s, uint32_t bytes);  // these are acknowledged

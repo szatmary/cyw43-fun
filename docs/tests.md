@@ -26,7 +26,7 @@ examples, with `-DCYW_GUARD=1`. Each Python file says at its top how to start it
 
 | | |
 |---|---|
-| `tests/mqtt.py` | MQTT of `pico/mqtt` with Mosquitto on the PC and `tests/net` on the board, `--tls` with TLS. Needs the programs of Mosquitto in `PATH`; without them it says that nothing was tested |
+| `tests/mqtt.py` | MQTT of `pico/mqtt` with Mosquitto on the PC and `tests/net` on the board, `--tls` with TLS. Needs the programs of Mosquitto in `PATH`; without them it fails |
 | `tests/homekit_ble_board.py` | HomeKit over Bluetooth LE on a board, with a second one as the radio of the controller |
 | `tests/homekit_board.py` | HomeKit on a board, with `tests/homekit/board.c` on it and the PC as the controller |
 | `tests/board.py` | board test through the monitor, about a minute |

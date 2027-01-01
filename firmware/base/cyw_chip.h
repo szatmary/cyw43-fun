@@ -178,6 +178,11 @@ static inline void cyw_unlock(uint32_t was) {
 }
 #endif
 
+// Interrupts the Pico, see cyw_signal_begin() in cyw/program.h. Not in WIFI mode
+static inline void cyw_signal(void) {
+    REG32(SDIO_HOST_MAILBOX) = SDIO_HOST_MAILBOX_NOTIFY_M;
+}
+
 // Stops the CPU until the next interrupt, so cyw_timer() or cyw_irq() must be active. Host calls do
 // not wake the CPU and are handled after that interrupt. In WIFI mode, host calls and packets do
 // wake it.

@@ -9,7 +9,7 @@
 #include <string.h>
 #include "tcpip.h"
 
-enum { STALE_MS = 1000 };
+enum { STALE_MS = 1000, NO_BYTE_MS = 5000, RECORD_MS = 20000 };
 enum { ALL = (1 << TIP_PARTS) - 1, CUT = 1 << TIP_PARTS };  // in tip.used_parts
 
 tip_block_t tip_blocks[TIP_BLOCKS];
@@ -44,6 +44,72 @@ void tip_block_give(void *block) {
     tip_unlock(was);
 }
 
+// ---- Records -------------------------------------------------------------------------------------
+// A record has blocks of its own, next to the share of its socket. TIP_RECORD of them are always kept, and `owner` has them
+// until its record was read. More records at once take from the rest. The last block of a record can have the beginning of
+// the next one and stay longer, so it counts for the share as well.
+
+#if TIP_RECORD
+static uint32_t read_at(const tip_socket_t *s) {
+    uint32_t bytes = s->ended;
+    for (const tip_piece_t *p = s->rx; p; p = p->next)
+        bytes += p->bytes;
+    return s->rcv_nxt - bytes;
+}
+
+// Blocks with bytes of it. more: the last one has others too, or can still get them
+static uint32_t in_record(const tip_socket_t *s, bool *more) {
+    uint32_t n = 0, seq = read_at(s);
+    const tip_piece_t *p = s->rx, *last = NULL;
+    for (; p && after(s->record_end, seq) > 0; seq += p->bytes, last = p, p = p->next)
+        n++;
+    *more = after(s->record_end, s->rcv_nxt) > 0 || after(seq, s->record_end) > 0 || (!p && last && last->room);
+    for (p = s->later; p && after(s->record_end, p->seq) > 0; p = p->next)
+        n++;
+    return n;
+}
+
+static uint32_t own_held(const tip_socket_t *s) {  // without them
+    bool more;
+    return s->record ? s->held - in_record(s, &more) + more : s->held;
+}
+
+static int32_t for_records(void) {
+    int32_t n = TIP_RECORD;
+    for (const tip_socket_t *s = tip.sockets; s < tip.sockets + TIP_SOCKETS; s++)
+        n += s == tip.owner ? 0 : s->record;
+    return n;
+}
+
+uint32_t tip_record_end(const tip_socket_t *s) {
+    return s->record && after(s->record_end, s->rcv_nxt) > 0 ? s->record_end : s->rcv_nxt;
+}
+
+static void record_over(tip_socket_t *s) {
+    s->record = 0;
+    if (tip.owner == s)
+        tip.owner = NULL;
+}
+#else
+static uint32_t own_held(const tip_socket_t *s) {
+    return s->held;
+}
+
+static int32_t for_records(void) {
+    return 0;
+}
+
+uint32_t tip_record_end(const tip_socket_t *s) {
+    return s->rcv_nxt;
+}
+
+static void record_over(tip_socket_t *s) {
+    (void)s;
+}
+#endif
+
+// ---- What there is -------------------------------------------------------------------------------
+
 // How many parts the shares to send still need, without the free ones
 static int32_t missing_parts(void) {
     int32_t missing = 0;
@@ -53,10 +119,15 @@ static int32_t missing_parts(void) {
     return missing - (int32_t)tip.free_parts;
 }
 
-// What is there without the radio's, those in use to send, and what these shares need
+// What is there without the radio's, those in use to send, and what is kept for records
+static int32_t there(void) {
+    return TIP_BLOCKS - TIP_RADIO - (int32_t)tip.out - for_records();
+}
+
+// And without what these shares need
 static int32_t to_share(void) {
     int32_t missing = missing_parts();
-    return TIP_BLOCKS - TIP_RADIO - (int32_t)tip.out - (missing > 0 ? (missing + TIP_PARTS - 1) / TIP_PARTS : 0);
+    return there() - (missing > 0 ? (missing + TIP_PARTS - 1) / TIP_PARTS : 0);
 }
 
 // ---- Received packets ----------------------------------------------------------------------------
@@ -64,11 +135,12 @@ static int32_t to_share(void) {
 // What it holds, and may still have to hold because its window says so
 static uint32_t promised(const tip_socket_t *s) {
     if (s->state < TIP_CONNECTS || s->state > TIP_OPEN || s->ended)
-        return s->held;
-    uint32_t window = (s->rcv_adv - s->rcv_nxt + TIP_MSS - 1) / TIP_MSS, later = 0;
+        return own_held(s);
+    uint32_t from = tip_record_end(s), later = 0;
+    uint32_t window = after(s->rcv_adv, from) > 0 ? (s->rcv_adv - from + TIP_MSS - 1) / TIP_MSS : 0;
     for (const tip_piece_t *p = s->later; p; p = p->next)
-        later++;
-    return s->held - later + most(window, later);
+        later += after(p->seq, from) >= 0;
+    return own_held(s) - later + most(window, later);
 }
 
 // Who has sent nothing for a while will hardly fill its window now, so its promise does not keep memory from others. If
@@ -77,7 +149,7 @@ static int32_t to_receive(const tip_socket_t *me, bool promises) {
     int32_t all = 0;
     for (const tip_socket_t *s = tip.sockets; s < tip.sockets + TIP_SOCKETS; s++) {
         bool counts = promises && (s == me || after(tip.now, s->data_at) < STALE_MS);
-        all += most(counts ? promised(s) : s->held, s->state == TIP_LISTENS ? 0 : TIP_SHARE_PACKETS);
+        all += most(counts ? promised(s) : own_held(s), s->state == TIP_LISTENS ? 0 : TIP_SHARE_PACKETS);
     }
     return all;
 }
@@ -91,8 +163,24 @@ uint32_t tip_may_promise(const tip_socket_t *s) {
     return have >= TIP_WINDOW ? 0 : least(more(have, TIP_SHARE_PACKETS, spare_packets(s, true)), TIP_WINDOW - have);
 }
 
-bool tip_may_hold(const tip_socket_t *s) {
-    return s->held < TIP_SHARE_PACKETS || spare_packets(s, false) > 0;
+bool tip_may_join(const tip_socket_t *s, uint32_t seq) {
+    return after(tip_record_end(s), seq) > 0 || own_held(s) <= TIP_SHARE_PACKETS || spare_packets(s, false) >= 0;
+}
+
+bool tip_may_hold(const tip_socket_t *s, uint32_t seq) {
+#if TIP_RECORD
+    bool more;
+    if (s->record && after(s->record_end, seq) > 0) {
+        if (in_record(s, &more) < s->record)
+            return true;
+        // The end of the record can go into the last block. Then only what comes after it needs this one
+        if (seq != s->rcv_nxt || !s->rx || tip_last(s)->room < s->record_end - seq)
+            return false;
+    }
+#else
+    (void)seq;
+#endif
+    return own_held(s) < TIP_SHARE_PACKETS || spare_packets(s, false) > 0;
 }
 
 tip_piece_t *tip_keep(tip_socket_t *s, tip_in_t *in) {
@@ -112,8 +200,31 @@ tip_piece_t *tip_last(const tip_socket_t *s) {
     return p;
 }
 
+// At most so many bytes of p go to the end of the block before it
+static void fill(tip_piece_t *last, tip_piece_t *p, uint32_t bytes) {
+    uint32_t n = least(least(last->room, p->bytes), bytes);
+    memcpy(tip_piece_data(last) + last->bytes, tip_piece_data(p), n);
+    last->bytes += n;
+    last->room -= n;
+    p->start += n;
+    p->bytes -= n;
+    if (p->bytes && p->bytes + p->room < TIP_MSS) {  // else the room at its start is lost, and a record needs more blocks
+        memmove(p + 1, tip_piece_data(p), p->bytes);
+        p->room += p->start - sizeof *p;
+        p->start = sizeof *p;
+    }
+}
+
 void tip_join(tip_socket_t *s, tip_piece_t *p) {
     tip_piece_t *last = tip_last(s);
+    uint32_t record = tip_record_end(s) - s->rcv_nxt;
+    if (last && record) {  // fills each block, so that it does not need more of them if it comes in small segments
+        fill(last, p, record);
+        if (!p->bytes) {
+            tip_drop(s, p);
+            return;
+        }
+    }
     p->next = NULL;
     *(last ? &last->next : &s->rx) = p;
 }
@@ -147,6 +258,18 @@ void tip_drop(tip_socket_t *s, tip_piece_t *p) {
 #endif
 }
 
+// The one that is the last to be needed makes room for data that can be used now
+bool tip_drop_latest(tip_socket_t *s) {
+    tip_piece_t **p = &s->later;
+    if (!*p)
+        return false;
+    while ((*p)->next)
+        p = &(*p)->next;
+    tip_drop(s, *p);
+    *p = NULL;
+    return true;
+}
+
 static void dropped_first(tip_socket_t *s) {
     tip_piece_t *p = s->rx;
     s->rx = p->next;
@@ -163,20 +286,121 @@ void tip_read(tip_socket_t *s, uint32_t bytes) {
         s->rx->start += bytes;
         s->rx->bytes -= bytes;
     }
+#if TIP_RECORD
+    if (s->record && after(read_at(s), s->record_end) >= 0)
+        record_over(s);
+#endif
 }
 
 void tip_read_datagram(tip_socket_t *s) {
     dropped_first(s);
 }
 
+// ---- Waiting for a record ------------------------------------------------------------------------
+
+#if TIP_RECORD
+// The first and the last block may have only a byte of it, all others are full
+_Static_assert(!TIP_LENT && TIP_RECORD >= (TIP_RECORD_MOST + TIP_MSS - 1) / TIP_MSS + 1, "");
+
+static const tip_socket_t *first_in_line(void) {
+    const tip_socket_t *first = NULL;
+    for (const tip_socket_t *s = tip.sockets; s < tip.sockets + TIP_SOCKETS; s++)
+        if (s->turn && (!first || after(first->turn, s->turn) > 0))
+            first = s;
+    return first;
+}
+
+static void pack(tip_socket_t *s) {
+    for (tip_piece_t *p = s->rx, *next; p && (next = p->next);) {
+        fill(p, next, next->bytes);
+        if (next->bytes) {
+            p = next;
+            continue;
+        }
+        p->next = next->next;
+        tip_drop(s, next);
+    }
+}
+
+bool tip_expect(tip_socket_t *s, uint32_t bytes) {
+    uint32_t end = read_at(s) + bytes;
+    if (s->record)
+        return true;
+    if (s->ended || after(end, s->rcv_nxt) <= 0) {
+        s->turn = 0;
+        return true;
+    }
+    if (!s->turn) {
+        s->turn = ++tip.turns ? tip.turns : ++tip.turns;
+        s->asked_at = tip.now;
+    }
+    if (first_in_line() != s)
+        return false;
+    pack(s);
+    uint32_t left = end - s->rcv_nxt, room = s->rx ? tip_last(s)->room : 0;
+    uint32_t blocks = s->held + (left > room ? (left - room + TIP_MSS - 1) / TIP_MSS : 0);
+    if (!tip.owner)
+        tip.owner = s;
+    else if (spare_packets(s, true) < (int32_t)blocks)
+        return false;
+    s->record = tip.owner == s ? TIP_RECORD : blocks;
+    s->record_end = end;
+    s->proved = false;
+    s->turn = 0;
+    s->granted_at = s->new_at = tip.now;
+    bool more;
+    while (in_record(s, &more) > s->record)  // segments after a gap
+        tip_drop_latest(s);
+    if (after(end, s->rcv_adv) > 0) {
+        s->rcv_adv = end;
+        s->ack_now = true;
+    }
+    return true;
+}
+
+void tip_proved(tip_socket_t *s) {
+    s->proved = true;
+}
+
+void tip_expect_over(tip_socket_t *s) {
+    s->turn = 0;
+    if (!s->record || s->proved)
+        return;
+    while (s->rx)
+        dropped_first(s);
+    record_over(s);
+}
+
+bool tip_stalls(const tip_socket_t *s) {
+    const tip_socket_t *first = first_in_line();
+    if (!s->record || s->proved || !first)
+        return false;
+    int32_t waits = after(tip.now, first->asked_at);
+    return (waits >= NO_BYTE_MS && after(tip.now, s->new_at) >= NO_BYTE_MS) ||
+           (waits >= RECORD_MS && after(tip.now, s->granted_at) >= RECORD_MS);
+}
+
+bool tip_starves(const tip_socket_t *s) {
+    bool any = false;
+    for (const tip_socket_t *o = tip.sockets; o < tip.sockets + TIP_SOCKETS; o++) {
+        if (o->record && !o->proved)
+            return false;
+        any |= o->record;
+    }
+    return s->turn && any;
+}
+#else
+void tip_expect_over(tip_socket_t *s) {
+    (void)s;
+}
+#endif
+
 // ---- Data to send --------------------------------------------------------------------------------
 
 static bool may_take(const tip_socket_t *s, uint32_t parts) {
     if (s->sending == TIP_SENDING)
         return false;
-    if (s->parts + parts <= TIP_SHARE_PARTS)
-        return true;
-    int32_t blocks = TIP_BLOCKS - TIP_RADIO - (int32_t)tip.out - (TIP_LENT ? 0 : to_receive(NULL, true));
+    int32_t blocks = there() - (TIP_LENT ? 0 : to_receive(NULL, true));
     return more(s->parts, TIP_SHARE_PARTS, TIP_PARTS * blocks - missing_parts()) >= parts;
 }
 
@@ -355,6 +579,7 @@ void tip_forget(tip_socket_t *s) {
     while (s->rx)
         dropped_first(s);
     tip_forget_later(s);
+    record_over(s);
     memset(s, 0, sizeof *s);
 }
 

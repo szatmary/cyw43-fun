@@ -74,6 +74,12 @@ void cyw_put(const cyw_program_t *program, uint32_t at, const void *from, size_t
 int cyw_bus_result(int e);  // e, or CYW_E_BUS if an access failed since the last check
 void cyw_get(const cyw_program_t *program, uint32_t at, void *to, size_t bytes);
 
+// The program calls cyw_signal(), see cyw_chip.h. cyw_signal_begin(): once after each start of the chip, not with programs for
+// WIFI mode, as the driver of the firmware has the pin. cyw_signal_next(): from now on f is called once at the next signal,
+// from an interrupt of this core. It must not use the chip
+void cyw_signal_begin(void (*f)(void));
+void cyw_signal_next(void);
+
 // CYW_SHARED() variables: `count` elements starting at `first` of an array with `length` elements
 int cyw_get_items(const cyw_program_t *program, uint32_t at, uint32_t size, uint32_t length,
                   uint32_t first, uint32_t count, void *to);
