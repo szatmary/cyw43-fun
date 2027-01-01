@@ -57,6 +57,7 @@ static tip_socket_t *const s = &tip.sockets[FD];
 static net_tls_t chip;
 static net_places_t places;
 static uint32_t listed, tx_out, told, sealed;  // told: what the Pico has written
+static bool little;  // the Pico asks for no more room than there always is, see list_room()
 static tls_reader_t peer;
 static uint32_t arrived;
 
@@ -84,7 +85,7 @@ static void chip_works(void) {
     tip_sent_bytes(s, n);
     s->una += n;
     other_side(wire, n);
-    for (uint8_t *b; tx_out - sealed < 4 * TIP_PART && (b = tip_grant(s, 1 + some(2000), &n));)
+    for (uint8_t *b; tx_out - sealed <= (little ? NET_TLS_AROUND : 4 * TIP_PART) && (b = tip_grant(s, little ? 1 : 1 + some(2000), &n));)
         list(b, n);
 }
 
@@ -104,6 +105,7 @@ static void connected(bool gcm, uint32_t used) {  // used: bytes of the first bl
     tip_start();
     s->state = TIP_OPEN;
     s->lent = true;
+    memset(&places, 0, sizeof places);  // nobody has used this socket before
     listed = tx_out = told = sealed = arrived = 0;
     uint32_t room = 1;
     tip_space(s, &room);
@@ -136,7 +138,7 @@ void cyw_write(uint32_t address, const void *from, size_t bytes) {
 
 // ---- The Pico ------------------------------------------------------------------------------------
 
-static void program(void) {
+static void program(uint32_t most) {  // bytes of text at a time
     net_fd_t *f = &net_fds[FD];
     uint8_t text[3000];
     memset(f, 0, sizeof *f);
@@ -144,7 +146,7 @@ static void program(void) {
     net_places_begin(FD);
     for (uint32_t sent = 0; arrived < TOTAL;) {
         f->lists[1].listed = tx_out;
-        uint32_t n = least(least(net_tls_room(FD, tx_out - f->tx_in), TOTAL - sent), some(sizeof text));
+        uint32_t n = least(least(net_tls_room(FD, tx_out - f->tx_in), TOTAL - sent), some(most));
         for (uint32_t i = 0; i < n; i++)
             text[i] = pattern(sent + i);
         uint32_t first = n ? some(n) : 0;  // in two parts, as for HTTP
@@ -165,7 +167,8 @@ int main(void) {
         for (uint32_t used = 1; used <= 40; used++) {
             srand(used);
             connected(gcm, used);
-            program();
+            little = used % 2;
+            program(little ? 100 : 3000);  // small ones end everywhere, also with only the tag in the next place
         }
     puts("ok");
 }
