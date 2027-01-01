@@ -1,17 +1,24 @@
 // SPDX-License-Identifier: MIT
-// The LED of the Pico W as a light in HomeKit, for your own use: not certified by Apple. HomeKit,
-// TCP and IP run in the Wi-Fi chip. Commands on USB, with Enter:
+// The LED of the Pico W as a light in HomeKit, for your own use: not certified by Apple. HomeKit
+// runs in the Wi-Fi chip, over Wi-Fi with TCP and IP, or over Bluetooth LE. Commands on USB, with
+// Enter:
+//   1, 0               switches the light here, and the phones hear of it
+//   forget             removes all pairings, becomes a new device and restarts
+// Only over Wi-Fi:
 //   n my network       its name
 //   w my password      joins. Both stay in the RAM, and nothing of the password is shown
-//   1, 0               switches the light here, and the phones hear of it
-//   forget             removes all pairings and becomes a new device
 #include <stdio.h>
 #include <string.h>
 #include "cyw/host.h"
 #include "cyw_homekit.h"
 #include "hardware/watchdog.h"
-#include "pico/cyw43_arch.h"
 #include "pico/stdlib.h"
+#if CYW_BT_HOMEKIT
+#include "cyw_bt.h"
+#endif
+#if !CYW_BT_HOMEKIT || CYW_NET_BLUETOOTH
+#include "pico/cyw43_arch.h"
+#endif
 
 enum { LAMP };  // our own numbers
 
@@ -32,9 +39,17 @@ static int home = -1;
 static bool lamp;
 static absolute_time_t blinks_until;
 
+static void put_led(bool on) {
+#if CYW_BT_HOMEKIT && !CYW_NET_BLUETOOTH  // without Wi-Fi and its driver
+    cyw_pin_out(CYW_LED, on);
+#else
+    cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, on);
+#endif
+}
+
 static void switch_lamp(bool on) {
     lamp = on;
-    cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, on);
+    put_led(on);
 }
 
 static void open_home(void) {
@@ -43,6 +58,23 @@ static void open_home(void) {
         printf("no HomeKit: %s\n", strerror(errno));
     else
         printf("%s, setup code %s\n", homekit_paired(home) ? "paired" : "not paired", accessory.code);
+}
+
+#if CYW_BT_HOMEKIT
+static int start(void) {
+    const cyw_bt_config_t config = {.name = accessory.name};
+    int e = cyw_bt_start(&config);
+    if (!e)
+        open_home();
+    return e;
+}
+
+static bool network_command(const char *line) {
+    return false;
+}
+#else
+static int start(void) {
+    return cyw_net_start();
 }
 
 static void join(const char *ssid, const char *password) {
@@ -57,28 +89,33 @@ static void join(const char *ssid, const char *password) {
         open_home();
 }
 
-static void forget(void) {
-    if (home >= 0)
-        cyw_closesocket(home);
-    if (homekit_forget(&homekit_flash))
-        printf("not forgotten: %s\n", strerror(errno));
-    else if (home >= 0)
-        open_home();
-}
-
-static void command(const char *line) {
+static bool network_command(const char *line) {
     static char ssid[33];
     if (!strncmp(line, "n ", 2))
         snprintf(ssid, sizeof ssid, "%s", line + 2);
     else if (!strncmp(line, "w ", 2))
         join(ssid, line + 2);
-    else if (!strcmp(line, "forget"))
+    else
+        return false;
+    return true;
+}
+#endif
+
+static void forget(void) {
+    if (homekit_forget(&homekit_flash))
+        printf("not forgotten: %s\n", strerror(errno));
+    else
+        watchdog_reboot(0, 0, 0);
+}
+
+static void command(const char *line) {
+    if (!strcmp(line, "forget"))
         forget();
     else if ((!strcmp(line, "0") || !strcmp(line, "1")) && home >= 0) {
         switch_lamp(line[0] == '1');
         homekit_set(home, LAMP, lamp);
-    } else
-        printf("n name, w password, 1, 0, forget\n");
+    } else if (!network_command(line))
+        printf("unknown command, or not yet\n");
 }
 
 static void read_usb(void) {
@@ -120,13 +157,13 @@ static void blink(void) {
     static bool blinks;
     bool now = !time_reached(blinks_until);
     if (now || blinks)
-        cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, now ? to_ms_since_boot(get_absolute_time()) / 150 % 2 : lamp);
+        put_led(now ? to_ms_since_boot(get_absolute_time()) / 150 % 2 : lamp);
     blinks = now;
 }
 
 int main(void) {
     stdio_init_all();
-    int e = cyw_net_start();
+    int e = start();
     for (;;) {
         if (e) {
             printf("no chip: %s\n", cyw_strerror(e));

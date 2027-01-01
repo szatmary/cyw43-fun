@@ -44,7 +44,8 @@ def build_native():
         subprocess.run(["cc", *flags, ROOT / "tests/homekit/table.c", homekit / "homekit_table.c", "-o", program], check=True)
         library = Path(folder) / "sha256.so"
         crypto = ROOT / "modules/net/crypto"
-        subprocess.run(["cc", "-shared", "-fPIC", f"-I{crypto}", ROOT / "tests/sha256_blocks.c", "-o", library], check=True)
+        flags = ["-shared", "-fPIC", f"-I{crypto}"]
+        subprocess.run(["cc", *flags, ROOT / "tests/sha256_blocks.c", "-o", library], check=True)
         return subprocess.check_output([program]), ctypes.CDLL(library).sha256_blocks
 
 

@@ -1,5 +1,10 @@
 add_executable(homekit main.c ${CYW_GUARD_SRC})
-target_link_libraries(homekit cyw_net hardware_watchdog hardware_exception)
+if(CYW_NET_HOMEKIT OR CYW_NET_BLUETOOTH)
+  target_link_libraries(homekit cyw_net)
+else()
+  target_link_libraries(homekit cyw_bt)  # without Wi-Fi and TCP/IP
+endif()
+target_link_libraries(homekit hardware_watchdog hardware_exception)
 pico_enable_stdio_usb(homekit 1)
 pico_enable_stdio_uart(homekit 0)
 pico_add_extra_outputs(homekit)
