@@ -37,8 +37,9 @@ void hk_srp_prepare(hk_srp_t *s, const char *user, const char *code,
                     const uint8_t salt[HK_SRP_SALT], const uint8_t secret[32]);
 // The same user, code and salt again with a new secret: half of the work
 void hk_srp_again(hk_srp_t *s, const uint8_t secret[32]);
-bool hk_srp_step(hk_srp_t *s);                                        // true = finished
-void hk_srp_public(const hk_srp_t *s, uint8_t public[HK_SRP_BYTES]);  // B
+bool hk_srp_step(hk_srp_t *s);  // true = finished
+// B without zeros at its start, as HomeKit sends it. Returns its bytes
+int hk_srp_public(const hk_srp_t *s, uint8_t public[HK_SRP_BYTES]);
 
 // Starts on the shared secret, from the public key of the other side. False = this key is not
 // allowed

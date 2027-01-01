@@ -19,7 +19,7 @@ import unittest
 
 from homekit_controller import (
     METHOD, PROOF, PUBLIC_KEY, SEALED, STATE, Connection, Controller, N, Refused,
-    add_pairing, list_pairings, remove_pairing, tlv,
+    add_pairing, list_pairings, remove_pairing, srp, tlv,
 )  # fmt: skip
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -154,7 +154,7 @@ class Parts(unittest.TestCase):
 
     def test_published_vectors(self):
         lines = self.run_it("vectors").splitlines()
-        self.assertEqual([line[-2:] for line in lines], [" 1"] * 8, lines)
+        self.assertEqual([line[-2:] for line in lines], [" 1"] * 11, lines)
 
     def test_slices(self):
         self.run_it("slices", str(random.randrange(2**31)))
@@ -228,6 +228,15 @@ class Pairing(Case):
         c, owner = self.connect(), Controller()
         seen = {owner.setup_start(c)[1] for _ in range(3)}
         self.assertEqual(len(seen), 3)
+
+    def test_short_public_key(self):
+        """The public key of this secret starts with a zero byte, which is not sent."""
+        c, owner = self.connect(), Controller()
+        secret = hashlib.sha512(b"a 219").digest()[:32]
+        self.assertEqual(len(srp(CODE, *owner.setup_start(c), secret)[0]), 383)
+        K = owner.setup_prove(c, CODE, *owner.setup_start(c), secret)
+        owner.setup_exchange(c, K)
+        owner.verify(c)
 
     def test_bad_public_key(self):
         for key in (b"\0", bytes(384), N.to_bytes(384, "big")):

@@ -251,9 +251,9 @@ static hk_result_t setup_m1(hk_t *hk, hk_session_t *s, hk_in_t in, hk_out_t *o, 
     if (!hk->srp_ready)
         return HK_WAIT;
     uint8_t public[HK_SRP_BYTES];
-    hk_srp_public(&hk->srp, public);
+    int bytes = hk_srp_public(&hk->srp, public);
     reply_state(o, 2);
-    hk_tlv_put(o, TLV_PUBLIC_KEY, public, sizeof public);
+    hk_tlv_put(o, TLV_PUBLIC_KEY, public, bytes);
     hk_tlv_put(o, TLV_SALT, hk->srp.salt, HK_SRP_SALT);
     hk->setup = SETUP_M2_SENT;
     return HK_DONE;
