@@ -88,7 +88,8 @@ They exchange only addresses of blocks in a queue, and counters with one writer 
 4. The address of the block goes into the queue. The interrupt is done with it.
 5. The main loop checks the number of the packet (none may come twice), turns the Wi-Fi header into an Ethernet header in place, and
    calls `tip_input()`.
-6. TCP checks it and hangs the block into the list of its socket. Headers that are not needed any more make room for its description.
+6. TCP checks it and hangs the block into the list of its socket. A small segment is copied behind the one before it if there is room, and
+   its block is free at once. Headers that are not needed any more make room for its description.
 7. The Pico reads the list and then the data straight from the blocks. It moves a counter, and the blocks are free.
 
 So the data of a long frame is written once by the DMA and read once over the bus. A frame that comes again because our
@@ -126,8 +127,8 @@ its program reads. Of the rest, one socket may take three times what stays free.
 
 A ping is answered in the frame it came in, and takes neither a socket nor the Pico.
 
-**Planned:** a received TLS record of up to 16 KB waits in its packets until its tag has proved it. Its 13 blocks are reserved together or
-not at all, as two halves would wait for each other for ever. The default is then 56 blocks.
+**For TLS** (PC, not used by TLS yet): a received record of up to 16 KB waits in its packets until its tag has proved it. Its 13 blocks are
+reserved together or not at all, as two halves would wait for each other for ever. The default is then 56 blocks.
 
 ## Between chip and Pico
 
@@ -138,13 +139,16 @@ the Pico.
   gets that of all sockets.
 - **The Pico writes** how far it has read and written.
 - Each counter has one writer, and data is written before the counter that makes it valid.
-- The Pico rings after moving a counter, so that a sleeping chip looks.
 - No word is ever written by both at the same time. The bus writes whole words, and puts back what was around our bytes.
 
 A transfer costs 53 us and 0.5 us for each byte (measured). So few large ones are better than many small ones.
 
-**Planned:** the chip signals over the data line when something is ready, and the Pico sleeps in `cyw_poll()` until then. Today it
-asks again and again.
+**To wait,** the Pico writes a number, looks at the status once more, and sleeps. At the end of a round in which the status has
+changed the chip answers that number with a signal over the data line. So no change gets lost, and nobody asks again and again. The Pico
+looks after at most 10 ms anyway. It sleeps 99.4 % of the time in a `recv()` that waits (measured), 39 % when it asked again and again.
+Programs that do not want to wait in a call get one with `cyw_net_on_ready()`.
+
+The other way there is no signal: the interrupt each 10 us wakes the chip, and it looks at the counters then.
 
 ## Encryption
 
@@ -160,16 +164,17 @@ Received text of TLS is given to the program only when its tag was right.
 
 ## Memory
 
-RAM of the chip for our program: about 505 KB, with a stack of 4 KB at the end. `tests/net` with 8 sockets, from the builds
-before the pool:
+RAM of the chip for our program: about 505 KB, with a stack of 4 KB at the end. `tests/net` with 8 sockets,
+builds of 2027-01-01:
 
 | | program | free |
 |---|---:|---:|
 | vendor firmware, lwIP | 172 KB | about 20 KB |
-| vendor firmware, our TCP/IP | 42 KB | about 150 KB |
-| own firmware, lwIP | 228 KB | about 275 KB |
-| **own firmware, our TCP/IP** | **112 KB** | **about 390 KB** |
-| the same with the pool of 32 blocks and joining in the chip | 116 KB | about 385 KB |
+| vendor firmware, our TCP/IP | 47 KB | about 145 KB |
+| own firmware, lwIP | 217 KB | about 288 KB |
+| **own firmware, our TCP/IP** | **114 KB** | **about 391 KB** |
+
+The pool has 50 KB of the 114, and code and constants 38 KB. The pool for TLS with 56 blocks will take 38 KB more.
 
 Flash: 195 KB less than with the vendor firmware (both not packed).
 
@@ -200,25 +205,25 @@ firmware.
 | | temperature, power saving | missing |
 | joining | WPA2, mixed WPA/WPA2, in the chip, coming back | board: after 2 and 12 s without the access point, and the Pico did nothing |
 | | new keys for the frames to everybody, and for ours | PC. Board: open since it is in the chip |
-| main loop | a round should be short | open: up to 73 ms were measured at home without TLS, the cause is not known |
 | | WPA3, open networks, roaming | missing |
-| pool | received packets and data to send | board: the same run, all blocks came back. Never without a free one |
-| | TLS records | planned |
-| TCP/IP | TCP, UDP, DHCP, DNS, ping | board: TCP, UDP and DHCP with the pool, the others before it |
-| sockets | as with the vendor firmware | board: `udp_echo` of `tests/net.py` with the pool, more cases before it |
+| main loop | a round should be short | open: up to 73 ms were measured at home without TLS, the cause is not known |
+| pool | received packets and data to send | board: all blocks came back. Never without a free one |
+| | TLS records | the pool: PC, random tests. TLS does not use it yet |
+| TCP/IP | TCP, UDP, DHCP, DNS, ping | board: all with the pool, DNS before it. 1 MB at 350 to 380 KB/s each way, with lwIP 190 to 290 |
+| sockets | as with the vendor firmware | board: 7 cases of `tests/net.py` with the pool, more before it |
 | TLS | | board with the vendor firmware. Without it: open |
 | HTTP | | board with the vendor firmware. Without it: open |
 | MQTT | | not yet with our TCP/IP |
-| waiting | signal to the Pico, chip sleeps until the next timer | planned. The interrupt each 10 us wakes the CPU today |
+| waiting | signal to the Pico | board: `on_ready`, 300 of 300 signals came |
+| | chip sleeps until the next timer | planned. Of no use before the radio has an interrupt for each frame: today one each 10 us wakes it |
 | others | access point, Bluetooth, ESP-NOW, mDNS, HomeKit, ESPHome | only with the vendor firmware or lwIP |
 
 ## Next, from the bottom up
 
 1. Choice of the rate; what makes a round of the main loop long.
-2. Waiting with a signal, then sleep.
-3. TLS records in the pool.
-4. HTTP and MQTT on all of this.
-5. Later: 802.11n, temperature, power saving between beacons, an interrupt for each frame and not each 10 us.
+2. TLS records in the pool.
+3. HTTP and MQTT on all of this.
+4. Later: 802.11n, temperature, power saving between beacons, an interrupt for each frame and not each 10 us, then sleep of the chip.
 
 ## Decisions
 

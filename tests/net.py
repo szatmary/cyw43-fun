@@ -955,6 +955,24 @@ def poll(d):
     ok("no limit", r.words[0] == "1" and r.us > 900e3, r.us, "us")
 
 
+@case(board=True)
+def on_ready(d):
+    """A call when something is ready, cyw_net_on_ready()"""
+    fd, s = d.outgoing()
+    r = d.call("on_ready %d 1 300" % fd)
+    if r.words == ["EOPNOTSUPP"]:
+        return note("not in this build")
+    ok("nothing for 300 ms", r.words[0] == "0", *r.words)
+    late = []
+    for i in range(300):
+        d.start("on_ready %d 1 2000" % fd)
+        time.sleep(0.002 * (i % 7))  # before, while and after the program asks
+        s.sendall(b"x")
+        late += [i] * (d.good().words[0] != "1")
+        d.do("recv %d 1" % fd)
+    ok("a call for each of 300", not late, "missing:", late)
+
+
 @case
 def nonblocking(d):
     """Calls that must not wait"""
