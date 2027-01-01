@@ -37,6 +37,7 @@ bool board_command(const char *line) {
 }
 
 void board_turn(void) {
+    board_net_turn();
     board_stream_turn();
 }
 #else

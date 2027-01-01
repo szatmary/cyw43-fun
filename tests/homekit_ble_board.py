@@ -135,7 +135,7 @@ class Radio(homekit_serial.Board):
 class Accessory(homekit_serial.Board):
     def __init__(self, path, radio):
         super().__init__(path)
-        self.radio = Radio(radio)
+        self.radio, self.lost = Radio(radio), 0
         self.up()
         self.radio.start(self.address)
 
@@ -174,9 +174,18 @@ class Accessory(homekit_serial.Board):
         return c
 
     def secured(self, owner):
-        c = self.connect()
-        owner.verify(c)
-        return c
+        """A connection with pair-verify. Bluetooth itself may fail to begin one (reason 3e: the first packets got lost),
+        then it tries again like a phone; `lost` counts that."""
+        while True:
+            c = self.connect()
+            try:
+                owner.verify(c)
+                return c
+            except Denied as e:
+                reason = str(e).split()[-1] if "disconnected" in str(e) else self.radio.other("disconnected")[0]
+                if reason != "3e":
+                    raise Denied(f"disconnected {reason}") from e
+                self.lost += 1
 
     def paired(self):
         owner, c = Controller(), self.connect()
@@ -340,6 +349,7 @@ def case_use(b, seconds=200):
 
 
 def use(b, owner, seconds):
+    b.lost = 0
     c = b.secured(owner)
     b.radio.subscribe(c.iid(BRIGHTNESS))
     end, count, writes, events, connections = time.time() + seconds, 0, [], [], []
@@ -357,7 +367,7 @@ def use(b, owner, seconds):
             b.radio.subscribe(c.iid(BRIGHTNESS))
         count += 1
         time.sleep(random.random() / 2)
-    print(f"{count} changes in {seconds} s:", b.state())
+    print(f"{count} changes in {seconds} s, {b.lost} of {len(connections) + b.lost + 1} connections failed to begin:", b.state())
     for name, times in ("write", writes), ("event", events), ("connection with pair-verify", connections):
         print(f"{name}: median {statistics.median(times):.0f} ms, longest {max(times):.0f} ms")
 
@@ -381,7 +391,8 @@ class Stream:
             while not self.ends:
                 move()
         except Exception as e:
-            self.error = self.error or e
+            if not self.ends:
+                self.error = self.error or e
 
     def send(self):
         at = self.sent % 251
@@ -390,6 +401,8 @@ class Stream:
     def receive(self):
         data = self.socket.recv(4096)
         at = self.received % 251
+        if self.ends and not data:
+            return
         assert data and data == self.PATTERN[at : at + len(data)], "other bytes than the board has sent"
         self.received += len(data)
 

@@ -31,7 +31,17 @@ On a Pico W, with the controller of `tests/` on a Mac in the same network, or wi
 - Over Wi-Fi, 8 connections at a time got every event; a ninth is refused.
 - A wrong setup code is refused, and the right one works afterwards.
 - Over Bluetooth, a phone that connects and says nothing is disconnected after 10 s. Finding all services takes 5.5 s, only the first time.
-- Bluetooth next to TCP/IP (`-DCYW_BT_HOMEKIT=ON -DCYW_BT_BONDING=OFF -DCYW_NET_BLUETOOTH=ON`) works too: pairing 3.5 s, the other times as above. Wi-Fi was on but not connected to a network in these tests.
+- Bluetooth next to TCP/IP (`-DCYW_BT_HOMEKIT=ON -DCYW_BT_BONDING=OFF -DCYW_NET_BLUETOOTH=ON`) works too, also with TCP in both directions at the same time as fast as it goes:
+
+| | joined, no traffic | with TCP traffic |
+|---|---|---|
+| Pairing | 3.6 s | 3.8 s |
+| New encrypted connection, median of 5 | 0.59 s, or 0.41 s when it resumes an earlier one | 0.60 s, or 0.50 s |
+| Changing a value during use, median and longest | 190 ms, 304 ms | 182 ms, 329 ms |
+| Use without a break | 60 s, 92 changes | 300 s, 475 changes |
+| TCP to the board and back, at the same time | | 111 and 131 KB/s during use, 107 and 116 KB/s with advertisements only |
+
+- When saving fails or the application does nothing for 7 s, the phone gets an error, after 5 s at the latest, and the pairings are the same as before, also after a restart. Tested with pairing, adding and removing, over Wi-Fi and over Bluetooth.
 - This example takes 410 KB of flash with Wi-Fi, 225 KB of it the Wi-Fi firmware, 140 KB with Bluetooth alone, and 432 KB with Bluetooth next to TCP/IP. Of the Pico's RAM it uses 8, 6 and 8 KB, without the stacks and the heap.
 
 `tests/homekit_native.py`, `tests/homekit_ble_native.py` and `tests/homekit_ble.py` test the protocol on a PC, also with random input.

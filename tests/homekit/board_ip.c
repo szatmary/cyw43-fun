@@ -25,6 +25,7 @@ bool board_command(const char *line) {
 }
 
 void board_turn(void) {
+    board_net_turn();
 }
 
 void board_print_chip(void) {

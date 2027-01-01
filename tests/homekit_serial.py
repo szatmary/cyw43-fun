@@ -21,6 +21,7 @@ class Board:
 
     def __init__(self, path):
         self.path, self.lines = path, queue.Queue()
+        self.wifi_events = []  # (time, text), see tests/homekit/board_net.h
         self.open()
 
     def open(self):
@@ -48,7 +49,10 @@ class Board:
                 text = line.decode(errors="replace").strip()
                 for secret in self.secrets:
                     text = text.replace(secret, "***")
-                self.lines.put(text)
+                if text.startswith("wifi "):
+                    self.wifi_events.append((time.time(), text[5:]))
+                else:
+                    self.lines.put(text)
 
     def command(self, text):
         self.serial.write(text.encode() + b"\n")
