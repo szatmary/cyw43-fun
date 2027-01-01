@@ -15,6 +15,9 @@ All network and Bluetooth protocol code runs in the chip. The Pico has only the 
 | `socket.c` | the API on the Pico |
 | `http/` | HTTP/1.1 client and server engine. Runs in the chip; the Pico opens requests as file descriptors |
 | `mqtt/` | MQTT 3.1.1 client engine, with the CMake option `CYW_NET_MQTT`. Runs in the chip; the Pico has a file descriptor for each broker |
+| `mdns/` | the device's name and services in the local network (multicast DNS, DNS-SD), with the CMake option `CYW_NET_MDNS`. Runs in the chip, for the Pico (`cyw_mdns.h`) and for protocols in the chip (`net_mdns.h`) |
+| `esphome/` | the device side of ESPHome's native API for Home Assistant, with the CMake option `CYW_NET_ESPHOME`. Runs in the chip; the Pico has one file descriptor for the device |
+| `crypto/` | Monocypher, X25519 in slices, random numbers, and SHA-256 with the chip's ROM |
 | `net.cmake` | library `cyw_net` |
 
 `chip/net.h` is how a protocol gets between TCP and the rings of a socket; `chip/http.c` does so for HTTP
@@ -45,6 +48,37 @@ All network and Bluetooth protocol code runs in the chip. The Pico has only the 
   broker would send them again forever; the Pico gets topic, length and `EMSGSIZE`.
 
 `tests/mqtt_native.py` tests the engine on the PC.
+
+## Multicast DNS
+
+- `mdns/mdns.c` works on lwIP's UDP and IGMP. lwIP has a responder of its own; with it the program grows by 21.6 KB,
+  with this one by 10.6 KB, and lwIP's has no goodbye. This one sends a packet for the host and one for each service.
+- `cyw_resolve()` asks for names with `.local` with lwIP's DNS client. That works without the option.
+- The Wi-Fi firmware only passes on multicast frames whose address the driver has set. Measured with the filter set and
+  not set in turn, four times each: 192 of 200 multicast queries answered with it, none of 200 without.
+- Multicast frames are not acknowledged on the air, so everything that matters is sent two or three times.
+
+`tests/mdns_native.py` tests it with lwIP on the PC.
+
+## ESPHome native API
+
+- `esphome_conn.c` is one connection: frames, handshake, messages. `esphome_device.c` has the entities with their states
+  and the messages about them, `esphome_noise.c` the encryption (Noise_NNpsk0_25519_ChaChaPoly_SHA256), `protobuf.c` the
+  little of Protocol Buffers that is needed. None of them knows sockets or a clock; `chip/esphome.c` is the glue.
+- The listening socket is the device. Its send ring has records with states and lines of the log, its receive ring one
+  record for each command (`esphome_types.h`). Connections never come to the Pico and use their own rings as buffers.
+- The chip keeps the last state of each entity. A connection only has a bit for each entity it has not told yet, so a
+  slow client gets the newest state and not all of them, and it does not hold up the others.
+- A wrong key is found before any X25519. The two X25519 of a handshake (a pair of keys, made in advance, and the
+  exchange) run in slices between the rounds of lwIP, one calculation at a time.
+- Commands are checked in the chip. If the Pico does not fetch them, the ring gets full and the clients have to wait.
+- Numbers and fields of the messages come from ESPHome's `api.proto`, the frames from the Python client aioesphomeapi.
+  Nothing comes from the source of ESPHome's firmware, which has another licence.
+
+With it the chip program grows by 33 KB, 10.6 KB of that for multicast DNS: 146 KB with 9 sockets and rings of 2 KB,
+the defaults with this option.
+
+`tests/esphome_native.py` tests it on the PC with aioesphomeapi, the client of Home Assistant, and with random input.
 
 ## Tests
 

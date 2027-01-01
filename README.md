@@ -234,6 +234,8 @@ In `examples/bluetooth`, the Wi-Fi CPU scans the 13 Wi-Fi channels and the Pico 
 - Call the library from the same context as BTstack.
 - If a PC cannot connect over Bluetooth Classic, increase the page scan activity with `gap_set_page_scan_activity()`, as in the example.
 
+[modules/bluetooth](modules/bluetooth) runs BTstack in the chip instead, alone or next to TCP/IP, and gives the Pico file descriptors.
+
 ### Custom packets and LE advertisements
 
 With the vendor firmware running, the Bluetooth radio can also send and receive raw 1 Mb/s GFSK packets with a chosen frequency and access address, up to 250 bytes and a CRC. No pairing or Bluetooth stack is involved.
@@ -364,6 +366,7 @@ The examples below have READMEs with requirements, test results and limitations.
 | [`espnow`](examples/espnow) | ESP-NOW with the standard Wi-Fi firmware, also while connected to a network. Does not need this library; with the sockets of `modules/net` use `-DCYW_NET_ESPNOW=ON` |
 | [`espnow_bare`](examples/espnow_bare) | ESP-NOW without vendor firmware, with optional encryption |
 | [`web_server`](examples/web_server) | web server and client whose HTTP and TCP/IP run in the chip. Needs `-DCYW_NET_HTTP=ON` |
+| [`esphome`](examples/esphome) | the board in Home Assistant, like an ESPHome device. The protocol runs in the chip. Needs `-DCYW_NET_ESPHOME=ON` |
 | [`wifi_bare`](examples/wifi_bare) | WPA2 client without vendor firmware, 1 MB in about 1.4 s. An experiment; for products use the pico-sdk driver |
 
 | Thread and Zigbee | |
@@ -439,6 +442,8 @@ To build the examples, set `PICO_SDK_PATH` and run `cmake -S examples -B build -
 | `tests/offline.py` | generator, Python API and host tests with a simulated bus, using GCC and arm-none-eabi-gcc |
 | `tests/http_native.py` | HTTP of `modules/net/http` on a PC, with its sockets and with random input. Needs a C compiler with sanitizers |
 | `tests/mqtt_native.py` | MQTT engine of `modules/net` against a broker on the PC, and with random input |
+| `tests/mdns_native.py` | multicast DNS of `modules/net` with lwIP on a PC. Needs `PICO_SDK_PATH` |
+| `tests/esphome_native.py` | ESPHome native API of `modules/net` against aioesphomeapi on the PC, and with random input |
 | `tests/emulate.py` | optional chip tests with Unicorn 2 after building examples with `-DCYW_GUARD=1` |
 | `tests/board.py` | board test through the monitor, about a minute |
 | `tests/air.py` | radio test with two boards running the monitor |
@@ -450,6 +455,9 @@ To build the examples, set `PICO_SDK_PATH` and run `cmake -S examples -B build -
 | `tests/net.py` | sockets of `modules/net`, with `tests/net` on the board and the PC as the peer; `--native` checks the tests with the sockets of a Mac |
 | `tests/api`, `tests/host_log` | host–chip communication tests; `host_log` prints the result on USB |
 | `tests/bt_bus` | passive BLE reception interleaved with RAM transfers. Build with `-DCYW_GUARD=1` and open USB serial to run |
+| `tests/bt_pairing.py` | chip program of `modules/bluetooth` in an emulator, pairing with Bumble |
+| `tests/wifi_bt` | `modules/bluetooth` on a board; `pair.py` pairs it with a second one that runs `peer` |
+| `tests/bt_mac.py` | pairs a Mac with `tests/wifi_bt`. Not run yet |
 | `tests/bt.py` | connects from a Windows PC to `examples/bluetooth` or `tests/bt_echo` |
 
 Wi-Fi CPU memory map: vectors at 0, mailbox at 0xc0, 0x100 to 0x3ff reserved for the ROM, program from 0x400, stack below 0x7f7c0, then the log buffer and the Bluetooth CPU mailbox.
@@ -460,7 +468,7 @@ The DOI [10.5281/zenodo.25691660](https://doi.org/10.5281/zenodo.25691660) cover
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE). Three files on the Pico side are based on pico-sdk code and also keep its licence, see [LICENSE-pico-sdk.txt](LICENSE-pico-sdk.txt). In `examples/matter`, the matter-c patch and `identity.h` are Apache-2.0, see [LICENSE-Apache-2.0.txt](examples/matter/LICENSE-Apache-2.0.txt). The font in `examples/picopad` is under the SIL Open Font License 1.1, see [LICENSE-Terminus.txt](examples/picopad/LICENSE-Terminus.txt).
+MIT, see [LICENSE](LICENSE). Three files on the Pico side are based on pico-sdk code and also keep its licence, see [LICENSE-pico-sdk.txt](LICENSE-pico-sdk.txt). In `examples/matter`, the matter-c patch and `identity.h` are Apache-2.0, see [LICENSE-Apache-2.0.txt](examples/matter/LICENSE-Apache-2.0.txt). Monocypher in `modules/net/crypto` has the 2-clause BSD licence or CC0, see [LICENSE-monocypher.md](modules/net/crypto/LICENSE-monocypher.md). The font in `examples/picopad` is under the SIL Open Font License 1.1, see [LICENSE-Terminus.txt](examples/picopad/LICENSE-Terminus.txt).
 
 This repository contains no vendor firmware. The build takes it from your pico-sdk and includes it in the UF2 file; in `WIFI` mode it is also modified. Check the firmware licence before distributing such a UF2 file.
 
