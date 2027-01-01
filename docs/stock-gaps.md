@@ -1,7 +1,7 @@
 # Where the vendor firmware is still ahead
 
 What the vendor ("stock") firmware does better than [our own](own-firmware.md) on the radio side, what the difference costs, and what to do
-about it. A study of 2027-01-01 with recommendations. Nothing of it is built, and no board was used for it.
+about it. A study of 2027-01-01 with recommendations. Nothing of it is built, and no board was used for it, except for point 5.
 
 How sure something is: **measured** on a board, **calculated**, **code** = read in the vendor's program or microcode (version 7.95.49, addresses
 are given, `L0AA5` is an instruction of the microcode as in [vendor-firmware-wifi.md](vendor-firmware-wifi.md)), **public** = from the Linux driver
@@ -15,7 +15,8 @@ brcmsmac, **names** = only strings in the firmware, which prove little, **guess*
 | 2 | [Sleep between beacons](#2-sleep-between-beacons), first with the clocks on | **now** | the largest saving of all, and it needs no PSM program |
 | 3 | [Calibration with the temperature](#3-calibration-with-the-temperature) | **now** | small, and without it nobody knows what happens after hours |
 | 4 | [PSM wakes the CPU for a frame](#4-acknowledgement-in-the-psm), then the acknowledgement in the PSM | experiment now, the rest after 2 | helps only while data flows. The experiment is small and answers an open question |
-| 5 | [802.11n with aggregation](#5-80211n-with-aggregation) | in work | a quarter less time on air for bulk than 54 Mb/s without it (calculated) |
+| 5a | [Receive 48 and 54 Mb/s without losses](#5-80211n-with-aggregation) | **in work** | our receiver loses many of these frames, the vendor's does not (measured). Half the time on air of 24 Mb/s, for old and new rates alike, so it comes before aggregation |
+| 5b | [802.11n with aggregation](#5-80211n-with-aggregation) | after 5a | another fifth to a quarter less time on air for bulk (calculated), much more for small packets |
 | 6 | Sleep with the clocks off | after 2 | saves more, but only 2 shows if it is worth it |
 | 7 | [Protected management frames, open networks, WPA3](#7-security-of-joining) | later | needed for networks with only WPA3, saves nothing |
 | 8 | [Choice of the rate](#8-choice-of-the-rate) | later, at the edge of the range | tried near the access point, no gain (measured) |
@@ -203,11 +204,31 @@ several parts of an aggregate ever have to be handed over faster than the CPU ca
 
 On chip-sockets-11n; only the relation to the rest here.
 
-- **Stock** sends and receives aggregates with Block Ack (code). **We** have single frames of 802.11g.
-- **Cost** (calculated there): 1 MB takes 417 ms on air at 24 Mb/s, 210 at 54 Mb/s, 165 with two packets in a frame (A-MSDU) and 153 in aggregates of 4.
-- **Takes**: QoS headers, and with them another place for the packet number in AES, an agreement for Block Ack, memory in the transmitter. The Block Ack must begin 16 us after the end.
-- **Recommendation**: go on, first A-MSDU of 2 for sending: more than half of the gain, and the queue stays as it is. Aggregates only if the CPU is in time for the Block Ack, else after 4.
-- **Experiment**: the one in work there, how late a frame may be handed over.
+- **Stock** sends and receives aggregates with Block Ack (code). **We** have single frames of 802.11g. In a test: single HT frames both ways, and the
+  Block Ack in time, 6.4 us after the frame, where about 7 are allowed (measured).
+- **64-QAM first.** 48 and 54 Mb/s and MCS 5 to 7 use it. Our sender is good enough: the vendor firmware got 93 of 100 frames at 54 Mb/s and 76 at MCS 7.
+  Our receiver got 27 and 10 of 50 (measured, 1500 bytes, 8 dBm, boards not yet swapped). More in [80211n.md](80211n.md#who-loses-64-qam).
+- **Cost** (calculated, without repeats; the quality of the rates is measured):
+
+| | 1 MB on air | with pauses | rate usable today |
+|---|---:|---:|---|
+| 24 Mb/s, as now | 417 ms | 493 ms | yes |
+| 36 Mb/s | 293 ms | 369 ms | yes |
+| MCS 4 | 285 ms | 361 ms | yes |
+| 36 Mb/s, A-MSDU of 2 | 269 ms | 307 ms | yes |
+| MCS 4, A-MSDU of 2 (short guard interval) | 256 ms (233) | 294 ms (271) | yes |
+| MCS 4, A-MPDU of 4 | 245 ms | 264 ms | yes |
+| 48 Mb/s | 230 ms | 306 ms | sending |
+| 54 Mb/s | 210 ms | 286 ms | sending |
+| MCS 7, A-MSDU of 2 | 165 ms | 203 ms | no |
+| MCS 7, A-MPDU of 4 | 153 ms | 172 ms | no |
+
+- **Small packets gain most**: 360 TCP acknowledgements take 30 ms on air at 36 Mb/s, and 8 ms with 8 of them in one A-MSDU (calculated).
+  Only if 8 wait at the same time.
+- **Takes**: QoS headers, and with them another place for the packet number in AES, an agreement for Block Ack, memory in the transmitter.
+- **Recommendation**: 1. 64-QAM in our receiver. 2. A-MSDU of 2 for sending: the queue and the acknowledgement stay as they are. 3. A-MPDU: the CPU is
+  in time for the Block Ack, so it does not have to wait for point 4. But of a received aggregate only the first part is right so far.
+- **Experiment**: the ones in work there.
 
 ## 7. Security of joining
 
