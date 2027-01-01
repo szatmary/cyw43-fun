@@ -64,7 +64,7 @@ RTE model above; all addresses here are in the resident RAM image `w.raw` (0x00x
   not a tickless RTOS.
 - **The tick is hardware, not SysTick.** The Cortex-M3 **SysTick** (`0xe000e010`) is never referenced in either image; the
   RTE's time base is a **backplane hardware timer** (the PMU/ChipCommon timer) plus the d11 **TSF**, which is why the MAC
-  keeps the TSF running while the CPU naps (see *The MAC microcode*). The ~1 s software watchdog above is a timer callback
+  keeps the TSF right while the CPU naps (see *The MAC microcode*). The ~1 s software watchdog above is a timer callback
   on top of that, not a CPU tick.
 - **Stacks.** The RTE runs one main context (no pre-emptive threads). The concrete stack sizes are set by the HND boot
   code — the vector table carries no usable initial-SP value — and are **not recoverable as constants** from the shipped
@@ -271,11 +271,15 @@ count is read from the CPU side in the next section (`wlc_key_insert`), not gues
 
 ### Sleep
 
-The microcode's whole contribution to power saving is the `nap` in the idle loop: when no frame, timer or transmit is
-pending it naps and the MAC clock can stop until the next hardware event or TSF deadline. It keeps the TSF
-(`spr119`/`spr11A`) running so it can wake for the next beacon. Turning the **radio and PHY** off, and the deeper PM2
-sleep, are driven by the CPU (the power-management module and the PHY registers); the microcode only stops its own clock
-between events. So "the receiver off between beacons" (in "Power saving" below) is a CPU action, not a microcode one.
+There are two kinds. The short one is the `nap` in the idle loop: when no frame, timer or transmit is pending, it naps until the
+next hardware event or TSF deadline, and the TSF (`spr119`/`spr11A`) runs on.
+
+The deep one is done by the **microcode** too (`L0F2A`–`L1060`, corrected: an earlier version of this page called it an action of the CPU). It looks for the
+nearest deadline (`L0F65`–`L0FA0`), takes off the time it needs to wake (`[0x4a]`), and sleeps only if enough is left. Before, it measures the slow
+oscillator against the crystal (`L0F40`–`L0F5A`, `spr150`–`spr156`, the "slow clock" registers of brcmsmac), notes the TSF and `PMU_TIMER`, sets the
+wake-up time, and naps with the clocks off. **The TSF stands still meanwhile.** After waking it waits for the PLL of the PHY (`MAC_PHY_PLL`), multiplies the ticks
+of `PMU_TIMER` that have passed with the measured period, and adds them to the TSF (`L1016`–`L1030`). The CPU decides the policy: whether the station may sleep, and
+what it tells the access point.
 
 ### Block-Ack and A-MPDU (overview)
 
@@ -379,12 +383,12 @@ array) was not separately confirmed.
 The firmware implements **PM2** fast power save (the `pm2_*`, `pm_dur` tunables are firmware strings; the broadcast-miss
 rate below is measured):
 
-- It tells the AP it is asleep, then wakes for each beacon, reads the TIM to see whether anything is buffered for it, and
-  sends a PS-Poll (`_wlc_pspoll_timer`, "no ACK from %s for PS-Poll") or stays awake for APSD traffic.
+- It tells the AP with an empty frame that it is asleep (0x832884, code), then wakes for each beacon and reads the TIM to see whether anything is
+  buffered for it (0x85e99c). In PM2 it then says with another empty frame that it is awake (0x85e208, code). In the other modes it sends a PS-Poll
+  (0x831a28) or a trigger for APSD.
 - Between beacons it shuts the receiver and radio off after an idle delay and sleeps the CPU (the delay/return tunables are
-  `pm2_radio_shutoff_dly`, `pm2_sleep_ret`; it tracks awake time in `pm_dur`). That "radio and CPU off between beacons" is a
-  **CPU** action driven by these timers, not a microcode one — the microcode only naps and keeps the TSF (see *The MAC
-  microcode* above).
+  `pm2_radio_shutoff_dly`, `pm2_sleep_ret`; it tracks awake time in `pm_dur`). The CPU decides by these timers that the station
+  may sleep, and the microcode does it (see *Sleep* in *The MAC microcode* above).
 - There is Wake-on-WLAN (`wowl`, `wowl_pkt`, TCP keepalive offload `tko`) and a `deepsleep` path for longer idle.
 
 pico-sdk leaves PM2 on by default, which is why a board in the default mode misses about 1 in 10 broadcasts
@@ -421,17 +425,19 @@ density handling — is studied separately.
 
 ## Calibration and temperature
 
-The LCN20 PHY is re-calibrated over the life of the connection. The evidence here is mostly the firmware's own
-**names** (PHY function and tunable strings), not a traced code path; where something was actually measured on a board it
-is marked so.
+The LCN20 PHY is re-calibrated over the life of the connection. The decision by temperature was read in the code; the rest is mostly the
+firmware's own **names** (PHY function and tunable strings), and is marked so.
 
 - **Periodic calibration (name-derived).** A `wlc_phy_watchdog` and a cadence of tunables (`cal_period`,
   `phy_percal_delay`, `rssi_activate_perical_watchdog`) name a periodic/RSSI-triggered calibration; the names show it
   exists, the logic was not read out.
 - **Temperature (name-derived + measured).** `phy_tempsense` / `phy_sromtempsense` name an on-die temperature sense, and
   reading the sensor through `ROM_SENSE` (0x8738ac) was **measured** on a board; `gain_cal_temp` / `temp_comp_trloss` name
-  a temperature compensation of TX gain. That the firmware *acts* on the sensor to re-trim gain is inferred from the
-  names, not traced.
+  a temperature compensation of TX gain.
+- **It acts on the sensor (code).** The calibration at 0xf9c4 notes the temperature (0x86ec6c, which calls `ROM_SENSE`) and repeats `ROM_DC_CAL` among
+  others. The check at 0xfb12 asks for the next one when the temperature has moved by the limit `phycal_tempdelta` (20 unless the board's table says
+  otherwise) or after the time `cal_period` (0 = not by time). Another check in the watchdog (0x1208c, 0x11f4a) lowers the share of time for
+  sending in steps when the chip is too hot.
 - **TX power (TSSI) (name-derived).** `wlc_lcn20phy_tssi_setup`, `wlc_lcn20phy_idle_tssi_est`,
   `wlc_lcn20phy_save_idletssi` are function-name strings for closed-loop power control off the TSSI detector; the allowed
   targets come from the CLM table (below). The loop's behaviour is from the names, not from reading the code.
@@ -528,7 +534,7 @@ decides when a frame is sent or where a received one is stored, and it is a blac
 | 1 | one buffer from the DMA to the host | 2 to 3 copies less for each frame | done |
 | 2 | a queue for sending, the main loop does not wait | the main loop is free while the radio works | done |
 | 3 | acknowledge and wait for the channel outside the CPU | no interrupt each 10 µs, so the CPU can sleep | open: it works, but on the CPU. It needs microcode of our own or an interrupt for each frame |
-| 4 | sleep between beacons | the only way to battery use | not started. It needs a clock that runs while asleep |
+| 4 | sleep between beacons | the only way to battery use | not started. The clock for it is known, see *Sleep* above; [stock-gaps.md](stock-gaps.md) has the steps |
 | 5 | rate from feedback; calibration with the temperature | fewer repeats, stable for hours | the rate is in work, the calibration not started |
 | 6 | A-MPDU and Block-Ack (802.11n) | least air time for bulk | studied |
 

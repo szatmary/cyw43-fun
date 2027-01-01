@@ -9,7 +9,8 @@ commit. "Measured" means on a board, "PC" in a test on a computer, "planned" tha
 Details are in
 [tcpip.md](tcpip.md) (TCP/IP and the pool),
 [net-without-firmware.md](net-without-firmware.md) (the study it began with: measurements, what is missing, security),
-[registers.md](registers.md) (the hardware) and [protocols.md](protocols.md) (protocols above the sockets).
+[registers.md](registers.md) (the hardware), [stock-gaps.md](stock-gaps.md) (where the vendor firmware is still ahead, and what to do about it) and
+[protocols.md](protocols.md) (protocols above the sockets).
 
 ## Goal
 
