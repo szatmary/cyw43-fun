@@ -13,7 +13,7 @@ enum { REASON_LEAVING = 3 };           // IEEE 802.11: the sender leaves, or has
 enum { IOCTL_DEAUTH = 201 << 1 | 1 };  // command of the firmware, as in cyw43_ll.h
 
 static uint32_t ip, mask;
-static bool portal, open;
+static bool portal, open, secret;  // secret = it has a password
 
 void cyw_net_ap_address(uint32_t new_ip, uint32_t new_mask) {
     ip = new_ip;
@@ -90,6 +90,7 @@ int cyw_net_ap(const char *ssid, const char *password, int channel) {
     if (net_outcome(e, r) < 0)
         return -1;
     open = true;
+    secret = key_bytes;
     cyw43_wifi_ap_set_ssid(&cyw43_state, name_bytes, (const uint8_t *)ssid);
     if (key_bytes) {
         // With the password the firmware would make the key again for everybody who joins, see wpa_key.h
@@ -106,6 +107,22 @@ int cyw_net_ap(const char *ssid, const char *password, int channel) {
     return net_fail(EIO);
 }
 
+// Who has the right password. The driver's list also has the others. In an open network this one is empty
+static int authorized(uint8_t macs[CYW_NET_AP_LEASES][6]) {
+    static const char name[] = "autho_sta_list";
+    uint8_t data[sizeof name + 4 + 6 * CYW_NET_AP_LEASES] = {0};
+    uint32_t n = CYW_NET_AP_LEASES;  // room for so many, then their number
+    memcpy(data, name, sizeof name);
+    memcpy(data + sizeof name, &n, sizeof n);
+    if (cyw43_ioctl(&cyw43_state, CYW43_IOCTL_GET_VAR, sizeof data, data, CYW43_ITF_AP))
+        return net_fail(EIO);
+    memcpy(&n, data, sizeof n);
+    if (n > CYW_NET_AP_LEASES)
+        return net_fail(EIO);
+    memcpy(macs, data + sizeof n, 6 * n);
+    return n;
+}
+
 int cyw_net_ap_stations(cyw_net_station_t *list, int most) {
     uint8_t macs[CYW_NET_AP_LEASES][6];
     cyw_net_info_t info;
@@ -113,8 +130,12 @@ int cyw_net_ap_stations(cyw_net_station_t *list, int most) {
         return net_fail(EINVAL);
     if (!open)
         return cyw_net_info(&info);  // 0, or the error that there is no chip
-    int n = MIN(most, CYW_NET_AP_LEASES);
-    cyw43_wifi_ap_get_stas(&cyw43_state, &n, macs[0]);
+    int n = CYW_NET_AP_LEASES;
+    if (secret)
+        n = authorized(macs);
+    else
+        cyw43_wifi_ap_get_stas(&cyw43_state, &n, macs[0]);
+    n = MIN(n, most);
     for (int i = 0; i < n; i++) {
         uint8_t mac[8] = {0};
         memcpy(mac, macs[i], 6);

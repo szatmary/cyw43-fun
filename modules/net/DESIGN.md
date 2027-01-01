@@ -133,6 +133,13 @@ chip together with Bluetooth, ESPHome or HomeKit; CMake refuses that.
   the board, and broadcasts.
 - The driver of pico-sdk takes events of the access point for its own connection, for example a device that leaves.
   `socket.c` keeps them from it.
+- When the board joins another network, the firmware still hears the devices of the access point, but what it sends does
+  not reach them until they join again. Measured with a second Pico W in 8 of 9 tries, also without a change of the
+  channel; with power saving switched off in the second one it went on. So `ap/ap.c` signs all devices off then.
+- A Pico W that has lost an access point asks for a reassociation when it is back. The firmware of our access point
+  accepts that, but never sends keys. `socket.c` notices that none came, leaves and joins anew.
+- `cyw_net_ap_stations()` asks the firmware for the devices that have their keys. The list of the driver also has those
+  with a wrong password.
 - The firmware needs about 8 KB more with an access point and one device. So the receive rings are smaller with this
   option, otherwise the program does not fit together with HTTP.
 - `ap/dhcp_server.c` and `ap/dns_server.c` have neither sockets nor a clock, `chip/ap.c` connects them with lwIP. A device
