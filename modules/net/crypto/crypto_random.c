@@ -1,17 +1,15 @@
 // SPDX-License-Identifier: MIT
 #include "crypto_random.h"
 #include <string.h>
-#include "monocypher-ed25519.h"
+#include "monocypher.h"
+#include "sha256.h"
 
 void crypto_random_add(crypto_random_t *r, const void *secret, uint32_t bytes) {
-    uint8_t digest[64];
-    crypto_sha512_ctx h;
-    crypto_sha512_init(&h);
-    crypto_sha512_update(&h, r->key, sizeof r->key);
-    crypto_sha512_update(&h, secret, bytes);
-    crypto_sha512_final(&h, digest);
-    memcpy(r->key, digest, sizeof r->key);
-    crypto_wipe(digest, sizeof digest);
+    sha256_t h;
+    sha256_start(&h);
+    sha256_add(&h, r->key, sizeof r->key);
+    sha256_add(&h, secret, bytes);
+    sha256_end(&h, r->key);
 }
 
 void crypto_random(crypto_random_t *r, void *to, uint32_t bytes) {

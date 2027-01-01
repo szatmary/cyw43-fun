@@ -12,8 +12,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-typedef struct {
-    uint8_t kind;
+typedef struct crypto_slices crypto_slices_t;
+struct crypto_slices {
+    bool (*step)(crypto_slices_t *s);  // so the linker drops the kinds that a program does not use
     bool good;           // checking: the signature is right
     int16_t at;          // steps that are left
     uint8_t result[64];  // X25519: 32 bytes. Signing: the signature
@@ -38,7 +39,7 @@ typedef struct {
             uint8_t signature[64], hash[32], public[32];
         } check;
     };
-} crypto_slices_t;
+};
 
 void crypto_slices_x25519(crypto_slices_t *s, const uint8_t secret[32], const uint8_t public[32]);
 // The key and the message have to stay until the end

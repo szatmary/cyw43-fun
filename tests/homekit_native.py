@@ -42,7 +42,8 @@ def setUpModule():
     flags += ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
     flags += [f"-I{p}" for p in (homekit, test, crypto, ROOT / "tests/mock")]
     common = [*homekit.glob("hk_*.c"), homekit / "homekit_table.c", *crypto.glob("crypto_*.c")]
-    common += [crypto / "monocypher-ed25519.c", http / "http_conn.c", http / "http_in.c"]
+    common += [crypto / "monocypher-ed25519.c", crypto / "sha256.c", ROOT / "tests/sha256_blocks.c"]
+    common += [http / "http_conn.c", http / "http_in.c"]
 
     def make(name, *files):
         subprocess.run(["cc", *flags, *(test / f for f in files), *common, "-o", build / name], check=True)

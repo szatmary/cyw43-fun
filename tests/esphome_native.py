@@ -37,7 +37,7 @@ def setUpModule():
     sources = [p for p in engine.glob("*.c") if p.name not in ("esphome.c", "esphome_args.c")]  # for the Pico
     cc = ["cc", "-std=gnu11", "-g", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers", "-fsanitize=address,undefined",
           "-fno-sanitize-recover=all", f"-I{engine}", f"-I{crypto}"]
-    subprocess.run([*cc, ROOT / "tests/esphome/main.c", ROOT / "tests/esphome/sha256_blocks.c", crypto / "sha256.c",
+    subprocess.run([*cc, ROOT / "tests/esphome/main.c", ROOT / "tests/sha256_blocks.c", crypto / "sha256.c",
                     crypto / "crypto_slices.c", crypto / "monocypher-ed25519.c", *sources, "-o", program], check=True)
     subprocess.run([*cc, f"-I{ROOT / 'modules/net'}", ROOT / "tests/esphome/args.c", engine / "esphome_args.c",
                     "-o", program.with_name("args")], check=True)

@@ -6,7 +6,7 @@
 #include "crypto_slices.h"
 #include "monocypher-ed25519.h"
 
-enum { X25519, SIGN, CHECK };
+static bool x25519_step(crypto_slices_t *s), sign_step(crypto_slices_t *s), check_step(crypto_slices_t *s);
 
 enum { LADDER_STEPS = 16, BASE_STEPS = 4, CHECK_STEPS = 8 };  // in one slice, each about 2 ms
 
@@ -30,7 +30,7 @@ static void hash3(u8 h[32], const u8 *a, const u8 *b, const u8 *message, size_t 
 // ---- X25519 -------------------------------------------------------------------------------------
 
 void crypto_slices_x25519(crypto_slices_t *s, const u8 secret[32], const u8 public[32]) {
-    s->kind = X25519;
+    s->step = x25519_step;
     s->at = 255;
     crypto_eddsa_trim_scalar(s->scalar, secret);
     fe_frombytes(s->ladder.x1, public);
@@ -96,7 +96,7 @@ void crypto_slices_sign(crypto_slices_t *s, const u8 key[64], const u8 *message,
         255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 7,
     };
     u8 a[64];
-    s->kind = SIGN;
+    s->step = sign_step;
     s->at = 32;
     s->sign.public = key + 32;
     s->sign.message = message;
@@ -144,7 +144,7 @@ enum { READ_A = 1002, READ_R = 1001, TABLE = 1000 };  // `at` before the loop
 
 void crypto_slices_check(crypto_slices_t *s, const u8 signature[64], const u8 public[32],
                          const u8 *message, size_t bytes) {
-    s->kind = CHECK;
+    s->step = check_step;
     s->at = READ_A;
     s->good = false;
     COPY(s->check.signature, signature, 64);
@@ -213,9 +213,7 @@ static bool check_step(crypto_slices_t *s) {
 }
 
 bool crypto_slices_step(crypto_slices_t *s) {
-    bool finished = s->kind == X25519 ? x25519_step(s)
-                    : s->kind == SIGN ? sign_step(s)
-                                      : check_step(s);
+    bool finished = s->step(s);
     if (finished) {
         crypto_wipe(s->scalar, sizeof s->scalar);
         crypto_wipe(&s->check, sizeof s->check);  // the largest one of the union
