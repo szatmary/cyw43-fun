@@ -191,7 +191,9 @@ async def run(a, folder):
         for n in range(a.boards):
             state = os.path.join(folder, "board%d" % n)
             os.mkdir(state)
-            b = await asyncio.create_subprocess_exec(a.board, w.air.path, str(n), state, stdout=asyncio.subprocess.PIPE,
+            tape = ["--record", os.path.join(a.record, "board%d" % n)] if a.record else []
+            b = await asyncio.create_subprocess_exec(a.board, w.air.path, str(n), state, "--seed", str(a.seed), *tape,
+                                                     stdout=asyncio.subprocess.PIPE,
                                                      stderr=None if a.verbose else asyncio.subprocess.DEVNULL)
             processes.append(b)
             ports.append((await asyncio.wait_for(b.stdout.readline(), 20)).decode().strip())
@@ -228,7 +230,8 @@ def main():
     p.add_argument("--channel", type=int, default=6)
     p.add_argument("--mixed", action="store_true", help="WPA and WPA2, with TKIP for the frames to everybody")
     p.add_argument("--lease", type=int, default=86400, metavar="SECONDS", help="of DHCP")
-    p.add_argument("--seed", type=int, default=1, help="of keys and trouble")
+    p.add_argument("--seed", type=int, default=1, help="of keys, trouble and the order in the boards")
+    p.add_argument("--record", metavar="FOLDER", help="what the boards get, for board --replay FOLDER/board0")
     p.add_argument("--trouble", action="append", default=[], metavar="NAME=VALUE", help="see Trouble in radio.py, like lost_to=5")
     p.add_argument("--status", action="store_true", help="at the end: what was counted")
     p.add_argument("--verbose", action="store_true", help="what air and boards say")
