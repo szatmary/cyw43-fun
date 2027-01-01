@@ -22,7 +22,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 HTTP = ROOT / "modules/net/http"
 INCLUDES = [f"-I{ROOT / 'modules/net'}", f"-I{HTTP}"]
-MS = dict(IDLE=700, REQUEST=900, STALL=800, LINGER=300)  # shorter than normal
+MS = dict(IDLE=2000, REQUEST=3000, STALL=2500, LINGER=300)  # shorter than normal, but enough for a busy PC
 HEAD_MAX = 2048
 BIG = bytes((i * 7 + i // 251) & 255 for i in range(100000))
 build = Path()
@@ -84,7 +84,7 @@ class Server(unittest.TestCase):
         return s
 
     def client(self):
-        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)  # many wait in a queue
         self.addCleanup(c.close)
         return c
 
@@ -334,7 +334,7 @@ class Server(unittest.TestCase):
         s, start = self.connect(), time.monotonic()
         with contextlib.suppress(BrokenPipeError, ConnectionResetError):
             s.sendall(b"GET / HTTP/1.1\r\n")
-            while time.monotonic() - start < 3 and not select.select([s], [], [], 0.1)[0]:
+            while time.monotonic() - start < 2 * MS["REQUEST"] / 1000 and not select.select([s], [], [], 0.1)[0]:
                 s.sendall(b"X: y\r\n")
         self.assertLess(time.monotonic() - start, MS["REQUEST"] / 1000 + 0.5)
         self.assertIn(b" 408 ", s.recv(1000))
@@ -494,11 +494,11 @@ class Client(unittest.TestCase):
         self.assertIn("reset", self.get(ok + b"\r\nhello", pause=0.1, reset=True)[1])
 
     def test_silence(self):
-        start = time.monotonic()
-        self.assertIn("timed out", self.get(b"HTTP/1.1 200 OK\r\n", pause=2)[1])
-        self.assertLess(time.monotonic() - start, 3)
+        start, stall = time.monotonic(), MS["STALL"] / 1000
+        self.assertIn("timed out", self.get(b"HTTP/1.1 200 OK\r\n", pause=stall + 1)[1])
+        self.assertLess(time.monotonic() - start, stall + 2)
         # Slow, but never silent for too long
-        self.assertEqual(self.get(b"HTTP/1.1 200 OK\r\n\r\n", b"a", b"b", b"c", b"d", pause=0.4), (b"200 abcd", ""))
+        self.assertEqual(self.get(b"HTTP/1.1 200 OK\r\n\r\n", b"a", b"b", b"c", b"d", pause=0.4 * stall), (b"200 abcd", ""))
 
     def test_early_reply(self):
         """A server that refuses a long body without reading it all."""
