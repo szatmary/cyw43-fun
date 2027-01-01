@@ -2,10 +2,11 @@
 // The Pico side of the sockets: moves bytes to and from the rings in the chip, and waits.
 #include <ctype.h>
 #include <string.h>
-#include "pico/rand.h"
 #include "pico/stdlib.h"
 #include "cyw/program.h"
 #include "cyw/regs.h"
+#include "../../firmware/crypto/monocypher.h"
+#include "../random/cyw_random.h"
 #include "socket.h"
 #if CYW_NET_BLUETOOTH  // descriptors from CYW_BT_FD on are not ours
 #include "../../addons/bluetooth/cyw_bt.h"
@@ -83,9 +84,10 @@ int cyw_net_start(void) {
         return e;
     net_setup_t setup;
     memcpy(setup.mac, mac, sizeof mac);
-    for (int i = 0; i < 4; i++)
-        ((uint64_t *)setup.seed)[i] = get_rand_64();
+    if (!cyw_random((uint8_t *)setup.seed))
+        return CYW_E_RANDOM;
     e = cyw_net_chip_begin(&setup);
+    crypto_wipe(&setup, sizeof setup);
     if (!e)
         net_signals_begin();
     started = !e;

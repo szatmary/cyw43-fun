@@ -6,6 +6,7 @@ root=$(cd "$(dirname "$0")/.." && pwd) board=$1 out=$(mktemp -d)
 python3 "$root/tools/gen_regs.py" --check
 python3 "$root/tests/psm.py"
 python3 "$root/tests/offline.py"
+python3 "$root/tests/random_native.py"
 python3 "$root/tests/http_native.py"
 python3 "$root/tests/mqtt_native.py"
 python3 "$root/tests/ap_native.py"

@@ -2,9 +2,10 @@
 // The network for socket.c without vendor firmware (CYW_NET_BARE), an EXPERIMENT. link.c joins in the chip, and comes back
 // into the network by itself. Here is only the name, the key, and what became of it.
 #include <string.h>
-#include "pico/rand.h"
 #include "pico/stdlib.h"
 #include "pico/unique_id.h"
+#include "../../firmware/crypto/monocypher.h"
+#include "../random/cyw_random.h"
 #include "socket.h"
 
 bool net_joined(void) {
@@ -18,11 +19,12 @@ int net_wifi_start(uint8_t mac[6]) {
     pico_get_unique_board_id(&u);
     memcpy(mac, u.id + 2, 6), mac[0] = (mac[0] & 0xfc) | 2;  // an address nobody else has
     memcpy(s.address, mac, 6);
-    for (int i = 0; i < 4; i++)
-        ((uint64_t *)s.seed)[i] = get_rand_64();
+    if (!cyw_random(s.seed))
+        return CYW_E_RANDOM;
     int e = cyw_run(&cyw_net_chip), result = 0;
     if (!e)
         e = cyw_net_chip_radio_start(&s, &result);
+    crypto_wipe(&s, sizeof s);
     return e ? e : result;
 }
 

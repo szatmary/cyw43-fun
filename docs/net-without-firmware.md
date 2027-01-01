@@ -218,9 +218,8 @@ Open, and to be reviewed by somebody else before daily use:
   restart of the access point.
 - **Keys**: that of the network goes over the bus to the chip in the clear. Nothing wipes it there, nor those of the frames,
   when the network is left.
-- **Random numbers** for the key exchange are the HMAC-SHA1 of a counter, with a key from `pico_rand` at each start. They go over
-  the air in the clear and only must not repeat, so the weakness that [protocols.md](protocols.md) sees in `pico_rand`
-  matters less here than for TLS.
+- **Random numbers** for the key exchange are the HMAC-SHA1 of a counter, with a key from `cyw_random()` at each start, see
+  [protocols.md](protocols.md).
 - **AES in the ROM** uses tables, and its time depends on the data. The firmware uses hardware.
 - **The parsers** for beacons, the answers to join and the key messages take bytes from strangers. `tests/join_native.py` gives
   them short and random ones.

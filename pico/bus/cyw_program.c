@@ -380,16 +380,11 @@ const char *cyw_strerror(int e) {
                                     "cyw_up() cures it",
                                     "no transmitting on this frequency, only from 2400 to 2483 MHz",
                                     "the chip was reset by its watchdog, cyw_run() starts the program again",
-#if CYW_FIRMWARE_COMPRESSED
                                     "the packed program or Wi-Fi firmware in flash is damaged",
                                     "the heap of the Pico has no 13 KB to unpack the program",
-#endif
+                                    "the oscillator of the Pico gives no random numbers",
     };
-#if CYW_FIRMWARE_COMPRESSED
-    enum { LAST = CYW_E_NO_MEMORY };
-#else
-    enum { LAST = CYW_E_RESET };
-#endif
+    enum { LAST = CYW_E_RANDOM };
     _Static_assert(sizeof s / sizeof *s == 1 - LAST, "one text for each cyw_err_t");
     return e <= 0 && e >= LAST ? s[-e] : "unknown";
 }

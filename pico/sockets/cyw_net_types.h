@@ -208,7 +208,7 @@ typedef struct {
 
 enum { NET_REUSE, NET_KEEPALIVE, NET_BROADCAST, NET_NODELAY };  // options
 
-enum { NET_TLS_SEED_BYTES = 192, NET_KEY_BYTES = 552 };
+enum { NET_TLS_SEED_BYTES = 32, NET_KEY_BYTES = 552 };
 typedef struct {  // TLS: the chip wants a root. The Pico answers with tls_root()
     uint32_t number;    // another one for each question, written last
     uint32_t index;     // 0 = the first root with this name, 1 = the next one ...
