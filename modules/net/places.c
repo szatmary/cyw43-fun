@@ -39,6 +39,9 @@ void net_seen(int first, int count, const net_status_t *s) {
     for (int i = 0; i < count; i++) {
         net_fds[first + i].lists[RX].listed = s[i].rx_in;
         net_fds[first + i].lists[TX].listed = s[i].tx_out;
+#ifdef CYW_NET_TLS
+        net_fds[first + i].head = s[i].head_bytes;
+#endif
     }
 }
 
@@ -79,10 +82,19 @@ void net_ring_write(int fd, uint32_t count, const void *from, uint32_t n) {
 }
 
 uint32_t net_room(int fd, const net_status_t *s) {
-    return s->tx_out - net_fds[fd].tx_in;
+    uint32_t bytes = s->tx_out - net_fds[fd].tx_in;
+#ifdef CYW_NET_TLS
+    if (net_fds[fd].head)
+        return net_tls_room(fd, bytes);
+#endif
+    return bytes;
 }
 
 bool net_want(int fd, uint32_t bytes) {
+#ifdef CYW_NET_TLS
+    if (net_fds[fd].head)
+        bytes = net_tls_size(fd, bytes);
+#endif
     uint32_t to = net_fds[fd].tx_in + bytes, was = net_fds[fd].tx_wanted;
     net_fds[fd].tx_wanted = to;
     return to != was;

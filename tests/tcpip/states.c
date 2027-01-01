@@ -35,7 +35,7 @@ static void tell_last(void) {
 
 static void put(tip_socket_t *s, uint32_t bytes) {  // pattern by seq, as in byte_at()
     while (bytes) {
-        uint32_t n, seq = s->ready;
+        uint32_t n = bytes, seq = s->ready;
         uint8_t *to = tip_space(s, &n);
         MUST(to);
         n = least(n, bytes);
@@ -366,6 +366,12 @@ static void half_open(void) {
     forget_sent();
     send_segment(in(HIS + 1, isn + 1, A, 0));
     GIVES(R, isn + 1, 0, 0);
+    tip_socket_t *l = listen_();
+    send_segment(in(HIS, 0, S, 0));
+    tip_abort(l);  // the listener is closed before the last step
+    forget_sent();
+    send_segment(in(HIS + 1, isn + 1, A, 0));
+    GIVES(R, isn + 1, 0, 0);
     listen_();  // he never answers
     send_segment(in(HIS, 0, S, 0));
     pass(60000);
@@ -535,12 +541,11 @@ static void order(void) {  // segments in every order, with overlaps
 
 static void small_ones(void) {  // share packets
     open_();
-    uint32_t packets = packets_out;
     for (uint32_t i = 0; i < 300; i++)
         send_segment(in(HIS + 1 + i, isn + 1, A, 1));
-    SAME(packets_out - packets, 1);
+    SAME(tip.held, 1);
     SAME(take_all(one, HIS + 1), 300);
-    SAME(packets_out, packets);
+    SAME(tip.held, 0);
 }
 
 static void gap_makes_room(void) {  // segments after a gap never keep out the one that is missing
@@ -890,7 +895,7 @@ static void share(void) {  // nobody reads in the other connections, and one sti
     for (uint32_t round = 0; round < 50; round++)
         for (uint32_t i = 0; i < TIP_SOCKETS - 1; i++) {
             tip_socket_t *s = &tip.sockets[i];
-            uint32_t n;
+            uint32_t n = 1;
             while (tip_space(s, &n))
                 tip_written(s, n);
             seg_t g = in(s->rcv_nxt, s->una, A, least(s->rcv_adv - s->rcv_nxt, 1460));
@@ -900,7 +905,7 @@ static void share(void) {  // nobody reads in the other connections, and one sti
             forget_sent();
         }
     for (uint32_t i = 0; i < TIP_SOCKETS - 1; i++)
-        SAME(tip.sockets[i].held >= TIP_SHARE_PACKETS && tip.sockets[i].sending >= TIP_SHARE_BLOCKS, true);
+        SAME(tip.sockets[i].held >= TIP_SHARE_PACKETS && tip.sockets[i].sending >= TIP_SHARE_PARTS, true);
     tip_socket_t *s = &tip.sockets[TIP_SOCKETS - 1];
     for (uint32_t i = 0, seq = HIS + 1; i < 100; i++) {
         SAME(s->rcv_adv - s->rcv_nxt >= TIP_SHARE_PACKETS * TIP_MSS, true);
@@ -921,53 +926,125 @@ static void share(void) {  // nobody reads in the other connections, and one sti
 static void lent_blocks(void) {  // somebody else writes into them, and may do so at any time
     open_();
     one->lent = true;
-    uint8_t *first = tip_grant(one), *second = tip_grant(one);
-    SAME(tip_may_send(one, TIP_BLOCKS), false);
-    memset(first, 'a', TIP_BLOCK);
-    memset(second, 'b', 10);
-    tip_written(one, TIP_BLOCK + 10);
-    rounds();
-    SAME(segment(-1).bytes, TIP_BLOCK + 10);
-    SAME(segment(-1).data[TIP_BLOCK - 1], 'a');
-    SAME(segment(-1).data[TIP_BLOCK], 'b');
-    send_segment(in(HIS + 1, isn + 1 + TIP_BLOCK + 10, A, 0));
-    SAME(one->sending, 1);  // the second one still has room
     uint32_t n;
+    uint8_t *first = tip_grant(one, 1, &n), *second = tip_grant(one, TIP_PART, &n);
+    SAME(n, TIP_PART);
+    memset(first, 'a', TIP_PART);
+    memset(second, 'b', 10);
+    tip_written(one, TIP_PART + 10);
+    rounds();
+    SAME(segment(-1).bytes, TIP_PART + 10);
+    SAME(segment(-1).data[TIP_PART - 1], 'a');
+    SAME(segment(-1).data[TIP_PART], 'b');
+    send_segment(in(HIS + 1, isn + 1 + TIP_PART + 10, A, 0));
+    SAME(one->sending, 1);  // the second one still has room
     SAME(tip_space(one, &n) == second + 10, true);
-    SAME(n, TIP_BLOCK - 10);
+    SAME(n, TIP_PART - 10);
     forget_sent();
     memset(second + 10, 'c', 50);
     tip_written(one, 50);
     rounds();
     SAME(segment(-1).bytes, 50);
     SAME(segment(-1).data[0], 'c');
-    send_segment(in(HIS + 1, isn + 1 + TIP_BLOCK + 150, R, 0));
+    send_segment(in(HIS + 1, isn + 1 + TIP_PART + 150, R, 0));
     SAME(one->state, TIP_OVER);
     SAME(one->sending, 1);  // nobody else gets it before the writer knows
     tip_close(one);
     SAME(one->sending, 0);
 }
 
-static void fair(void) {  // what one, two and all sockets get of the blocks
+// The other bytes are the pattern too. Cut and acknowledged at every place
+static void inserted(void) {
+    enum { BEFORE_ = 20, INSIDE = 31, AFTER = 20, ALL = BEFORE_ + INSIDE + AFTER };
+    for (uint32_t mss = 1; mss <= ALL; mss += 7)
+        for (uint32_t cut = 0; cut <= ALL; cut++) {
+            open_();
+            one->lent = true;
+            one->nodelay = true;
+            uint8_t with[INSIDE], got[ALL];
+            put(one, BEFORE_);
+            for (uint32_t i = 0; i < INSIDE; i++)
+                with[i] = byte_at(one->ready + i);
+            SAME(tip_insert(one, with, INSIDE), true);
+            SAME(tip_insert(one, with, 1), false);
+            put(one, AFTER);
+            for (uint32_t at = 0; at < ALL; at += mss)
+                tip_copy_out(one, at, got + at, least(mss, ALL - at));
+            for (uint32_t i = 0; i < ALL; i++)
+                SAME(got[i], byte_at(isn + 1 + i));
+            rounds();
+            forget_sent();
+            send_segment(in(HIS + 1, isn + 1 + cut, A, 0));
+            tip_copy_out(one, 0, got, ALL - cut);
+            for (uint32_t i = 0; i < ALL - cut; i++)
+                SAME(got[i], byte_at(isn + 1 + cut + i));
+            send_segment(in(HIS + 1, isn + 1 + ALL, A, 0));
+            SAME(one->una == one->ready && !one->inserted, true);
+            SAME(tip_insert(one, with, INSIDE), true);
+            send_segment(in(HIS + 1, isn + 1 + ALL, R | A, 0));
+            SAME(one->state, TIP_OVER);
+        }
+}
+
+static void broken(void) {  // what was received before can still be read
+    open_();
+    send_segment(in(HIS + 1, isn + 1, A, 50));
+    forget_sent();
+    tip_break(one);
+    GIVES(R | A, isn + 1, HIS + 51, 0);
+    SAME(one->state, TIP_OVER);
+    SAME(one->error, TIP_RESET);
+    SAME(take_all(one, HIS + 1), 50);
+}
+
+static void fair(void) {  // what one, two and all sockets get to send
     listen_();
-    uint32_t n, rest = TIP_BLOCKS - (TIP_SOCKETS - 1) * TIP_SHARE_BLOCKS;
+    uint32_t others = TIP_SOCKETS - 1, n;
+    uint32_t rest = TIP_PARTS * (TIP_BLOCKS - TIP_RADIO - (TIP_LENT ? 0 : others * TIP_SHARE_PACKETS)) - others * TIP_SHARE_PARTS;
     for (uint32_t users = 1; users < TIP_SOCKETS; users++) {
         for (uint32_t i = 0; i < users; i++) {
             tip_reserve(&tip.sockets[i], 0, 0, false, false);
             tip_connect(&tip.sockets[i], THEM, 4000);
         }
-        for (uint32_t k = 0; k < TIP_BLOCKS; k++)
+        for (uint32_t k = 0; k < TIP_SENDING; k++)
             for (uint32_t i = 0; i < users; i++)
-                if (tip_space(&tip.sockets[i], &n))
-                    tip_written(&tip.sockets[i], n);
+                tip_grant(&tip.sockets[i], 1, &n);
+        invariants();
         for (uint32_t i = 0; i < users; i++) {
-            double want = TIP_SHARE_BLOCKS + 3.0 * rest / (3 * users + 1);
+            double want = least(TIP_SHARE_PARTS + 3.0 * rest / (3 * users + 1), TIP_SENDING);
             SAME(tip.sockets[i].sending > want - 1.5 && tip.sockets[i].sending < want + 1.5, true);
         }
-        SAME(tip.free_blocks != NULL, true);
         for (uint32_t i = 0; i < users; i++)
             tip_forget(&tip.sockets[i]);
     }
+}
+
+static void blocks(void) {  // whole ones and parts, and a full datagram when others have taken what they can
+    open_();
+    uint32_t n;
+    for (uint32_t wanted = 1; wanted <= 3000; wanted += 511) {
+        uint32_t was = one->parts;
+        SAME(tip_grant(one, wanted, &n) != NULL, true);
+        SAME(n, wanted > TIP_PART ? TIP_WHOLE : TIP_PART);
+        SAME(one->parts - was, wanted > TIP_PART ? TIP_PARTS : 1);
+        if (one->sending == 4)
+            tip_forget(one);
+    }
+    open_();
+    for (uint32_t i = 1; i < TIP_SOCKETS - 2; i++) {
+        tip_reserve(&tip.sockets[i], 0, 0, false, false);
+        tip_connect(&tip.sockets[i], THEM, 4000);
+        while (tip_grant(&tip.sockets[i], i % 2 ? TIP_WHOLE : 1, &n))
+            invariants();
+    }
+    for (uint32_t i = 0; i < TIP_TO_RECEIVE; i++)
+        send_segment(in(one->rcv_nxt, isn + 1, A, least(one->rcv_adv - one->rcv_nxt, 1460)));
+    tip_socket_t *u = &tip.sockets[TIP_SOCKETS - 1];
+    tip_forget(u);
+    tip_reserve(u, 0, 700, true, false);
+    for (uint32_t wanted = 1472, got = 0; tip_may_send(u, wanted - got) && got < wanted; got += n)
+        SAME(tip_grant(u, wanted - got, &n) != NULL, true);
+    invariants();
 }
 
 static void last_block(void) {  // new data goes into a block of which the first part is acknowledged
@@ -1001,7 +1078,7 @@ static void udp(void) {
     receive(f, datagram(f, NULL, THEM, 0xffffffff, 10, 700, 0));
     receive(f, datagram(f, NULL, THEM, 0xff00000a, 11, 700, 1472));
     receive(f, datagram(f, NULL, THEM, US, 9, 701, 100));
-    SAME(one->held, 1);  // all in the packet of the first
+    SAME(one->held, TIP_LENT ? 1 : 2);  // in the packet of the first, if there is room
     SAME(one->rx->ip, THEM);
     SAME(one->rx->port, 9);
     SAME(one->rx->bytes, 100);
@@ -1011,11 +1088,11 @@ static void udp(void) {
     SAME(one->rx->next->bytes, 1472);
     for (uint32_t i = 0; i < 100; i++)
         receive(f, datagram(f, NULL, THEM, US, 9, 700, 100));
-    SAME(one->held <= TIP_PACKETS, true);
+    SAME(one->held <= TIP_TO_RECEIVE, true);
     SAME(tip.no_room > 0, true);
 
     forget_sent();
-    uint32_t n;
+    uint32_t n = 5;
     to = tip_space(one, &n);
     memcpy(to, "hello", 5);
     tip_written(one, 5);
@@ -1115,7 +1192,7 @@ static void small_datagrams(void) {  // share packets, and do not take those tha
     for (uint32_t k = 1; k < TIP_SOCKETS - 1; k++) {  // all others are full of large ones
         if (k > 1)
             tip_reserve(&tip.sockets[k], 0, 699 + k, true, false);
-        for (uint32_t i = 0; i < TIP_PACKETS; i++)
+        for (uint32_t i = 0; i < TIP_TO_RECEIVE; i++)
             receive(f, datagram(f, NULL, THEM, US, 9, 699 + k, 1472));
         SAME(tip.sockets[k].held >= TIP_SHARE_PACKETS, true);
     }
@@ -1302,7 +1379,7 @@ static const struct {
              {"acks", acks}, {"old_numbers", old_numbers}, {"blind", blind}, {"urgent", urgent}, {"window", window}, {"their_window", their_window_},
              {"nagle", nagle}, {"lost", lost}, {"keepalive", keepalive}, {"no_memory", no_memory}, {"share", share}, {"fair", fair}, {"lent_blocks", lent_blocks},
              {"last_block", last_block}, {"small_datagrams", small_datagrams},
-             {"udp", udp}, {"udp_filters", udp_filters}, {"nets", nets}, {"arp", arp}, {"below", below}, {"address", address}};
+             {"inserted", inserted}, {"broken", broken}, {"udp", udp}, {"udp_filters", udp_filters}, {"nets", nets}, {"arp", arp}, {"below", below}, {"address", address}};
 
 int main(int n, char **a) {
     setvbuf(stdout, NULL, _IOLBF, 0);

@@ -18,19 +18,15 @@ enum {
 enum { TLS_ALERT = 21, TLS_HANDSHAKE = 22, TLS_DATA = 23 };  // types of records
 enum { TLS_CLOSE_NOTIFY = 0, TLS_NO_RENEGOTIATION = 100 };   // alerts
 
-typedef union {  // of one direction
-    const br_sslrec_out_class *out;
-    br_sslrec_gcm_context gcm;
-    br_sslrec_chapol_context chapol;
+typedef struct {  // of one direction. All that a connection needs while nothing moves
+    uint64_t number;  // of the next record
+    uint8_t key[32], iv[12];
+    uint8_t aes_bytes;  // 16 or 32 = AES-GCM with such a key, 0 = ChaCha20
 } tls_keys_t;
 
-typedef struct {
-    tls_keys_t keys;
-    bool gcm;
-    uint8_t stage, type;
-    uint8_t have;         // bytes in part
-    uint8_t part[16];     // header, explicit nonce or tag, until all of it is there
-    uint16_t text, done;  // bytes of text in this record, and how many of them are decrypted
+typedef struct {  // a record in work
+    uint16_t text, done;  // bytes of text, and how many of them are through
+    uint8_t type;
     uint8_t nonce[12];
     union {
         struct {
@@ -38,6 +34,14 @@ typedef struct {
         } ghash;
         crypto_poly1305_ctx poly;
     };
+} tls_work_t;
+
+typedef struct {
+    tls_keys_t keys;
+    tls_work_t work;
+    uint8_t stage;
+    uint8_t have;         // bytes in part
+    uint8_t part[16];     // header, explicit nonce or tag, until all of it is there
     uint8_t control[TLS_CONTROL_MAX];
     int error;  // BR_ERR_...
 } tls_reader_t;
@@ -53,9 +57,17 @@ typedef enum {
 
 // With BR_SSL_SENDAPP in the state of the engine: both directions have their keys, and nothing waits to be sent
 void tls_record_keys(tls_reader_t *reader, tls_keys_t *writer, const br_ssl_engine_context *engine);
+void tls_record_forget(void);  // when a connection is over: there is a copy of the keys used last
 
 // Takes some of the received bytes, *bytes says how many. Not more than `room` bytes of text
 tls_found_t tls_reader_take(tls_reader_t *r, uint8_t *data, uint32_t *bytes, uint32_t room);
 
 // Makes a record of the text, in place. Returns where it starts; *bytes changes to its length
 uint8_t *tls_seal(tls_keys_t *k, int type, uint8_t *text, size_t *bytes);
+
+// The same in parts: what stands before the text, each part of the text in place, and the tag after it.
+// One record at a time over all connections
+uint32_t tls_before(const tls_keys_t *k);  // bytes before the text, at most TLS_BEFORE
+void tls_seal_begin(tls_keys_t *k, int type, uint32_t text, uint8_t *before);
+void tls_seal_text(const tls_keys_t *k, uint8_t *data, uint32_t n);
+void tls_seal_end(const tls_keys_t *k, uint8_t tag[TLS_AFTER]);

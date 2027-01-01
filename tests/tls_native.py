@@ -1,4 +1,5 @@
-"""Tests the record layer of modules/net/tls on this PC, without a board: python tests/tls_native.py.
+"""Tests the record layer of modules/net/tls on this PC, without a board: python tests/tls_native.py. tls_words.c has the
+way from the Pico into the blocks of the chip.
 
 The records come from the Python package cryptography. Needs a C compiler with AddressSanitizer, and BEARSSL_PATH."""
 
@@ -22,14 +23,18 @@ WHOLE = 1 << 20
 
 
 def setUpModule():
-    global folder, program
+    global folder, program, words
     folder = tempfile.TemporaryDirectory()
-    program = Path(folder.name) / "tls_native"
+    program, words = Path(folder.name) / "tls_native", Path(folder.name) / "tls_words"
     bear, net = Path(os.environ["BEARSSL_PATH"]), ROOT / "modules/net"
     flags = ["-g", "-O1", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", f"-I{bear}/inc", f"-I{bear}/src",
              f"-I{net}/tls", f"-I{net}/crypto"]
     strict = ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter"]
     ours = [ROOT / "tests/tls_native.c", net / "tls/tls_record.c"]
+    tight = [*strict, "-Wno-sign-compare", "-Wno-missing-field-initializers", "-Wno-unused-function", "-Wno-unused-variable",
+             "-Wno-pointer-to-int-cast", "-DTIP_ASKERS=2", "-DTIP_SHARE_PARTS=2", "-DCYW_NET_TIGHT", "-DCYW_NET_TLS", f"-I{net}",
+             f"-I{net}/tcpip", *(f"-I{ROOT}/tests/{f}" for f in ("tls/pc", "tcpip/chip", "pc"))]
+    sealed = [ROOT / "tests/tls_words.c", net / "places.c", net / "tls/tls_put.c", net / "tcpip/pool.c"]
     theirs = [net / "crypto/monocypher.c", *(bear / "src" / f for f in (
         "ssl/ssl_rec_gcm.c", "ssl/ssl_rec_chapol.c", "symcipher/aes_big_ctr.c", "symcipher/aes_big_enc.c",
         "symcipher/aes_common.c", "symcipher/chacha20_ct.c", "symcipher/poly1305_ctmul.c", "hash/ghash_ctmul.c",
@@ -42,8 +47,10 @@ def setUpModule():
         return to
 
     with concurrent.futures.ThreadPoolExecutor() as pool:
-        objects = list(pool.map(compile, [(f, strict) for f in ours] + [(f, []) for f in theirs]))
-    subprocess.run(["cc", "-fsanitize=address,undefined", *objects, "-o", program], check=True)
+        objects = list(pool.map(compile, [(f, strict) for f in ours] + [(f, []) for f in theirs] + [(f, tight) for f in sealed]))
+    both = objects[1:-len(sealed)]
+    for to, more in (program, objects[:1]), (words, objects[-len(sealed):]):
+        subprocess.run(["cc", "-fsanitize=address,undefined", *both, *more, "-o", to], check=True)
 
 
 def tearDownModule():
@@ -111,6 +118,13 @@ class Case(unittest.TestCase):
 
     def each(self):
         return [Keys(kind, self.rng) for kind in self.kinds]
+
+
+class Together(unittest.TestCase):
+    def test_pico_writes_while_the_chip_seals(self):
+        """With CYW_NET_TIGHT: a word of 4 bytes may not belong to both"""
+        p = subprocess.run([words], capture_output=True, text=True)
+        self.assertEqual((p.returncode, p.stdout), (0, "ok\n"), p.stderr)
 
 
 class Good(Case):

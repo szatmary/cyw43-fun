@@ -6,7 +6,7 @@
 #include "pico/time.h"
 #include "cyw_net_chip.h"  // made from chip/net.c
 
-enum { NET_BYTES, NET_MQTT, NET_HOMEKIT, NET_ESPHOME };
+enum { NET_BYTES, NET_MQTT, NET_MQTT_ENDS, NET_HOMEKIT, NET_ESPHOME };  // ENDS: closed, but mqtt/mqtt.c still has it
 enum { HTTP_NONE, HTTP_LISTENS, HTTP_WAITS, HTTP_OPEN };  // WAITS: http/http.c has it, the application does not know it
 
 typedef struct {
@@ -17,6 +17,9 @@ typedef struct {
     uint8_t http;            // HTTP_LISTENS ...
     bool spare;              // as in net_control_t
     uint32_t rx_out, tx_in;  // as in net_control_t
+#ifdef CYW_NET_MQTT
+    uint32_t whole;
+#endif
     uint32_t rx_timeout_ms, tx_timeout_ms;  // 0 = none
 #ifdef CYW_NET_TIGHT
     net_places_t places;     // copies of those in the chip that are still of use
@@ -27,6 +30,8 @@ typedef struct {
     } lists[2];
 #endif
 #ifdef CYW_NET_TLS
+    uint8_t head;            // CYW_NET_TIGHT: head_bytes of net_status_t
+    uint16_t record;         // bytes of text in the record that begins at tx_in
     uint8_t hold;            // + 1, its holding buffer; 0 = none
     uint16_t held, held_at;  // what the application has not read there, and where that starts. It is before rx_out
 #endif
@@ -42,16 +47,25 @@ int net_errno(int net_error);
 int net_outcome(int bus, int result);   // of a call of the chip: bus = error of the call itself
 bool net_valid(int fd);
 int net_key(const char *name, const char *password, char key[65]);  // for the firmware. "" = open network
-// What the chip knows of sockets. Also does what has to be done meanwhile for TLS and HTTP
+// What the chip knows of sockets. Also does what has to be done meanwhile for TLS, HTTP and MQTT
 int net_look(int fd, net_status_t *s);
 int net_look_at(int first, int count, net_status_t *s);
-int net_tell(int fd);                   // rx_out, tx_in and spare to the chip
+int net_tell(int fd);                   // the numbers of net_control_t to the chip
 uint32_t net_readable(int fd, const net_status_t *s);  // bytes of TCP for net_recv_stream()
 int net_recv_stream(int fd, const net_status_t *s, void *data, size_t bytes, int flags);
 uint32_t net_room(int fd, const net_status_t *s);  // so many bytes can be written now
 bool net_want(int fd, uint32_t bytes);  // room for so many is needed soon. True = net_tell() has to follow
 void net_ring_read(int fd, uint32_t count, void *to, uint32_t n);
 void net_ring_write(int fd, uint32_t count, const void *from, uint32_t n);
+#ifdef CYW_NET_TIGHT  // what the chip has is not ours any more, and it gives room in small parts
+static inline uint32_t net_unacked(int fd, const net_status_t *s) { return 0; }
+static inline bool net_room_grows(uint32_t room) { return false; }
+#else
+static inline uint32_t net_unacked(int fd, const net_status_t *s) { return net_fds[fd].tx_in - s->tx_out; }
+static inline bool net_room_grows(uint32_t room) { return room < CYW_NET_TX_BYTES; }  // when more is acknowledged
+#endif
+void net_put(int fd, const void *data, uint32_t n);  // the next bytes to send, at most net_room(). net_tell() has to follow
+void net_put_end(int fd);  // tx_in is at the end of it then. net_tell() does that too
 #ifdef CYW_NET_TIGHT  // places.c: the same functions without rings
 void net_places_begin(int fd);          // rx_out and tx_in are new
 void net_places_used(int fd);           // they have moved
@@ -78,7 +92,13 @@ int net_tls_name(int fd, const char *name, uint32_t bytes);
 int net_tls_serve(void);  // answers the question of a handshake for a root, if there is one
 int net_tls_collect(int fd, const net_status_t *s);  // makes room in the ring while a record is not complete
 uint32_t net_tls_held(int fd);
+// CYW_NET_TIGHT, for sockets with `head`
+void net_tls_put(int fd, const void *data, uint32_t n);
+void net_tls_end(int fd);                       // the chip can have the record now
+uint32_t net_tls_room(int fd, uint32_t bytes);  // for text in so many bytes from tx_in on
+uint32_t net_tls_size(int fd, uint32_t text);   // what they need from there on
 uint32_t net_tls_read(int fd, void *to, uint32_t n, bool peek);  // gives how many of n bytes were held
+void net_tls_forget(int fd);  // what is held
 #else
 enum { NET_HAS_TLS = 0 };
 static inline int net_tls_name(int fd, const char *name, uint32_t bytes) {
@@ -96,12 +116,17 @@ static inline uint32_t net_tls_held(int fd) {
 static inline uint32_t net_tls_read(int fd, void *to, uint32_t n, bool peek) {
     return 0;
 }
+static inline void net_tls_forget(int fd) {}
 #endif
+
+// Protocols on the Pico, others.c
+int net_round(int first, int count, const net_status_t *s);  // for the sockets in s
+int net_others(void);  // the same for all, but not each time
+uint32_t net_watched_ms(void);  // the clock for their time limits. Pauses without a call hardly count
 
 // HTTP, http/http.c. These stand for the calls of cyw_net.h
 #ifdef CYW_NET_HTTP
-int net_http_round(int first, int count, const net_status_t *s);  // for the sockets in s
-int net_http_others(void);  // the same for all, but not each time
+int net_http_round(int first, int count, const net_status_t *s);
 int net_http_recv(int fd, void *data, size_t bytes, int flags);
 int net_http_send(int fd, const void *data, size_t bytes, int flags);
 int net_http_end(int fd);
@@ -114,10 +139,25 @@ short net_http_events(int fd, const net_status_t *s);
 static inline int net_http_round(int first, int count, const net_status_t *s) {
     return 0;
 }
-static inline int net_http_others(void) {
+#define HTTP_HAS(fd, call)
+#endif
+
+// MQTT, mqtt/mqtt.c
+static inline bool net_is_mqtt(int fd) {
+    return net_fds[fd].records == NET_MQTT || net_fds[fd].records == NET_MQTT_ENDS;
+}
+#ifdef CYW_NET_MQTT
+int net_mqtt_round(int first, int count, const net_status_t *s);
+int net_mqtt_close(int fd);
+short net_mqtt_events(int fd, const net_status_t *s);
+#define MQTT_HAS(fd, call)  \
+    if (net_is_mqtt(fd))    \
+        return call
+#else
+static inline int net_mqtt_round(int first, int count, const net_status_t *s) {
     return 0;
 }
-#define HTTP_HAS(fd, call)
+#define MQTT_HAS(fd, call)
 #endif
 
 // For tests: hears every event of the Wi-Fi firmware, in the interrupt of the driver. NULL = nobody

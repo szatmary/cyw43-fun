@@ -19,7 +19,6 @@ _Static_assert(HTTP_HEAD_MAX <= RING_BYTES, "HTTP_HEAD_MAX is at most 8192");
 enum {
     AROUND = 16,           // more than stands before the bytes of a chunk
     HEAD_BYTES = HTTP_OWN_MAX + AROUND,  // of a reply, without the texts of the application
-    OTHERS_US = 1000,      // a call that waits for one socket looks at the others this often
 };
 
 typedef struct {
@@ -91,7 +90,15 @@ static int receive(int fd, const net_status_t *s) {
 }
 
 static uint32_t room_of(int fd, const net_status_t *s) {
-    return s->state == NET_CONNECTED ? CYW_NET_TX_BYTES - (net_fds[fd].tx_in - s->tx_out) : 0;
+    return s->state == NET_CONNECTED ? net_room(fd, s) : 0;
+}
+
+// Without it tell() has to follow: the chip may give more room only to those who want it
+static bool room_for(int fd, const net_status_t *s, uint32_t bytes) {
+    bool enough = room_of(fd, s) >= bytes;
+    if (!enough && s->state == NET_CONNECTED)
+        conns[fd].untold |= net_want(fd, bytes);
+    return enough;
 }
 
 // Gives the engine n bytes to send, and the chip what it makes of them. Returns how many of them it took. What begins a
@@ -102,11 +109,12 @@ static uint32_t transmit(int fd, const net_status_t *s, const char *data, uint32
         uint32_t room = room_of(fd, s), most = c->http.left ? room : MAX(room, AROUND) - AROUND;
         http_piece_t p = http_conn_tx(&c->http, MIN(n - done, most));
         uint32_t k = p.kind == HTTP_PIECE_DROP ? p.bytes : MIN(p.bytes, room);
-        if (!k)
+        if (!k) {
+            room_for(fd, s, AROUND + MAX(n - done, 1));
             return done;
+        }
         if (p.kind != HTTP_PIECE_DROP) {
-            net_ring_write(fd, net_fds[fd].tx_in, p.kind == HTTP_PIECE_OWN ? p.data : data + done, k);
-            net_fds[fd].tx_in += k;
+            net_put(fd, p.kind == HTTP_PIECE_OWN ? p.data : data + done, k);
             c->untold = true;
         }
         http_conn_tx_done(&c->http, k);
@@ -129,7 +137,7 @@ static int end_of_round(int fd, const net_status_t *s) {
     c->http.progress |= s->tx_out != c->taken || s->state == NET_CONNECTS;
     c->http.refused = s->state == NET_CONNECTED && room_of(fd, s) <= AROUND;
     c->taken = s->tx_out;
-    switch (http_conn_poll(&c->http, to_ms_since_boot(get_absolute_time()), c->rx.end - c->read < RING_BYTES)) {
+    switch (http_conn_poll(&c->http, net_watched_ms(), c->rx.end - c->read < RING_BYTES)) {
     case HTTP_GO:
         break;
     case HTTP_END:
@@ -183,7 +191,7 @@ static int adopt(int fd, const net_status_t *s) {
         return net_fail(EIO);
     begin(fd);
     conns[fd].listener = listener + 1;
-    http_conn_serve(&conns[fd].http, to_ms_since_boot(get_absolute_time()));
+    http_conn_serve(&conns[fd].http, net_watched_ms());
     return 0;
 }
 
@@ -201,19 +209,6 @@ int net_http_round(int first, int count, const net_status_t *s) {
             return -1;
     }
     return 0;
-}
-
-int net_http_others(void) {
-    static uint32_t last;
-    uint32_t now = time_us_32();
-    bool any = false;
-    for (int i = 0; i < CYW_NET_SOCKETS; i++)
-        any |= net_fds[i].open && net_fds[i].http;
-    if (!any || now - last < OTHERS_US)
-        return 0;
-    last = now;
-    net_status_t all[CYW_NET_SOCKETS];
-    return net_look_at(0, CYW_NET_SOCKETS, all);
 }
 
 // ---- Calls of cyw_net.h for these sockets -------------------------------------------------------
@@ -399,7 +394,7 @@ int http_open(const char *method, const char *url, const char *headers, int32_t 
         return close_with(fd, errno);
     conn_t *c = &conns[fd];
     begin(fd);
-    if (http_conn_request(&c->http, to_ms_since_boot(get_absolute_time()), method, length, no_slash + u.path_bytes,
+    if (http_conn_request(&c->http, net_watched_ms(), method, length, no_slash + u.path_bytes,
                           u.host_bytes, agent_bytes + header_bytes))
         return close_with(fd, EINVAL);
     add_text(c, "/", no_slash);
@@ -491,8 +486,10 @@ int http_reply(int fd, int status, const char *type, int32_t length, const char 
             return -1;
         if (c->over)
             return net_fail(error_of(c) ? error_of(c) : EPIPE);
-        if (HEAD_BYTES + type_bytes + header_bytes <= room_of(fd, &s))
+        if (room_for(fd, &s, HEAD_BYTES + type_bytes + header_bytes))
             break;
+        if (tell(fd))
+            return -1;
         if (net_fds[fd].nonblocking)
             return net_fail(EAGAIN);
         if (net_wait_more(&w, EAGAIN))

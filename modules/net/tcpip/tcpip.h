@@ -5,6 +5,7 @@
 //   tcp.c   TCP
 //   dhcp.c  asks for an address
 //   dns.c   asks for the address of a name
+//   time.c  asks for the time of day
 //   pool.c  who gets how much of the shared memory
 // Received data stays in the packet in which it came. ../TIGHT.md has the design, and where this differs from the RFCs.
 #pragma once
@@ -18,20 +19,20 @@
 #ifndef TIP_NETS
 #define TIP_NETS      1     // 2 with an access point next to the station
 #endif
-#ifndef TIP_PACKETS
-#define TIP_PACKETS   16    // received ones that may wait for their reader, of all sockets together
+#ifndef TIP_LENT            // 0 = the radio receives into our blocks. Else its packets are lent to us, and so many of them may
+#define TIP_LENT      0     // wait for their reader, of all sockets together
 #endif
-#ifndef TIP_WINDOW
-#define TIP_WINDOW    6     // the most of them that one connection gets, at most 44
-#endif
-#ifndef TIP_BLOCK
-#define TIP_BLOCK     512   // bytes of a block with data to send
+#ifndef TIP_RADIO
+#define TIP_RADIO     (TIP_LENT ? 0 : 4)  // blocks that are always there for frames that come in
 #endif
 #ifndef TIP_BLOCKS
-#define TIP_BLOCKS    24    // of all sockets together
+#define TIP_BLOCKS    (TIP_LENT ? 10 : 32)  // of 1600 bytes: everything that waits for something, of all sockets together
+#endif
+#ifndef TIP_WINDOW
+#define TIP_WINDOW    6     // the most received packets that one connection gets, at most 44
 #endif
 #ifndef TIP_SENDING
-#define TIP_SENDING   16    // the most of them that one socket gets
+#define TIP_SENDING   16    // the most blocks and parts with data to send that one socket gets
 #endif
 #ifndef TIP_HALF_OPEN
 #define TIP_HALF_OPEN 4     // requests for connections that we remember. More of them get a cookie
@@ -42,18 +43,33 @@
 #ifndef TIP_ARP
 #define TIP_ARP       8
 #endif
+#ifndef TIP_SHARE_PARTS
+#define TIP_SHARE_PARTS 1   // of blocks, to send: each socket can always have so many, whatever the others do
+#endif
+#ifndef TIP_ASKERS
+#define TIP_ASKERS    1     // who can ask for a name at the same time. time.c needs 2
+#endif
 
 enum {
     TIP_MSS = 1460,
     TIP_HEADERS = 54,         // Ethernet, IP and TCP
     TIP_UDP_HEADERS = 42,
     TIP_DATAGRAM = 1472,
-    // Each socket can always have so much, whatever the others do
-    TIP_SHARE_PACKETS = TIP_PACKETS >= 3 * TIP_SOCKETS ? 2 : 1,
-    TIP_SHARE_BLOCKS = 1,
+    TIP_INSERT = 32,
+    // A block takes one frame with all that the radio has around it. To send, it can be cut into parts
+    TIP_BLOCK_BYTES = 1600,
+    TIP_PARTS = 3,
+    TIP_PART_BYTES = 528,
+    TIP_PART = TIP_PART_BYTES - 16,  // for data
+    TIP_WHOLE = TIP_PARTS * TIP_PART_BYTES - 16,
+    // Each socket can always have so many packets, whatever the others do
+    TIP_SHARE_SENDING = (TIP_SOCKETS * TIP_SHARE_PARTS + TIP_PARTS - 1) / TIP_PARTS,  // blocks for the shares of all
+    TIP_TO_RECEIVE = TIP_LENT ? TIP_LENT : TIP_BLOCKS - TIP_RADIO - TIP_SHARE_SENDING,
+    TIP_SHARE_PACKETS = TIP_TO_RECEIVE >= 3 * TIP_SOCKETS ? 2 : 1,
 };
-_Static_assert(TIP_PACKETS >= TIP_SOCKETS && TIP_BLOCKS >= TIP_SOCKETS, "there must be a share for each socket");
-_Static_assert(TIP_WINDOW >= 2 && TIP_WINDOW <= 44 && TIP_SENDING >= TIP_SHARE_BLOCKS, "");
+_Static_assert(TIP_BLOCKS > TIP_RADIO + TIP_SHARE_SENDING + (TIP_LENT ? 0 : TIP_SOCKETS * TIP_SHARE_PACKETS) &&
+               (!TIP_LENT || TIP_LENT >= TIP_SOCKETS), "there must be a share for each socket, and one block more");
+_Static_assert(TIP_WINDOW >= 2 && TIP_WINDOW <= 44 && TIP_SENDING >= TIP_SHARE_PARTS, "");
 
 // Addresses are in network byte order, ports in that of the host. Differences of sequence numbers and times are signed
 typedef struct {
@@ -70,7 +86,7 @@ typedef struct {
 // Received data, in its packet where the headers were
 typedef struct tip_piece {
     struct tip_piece *next;
-    void *packet;            // for tip_packet_free(). NULL = the next piece is in the same one
+    void *packet;            // or block. NULL = the next piece is in the same one
     union {
         uint32_t seq;        // TCP
         uint32_t ip;         // UDP: where it is from
@@ -84,10 +100,15 @@ static inline uint8_t *tip_piece_data(const tip_piece_t *p) {
     return (uint8_t *)p + p->start;
 }
 
-typedef struct tip_block {  // data to send
-    struct tip_block *next;
+typedef struct tip_out {  // data to send, in a block or a part of one
+    struct tip_out *next;
     uint16_t start, bytes;
-    uint8_t data[TIP_BLOCK];
+    uint16_t size;        // TIP_PART or TIP_WHOLE
+    _Alignas(4) uint8_t data[];
+} tip_out_t;
+typedef union tip_block {
+    union tip_block *next;  // while it is free
+    _Alignas(16) uint8_t bytes[TIP_BLOCK_BYTES];
 } tip_block_t;
 
 typedef enum {
@@ -135,9 +156,13 @@ typedef struct {
     uint32_t timer;          // when the timer runs out
     uint32_t stuck_at;       // since then there is no progress
     uint16_t rtt, rtt_var, rto;  // ms; rtt * 8 and rtt_var * 4. rtt 0 = not known
-    uint8_t sending;         // blocks in use
-    uint8_t held;            // packets in use
-    tip_block_t *tx;
+    uint8_t sending;         // how many are in tx
+    uint16_t parts;          // what they take, a whole block counts as TIP_PARTS
+    uint8_t held;            // packets or blocks with received data
+    tip_out_t *tx;
+    // From tip_insert(), what is not acknowledged of it. It stands between the bytes of the blocks
+    uint32_t insert_at;
+    uint8_t inserted, insert[TIP_INSERT];
     // Receiving
     uint32_t rcv_nxt, rcv_adv;  // rcv_adv: end of the window we told them
     uint32_t end_at;
@@ -175,7 +200,10 @@ typedef struct {
     tip_wait_t waits[TIP_WAITS];
     tip_arp_t arp[TIP_ARP];
     tip_net_t nets[TIP_NETS];
-    tip_block_t *free_blocks;
+    tip_block_t *free_list;
+    volatile uint32_t free;   // blocks there. The radio can take them at any time
+    uint32_t out, free_parts;  // blocks for sending, and the parts of them that are free
+    uint8_t used_parts[TIP_BLOCKS];  // a bit for each
     uint32_t now;         // ms, written by the main loop
     uint32_t timeouts, fast;  // segments sent again: by the timer, and because later ones arrived
     uint32_t no_room;         // received packets with data for which there was no memory
@@ -193,9 +221,13 @@ void tip_start(void);
 // In every round of the main loop: write tip.now, then tip_input() for what has arrived, then this, which looks at the
 // timers and sends what can be sent
 void tip_round(void);
-// A frame from the network. True = it is kept, and tip_packet_free(packet) follows when its data was read. `room`
-// bytes after the frame belong to the packet too. The frame must start 2 bytes before a multiple of 4 and is changed
+// A frame from the network. True = it is kept. With TIP_LENT tip_packet_free(packet) follows when its data was read,
+// else the packet is a block from tip_block_take(). `room` bytes after the frame belong to the packet too. The frame must
+// start 2 bytes before a multiple of 4 and is changed
 bool tip_input(uint32_t net, uint8_t *frame, uint32_t bytes, uint32_t room, void *packet);
+// For the radio, also in an interrupt. There is always one if it has less than TIP_RADIO. NULL = none
+void *tip_block_take(void);
+void tip_block_give(void *block);  // if tip_input() has not kept it
 void tip_address(uint32_t net, uint32_t ip, uint32_t mask, uint32_t gateway);  // ip 0 = the network is gone
 
 // For a free socket. Port 0 = any. reuse: also a port with connections, but not one on which another socket listens
@@ -205,16 +237,25 @@ bool tip_connect(tip_socket_t *s, uint32_t ip, uint16_t port);  // false = no su
 void tip_end(tip_socket_t *s);     // no more data to send
 void tip_close(tip_socket_t *s);   // the same, and nobody reads. What is to be sent still goes out
 void tip_abort(tip_socket_t *s);   // resets the connection, and frees the socket
+void tip_break(tip_socket_t *s);   // resets it, and what was received can still be read: TIP_OVER with TIP_RESET
 // The data is in s->rx, with s->rx->bytes at tip_piece_data(). Gives `bytes` of it back
 void tip_read(tip_socket_t *s, uint32_t bytes);
 void tip_read_datagram(tip_socket_t *s);  // the first one
 
-// Data to send: where the next bytes go, and how many fit there. 0 = not now
+// Data to send: where the next bytes go, and how many fit there. Before, *bytes says how many there are. 0 = not now
 uint8_t *tip_space(tip_socket_t *s, uint32_t *bytes);
 void tip_written(tip_socket_t *s, uint32_t bytes);  // so many of them are there
-// Or one more empty block of TIP_BLOCK bytes, before the last one is full. NULL = not now. The data goes in this order
-uint8_t *tip_grant(tip_socket_t *s);
-bool tip_may_send(const tip_socket_t *s, uint32_t blocks);  // so many calls of tip_grant() will work
+// Or one more empty place, before the last one is full: TIP_WHOLE bytes if more than TIP_PART are wanted and there is enough,
+// else TIP_PART. NULL = not now. The data goes in this order
+uint8_t *tip_grant(tip_socket_t *s, uint32_t wanted, uint32_t *bytes);
+bool tip_may_send(const tip_socket_t *s, uint32_t wanted);  // tip_grant() will give room for so many, at most 1472
+
+// The byte `at` bytes behind what tip_written() knows, and how many follow it there: for data that is changed in its place
+// before that. Only what was written, or is in granted blocks
+uint8_t *tip_ahead(const tip_socket_t *s, uint32_t at, uint32_t *bytes);
+// At most TIP_INSERT bytes after all that tip_written() knows, also when somebody else writes into the blocks. They are
+// copied. False = the last ones are not acknowledged yet
+bool tip_insert(tip_socket_t *s, const void *data, uint32_t bytes);
 
 typedef enum { TIP_SENT, TIP_LATER, TIP_NO_HOST } tip_sent_t;
 // The first `bytes` in the blocks of s as one datagram. TIP_LATER: ask again in the next round
@@ -223,7 +264,7 @@ tip_sent_t tip_send_datagram(tip_socket_t *s, uint32_t ip, uint16_t port, uint32
 uint8_t *tip_datagram_new(const tip_ends_t *e, uint32_t bytes, tip_sent_t *why);
 bool tip_datagram_go(const tip_ends_t *e, uint32_t bytes, uint32_t ttl);
 
-// ---- Services (dhcp.c, dns.c) --------------------------------------------------------------------
+// ---- Services (dhcp.c, dns.c, time.c) ------------------------------------------------------------
 
 typedef struct {
     uint32_t ip, mask, gateway, dns[2];  // 0 = none
@@ -237,18 +278,31 @@ bool tip_dhcp_in(const tip_ends_t *e, const uint8_t *data, uint32_t bytes);
 
 typedef enum { TIP_NAME_IDLE, TIP_NAME_WAITS, TIP_NAME_FOUND, TIP_NAME_UNKNOWN, TIP_NAME_NO_ANSWER } tip_name_t;
 void tip_dns_servers(const uint32_t ip[2]);
-void tip_dns_ask(const char *name);  // one at a time: the last one counts. At most 127 letters, with .local by multicast
-tip_name_t tip_dns_answer(uint32_t *ip);
+// who: below TIP_ASKERS, each has one question: the last one. At most 127 letters, with .local by multicast
+void tip_dns_ask(uint32_t who, const char *name);
+tip_name_t tip_dns_answer(uint32_t who, uint32_t *ip);
 void tip_dns_round(void);
 bool tip_dns_in(const tip_ends_t *e, const uint8_t *data, uint32_t bytes);
+
+// SNTP. It asks for its name with tip_dns_ask(1, ...)
+void tip_time_ask(const char *server);  // there is a network: asks now, and then every hour. The name must stay
+void tip_time_round(void);
+bool tip_time_in(const tip_ends_t *e, const uint8_t *data, uint32_t bytes);
 
 // ---- What the platform has -----------------------------------------------------------------------
 
 void tip_leased(const tip_lease_t *lease);  // by tip_dhcp_round() and tip_dhcp_in(). ip 0 = it is not ours any more
 
+void tip_time_is(uint32_t seconds);         // by tip_time_in(): Unix time
+
 uint8_t *tip_frame_new(uint32_t bytes);   // one at a time, 2 bytes before a multiple of 4. NULL = not now
 bool tip_frame_send(uint32_t net);        // the one from tip_frame_new(). False = it got lost
+void tip_frame_back(uint32_t net, uint8_t *frame, uint32_t bytes);  // sends a received one that was changed in its place
+#if TIP_LENT
 void tip_packet_free(void *packet);
+#endif
+uint32_t tip_lock(void);                  // no interrupt may call tip_block_take() until tip_unlock()
+void tip_unlock(uint32_t was);
 uint32_t net_random(void);
 uint32_t net_hash(const uint32_t x[4]);   // with a secret, that nobody else can calculate. For RFC 6528
 // A socket for a new connection to this listener, or NULL. tip_wants() says before if there would be one

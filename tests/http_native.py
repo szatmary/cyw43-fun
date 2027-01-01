@@ -1,6 +1,6 @@
 """Tests of modules/net/http on a PC: python tests/http_native.py. Needs a C compiler with sanitizers.
 
-It works here on the sockets of the PC in place of those of the chip, see tests/http/driver.c.
+It works here on the sockets of the PC in place of those of the chip, see tests/pc/driver.c.
 """
 
 import concurrent.futures
@@ -21,7 +21,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 HTTP = ROOT / "modules/net/http"
-INCLUDES = [f"-I{ROOT / 'tests/http'}", f"-I{ROOT / 'modules/net'}", f"-I{HTTP}"]
+PC = ROOT / "tests/pc"
+INCLUDES = [f"-I{PC}", f"-I{ROOT / 'modules/net'}", f"-I{HTTP}"]
 MS = dict(IDLE=2000, REQUEST=3000, STALL=2500, LINGER=300)  # shorter than normal, but enough for a busy PC
 HEAD_MAX = 2048
 BIG = bytes((i * 7 + i // 251) & 255 for i in range(100000))
@@ -38,15 +39,15 @@ def setUpModule():
     flags += [f"-DHTTP_{name}_MS={ms}" for name, ms in MS.items()]
     flags += ["-DCYW_NET_HTTP=1", "-DCYW_NET_SOCKETS=5", "-DCYW_NET_RX_BYTES=4096"]
     test = ROOT / "tests/http"
-    common = [str(p) for p in HTTP.glob("*.c")]
+    common = [str(p) for p in [*HTTP.glob("*.c"), *PC.glob("*.c"), ROOT / "modules/net/others.c", ROOT / "modules/net/chip/ping.c"]]
 
     def make(name, *files):
         subprocess.run(["cc", *flags, *(str(test / f) for f in files), *common, "-o", str(build / name)], check=True)
 
     with concurrent.futures.ThreadPoolExecutor() as pool:
         for job in [
-            pool.submit(make, "program", "program.c", "driver.c", "os.c"),
-            pool.submit(make, "fuzz", "fuzz.c", "driver.c", "os.c"),
+            pool.submit(make, "program", "program.c"),
+            pool.submit(make, "fuzz", "fuzz.c"),
         ]:
             job.result()
 
@@ -94,6 +95,23 @@ class Server(unittest.TestCase):
         s = self.connect()
         s.sendall(data)
         return read_all(s)
+
+    def until_broken(self, data):
+        """Everything the server sends for these bytes until it ends or resets the connection. macOS loses a reset now and
+        then, 3 of 1528 when many come fast. The server's side is gone then too, and answers more bytes with another one."""
+        s, got = self.connect(), b""
+        s.settimeout(1)
+        with contextlib.suppress(ConnectionError):
+            s.sendall(data)
+            for _ in range(5):
+                try:
+                    while part := s.recv(65536):
+                        got += part
+                    return got
+                except TimeoutError:
+                    s.sendall(b"\r\n")
+            self.fail("still open")
+        return got
 
     def status(self, data):
         return int(self.ask(data).split(b" ")[1])
@@ -177,8 +195,7 @@ class Server(unittest.TestCase):
         self.assertEqual(self.get(self.client(), "GET", "/wrong"), (200, b"refused"))
         self.assertEqual(self.get(self.client(), "GET", "/nothing")[0], 500)
         self.assertEqual(self.get(self.client(), "GET", "/much"), (200, b"hello"))
-        with self.assertRaises((http.client.IncompleteRead, ConnectionResetError)):
-            self.get(self.client(), "GET", "/little")
+        self.assertTrue(self.until_broken(b"GET /little HTTP/1.1\r\nHost: h\r\n\r\n").endswith(b"\r\n\r\nshort"))
 
     def test_body_limit(self):
         self.assertEqual(self.get(self.client(), "POST", "/echo", bytes(4999)), (200, bytes(4999)))
@@ -338,6 +355,31 @@ class Server(unittest.TestCase):
         body = self.connect()
         body.sendall(b"POST /echo HTTP/1.1\r\nHost: h\r\nContent-Length: 9\r\n\r\nabc")
         self.assertIn(b" 408 ", self.timed(body, MS["STALL"], MS["STALL"] + MS["LINGER"]))
+
+    def test_busy_server(self):
+        """While the program makes no calls the time of its clients does not run. Afterwards it does"""
+        busy = MS["REQUEST"] / 1000 + 1
+        p = subprocess.Popen([build / "program", "serve", str(int(busy * 1000))], stdout=subprocess.PIPE)
+        self.addCleanup(p.stdout.close)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        port = int(p.stdout.readline())
+
+        def connect(data):
+            s = socket.create_connection(("127.0.0.1", port), 10)
+            self.addCleanup(s.close)
+            s.sendall(data)
+            return s
+
+        end = b"Host: h\r\nConnection: close\r\n\r\n"
+        good, slow = connect(b"GET /hello HT"), connect(b"GET /hello HT")
+        self.assertIn(b" 200 ", read_all(connect(b"GET /hello HTTP/1.1\r\n" + end)))
+        time.sleep(busy + 0.3)
+        good.sendall(b"TP/1.1\r\n" + end)
+        self.assertIn(b" 200 ", read_all(good))
+        start, answer = time.monotonic(), read_all(slow)
+        self.assertIn(b" 408 ", answer)
+        self.assertLess(time.monotonic() - start, 3 * busy)
 
     def test_dripping_head(self):
         """Progress does not extend the time for the head."""
@@ -512,6 +554,12 @@ class Client(unittest.TestCase):
         self.assertLess(time.monotonic() - start, stall + 2)
         # Slow, but never silent for too long
         self.assertEqual(self.get(b"HTTP/1.1 200 OK\r\n\r\n", b"a", b"b", b"c", b"d", pause=0.4 * stall), (b"200 abcd", ""))
+
+    def test_busy_client(self):
+        busy = MS["STALL"] + 1000
+        with self.peer(b"HTTP/1.1 200 OK\r\n", b"Content-Length: 2\r\n\r\nok", pause=busy / 1000 + 0.5) as (port, _):
+            out, err = self.run_client("fetch", "GET", f"http://127.0.0.1:{port}/", "", 0, busy)
+        self.assertEqual((out[:6], out[-2:], err), (b"200 2\n", b"ok", ""))
 
     def test_early_reply(self):
         """A server that refuses a long body without reading it all."""

@@ -1,4 +1,4 @@
-// DHCP and DNS of modules/net/tcpip with a hand-made server. The answers also come damaged and cut off.
+// DHCP, DNS and SNTP of modules/net/tcpip with a hand-made server. The answers also come damaged and cut off.
 #include "peer.h"
 
 enum { SERVER = THEM, SECOND = 0x0300000a, GOT = 0x0700000a };
@@ -77,6 +77,7 @@ static void step(uint32_t ms) {
         tip_round();
         tip_dhcp_round();
         tip_dns_round();
+        tip_time_round();
     }
 }
 
@@ -159,7 +160,7 @@ static void begin_dns(const char *name) {
     begin_test();
     send_arp_answer(SERVER, their_mac);
     tip_dns_servers((uint32_t[2]){SERVER, SECOND});
-    tip_dns_ask(name);
+    tip_dns_ask(0, name);
     tip_dns_round();
     send_arp_answer(SERVER, their_mac);
     tip_dns_round();
@@ -193,7 +194,7 @@ static void dns_answer(uint32_t what, uint32_t from) {
 
 static tip_name_t name_is(uint32_t want) {
     uint32_t ip;
-    tip_name_t s = tip_dns_answer(&ip);
+    tip_name_t s = tip_dns_answer(0, &ip);
     if (s == TIP_NAME_FOUND)
         SAME(ip, want);
     return s;
@@ -210,10 +211,10 @@ static void dns(void) {
     dns_answer(ALIAS | ADDRESS, SERVER);
     SAME(name_is(0x04030201), TIP_NAME_FOUND);
     forget_sent();
-    tip_dns_ask("www.example.com");  // still known
+    tip_dns_ask(0, "www.example.com");  // still known
     SAME(name_is(0x04030201), TIP_NAME_FOUND);
     step(61000);
-    tip_dns_ask("www.example.com");
+    tip_dns_ask(0, "www.example.com");
     SAME(name_is(0), TIP_NAME_WAITS);
 
     begin_dns("no.example.com.");
@@ -249,8 +250,75 @@ static void dns(void) {
 
     begin_test();
     tip_dns_servers((uint32_t[2]){0, 0});
-    tip_dns_ask("b.c");
+    tip_dns_ask(0, "b.c");
     SAME(name_is(0), TIP_NAME_NO_ANSWER);
+}
+
+// ---- Time ----------------------------------------------------------------------------------------
+
+static uint32_t make_time(uint32_t seconds) {
+    uint32_t n;
+    const uint8_t *q = last_sent(&n);
+    memset(message, 0, 48);
+    message[0] = 0x24;
+    message[1] = 2;
+    memcpy(message + 24, q + 40, 8);
+    seconds = swap32(seconds + 2208988800u);
+    memcpy(message + 40, &seconds, 4);
+    return 48;
+}
+
+static void time_answer(uint32_t seconds) {
+    receive(f, datagram(f, message, 0x04030201, US, 123, sent_from_port(), make_time(seconds)));
+}
+
+static void begin_time(void) {
+    begin_dns("a.b");  // at the same time
+    unix_time = 0;
+    forget_sent();
+    tip_time_ask("time.x");
+    step(10);
+    dns_answer(ADDRESS, SERVER);
+    step(10);
+    send_arp_answer(GATEWAY, their_mac);
+    step(10);
+    SAME(sent_to(), 0x04030201);
+}
+
+static void time_of_day(void) {
+    uint32_t n;
+    begin_time();
+    SAME(name_is(0), TIP_NAME_WAITS);
+    last_sent(&n);
+    SAME(n, 48);
+    SAME(last_sent(&n)[0], 0x23);
+    make_time(5);
+    message[24] ^= 1;  // the answer to another question
+    receive(f, datagram(f, message, 0x04030201, US, 123, sent_from_port(), 48));
+    SAME(unix_time, 0);
+    time_answer(1800000000);
+    SAME(unix_time, 1800000000);
+    unix_time = 0;
+    time_answer(1800000001);  // only once
+    SAME(unix_time, 0);
+    step(20000);  // now nobody asks for a.b any more
+    tip_dns_servers((uint32_t[2]){0, 0});
+    forget_sent();
+    step(3500000);
+    SAME(datagrams(), 0);
+    while (!datagrams()) {
+        send_arp_answer(GATEWAY, their_mac);
+        step(10);
+    }
+    time_answer(2300000000u);  // after the count of NTP has started again
+    SAME(unix_time, 2300000000u);
+
+    begin_time();  // no answer: fewer and fewer questions, and the name again
+    forget_sent();
+    tip_dns_servers((uint32_t[2]){0, 0});
+    step(600000);
+    SAME(datagrams() >= 3 && datagrams() <= 12, true);
+    SAME(unix_time, 0);
 }
 
 // ---- Damaged answers -----------------------------------------------------------------------------
@@ -280,6 +348,7 @@ static void damaged(void) {
 int main(void) {
     dhcp();
     dns();
+    time_of_day();
     damaged();
     free(frame);
 }

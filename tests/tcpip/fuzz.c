@@ -122,11 +122,12 @@ static void call(void) {
     case 4:
     case 5:
     case 6:
+        n = 1 + chance(3000);
         if (stream && !s->end_wanted && tip_space(s, &n)) {
             n = 1 + chance(n);
             tip_written(s, n);
         } else if (s->state == TIP_DATAGRAMS && !s->sending && tip_space(s, &n)) {
-            tip_written(s, n = chance(n + 1));
+            tip_written(s, n = chance(least(n, 1472) + 1));
             if (tip_send_datagram(s, ips[chance(9)], 1 + chance(20), n) == TIP_LATER)
                 tip_sent_bytes(s, n);
             if (s->sending)

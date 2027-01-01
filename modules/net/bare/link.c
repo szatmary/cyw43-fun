@@ -8,7 +8,7 @@
 #include "../chip/loop.h"
 #include "../chip/link.h"
 #include "../tcpip/tcpip.h"
-enum { PACKETS = TIP_PACKETS + LINK_SPARE };
+enum { PACKETS = TIP_BLOCKS };
 #else
 #include "../chip/net.h"
 enum { PACKETS = 8 };
@@ -21,12 +21,10 @@ enum { PACKETS = 8 };
 #include "wpa.h"
 
 enum { HEAD = 24, LLC = 6, ETHERNET = 12 };  // the last without the type
-enum { LOOK_US = 10, FAST = 1, QUEUE = 32 };  // the shortest frames for us need an answer 42 us after they begin
+enum { LOOK_US = 10, FAST = 1, QUEUE = 64 };  // the shortest frames for us need an answer 42 us after they begin
 
 CYW_SHARED(link_count_t, radio);
 CYW_SHARED(link_joined_t, joined);
-static wmac_frame_t packets[PACKETS], *unused[PACKETS];  // the first `unused_count` of them
-static volatile uint32_t unused_count;
 static wmac_frame_t *volatile queue[QUEUE];  // those that have come
 static volatile uint32_t queue_in, queue_out;
 _Static_assert((int)QUEUE >= (int)PACKETS, "");
@@ -35,23 +33,43 @@ static uint32_t looked;     // cycles, end of the last look
 
 // ---- The radio ----------------------------------------------------------------------------------
 
-wmac_frame_t *mac_place(void) {
-    if (unused_count)
-        return unused[--unused_count];
-    radio.full++;
-    return NULL;
-}
+#ifdef CYW_NET_TIGHT  // in the blocks of ../tcpip/pool.c, which also gets back what net_input() has kept
+_Static_assert(sizeof(wmac_frame_t) <= TIP_BLOCK_BYTES, "");
+#define packet_new tip_block_take
+#define give_back tip_block_give
 
-void mac_take(wmac_frame_t *m) {
-    queue[queue_in % QUEUE] = m;
-    publish();
-    queue_in++;
+static void packets_begin(void) {}
+#else
+static wmac_frame_t packets[PACKETS], *unused[PACKETS];  // the first `unused_count` of them
+static volatile uint32_t unused_count;
+
+static wmac_frame_t *packet_new(void) {
+    return unused_count ? unused[--unused_count] : NULL;
 }
 
 static void give_back(wmac_frame_t *m) {
     uint32_t was = cyw_lock();
     unused[unused_count++] = m;
     cyw_unlock(was);
+}
+
+static void packets_begin(void) {
+    for (uint32_t i = 0; i < PACKETS; i++)
+        unused[i] = &packets[i];
+    unused_count = PACKETS;
+}
+#endif
+
+wmac_frame_t *mac_place(void) {
+    wmac_frame_t *m = packet_new();
+    radio.full += !m;
+    return m;
+}
+
+void mac_take(wmac_frame_t *m) {
+    queue[queue_in % QUEUE] = m;
+    publish();
+    queue_in++;
 }
 
 static uint32_t larger(uint32_t a, uint32_t b) {
@@ -113,15 +131,16 @@ bool radio_send(uint8_t *f, uint32_t bytes, bool fast) {  // false = the queue i
 static uint8_t out[WMAC_MOST] __attribute__((aligned(4)));
 static uint8_t *const ethernet_out = out + HEAD + CCMP_HEAD + LLC - ETHERNET;  // so the type and the data can stay there
 
-static bool send_ethernet(uint32_t bytes) {
+// It is changed, and needs room around it as there is in out[]
+static bool send_ethernet(uint8_t *ethernet, uint32_t bytes) {
     static const uint8_t llc[LLC] = {0xaa, 0xaa, 3};
-    uint8_t to[6];
+    uint8_t to[6], *f = ethernet - (ethernet_out - out);
     if (!join_up())
         return false;
-    memcpy(to, ethernet_out, 6);  // the places overlap
-    join_head(out, to);
-    memcpy(out + HEAD + CCMP_HEAD, llc, LLC);
-    return radio_send(out, ccmp_seal(out, LLC + bytes - ETHERNET), FAST);
+    memcpy(to, ethernet, 6);  // the places overlap
+    join_head(f, to);
+    memcpy(f + HEAD + CCMP_HEAD, llc, LLC);
+    return radio_send(f, ccmp_seal(f, LLC + bytes - ETHERNET), FAST);
 }
 
 #ifdef CYW_NET_TIGHT
@@ -133,11 +152,11 @@ uint8_t *link_frame(uint32_t bytes) {
 }
 
 bool link_send(void) {
-    return send_ethernet(out_bytes);
+    return send_ethernet(ethernet_out, out_bytes);
 }
 
-void link_free(void *packet) {
-    give_back(packet);
+bool link_back(uint8_t *frame, uint32_t bytes) {  // only copied into the memory of the radio
+    return send_ethernet(frame, bytes);
 }
 #else
 err_t link_out(struct netif *n, struct pbuf *p) {
@@ -146,7 +165,7 @@ err_t link_out(struct netif *n, struct pbuf *p) {
     if (!join_up())
         return ERR_IF;
     pbuf_copy_partial(p, ethernet_out, p->tot_len, 0);
-    if (send_ethernet(p->tot_len)) {
+    if (send_ethernet(ethernet_out, p->tot_len)) {
         health.frames_out++;
         return ERR_OK;
     }
@@ -210,9 +229,7 @@ uint32_t cyw_stack_left(void) {
 
 CYW_CALL(int, radio_start, const link_start_t *s) {
     mark_stack();
-    for (uint32_t i = 0; i < PACKETS; i++)
-        unused[i] = &packets[i];
-    unused_count = PACKETS;
+    packets_begin();
     int e = start(s->address, WMAC_DBM);
     join_begin(s->address);
     wpa_seed(s->seed);

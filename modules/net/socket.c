@@ -180,7 +180,7 @@ int net_wait_more(net_wait_t *w, int late) {
 // All calls for a socket come through here. Without net_follow_link() a program that never waits, for example one that
 // only tries connect() again and again, would not get back into the network after a loss
 int net_look_at(int first, int count, net_status_t *s) {
-    if (net_follow_link() || net_tls_serve() || (count < CYW_NET_SOCKETS && net_http_others()))
+    if (net_follow_link() || net_tls_serve() || (count < CYW_NET_SOCKETS && net_others()))
         return -1;
     if (cyw_net_chip_read_status(first, count, s))
         return net_fail(EIO);
@@ -188,7 +188,7 @@ int net_look_at(int first, int count, net_status_t *s) {
     for (int i = 0; i < count; i++)
         if (net_tls_collect(first + i, &s[i]))
             return -1;
-    return net_http_round(first, count, s);
+    return net_round(first, count, s);
 }
 
 int net_look(int fd, net_status_t *s) {
@@ -196,15 +196,21 @@ int net_look(int fd, net_status_t *s) {
 }
 
 bool net_valid(int fd) {
-    return fd >= 0 && fd < CYW_NET_SOCKETS && net_fds[fd].open && net_fds[fd].http != HTTP_WAITS;
+    return fd >= 0 && fd < CYW_NET_SOCKETS && net_fds[fd].open && net_fds[fd].http != HTTP_WAITS &&
+           net_fds[fd].records != NET_MQTT_ENDS;
 }
 
 int net_tell(int fd) {
+    net_put_end(fd);
 #ifdef CYW_NET_TIGHT
     net_places_used(fd);
-    net_control_t c = {net_fds[fd].spare, net_fds[fd].rx_out, net_fds[fd].tx_in, net_fds[fd].tx_wanted};
-#else
-    net_control_t c = {net_fds[fd].spare, net_fds[fd].rx_out, net_fds[fd].tx_in};
+#endif
+    net_control_t c = {.spare = net_fds[fd].spare, .rx_out = net_fds[fd].rx_out, .tx_in = net_fds[fd].tx_in};
+#ifdef CYW_NET_TIGHT
+    c.tx_wanted = net_fds[fd].tx_wanted;
+#endif
+#ifdef CYW_NET_MQTT
+    c.whole = net_fds[fd].whole;
 #endif
     if (cyw_net_chip_write_control(fd, 1, &c))
         return net_fail(EIO);
@@ -239,6 +245,24 @@ bool net_want(int fd, uint32_t bytes) {
     return false;  // all the room there can be is there
 }
 #endif
+
+void net_put(int fd, const void *data, uint32_t n) {
+#if defined CYW_NET_TIGHT && defined CYW_NET_TLS
+    if (net_fds[fd].head) {
+        net_tls_put(fd, data, n);
+        return;
+    }
+#endif
+    net_ring_write(fd, net_fds[fd].tx_in, data, n);
+    net_fds[fd].tx_in += n;
+}
+
+void net_put_end(int fd) {
+#if defined CYW_NET_TIGHT && defined CYW_NET_TLS
+    if (net_fds[fd].record)
+        net_tls_end(fd);
+#endif
+}
 
 // ---- Sockets ------------------------------------------------------------------------------------
 
@@ -394,8 +418,7 @@ static int send_stream(int fd, const uint8_t *data, size_t bytes, int flags) {
             return sent ? (int)sent : net_fail(s.error ? net_errno(s.error) : s.state != NET_ENDED ? ENOTCONN : EPIPE);
         uint32_t n = MIN(bytes - sent, net_room(fd, &s));
         if (n) {
-            net_ring_write(fd, net_fds[fd].tx_in, data + sent, n);
-            net_fds[fd].tx_in += n;
+            net_put(fd, data + sent, n);
             sent += n;
             w = net_wait_begin(net_fds[fd].tx_timeout_ms);
         }
@@ -428,9 +451,9 @@ static int send_datagram(int fd, const void *data, size_t bytes, int flags, uint
             return net_fail(EACCES);
         if (size <= net_room(fd, &s)) {
             net_datagram_t h = {ip, port, bytes};
-            net_ring_write(fd, net_fds[fd].tx_in, &h, sizeof h);
-            net_ring_write(fd, net_fds[fd].tx_in + sizeof h, data, bytes);
-            net_fds[fd].tx_in += size;
+            net_put(fd, &h, sizeof h);
+            net_put(fd, data, bytes);
+            net_fds[fd].tx_in += size - sizeof h - bytes;
             return net_tell(fd) ? -1 : (int)bytes;
         }
         if (net_want(fd, size) && net_tell(fd))
@@ -544,6 +567,7 @@ int cyw_closesocket(int fd) {
     if (!net_valid(fd))
         return net_fail(EBADF);
     HTTP_HAS(fd, net_http_close(fd));
+    MQTT_HAS(fd, net_mqtt_close(fd));
     net_fds[fd].open = false;
     int r = 0, e = cyw_net_chip_close(fd, &r);
     return net_outcome(e, r);
@@ -643,6 +667,7 @@ int cyw_nonblock(int fd, bool on) {
 static short events_of(int fd, const net_status_t all[CYW_NET_SOCKETS]) {
     const net_status_t *s = &all[fd];
     HTTP_HAS(fd, net_http_events(fd, s));
+    MQTT_HAS(fd, net_mqtt_events(fd, s));
     bool data = net_readable(fd, s);
     uint32_t room = net_room(fd, s);
     if (net_fds[fd].kind == NET_UDP)
@@ -653,8 +678,6 @@ static short events_of(int fd, const net_status_t all[CYW_NET_SOCKETS]) {
             return (data ? POLLIN : 0) | (room >= CYW_NET_TX_BYTES / 2 ? POLLOUT : 0);
         return (net_fds[fd].records == NET_HOMEKIT ? s->head : waiting_for(fd, all) >= 0) ? POLLIN : 0;
     case NET_CONNECTED:
-        if (net_fds[fd].records)
-            return (data ? POLLIN : 0) | (s->head && room >= CYW_NET_TX_BYTES / 2 ? POLLOUT : 0);
         return (data || s->eof || net_fds[fd].read_ended ? POLLIN : 0) |
                (room && !net_fds[fd].write_ended ? POLLOUT : 0);
     case NET_ENDED: return POLLIN | POLLOUT | POLLHUP | (s->error ? POLLERR : 0);
@@ -716,7 +739,7 @@ int cyw_resolve(const char *text, uint32_t *to) {
             *to = n.ip;
             return 0;
         }
-        if (net_tls_serve() || net_http_others() || net_wait_more(&w, ETIMEDOUT))
+        if (net_tls_serve() || net_others() || net_wait_more(&w, ETIMEDOUT))
             return -1;
     }
 }

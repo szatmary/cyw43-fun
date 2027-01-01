@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MIT
 // The link of tight.c with the vendor firmware. Its interrupt only notes the packets, and they stay in its memory.
+#include <string.h>
 #include "loop.h"
 #include "firmware.h"
 #include "link.h"
 #include "../tcpip/tcpip.h"
 
 // start.c gives us at most 20 packets, those in this queue and those with waiting data together
-enum { QUEUE = 32, KEPT = 20 };
-_Static_assert(TIP_PACKETS + LINK_SPARE <= KEPT && QUEUE > KEPT, "");
+enum { QUEUE = 32, KEPT = 20, SPARE = 4 };  // SPARE: there is always one for an ACK
+_Static_assert(TIP_LENT + SPARE <= KEPT && QUEUE > KEPT, "");
 static struct {
     uint8_t *frame;
     void *packet;
@@ -72,4 +73,12 @@ bool link_send(void) {
     int e = fw_packet_send(FW_WL[2], out, 0);
     cyw_unlock(was);
     return !e;
+}
+
+bool link_back(uint8_t *frame, uint32_t bytes) {
+    uint8_t *to = link_frame(bytes);
+    if (!to)
+        return false;
+    memcpy(to, frame, bytes);
+    return link_send();
 }

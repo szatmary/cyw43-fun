@@ -9,4 +9,3 @@
 
 uint32_t clock_now(void);  // Unix time, 0 = not known. Call it at least once in 49 days
 bool clock_set(uint32_t now);
-void clock_ask(void);      // there is a network: asks now, and then every hour

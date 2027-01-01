@@ -76,7 +76,6 @@ int mqtt_conn_open(mqtt_conn_t *c, const mqtt_rings_t *rings, const mqtt_setup_t
     }
     c->connect_bytes = to - c->connect;
     c->clean = setup->clean;
-    c->keep_alive_s = setup->keep_alive_s;
     c->ring = rings->tx;
     c->size = rings->tx_size;
     c->ready = c->next = c->given = c->tx_out = at;
@@ -106,8 +105,8 @@ void mqtt_conn_start(mqtt_conn_t *c, uint32_t now) {
     c->given = c->next;
     c->own_left = c->topic_left = c->after_left = c->data_left = 0;
     c->error = 0;
-    c->connected = c->session = c->greeted = c->ping_wanted = c->ping_owed = false;
-    c->heard_at = c->sent_at = c->moved_at = now;
+    c->connected = c->session = c->greeted = false;
+    c->heard_at = c->moved_at = now;
     mqtt_in_start(&c->in);
     c->read = c->in.freed = c->in.out;
 }
@@ -127,13 +126,9 @@ static void on_connack(mqtt_conn_t *c, uint8_t flags, uint8_t code) {
     }
 }
 
-static bool sends(const mqtt_conn_t *c) {
-    return c->own_left || c->topic_left || c->after_left || c->data_left;
-}
-
 static void on_answer(mqtt_conn_t *c, int type, uint32_t id, uint8_t code) {
     uint32_t kind = type == MQTT_SUBACK ? MQTT_SUBSCRIBE : type == MQTT_UNSUBACK ? MQTT_UNSUBSCRIBE : 0;
-    int complete = c->slots_sent - (c->has_slot && sends(c)), i = 0;
+    int complete = c->slots_sent - (c->has_slot && mqtt_conn_left(c)), i = 0;
     while (i < complete && (c->slots[i].id != id || c->slots[i].answered))
         i++;
     if (i >= complete || kind_of(c, c->slots[i].at) != kind || (code > 1 && code != REFUSED)) {
@@ -158,9 +153,7 @@ static void on_packet(mqtt_conn_t *c, int type) {
         on_connack(c, b[0], b[1]);
     else if (!c->connected)
         fail(c, MQTT_E_PROTOCOL);
-    else if (type == MQTT_PINGRESP)
-        c->ping_owed = false;
-    else if (type != MQTT_PUBLISH)
+    else if (type != MQTT_PUBLISH && type != MQTT_PINGRESP && !c->closing)
         on_answer(c, type, b[0] << 8 | b[1], type == MQTT_SUBACK ? b[2] : 0);
 }
 
@@ -203,7 +196,7 @@ static uint32_t release(mqtt_conn_t *c, uint32_t *id_at) {
     return 0;
 }
 
-void mqtt_conn_pico(mqtt_conn_t *c, uint32_t rx_out, uint32_t tx_in) {
+void mqtt_conn_app(mqtt_conn_t *c, uint32_t rx_out, uint32_t tx_in) {
     uint32_t id_at;
     c->read = rx_out;
     c->ready = tx_in;
@@ -215,12 +208,6 @@ void mqtt_conn_pico(mqtt_conn_t *c, uint32_t rx_out, uint32_t tx_in) {
 static void send_own(mqtt_conn_t *c, const uint8_t *data, uint32_t bytes) {
     c->own = data;
     c->own_left = bytes;
-}
-
-static void send_empty(mqtt_conn_t *c, int type) {
-    c->head[0] = type << 4;
-    c->head[1] = 0;
-    send_own(c, c->head, 2);
 }
 
 static bool send_puback(mqtt_conn_t *c) {
@@ -288,8 +275,12 @@ static bool send_next(mqtt_conn_t *c) {
             c->stale = at;  // never so far behind that the comparison turns around
         uint32_t id = 0;
         if (kind || r.topic & MQTT_QOS1) {
-            if (c->slot_count == MQTT_INFLIGHT)
+            if (c->slot_count == MQTT_INFLIGHT && !c->closing)
                 return false;
+            if (c->slot_count == MQTT_INFLIGHT) {  // nobody will send the oldest one again
+                drop_first_slot(c);
+                c->slots_sent--;
+            }
             c->last_id += c->last_id == 0xffff ? 2 : 1;  // 0 is no number
             id = c->last_id;
             c->slots[c->slot_count++] = (mqtt_slot_t){.at = at, .id = id};
@@ -314,38 +305,38 @@ static bool send_packet(mqtt_conn_t *c) {
         return false;
     if (send_puback(c))
         return true;
-    if (c->ping_wanted) {
-        c->ping_wanted = false;
-        send_empty(c, MQTT_PINGREQ);
-        return true;
-    }
     if (send_again(c) || send_next(c))
         return true;
-    if (!c->closing || c->slot_count || c->error)
+    if (!c->closing || c->error)
         return false;
     c->over = true;
     c->connected = false;
-    send_empty(c, MQTT_DISCONNECT);
+    c->head[0] = MQTT_DISCONNECT << 4;
+    c->head[1] = 0;
+    send_own(c, c->head, 2);
     return true;
 }
 
+uint32_t mqtt_conn_left(const mqtt_conn_t *c) {
+    return c->own_left + c->topic_left + c->after_left + c->data_left;
+}
+
 mqtt_piece_t mqtt_conn_tx(mqtt_conn_t *c) {
-    if (c->error || (!sends(c) && !send_packet(c)))
+    if (c->error || (!mqtt_conn_left(c) && !send_packet(c)))
         return (mqtt_piece_t){0};
     if (!c->own_left && !c->topic_left && c->after_left) {
         send_own(c, c->after, c->after_left);
         c->after_left = 0;
     }
     if (c->own_left)
-        return (mqtt_piece_t){c->own, c->own_left, true};
+        return (mqtt_piece_t){c->own, c->own_left};
     uint32_t at = c->at % c->size, n = c->topic_left ? c->topic_left : c->data_left;
-    return (mqtt_piece_t){c->ring + at, n < c->size - at ? n : c->size - at, false};
+    return (mqtt_piece_t){c->ring + at, n < c->size - at ? n : c->size - at};
 }
 
 void mqtt_conn_tx_done(mqtt_conn_t *c, uint32_t bytes) {
     if (!bytes)
         return;
-    c->sent = true;
     if (c->own_left) {
         c->own += bytes;
         c->own_left -= bytes;
@@ -375,17 +366,6 @@ uint32_t mqtt_conn_tx_out(mqtt_conn_t *c, uint32_t unacked) {
 
 // ---- Time and end -------------------------------------------------------------------------------
 
-static void keep_alive(mqtt_conn_t *c, uint32_t now) {
-    uint32_t limit = c->keep_alive_s * 750u;  // well before the broker gives up
-    bool silent = !c->ping_owed && now - c->heard_at >= limit;
-    if (!limit || (now - c->sent_at < limit && !silent))
-        return;
-    if (!c->ping_owed)
-        c->ping_at = now;
-    c->ping_wanted = c->ping_owed = true;
-    c->sent_at = now;
-}
-
 mqtt_want_t mqtt_conn_poll(mqtt_conn_t *c, uint32_t now) {
     if (c->error)
         return MQTT_RESET;
@@ -395,19 +375,14 @@ mqtt_want_t mqtt_conn_poll(mqtt_conn_t *c, uint32_t now) {
     bool blocked = mqtt_conn_room(c) < c->in.size / 2;
     if (c->heard || blocked)
         c->heard_at = now;
-    if (c->sent)
-        c->sent_at = now;
     if (c->moved || blocked || (!c->slot_count && !c->closing))
         c->moved_at = now;
-    c->heard = c->sent = c->moved = false;
-    bool no_ping = c->ping_owed && now - c->ping_at >= MQTT_REPLY_MS;
-    bool silent = (!c->connected || no_ping) && now - c->heard_at >= MQTT_REPLY_MS;
+    c->heard = c->moved = false;
+    bool silent = !c->connected && now - c->heard_at >= MQTT_REPLY_MS;
     if (silent || now - c->moved_at >= MQTT_REPLY_MS) {
         fail(c, MQTT_E_TIMEOUT);
         return MQTT_RESET;
     }
-    if (c->connected)
-        keep_alive(c, now);
     return MQTT_GO;
 }
 

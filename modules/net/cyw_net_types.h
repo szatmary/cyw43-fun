@@ -4,13 +4,12 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "homekit/homekit_record.h"
-#include "mqtt/mqtt_record.h"
 
 #ifdef CYW_NET_TLS
 #ifndef CYW_NET_TLS_CONNECTIONS
 #define CYW_NET_TLS_CONNECTIONS 1  // at a time, see "TLS" in DESIGN.md for their memory
 #endif
-#ifndef CYW_NET_SOCKETS
+#if !defined CYW_NET_SOCKETS && !defined CYW_NET_TIGHT
 #define CYW_NET_SOCKETS 3     // TLS needs the room
 #endif
 #ifndef CYW_NET_RX_BYTES
@@ -84,21 +83,22 @@ typedef struct {
     uint32_t eof;              // the other side has ended
     int32_t error;
     uint32_t rx_in;
-#ifdef CYW_NET_TLS
+#if defined CYW_NET_TLS && !defined CYW_NET_TIGHT
     uint32_t rx_ahead;         // TLS: text up to here is in the ring, but after rx_in it may be forged. It goes into the
                                // holding buffer of tls/tls.c and no further. Written before rx_in, so it is never behind it
 #endif
     uint32_t tx_out;           // CYW_NET_TIGHT: the end of the room that the Pico may fill
+#ifdef CYW_NET_TIGHT
+    uint32_t head_bytes;       // in front of the text of each TLS record to send, see NET_TLS_AROUND. 0 = no TLS
+#endif
     uint32_t parent;           // socket + 1 it came from, while it waits for accept()
     uint32_t local_ip, remote_ip;
     uint16_t local_port, remote_port;  // host byte order
     uint32_t rx_start;         // an accepted socket is read from here
     uint32_t lost;             // UDP datagrams that did not fit
-    uint32_t head;             // MQTT: 0 = not connected, 2 = the broker has the subscriptions
-                               // ESPHome: clients that get the states
+    uint32_t head;             // ESPHome: clients that get the states
                                // HomeKit: bits HOMEKIT_HAS_...
-    uint32_t reply;            // MQTT: subscription << 16 | its answer
-                               // HomeKit: 1 = paired
+    uint32_t reply;            // HomeKit: 1 = paired
 } net_status_t;
 
 // Written by the Pico
@@ -109,16 +109,29 @@ typedef struct {
 #ifdef CYW_NET_TIGHT
     uint32_t tx_wanted;  // the Pico would like to write up to here
 #endif
+#ifdef CYW_NET_MQTT
+    uint32_t whole;  // up to here there are whole packets, so a ping may stand there, see chip/ping.h. In whatever order
+                     // the chip sees this and tx_in change, they are only equal to what it has sent if that is true
+#endif
 } net_control_t;
 
 #ifdef CYW_NET_TIGHT
 // Without rings: lists of places in the chip where the data is, or where there is room for it. Address | bytes << 19.
 // What is listed covers the bytes up to rx_in and tx_out. Each list is a ring of its own, and a place in it is used again
 // when rx_out or tx_in has gone past its last byte
-enum { NET_RX_PLACES = 8, NET_TX_PLACES = 16, NET_BLOCK = 512 };
+enum { NET_RX_PLACES = 8, NET_TX_PLACES = 16 };
 typedef struct {
     uint32_t rx[NET_RX_PLACES], tx[NET_TX_PLACES];
 } net_places_t;
+
+// With TLS the Pico writes whole records: head_bytes, of which the last two are the number of bytes of text (the high one
+// first), the text, and room for the tag. The chip seals them in their place. The longest fills one segment.
+// While a program sends, the chip seals one record and the Pico writes the next. A word of 4 bytes may then only be written
+// by one of them: the Pico writes whole words, and puts back what it has read there before. So it leaves the first three
+// bytes of a record alone, which can be in one word with the end of the last one, and the tag is behind what it writes
+enum { NET_TLS_TAG = 16, NET_TLS_AROUND = 13 + NET_TLS_TAG, NET_TLS_RECORD = 1460,
+       NET_TLS_LENGTH = 2, NET_TLS_HEAD_LEAST = 5 };
+_Static_assert(NET_TLS_HEAD_LEAST - NET_TLS_LENGTH >= 3 && NET_TLS_TAG >= 3, "");
 
 static inline uint32_t net_place_address(uint32_t place) {
     return place & 0x7ffff;
@@ -139,7 +152,8 @@ typedef struct {
 // What a datagram to send takes, where a received one has its data, and what it takes
 #ifdef CYW_NET_TIGHT
 typedef struct {  // a received one, in one place: this, and from `start` on its data
-    uint32_t unused[2], ip;
+    uintptr_t unused[2];
+    uint32_t ip;
     uint16_t start, bytes, room, port;
 } net_received_t;
 enum { NET_ROOM_FOR_ANY = sizeof(net_datagram_t) + 1 };  // a program that waits for room gets the rest in send()

@@ -36,6 +36,20 @@ static int seed(void) {
     return seeded ? 0 : net_fail(EIO);
 }
 
+#ifdef CYW_NET_TIGHT
+static int take_hold(int fd) {
+    return 0;  // only text that is checked comes here
+}
+int net_tls_collect(int fd, const net_status_t *s) {
+    return 0;
+}
+uint32_t net_tls_held(int fd) {
+    return 0;
+}
+uint32_t net_tls_read(int fd, void *to, uint32_t n, bool peek) {
+    return 0;
+}
+#else
 // ---- Text that may be forged --------------------------------------------------------------------
 // A record has up to 16 KB, and only its end tells if it is genuine. What the ring in the chip has no room for waits
 // here. Every connection has a buffer of its own: in a shared one a server that stops in the middle of a record would
@@ -89,6 +103,11 @@ uint32_t net_tls_read(int fd, void *to, uint32_t n, bool peek) {
     }
     return n;
 }
+
+void net_tls_forget(int fd) {
+    net_fds[fd].held = net_fds[fd].held_at = 0;
+}
+#endif
 
 // ---- Handshake ----------------------------------------------------------------------------------
 
