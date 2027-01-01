@@ -413,8 +413,12 @@ static void on_datagram(void *arg, struct udp_pcb *u, struct pbuf *b, const ip_a
     if (size > CYW_NET_RX_BYTES - (in - pico[i].rx_out))
         status[i].lost++;
     else {
-        *(net_datagram_t *)(rings[i].rx + in % CYW_NET_RX_BYTES) = (net_datagram_t){from->addr, port, n};
-        uint32_t at = (in + sizeof(net_datagram_t)) % CYW_NET_RX_BYTES, first = LWIP_MIN(n, CYW_NET_RX_BYTES - at);
+        net_datagram_t h = {from->addr, port, n};
+        uint32_t at = in % CYW_NET_RX_BYTES, first = LWIP_MIN(sizeof h, CYW_NET_RX_BYTES - at);
+        memcpy(rings[i].rx + at, &h, first);  // it starts anywhere, also just before the end of the ring
+        memcpy(rings[i].rx, (uint8_t *)&h + first, sizeof h - first);
+        at = (in + sizeof h) % CYW_NET_RX_BYTES;
+        first = LWIP_MIN(n, CYW_NET_RX_BYTES - at);
         pbuf_copy_partial(b, rings[i].rx + at, first, 0);
         if (n > first)
             pbuf_copy_partial(b, rings[i].rx, n - first, first);
@@ -424,16 +428,21 @@ static void on_datagram(void *arg, struct udp_pcb *u, struct pbuf *b, const ip_a
     pbuf_free(b);
 }
 
+static void tx_copy(int i, uint32_t count, void *to, uint32_t n) {
+    uint32_t at = count % CYW_NET_TX_BYTES, first = LWIP_MIN(n, CYW_NET_TX_BYTES - at);
+    memcpy(to, rings[i].tx + at, first);
+    memcpy((uint8_t *)to + first, rings[i].tx, n - first);
+}
+
 static void step_udp(int i) {
     while (pico[i].tx_in != status[i].tx_out) {
         uint32_t out = status[i].tx_out;
-        net_datagram_t h = *(net_datagram_t *)(rings[i].tx + out % CYW_NET_TX_BYTES);
+        net_datagram_t h;
+        tx_copy(i, out, &h, sizeof h);
         struct pbuf *b = pbuf_alloc(PBUF_TRANSPORT, h.bytes, PBUF_RAM);
         if (!b)
             return;  // again in the next round
-        uint32_t at = (out + sizeof h) % CYW_NET_TX_BYTES, first = LWIP_MIN(h.bytes, CYW_NET_TX_BYTES - at);
-        memcpy(b->payload, rings[i].tx + at, first);
-        memcpy((uint8_t *)b->payload + first, rings[i].tx, h.bytes - first);
+        tx_copy(i, out + sizeof h, b->payload, h.bytes);
         ip_addr_t to = {h.ip};
         err_t e = udp_sendto(sockets[i].udp, b, &to, h.port);
         pbuf_free(b);
