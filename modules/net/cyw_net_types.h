@@ -96,7 +96,7 @@ typedef struct {  // HTTP request of a client. Its texts go first into the send 
     char method[16];
 } net_request_t;
 
-enum { NAME_NONE, NAME_WAITS, NAME_FOUND, NAME_UNKNOWN };
+enum { NAME_NONE, NAME_WAITS, NAME_FOUND, NAME_UNKNOWN, NAME_NO_ANSWER };
 typedef struct {
     uint32_t state, ip;
 } net_name_t;

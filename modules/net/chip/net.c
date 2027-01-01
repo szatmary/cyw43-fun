@@ -653,12 +653,14 @@ CYW_CALL(int, close, uint32_t i) {
 }
 
 static uint32_t asked;
+static bool packet_comes;  // lwIP works on a received packet
 static void on_name(const char *text, const ip_addr_t *found, void *arg) {
     if ((uint32_t)(uintptr_t)arg != asked)
         return;  // the Pico has given up this question
     name.ip = found ? found->addr : 0;
     publish();
-    name.state = found ? NAME_FOUND : NAME_UNKNOWN;
+    // Without an address lwIP does not say why. Only a packet can be the answer that there is none
+    name.state = found ? NAME_FOUND : packet_comes ? NAME_UNKNOWN : NAME_NO_ANSWER;
 }
 
 // lwIP sends any name; a server does not answer one with an empty part or one longer than 63, and the Pico would wait
@@ -711,8 +713,10 @@ void cyw_loop(void) {
     while (queue_in != queue_out) {
         struct pbuf *p = queue[queue_out % QUEUE];
         queue_out++;
+        packet_comes = true;
         if (nif.input(p, &nif) != ERR_OK)
             pbuf_free(p);
+        packet_comes = false;
     }
     if (started)
         sys_check_timeouts();
