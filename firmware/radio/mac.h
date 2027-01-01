@@ -9,7 +9,7 @@ extern wmac_count_t count;
 int start(const uint8_t address[6], int dbm);
 int tune(uint32_t channel);
 void slot(bool is_short);
-void join(const uint8_t address[6]);
+void join(const uint8_t address[6], uint32_t rates);
 void key(const uint8_t k[16], uint32_t number);
 bool mac_full(void);                     // no place for one more frame to send
 bool mac_send(const uint8_t *f, uint32_t bytes, bool fast);  // puts it into the queue, see wmac.c

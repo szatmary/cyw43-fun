@@ -7,7 +7,7 @@
 enum { HEAD = 24, SNAP = 6, CHANNELS = 13 };
 enum { BEACON = 0x80, AUTH = 0xb0, ASK = 0x00, ASKED = 0x10, BYE = 0xa0, OUT = 0xc0, DATA = 0x08 };
 enum { TO_NET = 1, FROM_NET = 2, MORE = 4, HIDDEN = 0x40 };  // in the second byte of a frame
-enum { NAME = 0, CHANNEL = 3, RSN = 48 };          // parts of a beacon
+enum { NAME = 0, RATES = 1, CHANNEL = 3, RSN = 48, MORE_RATES = 50 };  // parts of a beacon
 
 static const uint8_t none[6], snap[SNAP] = {0xaa, 0xaa, 3};
 static const uint8_t aes[4] = {0, 0x0f, 0xac, 4}, psk[4] = {0, 0x0f, 0xac, 2};
@@ -16,6 +16,7 @@ enum { AES = 4, TKIP = 2, GROUP_CIPHER = 7 };
 static uint8_t rsn[22] = {RSN, 20, 1, 0, 0, 0x0f, 0xac, AES, 1, 0, 0,
                           0x0f, 0xac, AES, 1, 0, 0, 0x0f, 0xac, 2};
 static uint8_t offer[2 + 255];  // the same of the access point
+static uint32_t basic;          // and the rates that everybody must know, for radio_join()
 
 int join_channel, join_dbm;
 static enum { OFF, SEARCH, WAIT_AUTH, WAIT_JOIN, WAIT_KEYS, UP } state;
@@ -37,7 +38,6 @@ static uint8_t buffer[WMAC_MOST];
 static void head(uint8_t *f, uint8_t type, const uint8_t to[6]) {
     memset(f, 0, HEAD);
     f[0] = type, f[1] = type == DATA ? TO_NET : 0;
-    f[2] = 0x3a, f[3] = 1;  // how long the acknowledgement takes after it, us
     memcpy(f + 4, home, 6), memcpy(f + 10, me, 6), memcpy(f + 16, to, 6);
 }
 
@@ -64,7 +64,7 @@ static void search(void) {
     if (state == UP)
         join_link(false);
     memset(home, 0, 6);
-    radio_join(none);
+    radio_join(none, 0);
     join_channel = 0, join_dbm = -128, told = false;
     go(SEARCH);
 }
@@ -126,6 +126,7 @@ static void beacon(const wmac_frame_t *m) {
     const uint8_t *p = m->data + HEAD + 12, *end = m->data + m->bytes, *security = NULL;
     bool ours = false;
     int channel = 0;
+    uint32_t rates = 0;
     uint64_t clock;
     memcpy(&clock, m->data + HEAD, 8);
     if (state != SEARCH && memcmp(m->data + 10, home, 6))  // still from the search
@@ -148,6 +149,9 @@ static void beacon(const wmac_frame_t *m) {
             ours = p[1] == strlen(name) && !memcmp(p + 2, name, p[1]);
         else if (p[0] == CHANNEL && p[1] == 1)
             channel = p[2];
+        else if (p[0] == RATES || p[0] == MORE_RATES)
+            for (int i = 2; i < 2 + p[1]; i++)  // in 500 kb/s, the highest bit: everybody must know it
+                rates |= p[i] == (0x80 | 12) ? 1 : p[i] == (0x80 | 24) ? 2 : p[i] == (0x80 | 48) ? 4 : 0;
         else if (p[0] == RSN)
             security = p;
     if (!ours || channel < 1 || channel > CHANNELS)
@@ -157,7 +161,7 @@ static void beacon(const wmac_frame_t *m) {
             printf("the network is there, but not with a password, WPA2 and AES\n");
         told = true;
     } else if (m->dbm > join_dbm) {
-        join_dbm = m->dbm, join_channel = channel;
+        join_dbm = m->dbm, join_channel = channel, basic = rates;
         memcpy(home, m->data + 10, 6), memcpy(offer, security, 2 + security[1]);
     }
 }
@@ -171,7 +175,7 @@ void join_step(void) {
         channel = all ? 1 : channel + 1;
         if (all && join_channel) {
             radio_tune(join_channel);
-            radio_join(home);
+            radio_join(home, basic);
             uint8_t *f = frame(AUTH);
             memset(f + HEAD, 0, 6), f[HEAD + 2] = 1;  // open, first message
             go(WAIT_AUTH), last_clock = 0;

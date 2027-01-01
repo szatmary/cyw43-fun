@@ -107,7 +107,10 @@ acknowledgement got lost is noticed by its number and dropped.
    block must stay for a repeat by TCP. The main loop goes on at once. If all 8 are full, TCP tries again later.
 4. The interrupt works the places off: wait until the channel is free and a random time is over, send, wait for the acknowledgement, and
    repeat without one. The MAC encrypts on the way out.
-5. A frame is given up after 8 times on air or 0.5 s. The first four are at 24 Mb/s, two at 6, two at 1. Waiting for a free channel is
+5. Each try says in its header how long its answer takes, 44 us at 24 Mb/s, so that the others keep quiet for no longer. The answer comes at
+   the fastest rate that all must know and that is not above ours: what the beacon says, and if it says nothing about OFDM 6, 12 and 24 Mb/s.
+   Ours follow the same rule.
+6. A frame is given up after 8 times on air or 0.5 s. The first four are at 24 Mb/s, two at 6, two at 1. Waiting for a free channel is
    not counted as a try.
 
 Each place keeps the key with which it got its number, so new keys cannot be used with an old number.
@@ -202,6 +205,7 @@ firmware.
 | layer | | state |
 |---|---|---|
 | radio | start, channel, receive, send at 1, 6, 24 Mb/s | board |
+| | time that we reserve, and the rate of our answers | board: as the standard says, before it was 314 us for each frame instead of 44. Fewer repeats are not proved: 937 transmissions for 1 MB before, 917 now, which is within the scatter |
 | | answer to RTS | board: 400 of 400 datagrams on a full channel, 46 of 200 before |
 | | queue for sending | board. No gain in speed proved |
 | | DMA straight into the block | board: 1 MB and UDP in both directions at home, no frame missing |
@@ -225,7 +229,7 @@ firmware.
 
 ## Next, from the bottom up
 
-1. The time on air that we reserve, and the rate of our answers. Then two experiments with the MAC: wake the CPU when a frame begins, and its AES for short frames.
+1. Two experiments with the MAC: wake the CPU when a frame begins, and its AES for short frames.
 2. More clients of the HTTP server than sockets. Then MQTT on all of this.
 3. Sleep between beacons, calibration with the temperature.
 4. Later: 802.11n, an interrupt for each frame and not each 10 us, then sleep of the chip between frames.
