@@ -797,9 +797,17 @@ static void lost(void) {
     SAME(times[0] < 30, true);
     SAME(times[1] - times[0] >= 200 && times[1] - times[0] < 220, true);
     for (uint32_t i = 2; i + 1 < n && i < 9; i++)
-        SAME((times[i] - times[i - 1] + 20) / (times[i - 1] - times[i - 2]), i == 2 ? 2 : 2);
+        SAME((times[i] - times[i - 1] + 20) / (times[i - 1] - times[i - 2]), 2);
     SAME(one->error, TIP_TIMEOUT);
     SAME(tip.now - start >= 100000 && tip.now - start < 101000, true);
+
+    seq = full_flight(4);  // but data that was not sent yet is better than the last segment once more
+    put(one, 100);
+    GIVES_NOTHING();
+    pass(30);
+    GIVES(A, seq + 4 * 536, HIS + 1, 100);
+    send_segment(in(HIS + 1, seq, A, 0));  // one answer to it tells that the first one is lost
+    GIVES(A, seq, HIS + 1, 536);
 }
 
 static uint32_t until_sent(void) {

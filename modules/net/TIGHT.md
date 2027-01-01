@@ -33,8 +33,8 @@ KB for the program in the chip. "Today" for 4 and 8 sockets is from the builds, 
 | lists for the Pico (estimate) | 0.6 | 1 | 2 | |
 | blocks to send, 520 bytes each | 8 (16) | 12 (24) | 20 (40) | |
 | **after, packets in the firmware's pool** | **36** | **41** | **51** | **about 110** |
-| packets that may wait | 12 | 24 | 40 | 24 |
-| after, if the firmware can lend none (1.5 KB each) | 54 | 77 | 111 | about 146 |
+| packets that may wait, lent by the firmware | 12 | 16 | 16 | 16 |
+| after, if they were copies of our own (1.5 KB each) | 54 | 65 | 75 | about 134 |
 
 TLS + HTTP + MQTT: 189 KB less rings (24), lwIP's packets (18), heap and tables (12), code (15) and MQTT's buffer for a
 whole record (16), plus blocks (6) and state (2). It is the roughest of these numbers.
@@ -60,28 +60,44 @@ list of them in the status, and the Pico reads the list only when the status say
 
 - Order, as in `publish()` today: first the pieces, then the count that makes them valid. The Pico reads in the other
   order. It tells how much it has read in one counter, and only then the chip frees packets. So none is freed while it is read.
-- Cost: at about 31 MHz with one data line, 1460 bytes take about 0.5 ms, and a further piece costs one more short
-  transfer. An address that is not a multiple of 4 costs a few bytes at the start. This is calculated, not measured.
+- Cost, measured on a Pico W: 4 bytes take 56 us to read and 51 to write, 1460 bytes 780 and 685. So each transfer costs
+  about 53 us and 0.5 us for a byte, and data in packets of 1460 bytes takes 7 % longer than in one piece. Small pieces
+  are expensive: another reason for small segments to share a packet.
 - The protocols in the chip (HTTP, MQTT) read the same pieces through `s->rx`.
 
 ### How many packets
 
-**Read from the firmware's code, not measured:** its pool has 50 packets of 1976 bytes, 99 KB; 34 of them were free in an
-idle moment, and it posts up to 29 to the radio. What is open:
+The firmware is used as it is. Lending needs **no change inside of it**: our hook for received packets, which is there
+today, does not free the packet at once, and later calls the firmware's own function for that, with interrupts off.
 
-1. How many can be held until Wi-Fi loses frames or gets slow, and if sending takes packets from the same pool.
-2. What is left when the firmware's own budget shrinks. Packets that we hold and packets that are saved there are the
-   same memory, so **this must be one budget**. 24 packets that are lent replace 64 KB of rings and 18 KB of lwIP's pool.
+Its pool has 50 packets of 1920 bytes. It keeps 4 back and wants 16 posted for the radio, so the edge is at
+50 - 4 - 16 = 30. **Measured** on a Pico W with today's program, changed to keep K received packets for ever, while
+`tests/net.py bulk` sent 1 MB in each of 7 ways. One run each, so small differences are only chance:
 
-`TIP_PACKETS` is the limit, whatever the answer is. If nothing can be lent, the packets are copied into a pool of our own,
-and the last line of the table above holds.
+| kept | sending KB/s | receiving KB/s | both at once | free in the pool afterwards |
+|---:|---:|---:|---:|---:|
+| 0 | 137 to 231 | 208 to 408 | 369 | 18 |
+| 10 | 168 to 240 | 341 to 360 | 371 | 8 |
+| 20 | 234 to 240 | 313 to 422 | 409 | 4 |
+| 26 | 171 to 242 | 344 to 369 | 361 | 4 |
+| 30 | **nothing arrives any more** | | | 4 |
+
+So the limit must be impossible to reach, not only unlikely. **One counter** in the interrupt has all packets that we
+have, waiting in the queue or kept by a socket. At `LENT` = 20 the next one is given back at once, as if it was lost on
+the air. Sockets keep at most `TIP_PACKETS` = 16 of them, so at least 4 are always there for ACKs. Both are checked when
+the program is built. The distance to the edge is 10 packets.
 
 ### TLS
 
 A record is decrypted in its packets, as `tls_record.c` does now. Nobody may use the text before the tag at its end was
-right. The Pico can be given it early, as today. But a protocol in the chip needs the whole record, and one of 16 KB
-takes 12 packets. So with TLS and MQTT or HTTP in the chip, `TIP_WINDOW` and the **guaranteed share** of such a
-connection must be 13 packets. With less, two connections could wait for each other for ever.
+right. The Pico can be given it early, as today, and has the memory to wait for the tag; then no connection needs more
+than the usual share.
+
+A protocol **in the chip** that reads TLS needs the whole record there, and one of 16 KB takes up to 13 packets. Such a
+connection needs a window and a **guaranteed share** of 13, or two of them could wait for each other for ever. Of 16
+packets that leaves 3 for all others: one such connection and at most 3 more sockets, checked when the program is built.
+Two such connections do not fit. So with TLS the protocols are better on the Pico. `pool.c` has the same share for all
+sockets now; a share for each comes with this case, if it is wanted.
 
 ## Sending: the chip keeps the data
 
@@ -97,16 +113,47 @@ with its checksum, each time it is sent.
 
 ## Who gets how much
 
-`tcpip/pool.c`. Each socket has a share that nobody else can take: 2 packets (1 if there are fewer than 3 for each
-socket) and 1 block. Of the rest a socket may have three times as much as stays free: one alone gets 3/4 of it, two get
+`tcpip/pool.c`. Each socket has a share that nobody else can take: 1 packet (2 if there are at least 3 for each socket)
+and 1 block. Of the rest a socket may have three times as much as stays free: one alone gets 3/4 of it, two get
 3/7 each. So
 
 - no connection ever stops because the readers or receivers of others are slow, and there is no deadlock;
 - datagrams only get what no connection was promised, at most as many packets as one connection. More are dropped;
 - the window we tell is never more than what is free, and **never gets smaller**;
 - a connection from which nothing came for a second counts only with its share. If it starts again while the others have
-  taken the rest, its data gets lost and is sent again. This is the only case in which a promise is not kept. Without
-  this rule, idle connections would hold memory that they do not use.
+  taken the rest, its data gets lost and is sent again. Without this rule, idle connections would hold memory that
+  they do not use;
+- a new connection is offered 2 packets even if its share is 1. With an offer of one segment, lwIP and others cut their
+  segments in half for the whole connection. When everything is full the second one gets lost. These two are the only
+  cases in which a promise may not be kept.
+
+## Sleeping
+
+Efficiency goes before the highest speed: fewer wake-ups, frames and bus transfers for the same data. None of this is
+built or measured yet.
+
+**The chip** sleeps (`cyw_sleep()`, WFI) until there is a reason. Two exist today:
+
+- the interrupt of a packet, which puts it in the queue;
+- the Pico, which rings with `cyw_ring()` after moving a counter. That is one more write on the bus. It can be left out
+  while the chip is awake: the chip says in its status when it goes to sleep, and looks at the counters once more after that.
+
+The third one is new, in place of a timer that wakes the chip every 10 ms, also when nothing is going on:
+
+- the next timer. `tcpip/` gets a function `tip_next()`: the earliest time at which `tip_round()` has something to do.
+  The candidates are the timer, the waiting ACK, keepalive and the end of each connection, requests, TIME-WAIT, ARP, and
+  those of DHCP, DNS and IGMP. One timer interrupt is set for that time, or none. Timers that may be late (ARP, TIME-WAIT,
+  keepalive) are rounded up to whole seconds, so that they come together.
+
+As today, interrupts are off between the last look at the queue and WFI, so no reason can slip in between.
+
+**The Pico.** Today a call that waits asks over the bus again and again: 20 us of pause, then a read of more than 50 us.
+Instead the chip tells it: the line for data of the Pico W is also an interrupt when no transfer runs, and the Wi-Fi
+driver already waits for it. The chip signals once when a socket becomes readable or writable, or ends, and not again
+until the Pico has read the status; the Pico then reads the status of all sockets in one transfer. So a program that
+waits has no bus traffic, and can sleep. Two ways to make the signal have to be tried on a board: the mailbox of the bus
+core, or a short event frame on the firmware's own way to the driver, which certainly raises the line but costs a read more.
+The chip waits with "writable" until a quarter of the socket's part is free, so that single blocks make no wake-ups.
 
 ## What lwIP does today
 
@@ -135,7 +182,8 @@ It follows RFC 9293 with 5681 and 6582 (congestion), 3042 and 5827 (few segments
 |---|---|
 | The timer waits for the round trip + at least 200 ms, not at least 1 s | Wi-Fi loses single frames; see "Waiting for an acknowledgement" in DESIGN.md |
 | After a lost SYN the timer does not start with 3 s, and the first flight is not one segment | the same |
-| The last segment is sent once more after about two round trips, before the timer, and that does not count as congestion | like RFC 8985, 7.2. A lost last segment shows no gap to the other side |
+| After about two round trips without an ACK, before the timer, one segment more goes out: new data if there is any, else the last segment again. It does not count as congestion | RFC 8985, 7.2. A lost last segment shows no gap to the other side |
+| One repeated ACK after that is enough to send the first segment again | it was sent a round trip before the other one, so it is not only late |
 | Retransmission after one or two repeated ACKs when at most 4 segments are on their way. That is one less than in RFC 5827 | there cannot be three. Reordering can cause a needless segment |
 | The congestion window is never halved below the first flight of a new connection (RFC 3390) | a new connection could send as much at once |
 | `connect()` gives up after 18 s, not 3 minutes | as before |
@@ -166,26 +214,52 @@ Code for Cortex-M3 with -Os, in bytes:
 
 | | lwIP | own |
 |---|---:|---:|
-| TCP | 13170 | 5548 |
+| TCP | 13170 | 5536 |
 | ARP, IP, ICMP, UDP, checksums, interfaces | 5454 | 2704 |
-| memory, packets, timers | 2968 | 1192 |
-| together | 21592 | 9444 |
+| memory, packets, timers | 2968 | 1180 |
+| together | 21592 | 9420 |
 | DHCP and DNS | 5946 | not written |
 
-Transfers of 1 MB through a simulated network: 20 Mbit/s, 5 ms each way, ACKs and data lost alike. KB/s, the middle of 12
-runs, and the longest pause of all runs. The other side is lwIP with the buffers of a PC.
+**Transfers of 1 MB** through a simulated network: 20 Mbit/s, 5 ms each way, data and ACKs lost alike. The other side is
+lwIP with the buffers of a PC. 16 runs each: KB/s and the longest pause are the middle of them (in brackets the longest
+of all), the rest is the mean for 1 MB. "Needless" are segments of which the other side had all bytes already, or would
+get them from a packet that was on its way.
 
-| | 0 % | 1 % | 5 % |
-|---|---|---|---|
-| sending: lwIP today, 4 KB for each socket | 265 | 137, 1.4 s | 39, 2.1 s |
-| lwIP with 8 KB for each socket, 64 KB in all | **719** | **596**, 3.5 s | 100, 4.4 s |
-| own, 12 KB for all | 515 | 440, **0.2 s** | **204**, **1.5 s** |
-| receiving: lwIP today, 8 KB for each socket | 592 | 424, 2.7 s | 34, 8.7 s |
-| own, at most 6 packets each | 760 | 664, 2.7 s | 60, 7.4 s |
+| sending | loss | KB/s | longest pause, ms | data segments | needless | frames, both sides |
+|---|---:|---:|---:|---:|---:|---:|
+| lwIP today, 4 KB for each socket | 0 | 265 | 21 (21) | 721 | 0 | 1098 |
+| lwIP, 8 KB for each, 64 KB in all | 0 | 719 | 21 (21) | 733 | 0 | 1108 |
+| **own, 12 KB for all** | 0 | 515 | 21 (21) | 685 | 0 | 1035 |
+| own, 24 KB for all | 0 | 1241 | 21 (21) | 685 | 0 | 1035 |
+| lwIP today | 1 % | 132 | 611 (1434) | 730 | 0.8 | 1116 |
+| lwIP, 8 KB | 1 % | 626 | 82 (3456) | 738 | 0.2 | 1132 |
+| **own, 12 KB** | 1 % | 426 | 62 (233) | 694 | 0.4 | 1058 |
+| own, 24 KB | 1 % | 814 | 30 (207) | 693 | 0 | 1075 |
+| lwIP today | 5 % | 38 | 1784 (2395) | 770 | 6.8 | 1194 |
+| lwIP, 8 KB | 5 % | 96 | 1202 (4424) | 759 | 6.2 | 1202 |
+| **own, 12 KB** | 5 % | 183 | 450 (1487) | 730 | 5.1 | 1138 |
+| own, 24 KB | 5 % | 262 | 261 (1021) | 725 | 3.9 | 1166 |
 
-lwIP with 8 KB for each socket sends faster than we do up to 1 %: one connection gets about 6.5 KB of our 12 KB, as the
-others keep their shares. More blocks change that. When we receive, the pauses are those of the other side's timer. These
-numbers compare the two; they do not tell what the radio and the bus allow.
+| receiving | loss | KB/s | longest pause, ms | ACKs without data | frames, both sides |
+|---|---:|---:|---:|---:|---:|
+| lwIP today, 8 KB for each socket | 0 | 592 | 10 (10) | 458 | 1152 |
+| **own, at most 6 packets each** | 0 | 760 | 10 (10) | 343 | 1036 |
+| lwIP today | 1 % | 224 | 1298 (4213) | 468 | 1170 |
+| **own** | 1 % | 653 | 40 (2740) | 360 | 1060 |
+| lwIP today | 5 % | 34 | 3011 (8652) | 501 | 1238 |
+| **own** | 5 % | 51 | 2684 (7385) | 417 | 1152 |
+
+- **Less on the air.** For the same MB we send and cause 5 to 6 % fewer frames than lwIP today, and 7 to 10 % fewer when we
+  receive: one ACK for two segments, and no segments that are only partly full. The bytes differ by about 1 %.
+- After two round trips new data goes out rather than the last segment again. Without that it was 12.9 needless segments
+  for each MB at 5 % loss. With only 4 KB for a connection there are still 11.5.
+- **The speed without loss is that of the window, counted in whole segments.** With the same 4 KB for one connection both
+  sides are alike (258 and 265 KB/s). With the same 8 KB we send 549 and lwIP 719: 5 full segments fit, and the other side
+  waits with the ACK for every odd one. lwIP fills the rest with a sixth, small one and so needs 7 % more segments. With
+  9 KB, room for 6 full ones, we send 735. In the default one connection gets 13 blocks, 6.5 KB.
+- When we receive with loss, the pauses are those of the other side's timer.
+
+These numbers compare the two; they do not tell what the radio and the bus allow. None of them is from a board.
 
 ## Tests
 
@@ -203,7 +277,9 @@ numbers compare the two; they do not tell what the radio and the bus allow.
 
 ## Next
 
-1. Measure on a board how many of the firmware's packets can be held, and the time of short reads and writes.
+1. `KEEP_FREE` in `host/cyw_wifi.c` leaves 56 KB of the heap to the firmware. Measured by others: 251 KB are free without
+   a program, transfers take at most 7 to 9 KB, an open access point 6 to 9 KB. So perhaps 30 KB more could be used. That
+   needs measurements with access point and stations, TLS, Bluetooth and long runs first.
 2. DHCP, DNS and IGMP, with the tests of the access point's server as the other side.
 3. Replace lwIP in `chip/net.c`, then the rings in `socket.c`, each with `tests/net.py` on both boards.
 4. TLS and the protocols on pieces and blocks.

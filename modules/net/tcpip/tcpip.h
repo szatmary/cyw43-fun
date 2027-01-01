@@ -17,7 +17,7 @@
 #define TIP_NETS      1     // 2 with an access point next to the station
 #endif
 #ifndef TIP_PACKETS
-#define TIP_PACKETS   24    // received ones that may wait for their reader, of all sockets together
+#define TIP_PACKETS   16    // received ones that may wait for their reader, of all sockets together
 #endif
 #ifndef TIP_WINDOW
 #define TIP_WINDOW    6     // the most of them that one connection gets, at most 44
@@ -51,7 +51,7 @@ enum {
     TIP_SHARE_BLOCKS = 1,
 };
 _Static_assert(TIP_PACKETS >= TIP_SOCKETS && TIP_BLOCKS >= TIP_SOCKETS, "there must be a share for each socket");
-_Static_assert(TIP_WINDOW >= TIP_SHARE_PACKETS && TIP_WINDOW <= 44 && TIP_SENDING >= TIP_SHARE_BLOCKS, "");
+_Static_assert(TIP_WINDOW >= 2 && TIP_WINDOW <= 44 && TIP_SENDING >= TIP_SHARE_BLOCKS, "");
 
 // Addresses are in network byte order, ports in that of the host. Differences of sequence numbers and times are signed
 typedef struct {

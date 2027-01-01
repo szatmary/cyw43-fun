@@ -8,6 +8,8 @@
 #include <string.h>
 #include "endpoint.h"
 
+enum { PORT = 80, ID_BYTES = 4 };
+
 static struct {
     uint32_t seed, loss, doubles, reorder, damage;  // of 10000 packets
     uint32_t delay_us, kbit, queue;                 // each way; kbit of the network in each direction
@@ -70,9 +72,14 @@ typedef struct packet {
 static const endpoint_t *side[2];
 static packet_t *on_the_way;
 static uint64_t busy_until[2];
-static uint32_t sent_frames[2], sent_again[2], data_frames;
+static uint32_t data_frames;
+static struct {
+    uint32_t frames, segments, again, needless, acks;  // segments: with data; needless: of which all had got there before
+    uint64_t bytes, end;                               // end: 1 << 32 | the highest number sent
+    uint32_t first;                                    // the number of the SYN
+    bool *arrived;                                     // for each byte, with one flow
+} sends[2];
 static int from;  // who is running
-static uint64_t sent_max[2];
 static uint64_t edges[2][65536];  // by the port of a: 1 << 32 | the end of the window that it has told
 
 static void put(const uint8_t *frame, uint32_t bytes, uint64_t at) {
@@ -92,11 +99,31 @@ static uint32_t number(const uint8_t *p, int bytes) {
     return v;
 }
 
+// With one flow. `lost` = it will not get there
+static void count_data(uint32_t seq, uint32_t data, bool lost) {
+    __typeof__(sends[0]) *s = &sends[from];
+    s->segments++;
+    if (s->end && (int32_t)(seq + data - (uint32_t)s->end) <= 0)
+        s->again++;
+    else
+        s->end = 1ull << 32 | (seq + data);
+    bool news = false;
+    for (uint32_t at = seq - s->first; data; at++, data--) {
+        news |= !s->arrived[at];
+        s->arrived[at] |= !lost;
+    }
+    s->needless += !news;
+    if (o.trace && !news)
+        printf("%27s NEEDLESS\n", "");
+}
+
 static void out(const uint8_t *frame, uint32_t bytes) {
-    uint32_t data = 0;
-    sent_frames[from]++;
+    uint32_t data = 0, seq = 0;
+    sends[from].frames++;
+    sends[from].bytes += bytes;
     if (number(frame + 12, 2) == 0x800 && frame[23] == 6) {
-        uint32_t header = (frame[46] >> 4) * 4, seq = number(frame + 38, 4);
+        uint32_t header = (frame[46] >> 4) * 4;
+        seq = number(frame + 38, 4);
         data = number(frame + 16, 2) - 20 - header;
         uint64_t *edge = &edges[from][number(frame + (from ? 36 : 34), 2)];
         uint32_t end = number(frame + 42, 4) + number(frame + 48, 2);
@@ -111,12 +138,9 @@ static void out(const uint8_t *frame, uint32_t bytes) {
             fail("%c has made its window smaller by %u", 'a' + from, (uint32_t)*edge - end);
         else
             *edge = 1ull << 32 | end;
-        if (data && o.flows == 1) {
-            if (sent_max[from] && (int32_t)(seq + data - (uint32_t)sent_max[from]) <= 0)
-                sent_again[from]++;
-            else
-                sent_max[from] = 1ull << 32 | (seq + data);
-        }
+        if (frame[47] & 2)
+            sends[from].first = seq;
+        sends[from].acks += !data && !(frame[47] & 7);
         if (o.trace)
             printf("%10.3f %s %5d>%5d %c%c%c%c seq %u +%u ack %u win %u\n", now / 1e3, from ? "      <" : ">      ",
                    number(frame + 34, 2), number(frame + 36, 2), frame[47] & 2 ? 'S' : '-', frame[47] & 1 ? 'F' : '-',
@@ -124,10 +148,13 @@ static void out(const uint8_t *frame, uint32_t bytes) {
                    number(frame + 48, 2));
     }
     uint64_t start = busy_until[from] > now ? busy_until[from] : now, air = bytes * 8000ull / o.kbit;
-    if (start - now > o.queue * (1514 * 8000ull / o.kbit))
-        return;  // the queue is full
-    busy_until[from] = start + air;
-    if (happens(o.loss) || (data && ++data_frames == o.lose_data))
+    bool full = start - now > o.queue * (1514 * 8000ull / o.kbit);
+    bool lost = full || happens(o.loss) || (data && ++data_frames == o.lose_data);
+    if (data && o.flows == 1)
+        count_data(seq, data, lost);
+    if (!full)
+        busy_until[from] = start + air;
+    if (lost)
         return;
     uint64_t at = start + air + o.delay_us + (happens(o.reorder) ? chance(8 * o.delay_us) : 0);
     uint8_t changed[1514];
@@ -140,8 +167,6 @@ static void out(const uint8_t *frame, uint32_t bytes) {
 }
 
 // ---- Programs on both sides ----------------------------------------------------------------------
-
-enum { PORT = 80, ID_BYTES = 4 };
 
 typedef struct {
     int socket[2];                  // -1 = none
@@ -327,6 +352,8 @@ int main(int n, char **a) {
     }
     chance_state = o.seed * 2654435761u | 1;
     flows = calloc(o.flows, sizeof *flows);
+    for (int i = 0; i < 2; i++)
+        sends[i].arrived = calloc(ID_BYTES + 2 + o.up + o.down, 1);
     for (from = 0; from < 2; from++) {
         side[from] = load(a[1 + from]);
         host_t h = {from ? 0x0200000a : 0x0100000a, 0x00ffffff, 0, o.seed * 77 + from, 0u - o.wrap, {2, 0, 0, 0, 0, 1 + from}, out};
@@ -346,8 +373,11 @@ int main(int n, char **a) {
     run_until(now + 200000000, false);
     uint32_t t, f;
     side[0]->counts(&t, &f);
-    printf("kbps=%.0f pause_ms=%.0f s=%.3f again=%u,%u frames=%u,%u timeouts=%u fast=%u\n", total / 1000.0 / s,
-           longest_pause / 1e3, s, sent_again[0], sent_again[1], sent_frames[0], sent_frames[1], t, f);
+    printf("kbps=%.0f pause_ms=%.0f s=%.3f timeouts=%u fast=%u\n", total / 1000.0 / s,
+           longest_pause / 1e3, s, t, f);
+    for (int i = 0; i < 2; i++)
+        printf("%c: frames=%u bytes=%llu segments=%u again=%u needless=%u acks=%u\n", 'a' + i, sends[i].frames,
+               (unsigned long long)sends[i].bytes, sends[i].segments, sends[i].again, sends[i].needless, sends[i].acks);
     if (side[0]->in_use() || side[1]->in_use() != 1)  // the listener
         fail("in use when all is over: %d in a, %d in b", side[0]->in_use(), side[1]->in_use());
     return 0;

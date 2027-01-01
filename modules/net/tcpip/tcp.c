@@ -23,6 +23,7 @@ enum {
     HALF_TRIES = 5,
     COOKIE_MS = 16000,       // they are valid for one to two times as long
     WAIT_MS = 60000,         // TIME-WAIT, and how long their FIN may take after tip_close()
+    FIRST_WINDOW = 2 * TIP_MSS,  // with less the other side cuts its segments in half, and that for as long as it lasts
     MSS_DEFAULT = 536,
     MSS_LEAST = 64,
     TTL = 64,
@@ -292,7 +293,8 @@ static void repeated(tip_socket_t *s) {
     }
     if (after(s->una, s->recover) < 0)  // from before the timer ran out
         return;
-    uint32_t segments = (in_flight(s) + s->mss - 1) / s->mss, enough = 3;
+    // After the probe one is enough: what is missing was sent a round trip before it, so it is not only late
+    uint32_t segments = (in_flight(s) + s->mss - 1) / s->mss, enough = s->probed ? 1 : 3;
     if (++s->dup_acks < 3) {  // RFC 3042: a new segment for each
         uint32_t was = s->cwnd, nxt = s->nxt;
         s->cwnd += s->dup_acks * s->mss;
@@ -301,7 +303,7 @@ static void repeated(tip_socket_t *s) {
         // There will be no third one. And his ACK for the data before the gap can have waited for the first segment behind
         // it, so one more is missing than in RFC 5827
         if (segments > 1 && segments <= 4 && s->nxt == nxt)
-            enough = most(segments, 3) - 2;
+            enough = least(enough, most(segments, 3) - 2);
     }
     if (s->dup_acks < enough)
         return;
@@ -356,10 +358,11 @@ static void begin(tip_socket_t *s, uint32_t iss) {
     s->challenge_at = tip.now - CHALLENGE_MS;
 }
 
-// What our SYN said, before we knew how much there is. Nobody else can have this memory
+// What our SYN said, before we knew how much there is. It can be more than the share: when all packets are in use, the
+// second segment gets lost
 static void first_window(tip_socket_t *s, uint32_t rcv_nxt) {
     s->rcv_nxt = rcv_nxt;
-    s->rcv_adv = rcv_nxt + TIP_SHARE_PACKETS * TIP_MSS;
+    s->rcv_adv = rcv_nxt + FIRST_WINDOW;
 }
 
 static void their_window(tip_socket_t *s, const tcp_t *h) {
@@ -605,7 +608,7 @@ static tip_socket_t *listener_of(const tip_ends_t *e) {
 }
 
 static void answer_half(tip_half_t *p) {
-    segment_t g = {p->iss, p->irs + 1, SYN | ACK, TIP_SHARE_PACKETS * TIP_MSS};
+    segment_t g = {p->iss, p->irs + 1, SYN | ACK, FIRST_WINDOW};
     if (transmit(&p->ends, p->mac, &g)) {
         p->at = tip.now;
         p->tries++;
@@ -629,7 +632,7 @@ static void answer_cookie(const tip_ends_t *e, const uint8_t *mac, uint32_t irs,
     uint32_t i = 3;
     while (i && cookie_mss[i] > mss)
         i--;
-    segment_t g = {cookie(e, irs, tip.now / COOKIE_MS) + i, irs + 1, SYN | ACK, TIP_SHARE_PACKETS * TIP_MSS};
+    segment_t g = {cookie(e, irs, tip.now / COOKIE_MS) + i, irs + 1, SYN | ACK, FIRST_WINDOW};
     if (transmit(e, mac, &g)) {
         tip.cookies = true;
         tip.cookie_at = tip.now;
@@ -696,7 +699,7 @@ static tip_socket_t *half_in(const tip_ends_t *e, const tcp_t *h, uint32_t lengt
         } else if (h->flags & ACK && iss != p->iss)
             break;  // it can be for a cookie from before
         else if (h->flags & ACK && after(seq, p->irs) > 0 &&
-                 after(seq, p->irs + 1 + TIP_SHARE_PACKETS * TIP_MSS) <= 0)
+                 after(seq, p->irs + 1 + FIRST_WINDOW) <= 0)
             return completes(p, h);
         return NULL;
     }
@@ -802,9 +805,11 @@ static void timeout(tip_socket_t *s) {
     }
     if (!s->tries && !s->probed && !s->recovers && in_flight(s) > s->mss && s->rtt) {
         s->probed = true;
-        uint32_t end = least(in_flight(s), s->ready - s->una), n = least(end, s->mss);
-        bool fin = sent_end(s);
-        send(s, s->una + end - n, n, fin ? FIN : 0);
+        if (!s->wnd || !send_next(s, true)) {  // new data asks for an ACK as well, and is never sent for nothing
+            uint32_t end = least(in_flight(s), s->ready - s->una), n = least(end, s->mss);
+            bool fin = sent_end(s);
+            send(s, s->una + end - n, n, fin ? FIN : 0);
+        }
         start_timer(s);
         return;
     }
