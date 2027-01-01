@@ -1,0 +1,31 @@
+# TCP/IP in the Wi-Fi chip: design
+
+Goal: TCP, UDP, DHCP and DNS run in the CYW43439 next to its vendor firmware (`WIFI` mode). The Pico uses a small
+socket API, `cyw_net.h`, and links no network stack (`pico_cyw43_arch_none`).
+
+## Parts
+
+| | |
+|---|---|
+| `cyw_net.h` | public API on the Pico. The fixed contract for everything built on top |
+| `cyw_net_types.h` | memory shared by both sides |
+| `chip/` | chip program `cyw_net_chip`: lwIP with the raw API, and the socket table |
+| `socket.c` | the API on the Pico |
+| `http/` | HTTP/1.1 client and server on top of `cyw_net.h` only, so it also builds on a PC with real sockets |
+| `net.cmake` | library `cyw_net` |
+
+## Data path
+
+- The chip takes **all** IPv4 and ARP frames in `cyw_wifi_on_packet()`, which runs in an interrupt: it only copies
+  the frame into a pbuf. `cyw_loop()` does the protocol work.
+- Each socket has a receive and a send ring in chip RAM. Each index has one writer. TCP sends straight from the send
+  ring (`tcp_write()` without copy); bytes leave the ring when the peer acknowledges them. The receive window is the
+  free room of the receive ring, so a slow Pico slows the sender down and nothing is dropped.
+- UDP puts a header (address, port, length) before each datagram in the rings. A datagram that does not fit is dropped.
+- Control operations are `CYW_CALL()`s that never wait for the network. Results arrive in the socket's state.
+- The Pico reads all socket states in one bus read, and wakes the chip with `cyw_ring()` after moving an index.
+
+## Test without a network
+
+`tests/net` can replace the radio by a wire: Ethernet frames go over USB serial to a second lwIP on the PC.
+It tests the real chip program and the real Pico code. Losses, reordering and duplicates can be injected.
