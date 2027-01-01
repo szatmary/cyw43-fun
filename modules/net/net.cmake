@@ -19,6 +19,7 @@ set(headers ${dir}/cyw_net_types.h)     # types that chip and Pico share
 set(libraries cyw_net_lwip)
 set(options -Os -DCYW_PRINTF_NO_FLOAT)
 set(stack 4096)
+include(${dir}/sizes.cmake)
 set(pico ${dir}/socket.c)               # sources for the Pico
 set(links cyw_wifi)                     # its libraries
 set(definitions)
@@ -110,6 +111,7 @@ foreach(v CYW_NET_SOCKETS CYW_NET_RX_BYTES CYW_NET_TX_BYTES CYW_NET_PACKETS CYW_
     list(APPEND definitions ${v}=${${v}})
   endif()
 endforeach()
+cyw_net_check_sizes()
 set(lwip)
 foreach(f core/init core/def core/dns core/inet_chksum core/ip core/mem core/memp core/netif core/pbuf core/tcp
     core/tcp_in core/tcp_out core/timeouts core/udp core/ipv4/dhcp core/ipv4/etharp core/ipv4/icmp core/ipv4/ip4

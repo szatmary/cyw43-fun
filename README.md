@@ -72,9 +72,12 @@ cyw_check(chip_blink(100));                     // calls blink() on the chip
 cyw_print_log();                                // [chip] now 100 ms
 ```
 
-Crashes are reported with the source line and call stack:
+Crashes are reported with the address and the call stack. The source lines are not stored in flash; `tools/where.py` finds them on the computer. Give it the build folder of the program that crashed, and the output of the Pico:
 
 ```
+[chip] crashed at 0x5d2: nothing answers at address 0x30000000, called from 0x60e, 0x63a
+
+python tools/where.py build "[chip] crashed at 0x5d2: nothing ..."
 [chip] crashed at chip.c:31: nothing answers at address 0x30000000, called from chip.c:44, chip.c:52
 ```
 
@@ -178,7 +181,7 @@ The build generates `chip.h` from `chip.c`, with a host function for each declar
 
 ### Troubleshooting
 
-- **"the program crashed"**: call `cyw_print_log()`, then `cyw_run()` to restart. Compiler optimization can shift the reported line by one and hide small functions from the call stack. Null pointer accesses (addresses 0 to 0x7f) and stack overflows are detected just after the line that caused them. A large local array can skip over the stack guard.
+- **"the program crashed"**: call `cyw_print_log()`, then `cyw_run()` to restart. `tools/where.py` turns the addresses into source lines. Compiler optimization can shift the reported line by one and hide small functions from the call stack. Null pointer accesses (addresses 0 to 0x7f) and stack overflows are detected just after the line that caused them. A large local array can skip over the stack guard.
 - **"no answer in time"**: the call takes longer than `cyw_set_timeout()` allows, `cyw_loop()` does not return, or the CPU hangs. Writing to an unmapped address usually hangs the CPU without a crash report; narrow it down with `printf()`. If the call is only slow, wait again; until it finishes, other calls return "the program still works on the call before".
 - **"the chip does not answer on the bus any more"**: reads return stale data. The usual cause is a host access to a block still in reset, such as the MAC before `cyw_radio_start()`. Recover with `cyw_up()`, or alongside Wi-Fi with `cyw43_arch_deinit()` and `cyw43_arch_init()`. Accesses to unmapped addresses are not detected.
 - **"the chip was reset by its watchdog"**: the program did not call `cyw_watchdog()` in time. The crash report is lost with the reset; to find the cause, run without the watchdog.
@@ -270,7 +273,7 @@ cyw43_arch_enable_sta_mode();                   // powers the chip up
 cyw_check(cyw_run(&chip));                      // before or after joining a network
 ```
 
-Calls, shared variables, queues, `printf()`, `cyw_timer()` and crash reports work as in the other modes. A crash stops only your program; Wi-Fi keeps running. The chip can also process network packets:
+Calls, shared variables, queues, `printf()`, `cyw_timer()` and crash reports work as in the other modes. A program that never calls `printf()` saves about 2 KB or more of the chip's memory: the function and the buffer for its output are left out. A crash stops only your program; Wi-Fi keeps running. The chip can also process network packets:
 
 ```c
 bool cyw_wifi_on_packet(const uint8_t *frame, uint32_t bytes) {   // every received Ethernet frame
@@ -290,6 +293,26 @@ This lets the chip answer network requests while the Pico is busy or stopped. `t
 - To save flash, set `-DCYW_FIRMWARE_COMPRESSED=ON`, see [Less flash](#less-flash).
 
 **With Bluetooth.** Link `cyw_wifi_bt` instead of `cyw_wifi` and call `cyw_bt_firmware(0)` after `cyw_run()`. The build then takes the Wi-Fi firmware that pico-sdk uses with Bluetooth; it allocates the HCI packet buffers in Wi-Fi RAM, 13 KB. With the station on and no network joined, 231 KB of its heap are free, 251 KB without Bluetooth (measured on a Pico W).
+
+### Memory for sockets
+
+With `modules/net`, four CMake settings decide how much memory the sockets take in the chip, for example `cmake -DCYW_NET_SOCKETS=4 -DCYW_NET_RX_BYTES=4096 ...`. They apply to all sockets alike. HomeKit and ESPHome have smaller defaults, in brackets.
+
+| Setting | Default | Allowed | |
+|---|---:|---|---|
+| `CYW_NET_SOCKETS` | 8 (9) | 1 to 32 | open at a time, also the ones that listen |
+| `CYW_NET_RX_BYTES` | 8192 (2048) | 2048 to 16384, a power of two | receive buffer of each socket; a small one makes downloads slower |
+| `CYW_NET_TX_BYTES` | 4096 (2048) | 2048 to 32768, a power of two | send buffer of each socket; also the longest HTTP head or MQTT message |
+| `CYW_NET_PACKETS` | 12 (8) | 4 to 15 | received packets that can wait, 1.5 KB each |
+
+The build prints what the program needs. About 195 KB are available, or 175 KB with Bluetooth; `cyw_run()` returns `CYW_E_TOO_BIG` if it does not fit. Examples:
+
+| | KB |
+|---|---:|
+| sockets only, defaults | 170 |
+| 4 sockets | 118 |
+| 4 sockets, buffers of 2048 bytes, 6 packets | 77 |
+| the same with Bluetooth LE, HTTP, MQTT and ESP-NOW | 152 |
 
 ## Less flash
 

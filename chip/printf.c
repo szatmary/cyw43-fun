@@ -3,6 +3,9 @@
 #include <stdarg.h>
 #include "cyw_chip.h"
 
+#ifdef CYW_WIFI
+__attribute__((section(".own_log"))) volatile cyw_log_t cyw_own_log;  // takes no memory if nothing prints
+#endif
 static int printed;
 
 static void put(char c) {

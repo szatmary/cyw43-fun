@@ -85,7 +85,8 @@ typedef struct {
 } bt_keys_t;
 
 typedef struct {
-    uint32_t hci_in, hci_out, hci_error;
+    uint32_t hci_in, hci_out, hci_error;  // hci_error: the firmware took no packets for 100 ms
+    uint32_t no_key_room;  // keys that were not stored
     uint32_t longest_us, start_us;  // longest bt_loop() since bt_working, and before (with a key pair)
     uint32_t stack_left;            // never used, of CYW_BT_STACK
 } bt_health_t;

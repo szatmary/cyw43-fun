@@ -53,7 +53,7 @@ To unpack itself, a program needs room for the packed and the unpacked image in 
 | 16 KB | 116,291 | 105,738 |
 | any distance | 114,484 | 104,604 |
 
-The list of moved words is not packed then, because it is needed from the first part on. The code on the Pico takes 2.8 KB of flash, only if a program needs it. This saves flash, not memory in the chip: the program still has to fit there.
+The list of moved words is not packed then, because it is needed from the first part on. It is stored as steps of one byte. The code on the Pico takes 2.8 KB of flash, only if a program needs it. This saves flash, not memory in the chip: the program still has to fit there.
 
 Checked with the linked code for the RP2040 in an emulator, not on a board yet.
 

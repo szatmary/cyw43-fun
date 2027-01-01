@@ -245,12 +245,18 @@ static int place(const cyw_program_t *p) {
     return e;
 }
 
-static uint32_t next_move;  // in moved[], of the program that is being loaded
+static uint32_t next_move, move_at;  // in moved[] and in the program that is being loaded
 
 // Parts come in order, from `at` on
 static void write_part(const cyw_program_t *p, uint32_t at, uint32_t *part, uint32_t bytes) {
-    for (; next_move < p->move_count && p->moved[next_move] < (at + bytes) / 4; next_move++)
-        part[p->moved[next_move] - at / 4] += cyw_wifi_base;
+    for (; next_move < p->move_count; next_move++) {
+        uint32_t step = p->moved[next_move];
+        if (move_at + step >= (at + bytes) / 4)
+            break;
+        move_at += step;
+        if (step < 255)
+            part[move_at - at / 4] += cyw_wifi_base;
+    }
     cyw_write(cyw_wifi_base + at, part, bytes);
 }
 
@@ -258,7 +264,6 @@ static void write_part(const cyw_program_t *p, uint32_t at, uint32_t *part, uint
 static bool load(const cyw_program_t *p, uint32_t packed, uint32_t bytes) {
     const uint32_t *image = p->image;
     uint32_t part[64];
-    next_move = 0;
     for (uint32_t i = 0; i < bytes / 4; i += 64) {
         uint32_t n = MIN(64, bytes / 4 - i);
         if (!p->read)
@@ -339,8 +344,8 @@ static int start(const cyw_program_t *p) {
     e = e ? e : place(p);
     if (e)
         return e;
+    next_move = move_at = 0;
 #if CYW_FIRMWARE_COMPRESSED
-    next_move = 0;
     e = p->unpacker ? load_packed(p) : p->unpack ? p->unpack(p, write_part) : CYW_OK;
     if (e) {
         stop();
@@ -353,7 +358,7 @@ static int start(const cyw_program_t *p) {
         return CYW_E_NO_START;
     }
     cyw_box_at[CYW_WIFI_CPU] = cyw_wifi_base + p->box;
-    cyw_log_at[CYW_WIFI_CPU] = cyw_wifi_base + p->log;
+    cyw_log_at[CYW_WIFI_CPU] = p->log ? cyw_wifi_base + p->log : 0;
     cyw_box_init(CYW_WIFI_CPU, FW_MHZ, p);
     ask(FW_CALL, cyw_wifi_base);  // cyw_start() is the first function
     running = true;

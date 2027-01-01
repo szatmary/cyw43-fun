@@ -47,16 +47,16 @@ static net_control_t seen[CYW_NET_SOCKETS];  // what the last round of the main 
 enum { LINGER_MS = 20000 };  // after close: as long the rest may take
 enum { YOUNG_MS = 1500 };    // the first request of a new connection should be here by then
 
+void cyw_start(void);  // the first function of the program
 static struct netif nif;
 static bool started;
 static uint32_t secret[8], random_state;
 
 // ---- Platform of lwIP ---------------------------------------------------------------------------
 
-void net_assert(const char *file, int line) {
+__attribute__((noinline)) void net_assert(void) {
     if (!health.lwip_assert)
-        printf("lwIP: %s:%d\n", file, line);
-    health.lwip_assert = line;
+        health.lwip_assert = ((uint32_t)__builtin_return_address(0) & ~1u) - 2 - ((uint32_t)cyw_start & ~1u);
 }
 
 static void digest(uint32_t to[4], const uint32_t from[4]) {

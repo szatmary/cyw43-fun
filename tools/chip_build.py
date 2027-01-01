@@ -222,6 +222,15 @@ def c_header(name, headers, wifi, calls, shared, buffers, address):
     return "\n".join(o + ["", "#ifdef __cplusplus", "}", "#endif", ""])
 
 
+def pack_moved(moved):
+    """The list of moved words as steps from one to the next, see moved[] in cyw/program.h"""
+    o, last = bytearray(), 0
+    for i in moved:
+        o += b"\xff" * ((i - last) // 255) + bytes([(i - last) % 255])
+        last = i
+    return bytes(o)
+
+
 def pack_image(image, moved, room):
     """-> the packed image, the CRC-32 of the image with the list of moved words, and who unpacks it: "chip", or "pico" if
     the chip has no room. None: not worth it"""
@@ -233,11 +242,10 @@ def pack_image(image, moved, room):
         return (packed, zlib.crc32(plain), "chip") if len(packed) < len(plain) else None
     packed = pack.pack(image, pack.WINDOW)
     packed += bytes(-len(packed) % 4)
-    return (packed, zlib.crc32(plain), "pico") if len(packed) + PICO_UNPACKER <= len(image) else None
+    return (packed, zlib.crc32(image + pack_moved(moved)), "pico") if len(packed) + PICO_UNPACKER <= len(image) else None
 
 
-def c_source(name, bt, wifi, image, packed, calls, shared, address, rows):
-    files = sorted({f for _, f, *_ in rows})
+def c_source(name, bt, wifi, image, packed, calls, shared, address):
     o = [f'#include "{name}.h"', '#include "cyw/program.h"', ""]
     for v in {
         v.type: v for v in [*shared, *(v for c in calls for v in c[2])] if v.pointer or v in shared
@@ -248,26 +256,19 @@ def c_source(name, bt, wifi, image, packed, calls, shared, address, rows):
     o += [
         "};",
         "",
-        "// Source lines, for the report of a crash: from this address on, file and line",
+        "static uint32_t timeout_ms = 1000;",
     ]
-    o.append("static const char *const files[] = {%s};" % ", ".join(json.dumps(f) for f in files))
-    o.append("static const cyw_line_t lines[] = {")
-    base = rows[0][0]
-    o += [f"    {{{(a - base) // 2}, {s}, {files.index(f)}, {l}}}," for a, f, l, s in rows]
-    o += ["};", "static uint32_t timeout_ms = 1000;"]
     if wifi:
         moved = wifi.pop("moved")
         list_apart = not packed or packed[2] == "pico"
         if list_apart:
-            o.append("static const uint16_t moved[] = {%s};" % ",".join(map(str, moved)))
+            o.append("static const uint8_t moved[] = {%s};" % ",".join(map(str, pack_moved(moved))))
+            moved = pack_moved(moved)
     o += ["", f"const cyw_program_t {name} = {{"]
     o.append(
         f'    .image = image, .len = {len(image)}, .bt = {"true" if bt else "false"}, .name = "{name}",'
     )
-    o.append(
-        f"    .timeout_ms = &timeout_ms, .files = files, .lines = lines, .line_count = {len(rows)}, "
-        f".line_base = 0x{base:x},"
-    )
+    o.append("    .timeout_ms = &timeout_ms,")
     if wifi:
         o.append(f"    .wifi = true, .move_count = {len(moved)}, .moved = {'moved' if list_apart else 'NULL'},")
         o.append("    " + " ".join(f".{k} = {v}," for k, v in wifi.items()))
@@ -346,12 +347,12 @@ def write_depfile(to, target, objects):
 
 
 def build_library(a, out, tool, flags):
-    """Many files that somebody else wrote -> libNAME.a, without lines for the crash report"""
+    """Many files that somebody else wrote -> libNAME.a"""
     folder = out / f"{a.name}_o"
     folder.mkdir(exist_ok=True)
     sources = [pathlib.Path(s).resolve() for s in a.sources]
     objects = [f"{i}_{s.stem}.o" for i, s in enumerate(sources)]
-    flags = [f for f in flags if f not in ("-g", "-Wall")]
+    flags = [f for f in flags if f != "-Wall"]
     with ThreadPoolExecutor(os.cpu_count()) as pool:
         jobs = [
             pool.submit(run, [a.gcc, *flags, "-MD", "-c", s, "-o", o], cwd=folder)
@@ -490,7 +491,7 @@ def main():
     # The host may use a global variable that the program itself does not, so keep them all
     names = run([tool("nm"), "-g", *objects], cwd=out)
     own = set(re.findall(r" [BDR] (\w+)$", names, re.M))
-    keep += [f"-Wl,-u,{v}" for v in sorted(own)]
+    keep += [f"-Wl,-u,{v}" for v in sorted(own - {"cyw_own_log"})]
     files = objects + [f.resolve() for f in files if f not in sources]
     made = []  # with WIFI: the program at two addresses, to see which words depend on it
     for base in (0x100000, 0) if a.wifi else (None,):
@@ -533,7 +534,7 @@ def main():
             if len(l.split()) == 3
         }
         wifi = {"moved": moved, "total": symbol["_end"]}
-        wifi.update(box=symbol["cyw_own_box"], log=symbol["cyw_own_log"])
+        wifi.update(box=symbol["cyw_own_box"], log=symbol.get("cyw_own_log", 0))  # 0: it prints nothing
     image = binary.read_bytes()
     image += bytes(-len(image) % 4)
     binary.write_bytes(image)
@@ -563,7 +564,9 @@ def main():
         if a.pack and not a.bt:
             packed = pack_image(image, wifi.get("moved", []), wifi["total"] if a.wifi else HOST_ROOM)
             print(f"{name}: {len(image)} bytes, " + (f"packed {len(packed[0])}" + ", the Pico unpacks it" * (packed[2] == "pico") if packed else "not packed, it would not save enough"))
-        (out / f"{name}.c").write_text(c_source(name, a.bt, wifi, image, packed, calls, shared, address, rows))
+        if a.wifi:
+            print(f"{name}: needs {(wifi['total'] + 1023) // 1024} KB of memory in the chip, {wifi['total'] - len(image)} bytes of it for variables")
+        (out / f"{name}.c").write_text(c_source(name, a.bt, wifi, image, packed, calls, shared, address))
     else:
         print(f"{binary}: {len(image)} bytes")
 

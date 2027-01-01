@@ -7,9 +7,8 @@
 #include "btstack_run_loop_base.h"
 #include "rom.h"
 
-void bt_assert(const char *file, int line) {
-    printf("BTstack: %s:%d\n", file, line);
-    __builtin_trap();  // the Pico gets the report of a crash
+__attribute__((noinline)) void bt_assert(void) {
+    __builtin_trap();  // the Pico gets the report of a crash: the caller is the failed check
 }
 
 // ---- Time ---------------------------------------------------------------------------------------
@@ -80,7 +79,6 @@ static int send_packet(uint8_t type, uint8_t *packet, int bytes) {  // before it
     uint32_t in = rings->send_in, head = bytes | (uint32_t)type << 24, start = cyw_time_us();
     while ((rings->send_out - in - 4) % RING < bt_message_bytes(bytes))
         if (cyw_time_us() - start > 100000) {
-            printf("Bluetooth: the firmware takes no packets\n");
             bt_health.hci_error++;
             return -1;
         }
@@ -99,10 +97,8 @@ static bool receive_packet(void) {
         return false;
     get(out, &head, 4);
     uint32_t bytes = head & 0xffffff;
-    if (bytes > HCI_INCOMING_PACKET_BUFFER_SIZE) {
-        printf("Bluetooth: a packet of %lu bytes\n", bytes);
-        bt_assert(__FILE_NAME__, __LINE__);  // the rings are broken
-    }
+    if (bytes > HCI_INCOMING_PACKET_BUFFER_SIZE)
+        bt_assert();  // the rings are broken
     if (have < bt_message_bytes(bytes))
         return false;
     uint8_t *packet = room + HCI_INCOMING_PRE_BUFFER_SIZE;
@@ -215,7 +211,7 @@ static int store_tag(void *context, uint32_t tag, const uint8_t *data, uint32_t 
     record_t *r = find(tag);
     uint32_t whole = sizeof *r + ((bytes + 3) & ~3u), old = r ? sizeof *r + ((r->bytes + 3) & ~3u) : 0;
     if (bt_keys.used - old + whole > sizeof bt_keys.data) {
-        printf("Bluetooth: no room for keys\n");
+        bt_health.no_key_room++;
         return 1;
     }
     change();

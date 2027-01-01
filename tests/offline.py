@@ -332,6 +332,46 @@ class Build(unittest.TestCase):
             subprocess.run(["arm-none-eabi-gcc", "-Iinclude", "-fsyntax-only", "-Werror",
                             out / "demo.c"], cwd=ROOT, check=True)
 
+    def test_moved_words(self):
+        for moved in [], [0], [0, 1, 254, 255, 509, 510, 1100, 65535], [255], [765, 1020]:
+            at, back = 0, []
+            for step in chip_build.pack_moved(moved):
+                at += step
+                back += [at] * (step < 255)
+            self.assertEqual(back, moved)
+
+    def test_crash_report(self):
+        with tempfile.TemporaryDirectory() as t:
+            exe = Path(t) / "log"
+            subprocess.run([
+                "gcc", "-std=c11", "-Wall", "-Itests/mock", "-Iinclude", "-Ihost", "tests/log.c", "host/cyw_log.c", "-o", exe,
+            ], cwd=ROOT, check=True)
+            self.assertEqual(
+                subprocess.run([exe], capture_output=True, text=True, check=True).stdout,
+                "[app] crashed at 0x102: division by zero, called from 0x200, 0x300\n"
+                "[app] crashed outside of the program at 0x1000: status 0x10, in the call of 0x40\n",
+            )
+
+    def test_where(self):
+        """The Pico prints addresses, tools/where.py makes source lines of them"""
+        with tempfile.TemporaryDirectory() as t:
+            lines = [[0, "start.c", 9, 1], [16, "a.c", 3, 1], [20, "a.c", 4, 0], [32, "a.c", 8, 1], [40, "b.h", 2, 0], [48, "", 0, 0]]
+            (Path(t) / "x").mkdir()
+            (Path(t) / "x/app.json").write_text(json.dumps({"lines": lines}))
+            (Path(t) / "other.json").write_text("[]")
+            text = (
+                "[app] hello 0x10\n[app] crashed at 0x16: division by zero, called from 0x12, 0x24, 0x2, 0x2a, in the call of 0x10\n"
+                "[app] crashed at 0x2: status 0x10, in the call of 0x20\n[no] crashed at 0x16: status 0x0\n"
+                "[app] crashed outside of the program at 0x16: status 0x1, called from 0x32\n"
+            )
+            r = subprocess.run([sys.executable, ROOT / "tools/where.py", t], input=text, capture_output=True, text=True, check=True)
+            self.assertEqual(
+                r.stdout,
+                "[app] hello 0x10\n[app] crashed at a.c:4: division by zero, called from a.c:8, b.h:2\n"
+                "[app] crashed at start.c:9: status 0x10, in the call of a.c:8\n[no] crashed at 0x16: status 0x0\n"
+                "[app] crashed outside of the program at 0x16: status 0x1, called from 0x32\n",
+            )
+
     def test_host(self):
         with tempfile.TemporaryDirectory() as t:
             exe = Path(t) / ("host.exe" if os.name == "nt" else "host")
@@ -428,7 +468,8 @@ class Unpack(unittest.TestCase):
         packed, crc, who = chip_build.pack_image(image, moved, 100000)
         self.assertEqual(who, "chip")
         packed, pico_crc, who = chip_build.pack_image(image, moved, 45000)
-        self.assertEqual((who, pico_crc, len(packed) % 4), ("pico", crc, 0))
+        self.assertEqual((who, pico_crc, len(packed) % 4), ("pico", zlib.crc32(image + bytes([1, 6])), 0))
+        self.assertEqual(crc, zlib.crc32(image + struct.pack("<2H", *moved)))
         self.assertIsNone(chip_build.pack_image(like_code(4000), moved, 4500))  # not worth it
 
     def test_literals(self):
