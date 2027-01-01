@@ -26,6 +26,7 @@ set(pico ${dir}/socket.c ${dir}/wpa_key.c)  # sources for the Pico
 set(links cyw_wifi)                     # its libraries
 set(definitions)
 set(lwip_more)                          # of lwIP, for an option
+set(small)                              # sizes, for an option
 
 if(CYW_NET_HTTP OR CYW_NET_HOMEKIT)
   list(APPEND chip ${dir}/http/http_conn.c ${dir}/http/http_in.c)
@@ -42,15 +43,8 @@ if(CYW_NET_ESPHOME OR CYW_NET_HOMEKIT)
   include(${dir}/crypto/crypto.cmake)
   list(APPEND libraries cyw_crypto)
   set(CYW_NET_MDNS ON)
-  # Their messages are short, and they leave little memory. So these are the defaults with them; an application with
-  # sockets of its own sets more. HomeKit needs one socket that listens and 8 connections, ESPHome one and 3
-  foreach(v CYW_NET_SOCKETS=9 CYW_NET_RX_BYTES=2048 CYW_NET_TX_BYTES=2048 CYW_NET_PACKETS=8)
-    string(REPLACE "=" ";" v ${v})
-    list(GET v 0 name)
-    if(NOT ${name})
-      list(GET v 1 ${name})
-    endif()
-  endforeach()
+  # Their messages are short. HomeKit needs one socket that listens and 8 connections, ESPHome one and 3
+  set(small CYW_NET_SOCKETS=9 CYW_NET_RX_BYTES=2048 CYW_NET_TX_BYTES=2048 CYW_NET_PACKETS=8)
 endif()
 if(CYW_NET_HOMEKIT)
   foreach(f hk_bytes hk_ip hk_json hk_keys hk_pair hk_srp hk_values homekit_chip)
@@ -67,7 +61,16 @@ if(CYW_NET_BLUETOOTH AND CYW_BT_HOMEKIT)  # the rest is in ../bluetooth/bluetoot
   include(${dir}/crypto/crypto.cmake)
   list(APPEND libraries cyw_crypto)
   set(stack 8192)
+  # The firmware for Bluetooth leaves 231 KB, and 57 KB of them have to stay free for it
+  set(small CYW_NET_SOCKETS=3 CYW_NET_RX_BYTES=2048 CYW_NET_TX_BYTES=2048 CYW_NET_PACKETS=4)
 endif()
+foreach(v ${small})  # defaults with protocols that leave little memory; an application with sockets of its own sets more
+  string(REPLACE "=" ";" v ${v})
+  list(GET v 0 name)
+  if(NOT ${name})
+    list(GET v 1 ${name})
+  endif()
+endforeach()
 if(CYW_NET_ESPHOME)
   list(APPEND chip ${dir}/chip/esphome.c ${dir}/esphome/esphome_conn.c ${dir}/esphome/esphome_device.c
     ${dir}/esphome/esphome_noise.c ${dir}/esphome/protobuf.c)
@@ -150,6 +153,6 @@ if(CYW_NET_ESPNOW)
   target_include_directories(cyw_net INTERFACE ${dir}/../espnow)
 endif()
 target_link_options(cyw_net INTERFACE -Wl,--wrap=cyw43_cb_process_async_event)  # see socket.c
-foreach(v dir chip headers libraries options stack pico links definitions lwip_more lwip sizes)
+foreach(v dir chip headers libraries options stack pico links definitions lwip_more small lwip sizes)
   unset(${v})
 endforeach()
