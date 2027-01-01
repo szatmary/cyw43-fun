@@ -71,8 +71,12 @@ int cyw43_tcpip_link_status(cyw43_t *self, int itf) {
 // session, and goes away with another try. net.cmake puts this function before the driver's.
 static volatile bool key_failed, key_refused;
 void __real_cyw43_cb_process_async_event(void *self, const cyw43_async_event_t *event);
+void espnow_on_event(const cyw43_async_event_t *event);
 
 void __wrap_cyw43_cb_process_async_event(void *self, const cyw43_async_event_t *event) {
+#ifdef CYW_NET_ESPNOW
+    espnow_on_event(event);  // in ../espnow/espnow.c
+#endif
     __real_cyw43_cb_process_async_event(self, event);
     if (event->event_type != CYW43_EV_PSK_SUP)
         return;
