@@ -1,6 +1,7 @@
 // The native API of modules/net/esphome on the sockets of a PC: main port encrypted(0|1) small(0|1). The device
 // has one entity of each type and two more lights. Lines on stdin:
 //   state <entity> <on> <value> <red> <green> <blue>    text <entity> <text>    log <level> <text>    bye    hold <0|1>
+//   later <seconds>    the clock of the device goes ahead
 // On stdout: "command ..." for each command of a client, "time <seconds>", "clients <n>"
 #include <arpa/inet.h>
 #include <errno.h>
@@ -24,10 +25,12 @@ static struct {
     uint8_t rx[RX], tx[4096];
 } clients[CLIENTS];
 
+static uint32_t ahead;
+
 static uint32_t ms(void) {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
-    return t.tv_sec * 1000 + t.tv_nsec / 1000000;
+    return t.tv_sec * 1000 + t.tv_nsec / 1000000 + ahead;
 }
 
 static void random_bytes(void *to, size_t n) {
@@ -98,7 +101,9 @@ static void command(char *line) {
         for (int k = 0; k < CLIENTS; k++)
             if (clients[k].fd >= 0)
                 esphome_conn_log(&clients[k].conn, i, line + n, strlen(line + n));
-    } else if (sscanf(line, "hold %d", &on) == 1)
+    } else if (sscanf(line, "later %u", &i) == 1)
+        ahead += i * 1000;
+    else if (sscanf(line, "hold %d", &on) == 1)
         hold = on;
     else if (!strcmp(line, "bye")) {
         for (int k = 0; k < CLIENTS; k++)

@@ -54,6 +54,8 @@ All network and Bluetooth protocol code runs in the chip. The Pico has only the 
 - `mdns/mdns.c` works on lwIP's UDP and IGMP. lwIP has a responder of its own; with it the program grows by 21.6 KB,
   with this one by 10.6 KB, and lwIP's has no goodbye. This one sends a packet for the host and one for each service.
 - `cyw_resolve()` asks for names with `.local` with lwIP's DNS client. That works without the option.
+- The Wi-Fi firmware only passes on multicast frames whose address the driver has set. Measured with the filter set and
+  not set in turn, four times each: 192 of 200 multicast queries answered with it, none of 200 without.
 - Multicast frames are not acknowledged on the air, so everything that matters is sent two or three times.
 
 `tests/mdns_native.py` tests it with lwIP on the PC.
@@ -72,6 +74,9 @@ All network and Bluetooth protocol code runs in the chip. The Pico has only the 
 - Commands are checked in the chip. If the Pico does not fetch them, the ring gets full and the clients have to wait.
 - Numbers and fields of the messages come from ESPHome's `api.proto`, the frames from the Python client aioesphomeapi.
   Nothing comes from the source of ESPHome's firmware, which has another licence.
+
+With it the chip program grows by 33 KB, 10.6 KB of that for multicast DNS: 146 KB with 9 sockets and rings of 2 KB,
+the defaults with this option.
 
 `tests/esphome_native.py` tests it on the PC with aioesphomeapi, the client of Home Assistant, and with random input.
 

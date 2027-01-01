@@ -365,6 +365,28 @@ class Raw(unittest.TestCase):
             pass
         return out
 
+    def test_silence(self):
+        d = Device(False)
+        with self.connect(d) as s:  # no hello
+            time.sleep(0.1)
+            d.say("later 19")
+            s.settimeout(0.3)
+            self.assertRaises(TimeoutError, s.recv, 1)
+            d.say("later 2")
+            self.assertEqual(self.rest(s), b"")
+        with self.hello(d) as s:
+            s.settimeout(0.3)
+            self.assertRaises(TimeoutError, self.rest, s)
+            d.say("later 61")
+            self.assertEqual(s.recv(100), message(7))
+            s.sendall(message(8))
+            time.sleep(0.1)
+            d.say("later 61")
+            self.assertEqual(s.recv(100), message(7))
+            d.say("later 90")
+            self.assertEqual(self.rest(s), b"")
+        d.end()
+
     def test_malformed(self):
         d = Device(False)
         for bad in (b"\2", b"\0" + b"\xff" * 30, b"\0" + number(20000) + b"\1", b"\1\0\0", b"\0\xff\xff\xff\xff\x0f\1"):
