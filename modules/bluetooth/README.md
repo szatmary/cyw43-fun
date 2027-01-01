@@ -52,7 +52,7 @@ while (true) {
 
 ## Limits
 
-One LE connection, and one classic. Only the peripheral role: the chip does not scan or connect to other devices. TCP/IP and classic Bluetooth together do not fit next to the Wi-Fi firmware.
+The start and a pairing stop everything else in the chip for up to 5.4 ms at a time next to the Wi-Fi firmware, 3.6 ms alone (measured). One LE connection, and one classic. Only the peripheral role: the chip does not scan or connect to other devices. TCP/IP and classic Bluetooth together do not fit next to the Wi-Fi firmware.
 
 ## Tests
 
