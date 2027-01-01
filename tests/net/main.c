@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "pico/bootrom.h"
+#include "pico/cyw43_arch.h"
 #include "pico/stdlib.h"
 #include "hardware/watchdog.h"
 #include "cyw/program.h"
@@ -176,6 +177,16 @@ static void do_stations(char **a, int n) {
 }
 #endif
 
+// The Pico does nothing for the chip meanwhile, as if it were asleep
+static void do_hold(char **a, int n) {  // ms
+    uint32_t ms = strtoul(a[0], NULL, 0);
+    platform_limit(ms / 1000 + IDLE_LIMIT);
+    cyw43_arch_lwip_begin();  // the driver works in the background otherwise
+    sleep_ms(ms);
+    cyw43_arch_lwip_end();
+    ops_ok("");
+}
+
 #if CYW_NET_HTTP
 static void do_http_serve(char **a, int n) {  // port requests: answers each with its path
     static http_head_t head;
@@ -204,6 +215,20 @@ static void do_http_get(char **a, int n) {  // url
         ops_errno("");
     else
         ops_ok("status=%d page=%s", status, page);
+}
+
+static void do_http_form(char **a, int n) {  // url body
+    int fd = http_open("POST", a[0], "Content-Type: application/x-www-form-urlencoded\r\n", strlen(a[1])), status = -1;
+    if (fd >= 0 && cyw_send(fd, a[1], strlen(a[1]), 0) == (ssize_t)strlen(a[1]))
+        status = http_status(fd, NULL);
+    int e = errno;
+    if (fd >= 0)
+        cyw_closesocket(fd);
+    errno = e;
+    if (status < 0)
+        ops_errno("");
+    else
+        ops_ok("status=%d", status);
 }
 #endif
 
@@ -250,7 +275,9 @@ const command_t platform_commands[] = {
 #if CYW_NET_HTTP
     {"http_serve", 2, do_http_serve},
     {"http_get", 1, do_http_get},
+    {"http_form", 2, do_http_form},
 #endif
+    {"hold", 1, do_hold},
     {"memory", 0, do_memory},
     {"loss", 1, do_loss},
     {"restart", 0, do_restart},

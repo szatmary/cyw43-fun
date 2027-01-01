@@ -131,7 +131,8 @@ def http(p):
     for i in range(20):
         r = p.b.call("http_get http://%s/page%d" % (ME, i))
         good += r.ok and r.words == ["status=200", "page=/page%d" % i]
-    ok("20 pages", good == 20 and p.a.finish().ok, good)
+    r = p.a.finish()
+    ok("20 pages", good == 20 and r.ok, good, *r.words)
 
 
 @case
@@ -189,6 +190,21 @@ def again(p):
         ok(name, p.b.do("resolve " + name).words == ["10.9.8.1"])
     p.a.do("ap_stop")
     p.a.do("ap_address %s 255.255.255.0" % ME)
+    p.open()
+
+
+@case
+def alone(p):
+    "The chip gives addresses and answers names while the Pico of A does nothing"
+    p.b.do("leave")
+    p.open(portal=1)
+    p.a.start("hold 20000", 40)
+    r = p.join(ms=15000)
+    ok("joined", r.ok, "%.1f s" % (r.us / 1e6), *r.words)
+    ok("name", p.b.call("resolve example.com").words == [ME])
+    ok("A was still at it", not p.a.s.in_waiting)
+    p.a.good()
+    ok("A has it in its list", len(p.wait_stations(1)) == 1)
     p.open()
 
 
@@ -279,10 +295,12 @@ def main():
         ok("still there", False, e)
     finally:
         for d, command in (p.b, "leave"), (p.a, "ap_stop"):
-            d.command = None
+            if d.command:
+                d.finish()
             d.do(command)
     print("ALL OK" if not net.bad else "%d FAILED" % net.bad)
     sys.exit(net.bad > 0)
 
 
-main()
+if __name__ == "__main__":
+    main()
