@@ -55,3 +55,4 @@ void net_over(int i, int error);          // lwIP has no connection any more
 void net_give_up(int i, int error);       // resets it
 void net_finish(int i, bool reset);       // closes it when everything is acknowledged. Call it in every round
 int net_connect(int i, uint32_t ip, uint32_t port);
+int net_renew(int i);                     // a new connection for a socket whose last one ended

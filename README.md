@@ -433,6 +433,7 @@ To build the examples, set `PICO_SDK_PATH` and run `cmake -S examples -B build -
 | `template/` | project template for `new_project.py` |
 | `tests/offline.py` | generator, Python API and host tests with a simulated bus, using GCC and arm-none-eabi-gcc |
 | `tests/http_native.py` | HTTP of `modules/net/http` on a PC, with its sockets and with random input. Needs a C compiler with sanitizers |
+| `tests/mqtt_native.py` | MQTT engine of `modules/net` against a broker on the PC, and with random input |
 | `tests/emulate.py` | optional chip tests with Unicorn 2 after building examples with `-DCYW_GUARD=1` |
 | `tests/board.py` | board test through the monitor, about a minute |
 | `tests/air.py` | radio test with two boards running the monitor |

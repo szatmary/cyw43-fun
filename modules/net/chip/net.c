@@ -549,6 +549,17 @@ int net_connect(int i, uint32_t ip, uint32_t port) {
     return net_error(tcp_connect(sockets[i].tcp, &a, port, on_connect));
 }
 
+int net_renew(int i) {
+    struct tcp_pcb *p = tcp_new();
+    if (!p)
+        return NET_E_MEMORY;
+    sockets[i] = (net_socket_t){.kind = NET_TCP, .owned = true, .protocol = sockets[i].protocol};
+    use_tcp(i, p);
+    status[i].error = NET_OK;
+    status[i].eof = false;
+    return NET_OK;
+}
+
 // UDP: only sets the other side. TCP: status tells how it ends
 CYW_CALL(int, connect, uint32_t i, uint32_t ip, uint32_t port) {
     if (!net_used(i) || status[i].state != NET_OPEN)

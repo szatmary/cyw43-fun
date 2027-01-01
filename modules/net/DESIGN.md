@@ -14,10 +14,11 @@ All network and Bluetooth protocol code runs in the chip. The Pico has only the 
 | `chip/` | chip program `cyw_net_chip`: lwIP with the raw API, and the socket table |
 | `socket.c` | the API on the Pico |
 | `http/` | HTTP/1.1 client and server engine. Runs in the chip; the Pico opens requests as file descriptors |
+| `mqtt/` | MQTT 3.1.1 client engine, with the CMake option `CYW_NET_MQTT`. Runs in the chip; the Pico has a file descriptor for each broker |
 | `net.cmake` | library `cyw_net` |
 
-`chip/net.h` is how a protocol gets between TCP and the rings of a socket; `chip/http.c` does so for HTTP, with the
-option `CYW_NET_HTTP`. Without the option nothing of it is in the program. On the Pico, `socket.h` is the inside of
+`chip/net.h` is how a protocol gets between TCP and the rings of a socket; `chip/http.c` does so for HTTP
+(option `CYW_NET_HTTP`), `chip/mqtt.c` for MQTT (`CYW_NET_MQTT`). Without the options nothing of them is in the program. On the Pico, `socket.h` is the inside of
 `socket.c` for such APIs.
 
 ## Data path
@@ -30,6 +31,20 @@ option `CYW_NET_HTTP`. Without the option nothing of it is in the program. On th
 - UDP puts a header (address, port, length) before each datagram in the rings. A datagram that does not fit is dropped.
 - Control operations are `CYW_CALL()`s that never wait for the network. Results arrive in the socket's state.
 - The Pico reads all socket states in one bus read, and wakes the chip with `cyw_ring()` after moving an index.
+
+## MQTT
+
+- `mqtt_conn.c` is the engine, without sockets and clock; `mqtt_in.c` its receiving half. The glue moves the bytes
+  between it and lwIP, see `mqtt_conn.h`. `mqtt_args.c` checks arguments on the Pico.
+- The rings have records instead of raw MQTT (`mqtt_record.h`). Topic and data go to TCP straight from the send ring.
+- A message with QoS 1 stays in the send ring until the broker's PUBACK, and is sent again after `mqtt_reconnect()`.
+  The engine does not reconnect on its own.
+- A received message with QoS 1 is acknowledged when the Pico has read it. If the Pico fails before, the broker
+  sends it again to a `persistent` client.
+- Messages that do not fit in a ring: sending fails with `EMSGSIZE`. Received ones are skipped and acknowledged, or the
+  broker would send them again forever; the Pico gets topic, length and `EMSGSIZE`.
+
+`tests/mqtt_native.py` tests the engine on the PC.
 
 ## Tests
 

@@ -8,6 +8,7 @@
 typedef struct {
     bool open, nonblocking, read_ended, write_ended, error_taken;
     uint8_t kind, options;   // options: a bit for each of NET_REUSE and so on
+    bool mqtt, reconnects;   // for mqtt_reconnect()
     uint32_t rx_out, tx_in;  // as in net_control_t
     uint32_t rx_timeout_ms, tx_timeout_ms;  // 0 = none
 } net_fd_t;
@@ -23,6 +24,8 @@ int net_outcome(int bus, int result);   // of a call of the chip: bus = error of
 bool net_valid(int fd);
 int net_look(int fd, net_status_t *s);
 int net_tell(int fd);                   // rx_out and tx_in to the chip
+void net_ring_read(int fd, uint32_t count, void *to, uint32_t n);
+void net_ring_write(int fd, uint32_t count, const void *from, uint32_t n);
 int net_adopt(int fd, int kind, const net_status_t *s);
 net_wait_t net_wait_begin(uint32_t ms);
 int net_wait_more(net_wait_t *w, int late);  // before the next look. -1 = no use in waiting, see errno
