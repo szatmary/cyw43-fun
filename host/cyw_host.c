@@ -487,7 +487,8 @@ static int unpack(const cyw_program_t *p) {
     cyw_write(job + sizeof(unpack_job_t), p->image, p->packed_len);
     cyw_write(0, vectors, sizeof vectors);
     core_start(CM3_WRAP);
-    absolute_time_t late = make_timeout_time_ms(1000);
+    // Bytes that cannot be packed are the slowest, about 280 cycles each. The limit allows 1000: bytes / MHz is in ms then
+    absolute_time_t late = make_timeout_time_ms(100 + p->len / clock_mhz);
     do
         result = cyw_r32(job + offsetof(unpack_job_t, result));
     while (result == UNPACK_RUNS && !time_reached(late));

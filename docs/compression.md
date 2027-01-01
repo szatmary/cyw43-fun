@@ -75,4 +75,4 @@ Checked with the linked code for the RP2040 in an emulator, not on a board yet.
 ## To keep in mind
 
 - The unpacker now takes about 23 CPU cycles per bit that comes out (0.43 s at 96 MHz). Mixing several predictions would take several times as long.
-- The host waits at most 1 s for a packed program (`unpack()` in `host/cyw_host.c`). By counting instructions in an emulator, 260 KB of which 200 KB cannot be packed take about 0.75 s at 96 MHz and 1.2 s at 60 MHz. The second would be reported as `CYW_E_DAMAGED` although nothing is damaged. Any slower unpacker needs a longer limit, best one that depends on the clock.
+- The host waits for a packed program as long as 1000 CPU cycles for each byte take (`unpack()` in `host/cyw_host.c`). By counting instructions in an emulator, 260 KB of which 200 KB cannot be packed need about 280 for each. A much slower unpacker needs a longer limit.
