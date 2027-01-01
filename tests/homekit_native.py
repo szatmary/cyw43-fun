@@ -41,7 +41,7 @@ def setUpModule():
     flags = "-g -O1 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-sign-compare".split()
     flags += ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
     flags += [f"-I{p}" for p in (homekit, test, crypto, ROOT / "tests/mock")]
-    common = [*homekit.glob("hk_*.c"), homekit / "homekit_table.c", *crypto.glob("crypto_*.c")]
+    common = [*(f for f in homekit.glob("hk_*.c") if "ble" not in f.name), homekit / "homekit_table.c", *crypto.glob("crypto_*.c")]
     common += [crypto / "monocypher-ed25519.c", crypto / "sha256.c", ROOT / "tests/sha256_blocks.c"]
     common += [http / "http_conn.c", http / "http_in.c"]
 

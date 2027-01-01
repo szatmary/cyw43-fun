@@ -84,7 +84,7 @@ int cyw_net_ap(const char *ssid, const char *password, int channel) {
     if (cyw_net_info(&info) || cyw_net_ap_stop())
         return -1;
     uint32_t on = channel ? channel : DEFAULT_CHANNEL;
-    if (cyw43_wifi_link_status(&cyw43_state, CYW43_ITF_STA) == CYW43_LINK_JOIN && station_channel(&on))
+    if (net_joined() && station_channel(&on))
         return -1;
     int r = 0, e = cyw_net_chip_ap_up(ip ? ip : htonl(0xc0a80401), ip ? mask : htonl(0xffffff00), portal, &r);
     if (net_outcome(e, r) < 0)

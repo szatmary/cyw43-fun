@@ -48,7 +48,7 @@ static int tell(int i) {
 }
 
 // The chip starts the indexes of a slot at ours, see bt_take_slot() there
-static int adopt(int i) {
+int cyw_bt_adopt(int i) {
     bt_control_t c;
     if (CHIP(_read_bt_control)(i, 1, &c))
         return fail(EIO);
@@ -66,14 +66,15 @@ int cyw_bt_start(const cyw_bt_config_t *config) {
                         .need_passkey = config->need_passkey, .classic = config->classic};
     if (started)
         return CYW_OK;
-    if (strlen(config->name) > 29 || config->io > CYW_BT_KEYBOARD || (config->classic && !CYW_BT_CLASSIC))
+    if (strlen(config->name) > 29 || config->io > CYW_BT_KEYBOARD || (config->classic && !CYW_BT_CLASSIC) ||
+        (config->need_passkey && !CYW_BT_BONDING))
         return CYW_E_RANGE;
     strcpy(setup.name, config->name);
     int e = cyw_bt_program_start(own_address);
     if (e)
         return e;
     memcpy(setup.address, own_address, 6);
-    if (cyw_bt_keys_load())
+    if (CYW_BT_BONDING && cyw_bt_keys_load())
         return CYW_E_BUS;
     int result = 0;
     e = CHIP(_bt_begin)(&setup, &result);
@@ -117,7 +118,7 @@ int cyw_bt_forget_bonds(void) {
 int cyw_bt_events(void) {
     if (!started)
         return fail(ENETDOWN);
-    return slots[0].open ? CYW_BT_FD : adopt(0);
+    return slots[0].open ? CYW_BT_FD : cyw_bt_adopt(0);
 }
 
 static int answer(uint8_t link, uint32_t what, uint32_t passkey) {
@@ -173,7 +174,7 @@ int cyw_gatt_serve(const cyw_gatt_t *table, uint32_t count, int fds[]) {
         r = outcome(CHIP(_bt_gatt_add)(&c, &r), r);
         if (r < 0)
             return -1;
-        fds[i] = adopt(r);
+        fds[i] = cyw_bt_adopt(r);
         if (fds[i] < 0)
             return -1;
     }
@@ -222,7 +223,7 @@ short cyw_bt_ready(int fd) {
     int i = slot_of(fd);
     if (i < 0)
         return POLLNVAL;
-    if (cyw_bt_keys_keep() || look(i, &s))
+    if ((CYW_BT_BONDING && cyw_bt_keys_keep()) || look(i, &s))
         return POLLERR;
     short in = s.rx_in != slots[i].rx_out ? POLLIN : 0;
     if (!is_socket(i))
@@ -266,7 +267,7 @@ int cyw_bt_socket(int type, int protocol) {
 #if CYW_BT_CLASSIC
     int r = 0;
     r = outcome(CHIP(_bt_open)(&r), r);
-    return r < 0 ? -1 : adopt(r);
+    return r < 0 ? -1 : cyw_bt_adopt(r);
 #else
     return fail(EPROTONOSUPPORT);
 #endif
@@ -321,7 +322,7 @@ int cyw_bt_accept(int fd, struct sockaddr *address, socklen_t *bytes) {
     if (from < 0 || look(from, &s) || outcome(CHIP(_bt_take)(from, &r), r) < 0)
         return -1;
     give_address(address, bytes, s.address, s.channel);
-    return adopt(from);
+    return cyw_bt_adopt(from);
 }
 
 int cyw_bt_getsockname(int fd, struct sockaddr *address, socklen_t *bytes) {

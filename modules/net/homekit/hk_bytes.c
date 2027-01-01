@@ -7,7 +7,8 @@ void hk_put(hk_out_t *o, const void *data, uint32_t bytes) {
         o->full = true;
         return;
     }
-    memcpy(o->data + o->n, data, bytes);
+    if (bytes)  // without any, data may be NULL
+        memcpy(o->data + o->n, data, bytes);
     o->n += bytes;
 }
 

@@ -48,8 +48,8 @@ int cyw_run(const cyw_program_t *program);
 // with cyw_up() or cyw_down().
 int cyw_stop(const cyw_program_t *program);
 
-// Prints new printf() output of the programs, prefixed with the program name, and the source line
-// of any crash. Call it regularly, for example in the main loop.
+// Prints new printf() output of the programs, prefixed with the program name, and the addresses
+// of any crash; tools/where.py turns them into source lines. Call it regularly, for example in the main loop.
 void cyw_print_log(void);
 
 // Timeout for calls to program functions, 1000 ms by default; 0 = no limit

@@ -382,10 +382,11 @@ const char *cyw_strerror(int e) {
                                     "the chip was reset by its watchdog, cyw_run() starts the program again",
 #if CYW_FIRMWARE_COMPRESSED
                                     "the packed program or Wi-Fi firmware in flash is damaged",
+                                    "the heap of the Pico has no 13 KB to unpack the program",
 #endif
     };
 #if CYW_FIRMWARE_COMPRESSED
-    enum { LAST = CYW_E_DAMAGED };
+    enum { LAST = CYW_E_NO_MEMORY };
 #else
     enum { LAST = CYW_E_RESET };
 #endif

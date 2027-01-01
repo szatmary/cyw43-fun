@@ -39,10 +39,11 @@ int cyw_net_static(uint32_t ip, uint32_t mask, uint32_t gateway, uint32_t dns);
 enum { AF_UNSPEC = 0, AF_INET = 2 };
 enum { SOCK_STREAM = 1, SOCK_DGRAM = 2 };
 enum { IPPROTO_IP = 0, IPPROTO_TCP = 6, IPPROTO_UDP = 17 };
-enum { SOL_SOCKET = 0xfff };
+enum { SOL_SOCKET = 0xfff, SOL_TLS = 282 };
 enum { SO_REUSEADDR = 4, SO_KEEPALIVE = 8, SO_BROADCAST = 0x20, SO_SNDTIMEO = 0x1005, SO_RCVTIMEO = 0x1006,
        SO_ERROR = 0x1007 };
 enum { TCP_NODELAY = 1 };
+enum { TLS_HOSTNAME = 2 };  // the connection uses TLS, and the certificate must be for this name. See tls/cyw_tls.h
 enum { SHUT_RD, SHUT_WR, SHUT_RDWR };
 enum { MSG_PEEK = 1, MSG_DONTWAIT = 8 };
 #define INADDR_ANY       0u
@@ -69,8 +70,15 @@ static inline uint16_t ntohs(uint16_t v) { return __builtin_bswap16(v); }
 static inline uint32_t htonl(uint32_t v) { return __builtin_bswap32(v); }
 static inline uint32_t ntohl(uint32_t v) { return __builtin_bswap32(v); }
 
+// errno as in POSIX. Worth knowing:
+//   ENFILE       all CYW_NET_SOCKETS are in use
+//   EMSGSIZE     a datagram over 1472 bytes: nothing is sent in fragments
+//   EINPROGRESS  cyw_connect() was not done within SO_SNDTIMEO. It goes on: cyw_poll() for POLLOUT, then SO_ERROR
+//   EIO          the program in the chip has crashed or does not answer, cyw_print_log() tells more
 int cyw_socket(int domain, int type, int protocol);
 int cyw_bind(int fd, const struct sockaddr *address, socklen_t bytes);
+// Each connection needs a socket, also before accept(). While none is free, new ones get no answer and the other side
+// asks again, but not for ever: macOS gives up after about 11 s
 int cyw_listen(int fd, int backlog);
 int cyw_accept(int fd, struct sockaddr *address, socklen_t *bytes);
 int cyw_connect(int fd, const struct sockaddr *address, socklen_t bytes);
@@ -87,7 +95,7 @@ int cyw_getpeername(int fd, struct sockaddr *address, socklen_t *bytes);
 int cyw_nonblock(int fd, bool on);  // in place of fcntl(fd, F_SETFL, O_NONBLOCK)
 int cyw_poll(struct pollfd *fds, uint32_t count, int timeout_ms);
 // IPv4 address of a name, in network byte order. Names with .local are asked from all devices in the network.
-// errno ENOENT = no such name
+// errno ENOENT = no such name, ETIMEDOUT = no answer from the server
 int cyw_resolve(const char *name, uint32_t *address);
 int inet_pton(int family, const char *text, void *address);
 const char *inet_ntop(int family, const void *address, char *text, socklen_t bytes);

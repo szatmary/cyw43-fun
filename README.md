@@ -72,9 +72,12 @@ cyw_check(chip_blink(100));                     // calls blink() on the chip
 cyw_print_log();                                // [chip] now 100 ms
 ```
 
-Crashes are reported with the source line and call stack:
+Crashes are reported with the address and the call stack. The source lines are not stored in flash; `tools/where.py` finds them on the computer. Give it the build folder of the program that crashed, and the output of the Pico:
 
 ```
+[chip] crashed at 0x5d2: nothing answers at address 0x30000000, called from 0x60e, 0x63a
+
+python tools/where.py build "[chip] crashed at 0x5d2: nothing ..."
 [chip] crashed at chip.c:31: nothing answers at address 0x30000000, called from chip.c:44, chip.c:52
 ```
 
@@ -178,7 +181,7 @@ The build generates `chip.h` from `chip.c`, with a host function for each declar
 
 ### Troubleshooting
 
-- **"the program crashed"**: call `cyw_print_log()`, then `cyw_run()` to restart. Compiler optimization can shift the reported line by one and hide small functions from the call stack. Null pointer accesses (addresses 0 to 0x7f) and stack overflows are detected just after the line that caused them. A large local array can skip over the stack guard.
+- **"the program crashed"**: call `cyw_print_log()`, then `cyw_run()` to restart. `tools/where.py` turns the addresses into source lines. Compiler optimization can shift the reported line by one and hide small functions from the call stack. Null pointer accesses (addresses 0 to 0x7f) and stack overflows are detected just after the line that caused them. A large local array can skip over the stack guard.
 - **"no answer in time"**: the call takes longer than `cyw_set_timeout()` allows, `cyw_loop()` does not return, or the CPU hangs. Writing to an unmapped address usually hangs the CPU without a crash report; narrow it down with `printf()`. If the call is only slow, wait again; until it finishes, other calls return "the program still works on the call before".
 - **"the chip does not answer on the bus any more"**: reads return stale data. The usual cause is a host access to a block still in reset, such as the MAC before `cyw_radio_start()`. Recover with `cyw_up()`, or alongside Wi-Fi with `cyw43_arch_deinit()` and `cyw43_arch_init()`. Accesses to unmapped addresses are not detected.
 - **"the chip was reset by its watchdog"**: the program did not call `cyw_watchdog()` in time. The crash report is lost with the reset; to find the cause, run without the watchdog.
@@ -270,7 +273,7 @@ cyw43_arch_enable_sta_mode();                   // powers the chip up
 cyw_check(cyw_run(&chip));                      // before or after joining a network
 ```
 
-Calls, shared variables, queues, `printf()`, `cyw_timer()` and crash reports work as in the other modes. A crash stops only your program; Wi-Fi keeps running. The chip can also process network packets:
+Calls, shared variables, queues, `printf()`, `cyw_timer()` and crash reports work as in the other modes. A program that never calls `printf()` saves about 2 KB or more of the chip's memory: the function and the buffer for its output are left out. A crash stops only your program; Wi-Fi keeps running. The chip can also process network packets:
 
 ```c
 bool cyw_wifi_on_packet(const uint8_t *frame, uint32_t bytes) {   // every received Ethernet frame
@@ -291,9 +294,33 @@ This lets the chip answer network requests while the Pico is busy or stopped. `t
 
 **With Bluetooth.** Link `cyw_wifi_bt` instead of `cyw_wifi` and call `cyw_bt_firmware(0)` after `cyw_run()`. The build then takes the Wi-Fi firmware that pico-sdk uses with Bluetooth; it allocates the HCI packet buffers in Wi-Fi RAM, 13 KB. With the station on and no network joined, 231 KB of its heap are free, 251 KB without Bluetooth (measured on a Pico W).
 
+### Memory for sockets
+
+With `modules/net`, four CMake settings decide how much memory the sockets take in the chip, for example `cmake -DCYW_NET_SOCKETS=4 -DCYW_NET_RX_BYTES=4096 ...`. They apply to all sockets alike. HomeKit and ESPHome have smaller defaults, in brackets. With TLS the defaults are 3 sockets, 4096 bytes to receive and 8 packets.
+
+| Setting | Default | Allowed | |
+|---|---:|---|---|
+| `CYW_NET_SOCKETS` | 8 (9) | 1 to 32 | open at a time, also the ones that listen |
+| `CYW_NET_RX_BYTES` | 8192 (2048) | 2048 to 16384, a power of two | receive buffer of each socket; a small one makes downloads slower |
+| `CYW_NET_TX_BYTES` | 4096 (2048) | 2048 to 32768, a power of two | send buffer of each socket; also the longest HTTP head or MQTT message |
+| `CYW_NET_PACKETS` | 12 (8) | 4 to 15 | received packets that can wait, 1.5 KB each |
+
+The build prints what the program needs. About 195 KB are available, or 175 KB with Bluetooth; `cyw_run()` returns `CYW_E_TOO_BIG` if it does not fit. Examples:
+
+| | KB |
+|---|---:|
+| sockets only, defaults | 170 |
+| 4 sockets | 118 |
+| 4 sockets, buffers of 2048 bytes, 6 packets | 77 |
+| the same with Bluetooth LE, HTTP, MQTT and ESP-NOW | 152 |
+
 ## Less flash
 
-With `-DCYW_FIRMWARE_COMPRESSED=ON`, off by default, the Wi-Fi firmware and the programs for the Wi-Fi CPU are stored packed (LZMA). The chip unpacks them itself before they start, so the Pico needs no RAM for it. `tests/net` takes 258 KB of flash instead of 378 KB; the start of Wi-Fi takes 0.43 s longer, 1.21 s instead of 0.78 s, and the start of a small program 28 ms longer (measured on a Pico W). If the packed bytes in flash are damaged, nothing starts and `cyw_run()` returns `CYW_E_DAMAGED`. Programs for the Bluetooth CPU and the Bluetooth firmware stay as they are. The packed firmware keeps its separate licence.
+With `-DCYW_FIRMWARE_COMPRESSED=ON`, off by default, the Wi-Fi firmware and the programs for the Wi-Fi CPU are stored packed (LZMA). The chip unpacks them itself before they start, so the Pico needs no RAM for it, with one exception below. `tests/net` takes 258 KB of flash instead of 378 KB; the start of Wi-Fi takes 0.43 s longer, 1.21 s instead of 0.78 s, and the start of a small program 28 ms longer. `cyw_net_start()` takes 1.37 s instead of 0.83 s in all. The free memory in the chip stays the same (all measured on a Pico W). If the packed bytes in flash are damaged, nothing starts and `cyw_run()` returns `CYW_E_DAMAGED`.
+
+A large program with little memory for variables leaves the chip no room to unpack it. The build notices that and lets the Pico unpack it while it loads; it prints `the Pico unpacks it`. `cyw_run()` then takes 13 KB of the heap and, by an estimate for 160 KB on an RP2040 at 125 MHz, about 0.9 s, so mind a watchdog. Without that memory it returns `CYW_E_NO_MEMORY`, or `malloc()` of pico-sdk panics, which is its default. This way has not run on a board yet. Programs that would save less than 4 KB stay as they are.
+
+Programs for the Bluetooth CPU and the Bluetooth firmware stay as they are. The packed firmware keeps its separate licence.
 
 ## Third-party libraries
 
@@ -304,7 +331,7 @@ cyw_add_library(chip_lwip SOURCES ${lwip_sources} INCLUDES chip ${PICO_SDK_PATH}
 cyw_add_program(chip SOURCES chip.c WIFI STACK 9000 LIBRARIES chip_lwip)
 ```
 
-[`examples/tls`](examples/tls) uses this to run lwIP, BearSSL and micro-ecc on the chip as a TLS 1.2 client. Its `tunnel.h` can be reused for any protocol over TLS.
+[`modules/net`](modules/net) uses this to run lwIP, BearSSL and micro-ecc on the chip. [`cyw_tls.h`](modules/net/tls/cyw_tls.h) tells how to use its TLS client for any protocol, and [`examples/tls`](examples/tls) gets web pages with it.
 
 ## Radio
 
@@ -366,6 +393,7 @@ The examples below have READMEs with requirements, test results and limitations.
 | [`espnow`](examples/espnow) | ESP-NOW with the standard Wi-Fi firmware, also while connected to a network. Does not need this library; with the sockets of `modules/net` use `-DCYW_NET_ESPNOW=ON` |
 | [`espnow_bare`](examples/espnow_bare) | ESP-NOW without vendor firmware, with optional encryption |
 | [`web_server`](examples/web_server) | web server and client whose HTTP and TCP/IP run in the chip. Needs `-DCYW_NET_HTTP=ON` |
+| [`tls`](examples/tls) | gets web pages over HTTPS. TLS and the check of the certificate run in the chip. Needs `-DCYW_NET_TLS=ON -DCYW_NET_HTTP=ON`, BearSSL and micro-ecc |
 | [`wifi_setup`](examples/wifi_setup) | a new device opens its own network with a page to enter the home network. Needs `-DCYW_NET_HTTP=ON -DCYW_NET_AP=ON` |
 | [`esphome`](examples/esphome) | the board in Home Assistant, like an ESPHome device. The protocol runs in the chip. Needs `-DCYW_NET_ESPHOME=ON` |
 | [`wifi_bare`](examples/wifi_bare) | WPA2 client without vendor firmware, 1 MB in about 1.4 s. An experiment; for products use the pico-sdk driver |
@@ -438,8 +466,11 @@ To build the examples, set `PICO_SDK_PATH` and run `cmake -S examples -B build -
 | `examples/` | the examples above, and `led`, a basic one |
 | `docs/registers.md` | known registers, with a confidence level for each entry |
 | `docs/psm.md` | PSM and its assembler, `tools/psm.py` |
+| `docs/compression.md` | ideas and measurements for packing the Wi-Fi firmware smaller |
 | `regs/` | register tables; `tools/gen_regs.py` generates the headers and the document |
 | `template/` | project template for `new_project.py` |
+| `tools/rom_dump.py` | reads the chip revision and checksums of the ROM through the monitor, and compares boards |
+| `tools/rom_gain.py` | how much smaller the packed Wi-Fi firmware gets with the ROM of a board as a dictionary |
 | `tests/offline.py` | generator, Python API and host tests with a simulated bus, using GCC and arm-none-eabi-gcc |
 | `tests/http_native.py` | HTTP of `modules/net/http` on a PC, with its sockets and with random input. Needs a C compiler with sanitizers |
 | `tests/mqtt_native.py` | MQTT engine of `modules/net` against a broker on the PC, and with random input |
@@ -454,10 +485,13 @@ To build the examples, set `PICO_SDK_PATH` and run `cmake -S examples -B build -
 | `tests/elrs.py` | the decoder and hop tracking of `examples/elrs` on a PC, needs gcc |
 | `tests/firmware.py` | starts of the Wi-Fi firmware, packed and damaged, with `tests/firmware` on the board |
 | `tests/beside.py` | test of the `WIFI` mode, with `tests/beside` on the board |
+| `tests/tls.py` | TLS of `modules/net`, with `tests/tls` on the board; the PC makes certificates, good and bad ones, and is the server |
 | `tests/net.py` | sockets of `modules/net`, with `tests/net` on the board and the PC as the peer; `--native` checks the tests with the sockets of a Mac |
 | `tests/ap.py` | access point of `modules/net` between two boards with `tests/net` |
 | `tests/api`, `tests/host_log` | host–chip communication tests; `host_log` prints the result on USB |
 | `tests/bt_bus` | passive BLE reception interleaved with RAM transfers. Build with `-DCYW_GUARD=1` and open USB serial to run |
+| `tests/bt_ram.py` | how much RAM the vendor Bluetooth firmware leaves free, with a board running the monitor. Not run on a board yet |
+| `tests/bt_core.py` | an own Bluetooth program next to the connected Wi-Fi firmware, with `tests/bt_core` on the board and a PC with Bluetooth. Not run on a board yet |
 | `tests/bt_pairing.py` | chip program of `modules/bluetooth` in an emulator, pairing with Bumble |
 | `tests/wifi_bt` | `modules/bluetooth` on a board; `pair.py` pairs it with a second one that runs `peer` |
 | `tests/bt_mac.py` | pairs a Mac with `tests/wifi_bt`. Not run yet |

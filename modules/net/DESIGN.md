@@ -16,6 +16,7 @@ All network and Bluetooth protocol code runs in the chip. The Pico has only the 
 | `wpa_key.c` | makes the key of a network's name and password on the Pico. The firmware needs 2.2 s for it, in which the whole chip stands still: joining took 3.0 s with it and takes 1.4 s without |
 | `http/` | HTTP/1.1 client and server engine. Runs in the chip; the Pico opens requests as file descriptors |
 | `mqtt/` | MQTT 3.1.1 client engine, with the CMake option `CYW_NET_MQTT`. Runs in the chip; the Pico has a file descriptor for each broker |
+| `tls/` | TLS 1.2 client, with the CMake option `CYW_NET_TLS`: `tls_client.c` with BearSSL, micro-ecc and the chip's ROM; roots, names and random numbers on the Pico |
 | `ap/` | access point with a DHCP and a DNS server, with the CMake option `CYW_NET_AP`. Both servers run in the chip |
 | `mdns/` | the device's name and services in the local network (multicast DNS, DNS-SD), with the CMake option `CYW_NET_MDNS`. Runs in the chip, for the Pico (`cyw_mdns.h`) and for protocols in the chip (`net_mdns.h`) |
 | `esphome/` | the device side of ESPHome's native API for Home Assistant, with the CMake option `CYW_NET_ESPHOME`. Runs in the chip; the Pico has one file descriptor for the device |
@@ -31,6 +32,8 @@ options nothing of them is in the program, except about 100 bytes for the choice
 
 - The chip takes **all** IPv4 and ARP frames in `cyw_wifi_on_packet()`, which runs in an interrupt: it only copies
   the frame into a pbuf. `cyw_loop()` does the protocol work.
+- Of two ARP answers for one address within a second the first one counts, as in Linux; lwIP would take the last. In the
+  network of the tests a second device has the gateway's address: after joining, everything went to it for 5 s.
 - Each socket has a receive and a send ring in chip RAM. Each index has one writer. TCP sends straight from the send
   ring (`tcp_write()` without copy); bytes leave the ring when the peer acknowledges them. The receive window is the
   free room of the receive ring, so a slow Pico slows the sender down and nothing is dropped.
@@ -51,6 +54,72 @@ options nothing of them is in the program, except about 100 bytes for the choice
   broker would send them again forever; the Pico gets topic, length and `EMSGSIZE`.
 
 `tests/mqtt_native.py` tests the engine on the PC.
+
+### More clients than sockets
+
+While no socket is free, the chip ignores requests for a connection (`net_room()`), and does not reset them. The other
+side asks again by itself and gets in when a socket is free. It does not do so for ever: macOS got in after 3 and 6 s
+without room, and gave up after 11 to 14 s. So a server has to be done with its clients faster than that, also when lost
+frames slow it down.
+
+### Size of the send ring
+
+The send ring limits how much is on its way. 4096 bytes are less than three full segments, too few for the three
+duplicate acknowledgements of a fast retransmission, so a lost segment mostly waits for the timer. For programs that send
+a lot, `CYW_NET_SOCKETS=4` with `CYW_NET_TX_BYTES=8192` is faster. Sent from a Pico W to a PC, 8 transfers each in a
+busy room, median and range in KB/s:
+
+| send ring | no frames lost | 1.2 % lost | 5 % lost |
+|---|---|---|---|
+| 4096 (default) | 270 (237 to 329) | 43 (27 to 91) | 15 (7 to 27) |
+| 8192 | 394 (263 to 495) | 128 (66 to 507) | 73 (17 to 396) |
+
+It costs 4.5 KB of chip memory for each socket, which is not there for 8 sockets. Smaller segments, 1024 or 536 bytes
+with the ring of 4096, did not help enough to be an option.
+
+## TLS
+
+`chip/tls.c` sits between TCP and everything above it. Plain sockets, HTTP and MQTT call `net_writable()`, `net_write()` and
+`net_flush()` and get their `received()` with plain text; none of them knows about TLS. The API is in `tls/cyw_tls.h`.
+
+- **Sending.** Without TLS, bytes go from the send ring to TCP without a copy. A record is encrypted in BearSSL's
+  buffer and copied by lwIP. The layer remembers where each record ends, and reports its plain bytes as acknowledged when
+  TCP has all of it, so the rings, and QoS 1 of MQTT, work as without TLS. A goodbye (close_notify) goes before the FIN.
+- **Receiving.** A record of up to 16 KB can only be checked when it is complete, so it needs 16.7 KB for each
+  connection. Received packets wait in lwIP's buffers until BearSSL takes them. Plain text that has no room in the ring
+  stays in BearSSL's buffer, and TCP's window closes.
+- **Handshake.** BearSSL checks certificates and keys inside of one call. In a handshake that call has a stack of its
+  own, and gives the main loop a turn every 5 ms between the steps of the calculations, and while it waits for a root.
+  One handshake runs at a time; others wait for it, with their connection open.
+- **Roots** are in the Pico's flash. The chip puts the hash of a name into `root`, and every call on the Pico that
+  looks at a socket answers with `tls_root()`.
+- **Time** comes from SNTP in the chip (`chip/clock.c`) or from `cyw_tls_time()`. SNTP is not authenticated: who can forge
+  its answers can make an old certificate look valid, but not one of another name or root.
+- **Sessions** of the last two servers stay in the chip, to go on with them. The certificate is not checked again then, so
+  a session is used for 24 hours at most, the limit that RFC 5246 suggests, and not after the first end of a certificate
+  in the chain. Going on with it does not extend that.
+- **Random numbers** start from 1536 bits of the Pico's ring oscillator, at the first use of TLS, in an HMAC-DRBG.
+  `pico_rand` is not used for this: on the RP2040 it has one reading of 64 bits of the oscillator, and a generator
+  that can be calculated backwards.
+- A connection without a goodbye of the server ends with `ECONNRESET`, never as a normal end.
+
+Measured on a Pico W with a PC as the server, 3 sockets, rings of 4 KB and one TLS connection, the defaults with TLS:
+
+| | |
+|---|---|
+| new connection, P-256 | 0.25 to 0.32 s; with the last session 0.04 to 0.07 s |
+| chains with RSA-4096 or P-384 | 0.35 to 0.9 s |
+| 1 MB | 150 to 260 KB/s received, 100 to 190 KB/s sent, depending on the cipher |
+| longest round of the main loop | 63 ms: one signature with P-256, or one record of 16 KB |
+| chip program | 175 KB; 183 KB with HTTP, 181 KB with MQTT, 189 KB with both |
+| heap left for the firmware, joined | with HTTP and MQTT 48 KB |
+| flash | 60 KB more, 41 KB with `CYW_FIRMWARE_COMPRESSED` |
+
+The loader refuses programs over about 194 KB. Two connections need `CYW_NET_TLS_CONNECTIONS=2`, `CYW_NET_SOCKETS=2` and
+rings of 2 KB: 188 KB.
+
+Not there: TLS 1.3, servers, client certificates, IP addresses as names, revocation. TLS does not fit into the
+chip together with Bluetooth, ESPHome or HomeKit; CMake refuses that.
 
 ## Access point
 

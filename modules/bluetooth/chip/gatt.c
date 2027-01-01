@@ -186,7 +186,13 @@ static uint16_t add(const bt_characteristic_t *c, uint16_t properties, const voi
                                                                        (uint8_t *)data, bytes);
 }
 
+void bt_gatt_begin_service(void) {
+    last.service_bytes = 0;
+}
+
 int bt_gatt_add_to(const bt_characteristic_t *c, const bt_gatt_user_t *user, void *arg) {
+    if (!CYW_BT_BONDING && c->flags & (CYW_GATT_ENCRYPTED | CYW_GATT_AUTHENTICATED))
+        return -EOPNOTSUPP;
     uint16_t handle = count < COUNT ? add(c, ATT_PROPERTY_DYNAMIC, NULL, 0) : 0;
     if (!handle)
         return -ENOMEM;

@@ -20,8 +20,6 @@ static struct {
     bool paired;  // classic: done, but the key and the encryption are still to come
 } links[LINKS];
 
-static uint32_t failures, failed_ms;
-
 static bt_setup_t own;
 
 static int link_of(hci_con_handle_t handle) {
@@ -41,6 +39,9 @@ static void tell(int i, uint8_t type, uint8_t error, uint32_t passkey) {
         e.authenticated = !error && gap_authenticated(links[i].handle);
     bt_rx_message(0, &e, sizeof e);
 }
+
+#if CYW_BT_BONDING
+static uint32_t failures, failed_ms;
 
 static void ask(int i, uint8_t asks, uint8_t type, uint32_t passkey) {
     if (i < 0)
@@ -81,6 +82,7 @@ static void pairing_ended(int i, uint8_t error) {
         return;
     tell(i, CYW_BT_PAIRED, error, 0);
 }
+#endif
 
 void bt_pairing_step(void) {
     for (int i = 0; i < LINKS; i++)
@@ -200,6 +202,7 @@ static void on_hci(uint8_t type, uint16_t channel, uint8_t *p, uint16_t bytes) {
 #endif
 }
 
+#if CYW_BT_BONDING
 static void on_sm(uint8_t type, uint16_t channel, uint8_t *p, uint16_t bytes) {
     if (type != HCI_EVENT_PACKET)
         return;
@@ -237,10 +240,17 @@ static void on_sm(uint8_t type, uint16_t channel, uint8_t *p, uint16_t bytes) {
         return;
     }
 }
+#endif
 
 void bt_pairing_begin(const bt_setup_t *setup) {
     static uint8_t ring[EVENT_BYTES] __attribute__((aligned(4)));
-    static btstack_packet_callback_registration_t hci = {.callback = on_hci}, sm = {.callback = on_sm};
+    static btstack_packet_callback_registration_t hci = {.callback = on_hci};
+    own = *setup;
+    bt_take_slot(0, BT_CONNECTED, (bt_ring_t){(uint32_t)ring, sizeof ring}, (bt_ring_t){0});
+    hci_add_event_handler(&hci);
+    gap_set_max_number_peripheral_connections(1);
+#if CYW_BT_BONDING
+    static btstack_packet_callback_registration_t sm = {.callback = on_sm};
     // The numbers of BTstack are the same for LE and classic
     static const uint8_t io[] = {
         [CYW_BT_NO_INPUT_OUTPUT] = IO_CAPABILITY_NO_INPUT_NO_OUTPUT,
@@ -248,9 +258,6 @@ void bt_pairing_begin(const bt_setup_t *setup) {
         [CYW_BT_DISPLAY_YES_NO] = IO_CAPABILITY_DISPLAY_YES_NO,
         [CYW_BT_KEYBOARD] = IO_CAPABILITY_KEYBOARD_ONLY,
     };
-    own = *setup;
-    bt_take_slot(0, BT_CONNECTED, (bt_ring_t){(uint32_t)ring, sizeof ring}, (bt_ring_t){0});
-    hci_add_event_handler(&hci);
     sm_init();
     sm_add_event_handler(&sm);
     sm_set_io_capabilities(io[own.io]);
@@ -259,7 +266,7 @@ void bt_pairing_begin(const bt_setup_t *setup) {
                                        (passkey ? SM_AUTHREQ_MITM_PROTECTION : 0));
     // Who has listened to the older way with a passkey can find the key out
     sm_set_secure_connections_only_mode(own.need_passkey);
-    gap_set_max_number_peripheral_connections(1);
+#endif
 #ifdef ENABLE_CLASSIC
     gap_set_local_name(own.name);
     gap_set_class_of_device(own.class_of_device);
@@ -279,7 +286,7 @@ CYW_CALL(int, bt_answer, uint32_t link, uint32_t what, uint32_t passkey) {
     hci_con_handle_t handle = links[link].handle;
     if (what == BT_DISCONNECT)
         return gap_disconnect(handle) ? -ENOTCONN : 0;
-    if (what == BT_PAIR) {
+    if (what == BT_PAIR && CYW_BT_BONDING) {
 #ifdef ENABLE_CLASSIC
         if (links[link].classic)
             gap_request_security_level(handle, own.need_passkey ? LEVEL_3 : LEVEL_2);
@@ -288,6 +295,7 @@ CYW_CALL(int, bt_answer, uint32_t link, uint32_t what, uint32_t passkey) {
             sm_request_pairing(handle);
         return 0;
     }
+#if CYW_BT_BONDING
     uint8_t asks = links[link].asks;
     if (asks == ASKS_NOTHING || (what == BT_CONFIRM && asks != ASKS_CONFIRM) ||
         (what == BT_PASSKEY && asks != ASKS_PASSKEY))
@@ -314,6 +322,9 @@ CYW_CALL(int, bt_answer, uint32_t link, uint32_t what, uint32_t passkey) {
     else
         sm_bonding_decline(handle);
     return 0;
+#else
+    return -EOPNOTSUPP;
+#endif
 }
 
 // Fields of an advertisement: length, type, data
@@ -352,6 +363,7 @@ CYW_CALL(int, bt_discoverable, bool on) {
 
 CYW_CALL(void, bt_forget_bonds) {
     bt_finish();
+#if CYW_BT_BONDING
     for (int i = 0; i < NVM_NUM_DEVICE_DB_ENTRIES; i++) {
         int type = BD_ADDR_TYPE_UNKNOWN;
         bd_addr_t address;
@@ -359,6 +371,7 @@ CYW_CALL(void, bt_forget_bonds) {
         if (type != BD_ADDR_TYPE_UNKNOWN)
             gap_delete_bonding(type, address);
     }
+#endif
 #ifdef ENABLE_CLASSIC
     gap_delete_all_link_keys();
 #endif

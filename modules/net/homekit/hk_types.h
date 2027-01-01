@@ -5,11 +5,14 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#ifndef HK_SERVICES
-#define HK_SERVICES 8  // two of them are HomeKit's own
+#ifndef HK_BLE
+#define HK_BLE 0  // HomeKit on Bluetooth LE, hk_ble.h, in place of TCP/IP. Both never together
 #endif
-#ifndef HK_CHARACTERISTICS
-#define HK_CHARACTERISTICS 32  // at most 64. HomeKit's own take 7, the name of a service one
+#ifndef HK_SERVICES
+#define HK_SERVICES (8 + HK_BLE)  // two of them are HomeKit's own, three on Bluetooth
+#endif
+#ifndef HK_CHARACTERISTICS  // at most 64. HomeKit's own take 7, the name of a service one
+#define HK_CHARACTERISTICS (32 + 6 * HK_BLE)
 #endif
 #ifndef HK_TEXT_BYTES
 #define HK_TEXT_BYTES 384  // all texts, each with a zero byte
@@ -27,6 +30,8 @@ enum {  // hk_characteristic_t.format
     HK_INT,
     HK_FLOAT,
     HK_STRING,
+    HK_TLV8,  // these two only on Bluetooth
+    HK_DATA,
 };
 
 enum {  // .permissions
@@ -36,6 +41,7 @@ enum {  // .permissions
     HK_TIMED = 8,  // only accepts timed writes, for locks and garage doors
     HK_HIDDEN = 16,
     HK_EVENT_ONLY = 32,  // a button: reading gives null, and each hk_set() is an event
+    HK_OPEN = 64,        // for pairing on Bluetooth: works without encryption
 };
 
 enum { HK_NO_UNIT, HK_CELSIUS, HK_PERCENT, HK_ARC_DEGREES, HK_LUX, HK_SECONDS };  // .unit
@@ -82,7 +88,19 @@ typedef struct {
     uint8_t key[32];
 } hk_pairing_t;
 
+#if HK_BLE
+enum { HK_STORE_FORMAT = 2 };
+
+typedef struct {
+    uint16_t state_limit;     // GSN never gets higher before it is saved again. 0 = new
+    uint16_t key_until;       // the GSN at which the key for broadcasts is too old. 0 = no key
+    uint8_t key[32];          // a secret
+    uint8_t advertising_id[6];
+    uint8_t interval[HK_CHARACTERISTICS];  // of its broadcasts, 0 = it has none
+} hk_ble_store_t;
+#else
 enum { HK_STORE_FORMAT = 1 };
+#endif
 
 typedef struct {
     uint32_t format;   // anything else than HK_STORE_FORMAT = nothing stored yet
@@ -93,4 +111,7 @@ typedef struct {
     uint32_t configuration;  // c#: one more whenever the table has changed
     uint8_t table[8];        // start of its hash
     hk_pairing_t pairings[HK_PAIRINGS];
+#if HK_BLE
+    hk_ble_store_t ble;
+#endif
 } hk_store_t;

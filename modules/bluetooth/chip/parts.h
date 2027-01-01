@@ -60,6 +60,10 @@ void bt_gatt_link(hci_con_handle_t handle);  // HCI_CON_HANDLE_INVALID: it has e
 // The service to advertise: type of the field (0 = none) and its bytes
 uint32_t bt_gatt_first_service(uint8_t to[16], uint8_t *type);
 
+// homekit.c
+void bt_homekit_step(void);  // outside of the work of BTstack, on the large stack
+bool bt_homekit_idle(void);
+
 // rfcomm.c
 void bt_rfcomm_begin(void);
 void bt_rfcomm_step(void);

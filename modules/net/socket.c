@@ -44,6 +44,12 @@ int net_errno(int net_error) {
     case NET_E_PROTOCOL: return EPROTO;
     case NET_E_TOO_BIG: return EMSGSIZE;
     case NET_E_ACCESS: return EACCES;
+    case NET_E_UNSUPPORTED: return EOPNOTSUPP;
+    case NET_E_TIME: return ETIME;
+    case NET_E_DATE: return ESTALE;
+    case NET_E_NAME: return ENXIO;
+    case NET_E_TRUST: return EPERM;
+    case NET_E_DAMAGED: return EBADMSG;
     case NET_E_STATE:
     case NET_E_ARGUMENT: return EINVAL;
     default: return ENOBUFS;
@@ -62,13 +68,34 @@ int net_outcome(int bus, int result) {
 // The Wi-Fi driver tells about the link in its interrupt; the chip hears of it in the next call of ours
 static volatile uint32_t link_changes;
 static uint32_t link_seen;
+// CYW43_LINK_JOIN of the driver also means that it still tries, and it does not tell when it is back in an open network
+static volatile bool associated, keyed;
+static bool open_network;
 
-void cyw43_cb_tcpip_set_link_up(cyw43_t *self, int itf) {
+bool net_joined(void) {
+    return associated && (keyed || open_network);
+}
+
+static void unlinked(void) {
+    associated = keyed = false;
     link_changes++;
 }
 
-void cyw43_cb_tcpip_set_link_down(cyw43_t *self, int itf) {
-    link_changes++;
+// on_link_event() knows better
+void cyw43_cb_tcpip_set_link_up(cyw43_t *self, int itf) {}
+void cyw43_cb_tcpip_set_link_down(cyw43_t *self, int itf) {}
+
+static void on_link_event(const cyw43_async_event_t *event) {
+    bool was = net_joined();
+    // 6 = done. Other events can come when the access point renews its keys; if that fails, it ends the link
+    if (event->event_type == CYW43_EV_PSK_SUP && event->status == 6)
+        keyed = true;
+    if (event->event_type == CYW43_EV_LINK && event->interface == CYW43_ITF_STA && !event->status) {
+        associated = event->flags & 1;
+        keyed &= associated;
+    }
+    if (net_joined() != was)
+        link_changes++;
 }
 
 // Frames that are no IP. The firmware and the driver handle what matters of them
@@ -82,7 +109,6 @@ int cyw43_tcpip_link_status(cyw43_t *self, int itf) {
 // answer. The second is common after a reset of the board, when the access point still has the old
 // session, and goes away with another try. net.cmake puts this function before the driver's.
 static volatile bool key_failed, key_refused;
-static volatile bool left;
 void __real_cyw43_cb_process_async_event(void *self, const cyw43_async_event_t *event);
 void espnow_on_event(const cyw43_async_event_t *event);
 
@@ -97,8 +123,7 @@ void __wrap_cyw43_cb_process_async_event(void *self, const cyw43_async_event_t *
         net_ap_on_link();
 #endif
     __real_cyw43_cb_process_async_event(self, event);
-    if (event->event_type == CYW43_EV_DISASSOC)
-        left = true;
+    on_link_event(event);
     if (event->event_type != CYW43_EV_PSK_SUP)
         return;
     key_failed = event->status != 6;  // 6 = done. Some access points say nothing to a wrong password
@@ -106,15 +131,11 @@ void __wrap_cyw43_cb_process_async_event(void *self, const cyw43_async_event_t *
         key_refused = true;
 }
 
-static bool joined(void) {
-    return cyw43_wifi_link_status(&cyw43_state, CYW43_ITF_STA) == CYW43_LINK_JOIN;
-}
-
 static int follow_link(void) {
     uint32_t now = link_changes;
     if (now == link_seen)
         return 0;
-    int result = 0, e = cyw_net_chip_link(joined(), &fixed, &result);
+    int result = 0, e = cyw_net_chip_link(net_joined(), &fixed, &result);
     if (net_outcome(e, result) < 0)
         return -1;
     link_seen = now;
@@ -147,30 +168,23 @@ int cyw_net_start(void) {
     return e;
 }
 
-// The driver hears later that the connection has ended, measured up to 36 ms. If the next one has begun by then, it
-// takes that for its end. So this waits
+// The firmware is not done at once, up to 36 ms were seen. Until then it drops a request to join, without any event
 static int disconnect(void) {
-    static const uint8_t none[6];
-    uint8_t bssid[6] = {0};  // stays so without a network. That is no error for the driver
-    if (cyw43_wifi_get_bssid(&cyw43_state, bssid))
-        return net_fail(EIO);
-    bool there = memcmp(bssid, none, sizeof none);
+    bool there = associated;
 #if CYW_NET_MDNS
     for (int i = 0; there && i < 2; i++) {  // multicast frames are not acknowledged, one can get lost
         cyw_net_chip_mdns_goodbye();
         sleep_ms(50);
     }
 #endif
-    left = false;
     if (cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA))
         return net_fail(EIO);
-    absolute_time_t late = make_timeout_time_ms(LEAVE_MS);
-    while (there && !left) {
+    for (absolute_time_t late = make_timeout_time_ms(LEAVE_MS); there && associated;) {
         if (time_reached(late))
             return net_fail(EIO);
         sleep_ms(1);
     }
-    link_changes++;
+    unlinked();
     return follow_link();
 }
 
@@ -187,11 +201,12 @@ int cyw_net_join(const char *ssid, const char *password, uint32_t timeout_ms) {
     if (disconnect())  // otherwise an old address looks like a success, and a wrong password stays in use
         return -1;
     key_failed = false;
+    open_network = !*key;
     bool unseen = false;  // the last search found no such network, and there was no link since
-    uint32_t links = 0;
     for (bool ask = true;;) {
         if (ask) {
             key_refused = false;
+            unlinked();
             if (cyw43_arch_wifi_connect_async(ssid, *key ? key : NULL, *key ? CYW43_AUTH_WPA2_MIXED_PSK : CYW43_AUTH_OPEN))
                 return net_fail(EIO);
         }
@@ -199,10 +214,9 @@ int cyw_net_join(const char *ssid, const char *password, uint32_t timeout_ms) {
         if (s == CYW43_LINK_BADAUTH && key_refused)
             return net_fail(EACCES);
         ask = s == CYW43_LINK_BADAUTH || s == CYW43_LINK_FAIL;
-        if (s == CYW43_LINK_NONET) {
+        if (s == CYW43_LINK_NONET)
             unseen = true;
-            links = link_changes;
-        } else if (ask || links != link_changes)
+        else if (ask || associated)
             unseen = false;
         cyw_net_info_t info;
         if (cyw_net_info(&info))
@@ -229,7 +243,7 @@ int cyw_net_info(cyw_net_info_t *info) {
         return -1;
     if (cyw_net_chip_read_address(&a))
         return net_fail(EIO);
-    *info = (cyw_net_info_t){a.ip, a.mask, a.gateway, a.dns, .up = a.ip && joined()};
+    *info = (cyw_net_info_t){a.ip, a.mask, a.gateway, a.dns, .up = a.ip && net_joined()};
     memcpy(info->mac, mac, sizeof mac);
     return 0;
 }
@@ -263,8 +277,14 @@ int net_wait_more(net_wait_t *w, int late) {
     return 0;
 }
 
+static int look(int first, int count, net_status_t *s) {
+    if (net_tls_serve())
+        return -1;
+    return cyw_net_chip_read_status(first, count, s) ? net_fail(EIO) : 0;
+}
+
 int net_look(int fd, net_status_t *s) {
-    return cyw_net_chip_read_status(fd, 1, s) ? net_fail(EIO) : 0;
+    return look(fd, 1, s);
 }
 
 bool net_valid(int fd) {
@@ -381,8 +401,8 @@ int cyw_accept(int fd, struct sockaddr *address, socklen_t *bytes) {
         return net_fail(EOPNOTSUPP);
     net_status_t all[CYW_NET_SOCKETS];
     for (net_wait_t w = net_wait_begin(net_fds[fd].rx_timeout_ms);;) {
-        if (cyw_net_chip_read_status(0, CYW_NET_SOCKETS, all))
-            return net_fail(EIO);
+        if (look(0, CYW_NET_SOCKETS, all))
+            return -1;
         if (all[fd].state != NET_LISTENS)
             return net_fail(EINVAL);
         int i = waiting_for(fd, all);
@@ -615,6 +635,8 @@ int cyw_setsockopt(int fd, int level, int option, const void *value, socklen_t b
         *(option == SO_RCVTIMEO ? &net_fds[fd].rx_timeout_ms : &net_fds[fd].tx_timeout_ms) = ms;
         return 0;
     }
+    if (level == SOL_TLS && option == TLS_HOSTNAME)
+        return net_tls_name(fd, value, bytes);
     int what = option_of(level, option);
     if (what < 0)
         return net_fail(ENOPROTOOPT);
@@ -713,8 +735,8 @@ int cyw_poll(struct pollfd *fds, uint32_t count, int timeout_ms) {
         return net_fail(ENETDOWN);
     for (net_wait_t w = net_wait_begin(MAX(timeout_ms, 0));;) {
         int ready = 0;
-        if (cyw_net_chip_read_status(0, CYW_NET_SOCKETS, all))
-            return net_fail(EIO);
+        if (look(0, CYW_NET_SOCKETS, all))
+            return -1;
         for (uint32_t i = 0; i < count; i++) {
             fds[i].revents = 0;
             if (fds[i].fd < 0)
@@ -748,11 +770,13 @@ int cyw_resolve(const char *text, uint32_t *to) {
             return net_fail(EIO);
         if (n.state == NAME_UNKNOWN)
             return net_fail(ENOENT);
+        if (n.state == NAME_NO_ANSWER)
+            return net_fail(ETIMEDOUT);
         if (n.state == NAME_FOUND) {
             *to = n.ip;
             return 0;
         }
-        if (net_wait_more(&w, ETIMEDOUT))
+        if (net_tls_serve() || net_wait_more(&w, ETIMEDOUT))
             return -1;
     }
 }

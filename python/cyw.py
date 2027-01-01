@@ -41,6 +41,7 @@ ERR = [
     "no transmitting on this frequency, only from 2400 to 2483 MHz",
     "the chip was reset by its watchdog; up() starts it again",
     "the packed program or Wi-Fi firmware in flash is damaged",
+    "the heap of the Pico has no 13 KB to unpack the program",
 ]
 BASE = {
     "CORE": 0x18000000,

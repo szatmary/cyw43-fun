@@ -3,6 +3,9 @@
 #include <stdarg.h>
 #include "cyw_chip.h"
 
+#ifdef CYW_WIFI
+__attribute__((section(".own_log"))) volatile cyw_log_t cyw_own_log;  // takes no memory if nothing prints
+#endif
 static int printed;
 
 static void put(char c) {
@@ -46,6 +49,7 @@ static char *digits(char *end, uint64_t v, uint32_t base, bool upper, int at_lea
     return end;
 }
 
+#ifndef CYW_PRINTF_NO_FLOAT
 static void put_float(double v, style_t *s) {
     char buffer[40], *end = buffer + sizeof buffer, *p = end;
     char sign = v < 0 ? '-' : s->sign;
@@ -73,6 +77,7 @@ static void put_float(double v, style_t *s) {
     p = digits(p, whole, 10, false, 1);
     put_padded(p, end - p, sign, s);
 }
+#endif
 
 int printf(const char *format, ...) {
     va_list args;
@@ -130,11 +135,13 @@ int printf(const char *format, ...) {
             put_padded(text, len, 0, &s);
             break;
         }
+#ifndef CYW_PRINTF_NO_FLOAT
         case 'f':
         case 'g':
         case 'e':
             put_float(va_arg(args, double), &s);
             break;
+#endif
         case 'd':
         case 'i': {
             int64_t v = longs > 1 ? va_arg(args, int64_t) : va_arg(args, int32_t);

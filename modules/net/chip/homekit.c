@@ -5,6 +5,7 @@
 #include "net.h"
 #include "monocypher.h"
 #include "../homekit/hk_ip.h"
+#include "../homekit/homekit_chip.h"
 #include "../mdns/net_mdns.h"
 
 _Static_assert(CYW_NET_RX_BYTES >= HK_IP_RING_MIN && CYW_NET_TX_BYTES >= HK_IP_SEND, "rings too small");
@@ -62,9 +63,9 @@ static void accepted(int i) {
     p->keep_cnt = KEEP_COUNT;
 }
 
-static void received(int i, struct pbuf *b) {
-    for (; b && links[i].number; b = b->next)
-        hk_ip_rx(&h, links[i].number - 1, b->payload, b->len);
+static void received(int i, const uint8_t *data, uint32_t bytes) {
+    if (links[i].number)
+        hk_ip_rx(&h, links[i].number - 1, data, bytes);
 }
 
 static void sent(int i, uint32_t bytes) {  // go_round() looks at sockets[i].unacked
@@ -225,41 +226,19 @@ CYW_CALL(int, homekit_announce, uint32_t i) {
     return NET_OK;
 }
 
-// Returns HOMEKIT_NEWS_... for the next thing that happened
 CYW_CALL(int, homekit_next, uint32_t i, homekit_news_t *news) {
-    hk_value_t v;
-    uint32_t id;
-    int kind = HOMEKIT_NO_NEWS;
+    *news = (homekit_news_t){0};
     if (!ours(i))
         return NET_E_STATE;
-    *news = (homekit_news_t){0};
-    if (h.hk.news & HK_NEWS_PAIRED) {
-        h.hk.news &= ~HK_NEWS_PAIRED;
-        news->value = hk_paired(&h.hk);
-        kind = HOMEKIT_NEWS_PAIRED;
-    } else if (h.hk.news & HK_NEWS_IDENTIFY) {
-        h.hk.news &= ~HK_NEWS_IDENTIFY;
-        kind = HOMEKIT_NEWS_IDENTIFY;
-    } else if (hk_take_written(&h.hk, &id, &v)) {
-        news->id = id;
-        news->value = v.i;
-        news->is_float = hk_is_float(&h.hk, id);
-        kind = HOMEKIT_NEWS_WRITTEN;
-    }
+    *news = homekit_take(&h.hk);
     tell(i);
-    return kind;
+    return NET_OK;
 }
 
 CYW_CALL(int, homekit_set, uint32_t i, uint32_t id, int32_t bits, bool is_float) {
     if (!ours(i))
         return NET_E_STATE;
-    hk_value_t v = {.i = bits};
-    if (is_float != hk_is_float(&h.hk, id)) {
-        if (is_float)
-            return NET_E_ARGUMENT;
-        v.f = bits;
-    }
-    return hk_set(&h.hk, id, v) ? NET_OK : NET_E_ARGUMENT;
+    return homekit_put(&h.hk, id, bits, is_float) ? NET_OK : NET_E_ARGUMENT;
 }
 
 // Puts the store at the start of the receive ring. Returns its number for homekit_saved()

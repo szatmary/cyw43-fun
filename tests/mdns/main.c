@@ -13,9 +13,9 @@
 static struct netif nif;
 static uint32_t now = 1000, seed = 1;
 
-void net_assert(const char *file, int line) {
-    fprintf(stderr, "lwIP: %s:%d\n", file, line);
-    abort();
+void net_assert(void) {
+    fprintf(stderr, "a check of lwIP failed\n");  // the sanitizer shows where
+    __builtin_trap();
 }
 
 uint32_t net_random(void) {

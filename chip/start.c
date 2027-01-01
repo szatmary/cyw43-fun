@@ -11,7 +11,6 @@ extern uint32_t _sbss[], _ebss[], _etext[];
 extern uint32_t _stext[];
 #define OWN __attribute__((used, section(".own")))
 OWN volatile cyw_box_t cyw_own_box;
-OWN volatile cyw_log_t cyw_own_log;
 OWN __attribute__((aligned(256))) static uint64_t stack[CYW_STACK / 8];
 #define STACK_TOP ((uint32_t)(stack + CYW_STACK / 8))
 #elif defined CYW_BT

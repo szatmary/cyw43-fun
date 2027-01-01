@@ -3,9 +3,11 @@
 // BTstack, and its share of the main loop.
 #include "parts.h"
 #include "bt.h"
-#include "btstack_crypto.h"
 #include "btstack_memory.h"
+#if CYW_BT_BONDING
+#include "btstack_crypto.h"
 #include "ble/le_device_db_tlv.h"
+#endif
 #ifdef ENABLE_CLASSIC
 #include "classic/btstack_link_key_db_tlv.h"
 #endif
@@ -77,6 +79,7 @@ void bt_tx_done(int slot, uint32_t bytes) {
 
 // ---- Start --------------------------------------------------------------------------------------
 
+#if CYW_BT_BONDING
 static void on_random(void *unused) {
     bt_working = true;
 }
@@ -90,6 +93,12 @@ static void on_event(uint8_t type, uint16_t channel, uint8_t *packet, uint16_t b
         btstack_event_state_get_state(packet) == HCI_STATE_WORKING)
         btstack_crypto_random_generate(&request, random, sizeof random, on_random, NULL);
 }
+#else
+static void on_event(uint8_t type, uint16_t channel, uint8_t *packet, uint16_t bytes) {
+    if (type == HCI_EVENT_PACKET && hci_event_packet_get_type(packet) == BTSTACK_EVENT_STATE)
+        bt_working = btstack_event_state_get_state(packet) == HCI_STATE_WORKING;
+}
+#endif
 
 static void work(void);
 
@@ -105,8 +114,10 @@ CYW_CALL(int, bt_begin, const bt_setup_t *setup) {
     bd_addr_t address;
     memcpy(address, setup->address, sizeof address);
     hci_set_bd_addr(address);
+#if CYW_BT_BONDING
     btstack_tlv_set_instance(&bt_tlv, NULL);
     le_device_db_tlv_configure(&bt_tlv, NULL);
+#endif
 #ifdef ENABLE_CLASSIC
     hci_set_link_key_db(btstack_link_key_db_tlv_get_instance(&bt_tlv, NULL));
 #endif
@@ -142,6 +153,9 @@ void bt_loop(void) {
     bool working = bt_working;
     uint32_t start = cyw_time_us();
     bt_slice();
+#if CYW_BT_HOMEKIT
+    bt_homekit_step();
+#endif
     uint32_t *longest = working ? &bt_health.longest_us : &bt_health.start_us;
     *longest = btstack_max(*longest, cyw_time_us() - start);
     bt_health.stack_left = bt_stack_left();
@@ -152,6 +166,10 @@ bool bt_idle(void) {
         return true;
     if (bt_paused() || !bt_port_idle())
         return false;
+#if CYW_BT_HOMEKIT
+    if (!bt_homekit_idle())
+        return false;
+#endif
     for (int i = 0; i < BT_SLOTS; i++)
         if (bt_status[i].state != BT_FREE && (seen[i].rx_out != bt_rx_out(i) || seen[i].tx_in != bt_tx_in(i)))
             return false;

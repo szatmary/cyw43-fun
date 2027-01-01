@@ -487,12 +487,19 @@ static int unpack(const cyw_program_t *p) {
     cyw_write(job + sizeof(unpack_job_t), p->image, p->packed_len);
     cyw_write(0, vectors, sizeof vectors);
     core_start(CM3_WRAP);
-    absolute_time_t late = make_timeout_time_ms(1000);
+    // Bytes that cannot be packed are the slowest, about 280 cycles each. The limit allows 1000: bytes / MHz is in ms then
+    absolute_time_t late = make_timeout_time_ms(100 + p->len / clock_mhz);
     do
         result = cyw_r32(job + offsetof(unpack_job_t, result));
     while (result == UNPACK_RUNS && !time_reached(late));
     core_reset(CM3_WRAP);
     return result == UNPACK_OK ? CYW_OK : CYW_E_DAMAGED;
+}
+#endif
+
+#if CYW_FIRMWARE_COMPRESSED
+static void write_part(const cyw_program_t *p, uint32_t at, uint32_t *part, uint32_t bytes) {
+    cyw_write(at, part, bytes);
 }
 #endif
 
@@ -508,9 +515,10 @@ static int start(const cyw_program_t *p) {
         return CYW_E_TOO_BIG;
     cyw_halt();
 #if CYW_FIRMWARE_COMPRESSED
-    if (p->unpacker && (e = unpack(p)))
+    e = p->unpacker ? unpack(p) : p->unpack ? p->unpack(p, write_part) : CYW_OK;
+    if (e)
         return e;
-    if (!p->unpacker)
+    if (!p->unpacker && !p->unpack)
 #endif
         cyw_write(0, p->image, p->len);
     return wifi_start(p);

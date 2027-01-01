@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 // A HomeKit accessory whose whole protocol runs in the Wi-Fi chip: pairing, encryption and
 // connections. The Pico describes the accessory, hears what a phone has changed, and keeps the
-// pairings in its flash. Needs the option CYW_NET_HOMEKIT, and cyw_net_join() before.
+// pairings in its flash. Two ways, never both in one program:
+// - over Wi-Fi: the option CYW_NET_HOMEKIT, and cyw_net_join() before
+// - over Bluetooth LE: the option CYW_BT_HOMEKIT, and cyw_bt_start() before. Once opened it stays
+//   open. See ../../bluetooth/README.md
 //
 // For devices you make yourself. This is not certified by Apple, and the Home app says so when it
 // pairs.
@@ -38,7 +41,7 @@ typedef struct {
     float number;  // the same with its fraction
 } homekit_event_t;
 
-// Starts the accessory, one at a time. EINVAL = the description makes no sense, ENOSPC = it is too
+// Starts the accessory, one at a time (EBUSY). EINVAL = the description makes no sense, ENOSPC = it is too
 // large, see hk_types.h
 int homekit_open(const homekit_accessory_t *accessory, const homekit_storage_t *storage);
 // Waits for the next event. Of several changes of a value only the last one is told. This is also

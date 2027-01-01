@@ -26,12 +26,6 @@ extern const cyw_program_t cyw_image;
 
 // ---- Used by generated files --------------------------------------------------------------------
 
-typedef struct {
-    uint32_t half : 18, start : 1, file : 13;  // (address - line_base) / 2, a function starts
-                                               // here, index into files
-    uint16_t line;
-} __attribute__((packed)) cyw_line_t;
-
 #if CYW_FIRMWARE_COMPRESSED
 // What unpacks packed images in the chip, see chip/unpack.h
 typedef struct {
@@ -40,6 +34,9 @@ typedef struct {
     uint32_t firmware_job;  // address in the chip of the job for the Wi-Fi firmware
 } cyw_unpacker_t;
 extern const cyw_unpacker_t cyw_unpacker;
+// Takes the next part of a program that the Pico unpacks, `at` bytes from its start. It may change the part
+typedef void cyw_part_t(const cyw_program_t *program, uint32_t at, uint32_t *part, uint32_t bytes);
+int cyw_unpack(const cyw_program_t *program, cyw_part_t *write);
 #endif
 
 struct cyw_program {
@@ -48,18 +45,19 @@ struct cyw_program {
     bool bt, wifi;
     const char *name;
     uint32_t *timeout_ms;
-    const char *const *files;
-    const cyw_line_t *lines;
-    uint32_t line_count, line_base;
-    // WIFI only. Offsets from the start of the program; moved[] lists the words to relocate
+    // WIFI only. Offsets from the start of the program, log = 0: it never calls printf(). moved[] lists the words to relocate: each
+    // of its move_count bytes says how many words after the last one; 255 = go on by 255 words only
     uint32_t total, box, log, move_count;
-    const uint16_t *moved;  // NULL if the image is packed: the list is part of it then
+    const uint8_t *moved;  // NULL if the chip unpacks the image: the list is part of it then,
+                           // move_count numbers of words with 16 bits each
     // WIFI only. Reads the next bytes of an image stored outside memory, for example in a file;
     // false = read error
     bool (*read)(void *to, uint32_t bytes);
 #if CYW_FIRMWARE_COMPRESSED
-    // A packed image; `len` is its length when unpacked. NULL: not packed
+    // A packed image; `len` is its length when unpacked. Who unpacks it: the chip with `unpacker`, or the Pico with
+    // `unpack`, if the chip has no room; moved[] is not packed then. Both NULL: not packed
     const cyw_unpacker_t *unpacker;
+    int (*unpack)(const cyw_program_t *program, cyw_part_t *write);
     uint32_t packed_len, crc;
 #endif
 };

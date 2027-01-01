@@ -25,10 +25,26 @@ int net_fail(int e);                    // sets errno, gives -1
 int net_errno(int net_error);
 int net_outcome(int bus, int result);   // of a call of the chip: bus = error of the call itself
 bool net_valid(int fd);
-int net_look(int fd, net_status_t *s);
+bool net_joined(void);                  // the station is in a network, with or without an address
+int net_look(int fd, net_status_t *s);  // also answers the chip's questions for roots
 int net_tell(int fd);                   // rx_out and tx_in to the chip
 void net_ring_read(int fd, uint32_t count, void *to, uint32_t n);
 void net_ring_write(int fd, uint32_t count, const void *from, uint32_t n);
 int net_adopt(int fd, int kind, const net_status_t *s);
 net_wait_t net_wait_begin(uint32_t ms);
 int net_wait_more(net_wait_t *w, int late);  // before the next look. -1 = no use in waiting, see errno
+
+// TLS, tls/tls.c
+#ifdef CYW_NET_TLS
+enum { NET_HAS_TLS = 1 };
+int net_tls_name(int fd, const char *name, uint32_t bytes);
+int net_tls_serve(void);  // answers the question of a handshake for a root, if there is one
+#else
+enum { NET_HAS_TLS = 0 };
+static inline int net_tls_name(int fd, const char *name, uint32_t bytes) {
+    return net_fail(ENOPROTOOPT);
+}
+static inline int net_tls_serve(void) {
+    return 0;
+}
+#endif
