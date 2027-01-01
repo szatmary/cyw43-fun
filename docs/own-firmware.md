@@ -229,4 +229,5 @@ firmware.
 | the chip keeps data until it is acknowledged | it cannot read the RAM of the Pico, and a busy program must not stop repeats |
 | TLS in the chip, HTTP and MQTT on the Pico | keys and checks belong where the data is. The place of HTTP and MQTT is to be compared once this is stable |
 | a look each 10 us, no microcode of our own | works, and was quick to build. It costs CPU time and sleep, see "Later" |
+| the standard headers stay | `stdint.h`, `stdbool.h` and `stddef.h` contain no code. Of the C library about 2 KB are in the program (measured), and `memcpy()`, `memset()` and `printf()` are our own |
 | no update over the air | not wanted |
