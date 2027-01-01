@@ -30,6 +30,7 @@ static struct {
     uint8_t listener;          // + 1, until accept()
     uint8_t backlog;
     uint32_t closes_at;
+    uint32_t spare_since;
     // Places for received data: the first one that the Pico still needs, its first byte, and the next free one
     uint32_t rx_first, rx_start, rx_next;
     uint32_t rx_read;          // up to here the packets were given back
@@ -42,7 +43,12 @@ static struct {
 
 static net_control_t seen[CYW_NET_SOCKETS];  // what the last round of the main loop worked with
 
-enum { LINGER_MS = 20000, WAKE_US = 10000, NO_DATAGRAM = 0xffff };
+enum {
+    LINGER_MS = 20000,
+    YOUNG_MS = 1500,  // the first request of a new connection should be here by then
+    WAKE_US = 10000,
+    NO_DATAGRAM = 0xffff,
+};
 
 static bool started, busy;
 static uint32_t secret[8], random_state;
@@ -121,11 +127,49 @@ void tip_leased(const tip_lease_t *lease) {
 
 // ---- Sockets -------------------------------------------------------------------------------------
 
-static int find_free(void) {
+static bool is_free(int i) {
+    return status[i].state == NET_FREE && tip.sockets[i].state == TIP_FREE && !sides[i].listener;
+}
+
+// How long nobody has used a connection that may go if somebody else needs its socket. 0 = it must stay
+static uint32_t spare_ms(int i) {
+    const tip_socket_t *s = &tip.sockets[i];
+    bool spare = sides[i].owned && pico[i].spare && s->una == s->ready && !s->rx && status[i].rx_in == pico[i].rx_out;
+    return spare ? tip.now - sides[i].spare_since + 1 : 0;
+}
+
+// For one more client? A new connection is not given up for the next one before its first request can arrive
+static bool has_room(void) {
     for (int i = 0; i < CYW_NET_SOCKETS; i++)
-        if (status[i].state == NET_FREE && tip.sockets[i].state == TIP_FREE && !sides[i].listener)
+        if (is_free(i) || spare_ms(i) > YOUNG_MS)
+            return true;
+    return false;
+}
+
+static void release(int i) {
+    tip_forget(&tip.sockets[i]);
+    sides[i].owned = false;
+    sides[i].listener = 0;
+    status[i].state = NET_FREE;
+}
+
+static int find_free(void) {
+    int spare = NET_E_SOCKETS;
+    uint32_t longest = 0;
+    for (int i = 0; i < CYW_NET_SOCKETS; i++) {
+        if (is_free(i))
             return i;
-    return NET_E_SOCKETS;
+        uint32_t ms = spare_ms(i);
+        if (ms > longest) {
+            longest = ms;
+            spare = i;
+        }
+    }
+    if (spare >= 0) {
+        tip_abort(&tip.sockets[spare]);
+        release(spare);
+    }
+    return spare;
 }
 
 // The counts of the Pico go on from where the last user of the socket stopped; ours start there
@@ -141,13 +185,6 @@ static void claim(int i, int kind) {
     tip.sockets[i].lent = true;
 }
 
-static void release(int i) {
-    tip_forget(&tip.sockets[i]);
-    sides[i].owned = false;
-    sides[i].listener = 0;
-    status[i].state = NET_FREE;
-}
-
 static int index_of(const tip_socket_t *s) {
     return s - tip.sockets;
 }
@@ -157,7 +194,7 @@ bool tip_wants(tip_socket_t *listener) {
     uint32_t waiting = 0;
     for (int i = 0; i < CYW_NET_SOCKETS; i++)
         waiting += sides[i].listener == l + 1;
-    return waiting < sides[l].backlog && find_free() >= 0;
+    return waiting < sides[l].backlog && has_room();
 }
 
 tip_socket_t *tip_accepts(tip_socket_t *listener) {
@@ -459,6 +496,17 @@ CYW_CALL(int, close, uint32_t i) {
     return NET_OK;
 }
 
+CYW_CALL(int, reset, uint32_t i) {  // ends a connection at once. close() has to follow
+    if (!used(i) || sides[i].kind != NET_TCP || status[i].state == NET_LISTENS)
+        return NET_E_STATE;
+    take_read(i);
+    tip_abort(&tip.sockets[i]);
+    status[i].error = NET_E_RESET;
+    publish();
+    status[i].state = NET_ENDED;
+    return NET_OK;
+}
+
 // A server does not answer a name with an empty part or one longer than 63, and the Pico would wait
 static bool valid_name(const char *text) {
     for (uint32_t part = 0;; text++) {
@@ -520,6 +568,8 @@ static void work(void) {
     tip_dns_round();
     tell_name();
     for (int i = 0; i < CYW_NET_SOCKETS; i++) {
+        if (!pico[i].spare)
+            sides[i].spare_since = tip.now;
         seen[i] = pico[i];
         if (status[i].state == NET_FREE && !sides[i].listener)
             continue;

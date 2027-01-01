@@ -52,7 +52,7 @@ endif()
 set(lwip_more)                          # of lwIP, for an option
 set(small)                              # sizes, for an option
 if(CYW_NET_TIGHT)
-  foreach(v BLUETOOTH AP MQTT HTTP TLS HOMEKIT MDNS ESPHOME)
+  foreach(v BLUETOOTH AP MQTT TLS HOMEKIT MDNS ESPHOME)
     if(CYW_NET_${v})
       message(FATAL_ERROR "CYW_NET_TIGHT with CYW_NET_${v}: not done yet. Switch one of them off.")
     endif()

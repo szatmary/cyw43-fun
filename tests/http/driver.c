@@ -2,13 +2,14 @@
 // What is below http.c, on the sockets of a PC: the chip with its rings, and the part of socket.c that http.c uses.
 // In one thread, so each look at the chip also runs a round of it.
 // The environment variable SLOW=n limits every read and write of TCP to 1 to n bytes.
+// Like the chip with CYW_NET_TIGHT it gives little room for data to send, and more only if net_want() has asked.
 #include "pico/stdlib.h"
 #include <string.h>
 #include "socket.h"
 #include "driver.h"
 #include "os.h"
 
-enum { EVICT_MS = 400 };
+enum { EVICT_MS = 400, GRANT = 512 };
 
 // ---- The chip -----------------------------------------------------------------------------------
 
@@ -16,10 +17,12 @@ static struct {
     int os;
     bool owned, end_wanted, end_sent;
     uint32_t spare_since;
+    uint32_t tx_wanted, tx_granted;  // up to there in the ring
 } chips[CYW_NET_SOCKETS];
 static net_status_t status[CYW_NET_SOCKETS];
 static net_control_t pico[CYW_NET_SOCKETS];
 static net_ring_t rings[CYW_NET_SOCKETS];
+static uint32_t wanted[CYW_NET_SOCKETS];  // by net_want(), the chip knows it after net_tell()
 static bool moved;
 uint16_t driver_port;
 
@@ -70,6 +73,7 @@ static int take_free(int state) {
     status[i] = (net_status_t){.state = state, .rx_start = rx, .rx_in = rx, .tx_out = pico[i].tx_in};
     memset(&chips[i], 0, sizeof chips[i]);
     chips[i].os = -1;
+    chips[i].tx_granted = chips[i].tx_wanted = wanted[i] = pico[i].tx_in;
     return i;
 }
 
@@ -105,6 +109,13 @@ static void transmit(int i) {
         over(i, NET_OK, s->rx_in != pico[i].rx_out);
 }
 
+static void grant(int i) {
+    uint32_t end = chips[i].tx_granted, most = status[i].tx_out + CYW_NET_TX_BYTES;
+    if (end != pico[i].tx_in && (int32_t)(chips[i].tx_wanted - end) <= 0)
+        return;
+    chips[i].tx_granted = (int32_t)(end + GRANT - most) > 0 ? most : end + GRANT;
+}
+
 static void round_of(int i) {
     if (!pico[i].spare)
         chips[i].spare_since = os_ms();
@@ -115,8 +126,10 @@ static void round_of(int i) {
         else if (e != OS_LATER)
             over(i, e == OS_REFUSED ? NET_E_REFUSED : NET_E_RESET, true);
     }
-    if (status[i].state == NET_CONNECTED)
+    if (status[i].state == NET_CONNECTED) {
         receive(i);
+        grant(i);
+    }
     if (status[i].state == NET_CONNECTED || status[i].state == NET_CLOSING)
         transmit(i);
     if (status[i].state != NET_LISTENS)
@@ -200,6 +213,7 @@ int net_look(int fd, net_status_t *s) {
 
 int net_tell(int fd) {
     pico[fd] = (net_control_t){net_fds[fd].spare, net_fds[fd].rx_out, net_fds[fd].tx_in};
+    chips[fd].tx_wanted = wanted[fd];
     moved = true;
     return 0;
 }
@@ -217,6 +231,16 @@ int net_recv_stream(int fd, const net_status_t *s, void *data, size_t bytes, int
 void net_ring_write(int fd, uint32_t count, const void *from, uint32_t n) {
     for (uint32_t i = 0; i < n; i++)
         rings[fd].tx[(count + i) % CYW_NET_TX_BYTES] = ((const uint8_t *)from)[i];
+}
+
+uint32_t net_room(int fd, const net_status_t *s) {
+    return chips[fd].tx_granted - net_fds[fd].tx_in;
+}
+
+bool net_want(int fd, uint32_t bytes) {
+    uint32_t to = net_fds[fd].tx_in + bytes, was = wanted[fd];
+    wanted[fd] = to;
+    return to != was;
 }
 
 int net_adopt(int fd, int kind, const net_status_t *s) {

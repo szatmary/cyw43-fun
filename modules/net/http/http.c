@@ -91,7 +91,15 @@ static int receive(int fd, const net_status_t *s) {
 }
 
 static uint32_t room_of(int fd, const net_status_t *s) {
-    return s->state == NET_CONNECTED ? CYW_NET_TX_BYTES - (net_fds[fd].tx_in - s->tx_out) : 0;
+    return s->state == NET_CONNECTED ? net_room(fd, s) : 0;
+}
+
+// Without it tell() has to follow: the chip may give more room only to those who want it
+static bool room_for(int fd, const net_status_t *s, uint32_t bytes) {
+    bool enough = room_of(fd, s) >= bytes;
+    if (!enough && s->state == NET_CONNECTED)
+        conns[fd].untold |= net_want(fd, bytes);
+    return enough;
 }
 
 // Gives the engine n bytes to send, and the chip what it makes of them. Returns how many of them it took. What begins a
@@ -102,8 +110,10 @@ static uint32_t transmit(int fd, const net_status_t *s, const char *data, uint32
         uint32_t room = room_of(fd, s), most = c->http.left ? room : MAX(room, AROUND) - AROUND;
         http_piece_t p = http_conn_tx(&c->http, MIN(n - done, most));
         uint32_t k = p.kind == HTTP_PIECE_DROP ? p.bytes : MIN(p.bytes, room);
-        if (!k)
+        if (!k) {
+            room_for(fd, s, AROUND + MAX(n - done, 1));
             return done;
+        }
         if (p.kind != HTTP_PIECE_DROP) {
             net_ring_write(fd, net_fds[fd].tx_in, p.kind == HTTP_PIECE_OWN ? p.data : data + done, k);
             net_fds[fd].tx_in += k;
@@ -491,8 +501,10 @@ int http_reply(int fd, int status, const char *type, int32_t length, const char 
             return -1;
         if (c->over)
             return net_fail(error_of(c) ? error_of(c) : EPIPE);
-        if (HEAD_BYTES + type_bytes + header_bytes <= room_of(fd, &s))
+        if (room_for(fd, &s, HEAD_BYTES + type_bytes + header_bytes))
             break;
+        if (tell(fd))
+            return -1;
         if (net_fds[fd].nonblocking)
             return net_fail(EAGAIN);
         if (net_wait_more(&w, EAGAIN))

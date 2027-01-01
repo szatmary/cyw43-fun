@@ -9,10 +9,12 @@
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
 
-static inline uint32_t get_absolute_time(void) {
+typedef uint32_t absolute_time_t;
+
+static inline absolute_time_t get_absolute_time(void) {
     return os_ms();
 }
-static inline uint32_t to_ms_since_boot(uint32_t ms) {
+static inline uint32_t to_ms_since_boot(absolute_time_t ms) {
     return ms;
 }
 static inline uint32_t time_us_32(void) {
