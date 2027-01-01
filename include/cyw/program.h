@@ -45,7 +45,7 @@ struct cyw_program {
     bool bt, wifi;
     const char *name;
     uint32_t *timeout_ms;
-    // WIFI only. Offsets from the start of the program; moved[] lists the words to relocate: each
+    // WIFI only. Offsets from the start of the program, log = 0: it never calls printf(). moved[] lists the words to relocate: each
     // of its move_count bytes says how many words after the last one; 255 = go on by 255 words only
     uint32_t total, box, log, move_count;
     const uint8_t *moved;  // NULL if the chip unpacks the image: the list is part of it then,

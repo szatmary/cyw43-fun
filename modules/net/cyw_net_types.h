@@ -113,7 +113,9 @@ typedef struct {
 } net_name_t;
 
 typedef struct {
-    uint32_t frames_in, frames_out, no_room, no_send, lwip_assert, stack_left;
+    uint32_t frames_in, frames_out, no_room, no_send;
+    uint32_t lwip_assert;  // where the first failed check of lwIP is in the program, see tools/where.py; 0 = none
+    uint32_t stack_left;
     uint32_t longest_us;  // round of the main loop. The Pico may set it to 0
 } net_health_t;
 

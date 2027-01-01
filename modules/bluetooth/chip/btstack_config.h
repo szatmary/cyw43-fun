@@ -3,8 +3,8 @@
 #pragma once
 #define HAVE_EMBEDDED_TIME_MS
 #define HAVE_ASSERT
-void bt_assert(const char *file, int line);
-#define btstack_assert(condition) do { if (!(condition)) bt_assert(__FILE_NAME__, __LINE__); } while (0)
+__attribute__((noreturn)) void bt_assert(void);
+#define btstack_assert(condition) do { if (!(condition)) bt_assert(); } while (0)
 #define ENABLE_LE_PERIPHERAL
 #define ENABLE_ATT_DELAYED_RESPONSE
 #define ENABLE_LE_SECURE_CONNECTIONS

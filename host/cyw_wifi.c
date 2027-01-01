@@ -358,7 +358,7 @@ static int start(const cyw_program_t *p) {
         return CYW_E_NO_START;
     }
     cyw_box_at[CYW_WIFI_CPU] = cyw_wifi_base + p->box;
-    cyw_log_at[CYW_WIFI_CPU] = cyw_wifi_base + p->log;
+    cyw_log_at[CYW_WIFI_CPU] = p->log ? cyw_wifi_base + p->log : 0;
     cyw_box_init(CYW_WIFI_CPU, FW_MHZ, p);
     ask(FW_CALL, cyw_wifi_base);  // cyw_start() is the first function
     running = true;

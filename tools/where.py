@@ -4,6 +4,7 @@
 
 python tools/where.py BUILD < LOG      BUILD: the build folder of exactly the program that crashed
 python tools/where.py BUILD "[chip] crashed at 0x1234: ..."
+python tools/where.py BUILD 0x1234     if BUILD has one program only
 """
 import json
 import re
@@ -69,6 +70,12 @@ def main():
     if not programs:
         sys.exit(f"no program in {place}")
     for l in sys.argv[2:] or sys.stdin:
+        if re.fullmatch(r"0x[0-9a-f]+", l):
+            if len(programs) > 1:
+                sys.exit(f"which one of {', '.join(sorted(programs))}? Give its .json file")
+            found = find(*programs.values(), int(l, 16))
+            print(found[0] if found else l)
+            continue
         print(explain(l.rstrip("\r\n"), programs), flush=True)
 
 

@@ -4,14 +4,15 @@
 #include "pico/stdlib.h"
 #include "private.h"
 
-uint32_t cyw_log_at[2] = {CYW_LOG_ADDR, CYW_BT_LOG_ADDR};
+uint32_t cyw_log_at[2] = {CYW_LOG_ADDR, CYW_BT_LOG_ADDR};  // 0: the program has none
 static uint32_t out[2];  // characters printed so far, compare cyw_log_t.in
 static bool crash_told[2];
 static int open_line = -1;  // the CPU whose line is not finished
 
 void cyw_log_reset(int cpu) {
     static const cyw_log_t empty;
-    cyw_write(cyw_log_at[cpu], &empty, sizeof empty);
+    if (cyw_log_at[cpu])
+        cyw_write(cyw_log_at[cpu], &empty, sizeof empty);
     out[cpu] = 0;
     crash_told[cpu] = false;
 }
@@ -118,7 +119,8 @@ void cyw_print_log(void) {
     for (int cpu = 0; cpu < 2; cpu++) {
         if (!cyw_running[cpu])
             continue;
-        print_text(cpu);
+        if (cyw_log_at[cpu])
+            print_text(cpu);
         if (!crash_told[cpu])
             print_crash(cpu);
     }
@@ -133,7 +135,7 @@ void cyw_check(int err) {
         // Once more from the start: the terminal may have been opened just now
         for (int cpu = 0; cpu < 2; cpu++) {
             crash_told[cpu] = false;
-            if (cyw_running[cpu]) {
+            if (cyw_running[cpu] && cyw_log_at[cpu]) {
                 uint32_t in = cyw_r32(cyw_log_at[cpu]);
                 out[cpu] = in > CYW_LOG_BYTES ? in - CYW_LOG_BYTES : 0;
             }

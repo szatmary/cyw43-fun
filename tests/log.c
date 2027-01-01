@@ -15,7 +15,7 @@ cyw_box_t cyw_box(const cyw_program_t *p) { return box; }
 const char *cyw_strerror(int e) { return ""; }
 
 int main(void) {
-    static const cyw_program_t app = {.wifi = true, .len = 0x800, .name = "app"};
+    static const cyw_program_t app = {.wifi = true, .len = 0x800, .log = 0, .name = "app"};
     cyw_running[CYW_WIFI_CPU] = &app;
     box = (cyw_box_t){.state = CYW_FAULT, .fault_pc = 0x30102, .fault_status = 1u << 25, .result = 0x30203};
     box.arg[0] = 0x30200;  // lr once more

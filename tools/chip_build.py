@@ -347,12 +347,12 @@ def write_depfile(to, target, objects):
 
 
 def build_library(a, out, tool, flags):
-    """Many files that somebody else wrote -> libNAME.a, without lines for the crash report"""
+    """Many files that somebody else wrote -> libNAME.a"""
     folder = out / f"{a.name}_o"
     folder.mkdir(exist_ok=True)
     sources = [pathlib.Path(s).resolve() for s in a.sources]
     objects = [f"{i}_{s.stem}.o" for i, s in enumerate(sources)]
-    flags = [f for f in flags if f not in ("-g", "-Wall")]
+    flags = [f for f in flags if f != "-Wall"]
     with ThreadPoolExecutor(os.cpu_count()) as pool:
         jobs = [
             pool.submit(run, [a.gcc, *flags, "-MD", "-c", s, "-o", o], cwd=folder)
@@ -491,7 +491,7 @@ def main():
     # The host may use a global variable that the program itself does not, so keep them all
     names = run([tool("nm"), "-g", *objects], cwd=out)
     own = set(re.findall(r" [BDR] (\w+)$", names, re.M))
-    keep += [f"-Wl,-u,{v}" for v in sorted(own)]
+    keep += [f"-Wl,-u,{v}" for v in sorted(own - {"cyw_own_log"})]
     files = objects + [f.resolve() for f in files if f not in sources]
     made = []  # with WIFI: the program at two addresses, to see which words depend on it
     for base in (0x100000, 0) if a.wifi else (None,):
@@ -534,7 +534,7 @@ def main():
             if len(l.split()) == 3
         }
         wifi = {"moved": moved, "total": symbol["_end"]}
-        wifi.update(box=symbol["cyw_own_box"], log=symbol["cyw_own_log"])
+        wifi.update(box=symbol["cyw_own_box"], log=symbol.get("cyw_own_log", 0))  # 0: it prints nothing
     image = binary.read_bytes()
     image += bytes(-len(image) % 4)
     binary.write_bytes(image)

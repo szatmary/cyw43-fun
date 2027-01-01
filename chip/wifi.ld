@@ -4,6 +4,6 @@ SECTIONS {
   .text BASE : { _stext = .; KEEP(*(.text.first)) KEEP(*(.text.keep)) *(.text*) _etext = .; *(.rodata*) . = ALIGN(4); }
   .data : { *(.data*) . = ALIGN(4); }
   .bss (NOLOAD) : { _sbss = .; KEEP(*(.bss.keep)) *(.bss*) *(COMMON) . = ALIGN(4); _ebss = .; }
-  .own (NOLOAD) : { KEEP(*(.own)) . = ALIGN(8); _end = .; }
+  .own (NOLOAD) : { *(.own_log) KEEP(*(.own)) . = ALIGN(8); _end = .; }
   /DISCARD/ : { *(.ARM.*) *(.comment) }
 }

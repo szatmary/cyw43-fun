@@ -273,7 +273,7 @@ cyw43_arch_enable_sta_mode();                   // powers the chip up
 cyw_check(cyw_run(&chip));                      // before or after joining a network
 ```
 
-Calls, shared variables, queues, `printf()`, `cyw_timer()` and crash reports work as in the other modes. A crash stops only your program; Wi-Fi keeps running. The chip can also process network packets:
+Calls, shared variables, queues, `printf()`, `cyw_timer()` and crash reports work as in the other modes. A program that never calls `printf()` saves about 2 KB or more of the chip's memory: the function and the buffer for its output are left out. A crash stops only your program; Wi-Fi keeps running. The chip can also process network packets:
 
 ```c
 bool cyw_wifi_on_packet(const uint8_t *frame, uint32_t bytes) {   // every received Ethernet frame
