@@ -1,5 +1,5 @@
 """802.11n frames between two boards that run examples/monitor, without firmware: python tests/ht.py SENDER RECEIVER
-Needs tests/ht.c: python tools/chip_build.py --out build --radio PICO_SDK_PATH --include modules/wifi_mac --header tests/ht_frames.h tests/ht.c
+Needs tests/ht.c: python tools/chip_build.py --out build --radio PICO_SDK_PATH --include firmware/radio --header tests/ht_frames.h tests/ht.c
 The network whose channel is used is in the file ~/.cyw43-test-wifi, its first line is the name. See docs/80211n.md"""
 
 import collections, math, os, pathlib, struct, sys, time, zlib

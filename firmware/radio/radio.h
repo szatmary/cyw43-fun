@@ -1,0 +1,13 @@
+// What join.c needs of the radio, in link.c of ../wifi
+#pragma once
+#include <stdbool.h>
+#include "frame.h"
+#include "cyw_chip.h"
+
+void radio_tune(uint32_t channel);
+void radio_slot(bool is_short);
+void radio_join(const uint8_t address[6]);  // takes the frames of this access point. Zeros = beacons of all
+bool radio_send(uint8_t *f, uint32_t bytes, bool fast);  // numbers it, see mac_send()
+static inline uint32_t radio_us(void) {
+    return cyw_time_us();
+}

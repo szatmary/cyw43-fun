@@ -1,4 +1,4 @@
-// Test program for modules/net/tls, driven by tests/tls.py over USB: one command in a line, and each answer ends with a
+// Test program for firmware/tls, driven by tests/tls.py over USB: one command in a line, and each answer ends with a
 // line "= result errno us". A command over its time limit, a crash and a hang end in a restart by the watchdog.
 #include <stdio.h>
 #include <stdlib.h>

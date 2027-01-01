@@ -1,4 +1,4 @@
-"""Packs images for the chip, which unpacks them itself (chip/unpack.c). tools/wifi_firmware.py and tools/chip_build.py
+"""Packs images for the chip, which unpacks them itself (firmware/base/unpack.c). tools/wifi_firmware.py and tools/chip_build.py
 use it; only the standard library is needed. By itself it writes the unpacker for the programs of cyw_host:
 
     python tools/pack.py OUT.c --gcc GCC
@@ -6,7 +6,7 @@ use it; only the standard library is needed. By itself it writes the unpacker fo
 
 import argparse, lzma, pathlib, re, struct, subprocess, zlib
 
-CHIP = pathlib.Path(__file__).resolve().parent.parent / "chip"
+CHIP = pathlib.Path(__file__).resolve().parent.parent / "firmware/base"
 H = (CHIP / "unpack.h").read_text()
 number = lambda name: int(re.search(rf"(?:#define {name}|\b{name} =)\s+(\w+?)u?\b", H)[1], 0)
 FILTERS = [
@@ -24,7 +24,7 @@ assert FIRMWARE_END + WORK + 1024 <= STACK
 
 
 def filter_code(data, packing, base=0):
-    """Makes code easier to pack, or undoes it as restore_code() in chip/unpack.c does. Targets of BL instructions become
+    """Makes code easier to pack, or undoes it as restore_code() in firmware/base/unpack.c does. Targets of BL instructions become
     absolute. LDR Rt, [pc, #n] gets the distance from the next unused literal, because compilers mostly use them in order.
     Words known to be literals are left alone. base: address of the data in the chip, a multiple of 4"""
     n = len(data) // 2
@@ -117,7 +117,7 @@ def main():
     a.out.parent.mkdir(parents=True, exist_ok=True)
     code = unpacker(a.gcc, a.out.resolve().parent)
     a.out.write_text(
-        '// Made by tools/pack.py from chip/unpack.c\n#include "cyw/program.h"\n'
+        '// Made by tools/pack.py from firmware/base/unpack.c\n#include "cyw/program.h"\n'
         f"static const uint8_t code[] __attribute__((aligned(4))) = {{\n{c_array(code)}\n}};\n"
         + c_unpacker("code", len(code))
     )

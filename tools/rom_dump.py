@@ -1,4 +1,4 @@
-"""Reads the ROM of the Wi-Fi CPU and compares chips, through a Pico that runs examples/monitor. Needs pyserial.
+"""Reads the ROM of the Wi-Fi CPU and compares chips, through a Pico that runs tools/monitor. Needs pyserial.
 
     python tools/rom_dump.py read PORT pico_w.json [--dump FILE]     revision and a CRC-32 for every 4 KB
     python tools/rom_dump.py compare pico_w.json pico2_w.json ...    which parts of the ROM differ

@@ -1,9 +1,9 @@
-// host/cyw_unpack.c on a PC: whole images, damaged ones and ones that come through read(). See offline.py.
+// pico/bus/cyw_unpack.c on a PC: whole images, damaged ones and ones that come through read(). See offline.py.
 // unpack_host FILE ROUNDS; in the file: length of the packed image, length of the plain one, its CRC-32, packed, plain. The
 // last 4 bytes of the plain one are its moved[] and are not packed.
 #include <assert.h>
 #include <stdio.h>
-#include "../host/cyw_unpack.c"
+#include "../pico/bus/cyw_unpack.c"
 
 static uint8_t *out, *packed_copy;
 static uint32_t came, read_at, fail_at = ~0u, seed = 1;

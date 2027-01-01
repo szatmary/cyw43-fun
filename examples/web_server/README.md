@@ -1,6 +1,6 @@
 # Web server and client
 
-A page with the temperature of the Pico and two buttons for the LED, and a command that downloads a page. TCP and IP run in the Wi-Fi chip, HTTP on the Pico. The program only uses file descriptors, see [cyw_http.h](../../modules/net/http/cyw_http.h):
+A page with the temperature of the Pico and two buttons for the LED, and a command that downloads a page. TCP and IP run in the Wi-Fi chip, HTTP on the Pico. The program only uses file descriptors, see [cyw_http.h](../../pico/http/cyw_http.h):
 
 ```c
 static void get_page(int fd, const http_head_t *request) {

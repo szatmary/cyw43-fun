@@ -1,6 +1,6 @@
 # Wi-Fi setup of a new device
 
-The Pico opens a Wi-Fi network of its own. Its page lists the networks around and asks for the password. The Pico then tries to join, tells on the page how it went, and keeps name and password for the next start. Access point, DHCP, DNS, HTTP and TCP/IP run in the Wi-Fi chip, see [cyw_ap.h](../../modules/net/ap/cyw_ap.h) and [cyw_http.h](../../modules/net/http/cyw_http.h).
+The Pico opens a Wi-Fi network of its own. Its page lists the networks around and asks for the password. The Pico then tries to join, tells on the page how it went, and keeps name and password for the next start. Access point, DHCP, DNS, HTTP and TCP/IP run in the Wi-Fi chip, see [cyw_ap.h](../../addons/ap/cyw_ap.h) and [cyw_http.h](../../pico/http/cyw_http.h).
 
 ## Usage
 

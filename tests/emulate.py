@@ -10,7 +10,7 @@ import re
 import subprocess
 import sys
 
-from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_CODE, UC_HOOK_MEM_READ
+from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_MEM_READ
 from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_PC
 
 
@@ -70,32 +70,8 @@ def radio():
     for n in (0, 65536):
         assert c.call("cyw_radio_level", n) == 0
 
-    c = Chip("ble_long_range", "ble_long_range")
-    for s in (0, 1, 4, 10, 255):
-        c.write(0x50000, s << 8)  # lr_advertisement_t.s
-        assert c.call("send", 0, s, 257, 0x50000) == 2**32 - 15
-        assert c.call("advertise", 0x50000) == 2**32 - 15
-
-
-def stream():
-    c = Chip("sdr", "cyw_stream")
-    c.cpu.mem_map(0x18001000, 4096)  # capture position
-    c.cpu.mem_write(c.at["on"], b"\x01")
-    c.write(c.at["b"], 512)
-
-    def fail(cpu, address, size, data):
-        cpu.reg_write(UC_ARM_REG_R0, 2**32 - 18)  # CYW_E_TUNE
-        cpu.reg_write(UC_ARM_REG_PC, cpu.reg_read(UC_ARM_REG_LR))
-
-    addr = c.at["cyw_radio_tune_hz"]
-    c.cpu.hook_add(UC_HOOK_CODE, fail, begin=addr, end=addr)
-    assert c.call("tune_at", 256, 2440000000) == 2**32 - 18
-    assert c.cpu.mem_read(c.at["on"], 1) == b"\0"
-    assert c.read(c.at["health"] + 24) == 2**32 - 18
-
 
 if __name__ == "__main__":
     timing()
     radio()
-    stream()
     print("Chip tests passed")

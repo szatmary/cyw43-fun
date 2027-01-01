@@ -1,0 +1,233 @@
+# Our own firmware: design
+
+The Wi-Fi chip of the Pico W (CYW43439) with a program of our own in place of the vendor's firmware: radio, Wi-Fi, TCP/IP and
+TLS, built with `-DCYW_NET_BARE=ON -DCYW_NET_TIGHT=ON`. This page is the overview and says how the parts fit together.
+
+**Keep this page true.** Whoever changes the design, or moves a line of the [state](#state), changes this page in the same
+commit. "Measured" means on a board, "PC" in a test on a computer, "planned" that it is not built.
+
+Details are in
+[tcpip.md](tcpip.md) (TCP/IP and the pool),
+[net-without-firmware.md](net-without-firmware.md) (the study it began with: measurements, what is missing, security),
+[registers.md](registers.md) (the hardware) and [protocols.md](protocols.md) (protocols above the sockets).
+
+## Goal
+
+**We decide about each packet, from the air to the program.** Where it is stored, when it is sent, who waits for whom. Then
+
+- a packet is not copied by a CPU on its way, and lies in one place until the program has read it;
+- there is little on the air: few repeats, few acknowledgements, full segments;
+- both CPUs can sleep when nothing happens;
+- programs run smoothly: nobody waits for the radio.
+
+Efficiency goes before top speed, but it must not become slower than the version with the vendor firmware.
+
+It is one program for one chip, not a set of layers for reuse: what makes it smaller or saves a copy may cross a border.
+
+**It is an experiment and not for products.** Nobody but us keeps the limits for the radio, see [Radio limits](#radio-limits).
+
+## Overview
+
+```
+ program on the Pico      cyw_recv(), cyw_send(), cyw_poll()          HTTP and MQTT run here too
+ ------------------------ bus: the Pico reads and writes the RAM of the chip ------------------------
+ main loop of the chip    status of the sockets | TLS | TCP, UDP, DHCP, DNS | joining, keys
+                                                |
+                          one pool of blocks:  received packets and data to send
+                                                |
+ interrupt, each 10 us    look at the radio, acknowledge, send what waits
+ ------------------------ hardware ------------------------------------------------------------------
+                          DMA into the blocks | AES on the way | checksum of frames | radio
+```
+
+| part | where | files |
+|---|---|---|
+| radio: start, channel, power | chip | `firmware/radio/cyw_radio.c`, calls functions in the ROM of the chip |
+| frames: receive, acknowledge, send, repeat | chip, interrupt | `firmware/radio/wmac.c`, `firmware/radio` |
+| DMA for received frames, AES of the MAC | chip | `firmware/radio/cyw_rx.c`, `firmware/radio/cyw_ccmp.c` |
+| search, join, come back, keys | chip, main loop | `firmware/wifi/join.c`, `wpa.c`, `ccmp.c`, `tkip.c` |
+| between frames and TCP/IP | chip | `firmware/wifi/link.c` |
+| ARP, IP, ping, UDP, TCP, DHCP, DNS, the pool | chip, main loop | `firmware/ip` |
+| sockets, TLS, what the Pico sees | chip, main loop | `firmware/sockets/tight.c`, `tls_tight.c`, `tls_work.c` |
+| the calls for programs, HTTP, MQTT | Pico | `pico/sockets/socket.c`, `http`, `mqtt` |
+| the bus | Pico | `pico/bus/cyw_host.c` |
+
+No code of the vendor is loaded for the Wi-Fi CPU, and no microcode for the small processor in the MAC (PSM). What stays is the
+ROM of the chip, whose functions for radio, AES and SHA-1 we call, and one table of 462 numbers for tuning.
+
+## Start
+
+1. The Pico switches the chip on, writes the program over the bus into its RAM and starts the CPU (`pico/bus/cyw_host.c`).
+2. `radio_start()` starts radio, DMA and the interrupt. The address is made of the board's ID.
+3. The Pico passes the name and the key of the network. From here on the chip is alone: it searches channels 1 to 13 by listening
+   only, joins the strongest access point of that name, makes the keys, asks DHCP for an address, and comes back into the
+   network after a loss. The Pico only reads what became of it.
+
+## Two levels
+
+| | does | rules |
+|---|---|---|
+| **interrupt**, each 10 us | `mac_poll()`: takes frames, acknowledges them, sends | never waits for the main loop. Is there memory for a frame? Else it is not acknowledged, and comes again |
+| **main loop** | everything else: opening frames, TCP/IP, TLS, joining | may take long. One step of TLS takes up to 63 ms, and the radio goes on meanwhile |
+
+The time limit comes from Wi-Fi: an acknowledgement must begin 10 us after the end of a frame. The CPU prepares it while the
+frame is still on air. The longest time between two looks fell from 21 to 10 us (measured) since the DMA writes straight
+into the packets.
+
+They exchange only addresses of blocks in a queue, and counters with one writer each.
+
+## Receiving
+
+1. The interrupt sees a frame and reads its first 24 bytes. Is it for somebody else, or is there no block? Then it does not care for it.
+2. It loads the acknowledgement into the transmitter. The answer to RTS is CTS: an access point on a full channel asks with RTS
+   before it sends.
+3. **More than 512 bytes:** the block goes into the descriptor of the DMA. The MAC decrypts the frame on its way, and the DMA writes
+   it into the block. The MAC tells if it is genuine, and only then the acknowledgement goes out.
+   **Up to 512 bytes:** the CPU reads the frame word by word into a block, and the main loop decrypts it there in software.
+4. The address of the block goes into the queue. The interrupt is done with it.
+5. The main loop checks the number of the packet (none may come twice), turns the Wi-Fi header into an Ethernet header in place, and
+   calls `tip_input()`.
+6. TCP checks it and hangs the block into the list of its socket. Headers that are not needed any more make room for its description.
+7. The Pico reads the list and then the data straight from the blocks. It moves a counter, and the blocks are free.
+
+So the data of a long frame is written once by the DMA and read once over the bus. A frame that comes again because our
+acknowledgement got lost is noticed by its number and dropped.
+
+## Sending
+
+1. The chip grants blocks, and the Pico writes straight into them. They stay until the other side has acknowledged the data.
+2. TCP cuts a segment, makes the headers, and `link.c` the Wi-Fi header and the number for the encryption.
+3. The frame is copied into one of 8 places in the memory of the transmitter. This copy is needed: the MAC sends only from there, and the
+   block must stay for a repeat by TCP. The main loop goes on at once. If all 8 are full, TCP tries again later.
+4. The interrupt works the places off: wait until the channel is free and a random time is over, send, wait for the acknowledgement, and
+   repeat without one. The MAC encrypts on the way out.
+5. A frame is given up after 8 times on air or 0.5 s. The first four are at 24 Mb/s, two at 6, two at 1. Waiting for a free channel is
+   not counted as a try.
+
+Each place keeps the key with which it got its number, so new keys cannot be used with an old number.
+
+## The pool
+
+All that waits for something is in **one pool of blocks with 1600 bytes**: received packets and data to send, TCP and UDP.
+1600 bytes hold one whole frame with all that the radio puts around it, and are a multiple of 16, as the DMA wants. To send little, a
+block can be cut into three parts with 512 bytes for data.
+
+| blocks, 8 sockets | |
+|---|---:|
+| always for the radio | 4 |
+| a share for each socket to receive, 2 each | 16 |
+| a share for each socket to send, one part each | 3 |
+| for everybody | 9 |
+| **all**, 50 KB (`CYW_NET_BLOCKS`) | **32** |
+
+The shares are what makes one pool safe: acknowledgements always find a block, and no connection can stop another one, however slow
+its program reads. Of the rest, one socket may take three times what stays free. A promised TCP window is never taken back.
+
+A ping is answered in the frame it came in, and takes neither a socket nor the Pico.
+
+**Planned:** a received TLS record of up to 16 KB waits in its packets until its tag has proved it. Its 13 blocks are reserved together or
+not at all, as two halves would wait for each other for ever. The default is then 56 blocks.
+
+## Between chip and Pico
+
+There are no messages. The Pico reads and writes the RAM of the chip over the bus, by DMA on its side. The chip cannot reach the RAM of
+the Pico.
+
+- **The chip writes** a status for each socket: its state, how much can be read, where it lies, and how much may be written. One transfer
+  gets that of all sockets.
+- **The Pico writes** how far it has read and written.
+- Each counter has one writer, and data is written before the counter that makes it valid.
+- The Pico rings after moving a counter, so that a sleeping chip looks.
+- No word is ever written by both at the same time. The bus writes whole words, and puts back what was around our bytes.
+
+A transfer costs 53 us and 0.5 us for each byte (measured). So few large ones are better than many small ones.
+
+**Planned:** the chip signals over the data line when something is ready, and the Pico sleeps in `cyw_poll()` until then. Today it
+asks again and again.
+
+## Encryption
+
+| | by | |
+|---|---|---|
+| Wi-Fi, all that is sent, and received frames above 512 bytes | MAC | no time of the CPU |
+| Wi-Fi, short received frames | CPU, AES of the ROM | about 125 us for a TCP acknowledgement (calculated) |
+| Wi-Fi, frames to everybody in mixed WPA/WPA2 networks | CPU, TKIP | only for reading |
+| keys of the network | CPU, SHA-1 and AES of the ROM | joining, and new group keys |
+| TLS | CPU | the AES of the MAC only works on frames |
+
+Received text of TLS is given to the program only when its tag was right.
+
+## Memory
+
+RAM of the chip for our program: about 505 KB, with a stack of 4 KB at the end. `tests/net` with 8 sockets, from the builds
+before the pool:
+
+| | program | free |
+|---|---:|---:|
+| vendor firmware, lwIP | 172 KB | about 20 KB |
+| vendor firmware, our TCP/IP | 42 KB | about 150 KB |
+| own firmware, lwIP | 228 KB | about 275 KB |
+| **own firmware, our TCP/IP** | **112 KB** | **about 390 KB** |
+| the same with the pool of 32 blocks and joining in the chip | 116 KB | about 385 KB |
+
+Flash: 195 KB less than with the vendor firmware (both not packed).
+
+## Radio limits
+
+The vendor firmware knows the rules of each country. Ours does not, so it stays well below what is usual:
+
+- it sends only on the channel of the access point that it has heard;
+- 10 dBm at most, and lower where a rate is not clean at that power (planned for 48 and 54 Mb/s);
+- 20 MHz, and it waits for a free channel and a random time before each frame;
+- while it searches it only listens.
+
+These limits are part of the design and not a setting. The radio approval of the Pico W does not cover a program without the vendor
+firmware.
+
+## State
+
+2027-01-01. "Board" = ran there without an error that is known and open.
+
+| layer | | state |
+|---|---|---|
+| radio | start, channel, receive, send at 1, 6, 24 Mb/s | board |
+| | answer to RTS | board: 400 of 400 datagrams on a full channel, 46 of 200 before |
+| | queue for sending | board. No gain in speed proved |
+| | DMA straight into the block | board: 1 MB and UDP in both directions at home, no frame missing |
+| | choice of the rate | written, not tested |
+| | 802.11n | studied, [80211n.md](80211n.md). Board: single frames of others are received. Ours are not: the old header lacks its rate |
+| | temperature, power saving | missing |
+| joining | WPA2, mixed WPA/WPA2, in the chip, coming back | board: after 2 and 12 s without the access point, and the Pico did nothing |
+| | new keys for the frames to everybody, and for ours | PC. Board: open since it is in the chip |
+| main loop | a round should be short | open: up to 73 ms were measured at home without TLS, the cause is not known |
+| | WPA3, open networks, roaming | missing |
+| pool | received packets and data to send | board: the same run, all blocks came back. Never without a free one |
+| | TLS records | planned |
+| TCP/IP | TCP, UDP, DHCP, DNS, ping | board: TCP, UDP and DHCP with the pool, the others before it |
+| sockets | as with the vendor firmware | board: `udp_echo` of `tests/net.py` with the pool, more cases before it |
+| TLS | | board with the vendor firmware. Without it: open |
+| HTTP | | board with the vendor firmware. Without it: open |
+| MQTT | | not yet with our TCP/IP |
+| waiting | signal to the Pico, chip sleeps until the next timer | planned. The interrupt each 10 us wakes the CPU today |
+| others | access point, Bluetooth, ESP-NOW, mDNS, HomeKit, ESPHome | only with the vendor firmware or lwIP |
+
+## Next, from the bottom up
+
+1. Choice of the rate; what makes a round of the main loop long.
+2. Waiting with a signal, then sleep.
+3. TLS records in the pool.
+4. HTTP and MQTT on all of this.
+5. Later: 802.11n, temperature, power saving between beacons, an interrupt for each frame and not each 10 us.
+
+## Decisions
+
+| | why |
+|---|---|
+| own TCP/IP, not lwIP | windows that come from one pool, no list of segments, less than half of the code |
+| one pool, not one for each direction | what is free helps whoever needs it. Shares prevent that one blocks the other |
+| blocks of 1600 bytes | one frame each. 2048 would only waste room, 4096 more than half |
+| the chip keeps data until it is acknowledged | it cannot read the RAM of the Pico, and a busy program must not stop repeats |
+| TLS in the chip, HTTP and MQTT on the Pico | keys and checks belong where the data is. The place of HTTP and MQTT is to be compared once this is stable |
+| a look each 10 us, no microcode of our own | works, and was quick to build. It costs CPU time and sleep, see "Later" |
+| the standard headers stay | `stdint.h`, `stdbool.h` and `stddef.h` contain no code. Of the C library about 2 KB are in the program (measured), and `memcpy()`, `memset()` and `printf()` are our own |
+| no update over the air | not wanted |

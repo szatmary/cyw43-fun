@@ -2,7 +2,7 @@
 
     python tools/rom_gain.py SOURCE [FIRMWARE.h]
 
-SOURCE: the port of a Pico that runs examples/monitor, the ROM is read from the board and not stored; or a file made with
+SOURCE: the port of a Pico that runs tools/monitor, the ROM is read from the board and not stored; or a file made with
 tools/rom_dump.py read --dump. FIRMWARE.h: found through PICO_SDK_PATH if not given. It only measures, nothing is built
 with the result. Prints sizes, no contents of the ROM. Needs liblzma (on a Mac: brew install xz)."""
 

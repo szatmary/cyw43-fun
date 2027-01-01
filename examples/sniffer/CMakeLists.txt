@@ -1,6 +1,0 @@
-include(${CYW_ROOT}/modules/ieee802154/ieee802154.cmake)
-add_executable(sniffer main.c ${CYW_GUARD_SRC})
-target_link_libraries(sniffer cyw_host cyw_154 hardware_watchdog hardware_exception)
-pico_enable_stdio_usb(sniffer 1)
-pico_enable_stdio_uart(sniffer 0)
-pico_add_extra_outputs(sniffer)
