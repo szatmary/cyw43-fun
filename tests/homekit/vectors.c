@@ -221,34 +221,46 @@ static bool hkdf(void) {
     return same(out, hkdf_result, sizeof out);
 }
 
-static bool srp(void) {
-    static hk_srp_t s;
-    static uint8_t public[HK_SRP_BYTES];
-    uint8_t proof[HK_SRP_HASH];
-    bool good = true;
-    hk_srp_prepare(&s, "alice", "password123", srp_salt, srp_b);
-    for (int round = 0; round < 2; round++) {  // again after an attempt
-        while (!hk_srp_step(&s)) {
-        }
-        hk_srp_public(&s, public);
-        good &= same(public, srp_B, sizeof public) && hk_srp_secret(&s, srp_A);
-        while (!hk_srp_step(&s)) {
-        }
-        good &= same(s.key, srp_k, sizeof s.key) && hk_srp_check(&s, "alice", srp_m1, proof) &&
-                same(proof, srp_m2, sizeof proof) && !hk_srp_check(&s, "alice", srp_m2, proof);
-        hk_srp_again(&s, srp_b);
-    }
+static hk_srp_t s;
+static uint8_t public[HK_SRP_BYTES];
+
+static void finish(void) {
     while (!hk_srp_step(&s)) {
     }
+}
+
+static bool srp(void) {
+    uint8_t proof[HK_SRP_HASH];
+    hk_srp_prepare(&s, "alice", "password123", srp_salt, srp_b);
+    finish();
+    hk_srp_public(&s, public);
+    bool good = same(public, srp_B, sizeof public) && hk_srp_secret(&s, srp_A);
+    finish();
+    return good && same(s.key, srp_k, sizeof s.key) && hk_srp_check(&s, "alice", srp_m1, proof) &&
+           same(proof, srp_m2, sizeof proof) && !hk_srp_check(&s, "alice", srp_m2, proof);
+}
+
+static bool srp_again(void) {  // the next attempt, after srp()
+    hk_srp_again(&s, srp_b);
+    finish();
+    hk_srp_public(&s, public);
+    bool good = same(public, srp_B, sizeof public);
     memset(public, 0, sizeof public);
     return good && !hk_srp_secret(&s, public);  // 0 would give away the secret
+}
+
+static bool srp_again_secret(void) {
+    bool good = hk_srp_secret(&s, srp_A);
+    finish();
+    return good && same(s.key, srp_k, sizeof s.key);
 }
 
 static const struct {
     const char *name;
     bool (*run)(void);
 } all[] = {{"X25519", x25519}, {"Ed25519", ed25519}, {"ChaCha20-Poly1305", aead},
-           {"SHA-512", sha512}, {"HKDF-SHA-512", hkdf}, {"SRP-6a", srp}};
+           {"SHA-512", sha512}, {"HKDF-SHA-512", hkdf}, {"SRP-6a", srp},
+           {"SRP-6a, next attempt", srp_again}, {"SRP-6a, its secret", srp_again_secret}};
 
 const char *vector_name(uint32_t i) {
     return i < sizeof all / sizeof all[0] ? all[i].name : 0;
