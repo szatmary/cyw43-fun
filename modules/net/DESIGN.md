@@ -5,6 +5,9 @@ socket API, `cyw_net.h`, and links no network stack (`pico_cyw43_arch_none`).
 
 All network and Bluetooth protocol code runs in the chip. The Pico has only the POSIX-like calls.
 
+[TIGHT.md](TIGHT.md) is the plan for the next step: one pool of memory in place of rings for each socket, and a small
+TCP/IP of our own in place of lwIP. This page tells what runs today.
+
 ## Parts
 
 | | |
