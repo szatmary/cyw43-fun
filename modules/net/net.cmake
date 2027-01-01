@@ -38,7 +38,7 @@ if(CYW_NET_BARE)
   cyw_add_library(cyw_net_wmac SOURCES ${example}/wmac.c INCLUDES ${CYW_ROOT}/modules/wifi_mac
     OPTIONS -O3 -DCYW_NET_BARE=1)  # it has to answer a frame within 10 us
   set(mode RADIO)
-  list(APPEND chip ${dir}/bare/link.c ${example}/ccmp.c)
+  list(APPEND chip ${dir}/bare/link.c ${example}/ccmp.c ${example}/tkip.c)
   list(APPEND headers ${dir}/bare/link.h)
   list(APPEND libraries cyw_net_wmac)
   list(APPEND pico ${dir}/bare/wifi.c ${example}/join.c ${example}/wpa.c)

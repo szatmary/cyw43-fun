@@ -62,9 +62,9 @@ void ccmp_forget(void) {
     cyw_check(cyw_net_chip_radio_forget());
 }
 
-void ccmp_key(uint32_t which, const uint8_t key[16], uint64_t last) {
-    link_key_t k = {.which = which, .last = last};
-    memcpy(k.key, key, 16);
+void ccmp_key(uint32_t which, const uint8_t *key, uint32_t bytes, uint64_t last) {
+    link_key_t k = {.which = which, .bytes = bytes, .last = last};
+    memcpy(k.key, key, bytes);
     cyw_check(cyw_net_chip_radio_key(&k));
 }
 

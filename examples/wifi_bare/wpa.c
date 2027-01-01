@@ -5,12 +5,13 @@
 #include "mbedtls/nist_kw.h"
 #include "mbedtls/pkcs5.h"
 #include "pico/rand.h"
+#include "tkip.h"
 
-enum { HEAD = 24 };  // of a frame
+enum { GROUP_CIPHER = 7, TKIP = 2 };  // where rsn has the cipher of the frames to everybody
 enum { ACK = 0x80, MIC = 0x100, SECURE = 0x200, ENCRYPTED = 0x1000, PAIR = 8, INSTALL = 0x40 };
 enum { INFO = 5, COUNTER = 9, NONCE = 17, PROOF_AT = 81, LENGTH = 97, DATA = 99 };  // in a message about keys
 
-static uint8_t pmk[32], ptk[60], wanted[16], ap[6], me[6], rsn[22], mine[32], theirs[32],
+static uint8_t pmk[32], ptk[60], wanted[16], ap[6], me[6], rsn[22], offer[2 + 255], mine[32], theirs[32],
     counter[8];
 static bool counted, made;  // made: ptk is from message 1 of this try, not old and not zeros
 bool wpa_ready;
@@ -46,8 +47,8 @@ static void draw(void) {  // our random number, the same until the keys are ther
     }
 }
 
-void wpa_begin(const uint8_t a[6], const uint8_t m[6], const uint8_t *r) {
-    memcpy(ap, a, 6), memcpy(me, m, 6), memcpy(rsn, r, sizeof rsn);
+void wpa_begin(const uint8_t a[6], const uint8_t m[6], const uint8_t *r, const uint8_t *o) {
+    memcpy(ap, a, 6), memcpy(me, m, 6), memcpy(rsn, r, sizeof rsn), memcpy(offer, o, 2 + o[1]);
     wpa_ready = counted = made = false;
     memset(ptk, 0, sizeof ptk);
     ccmp_forget();
@@ -70,7 +71,8 @@ static void make_keys(void) {  // KCK, KEK and the key for the frames, 16 bytes 
     made = true;
 }
 
-static bool group_key(const uint8_t *in, uint32_t n) {  // from the encrypted part of a message
+// From the encrypted part of a message. first: it is the one that also has to repeat the offer
+static bool group_key(const uint8_t *in, uint32_t n, bool first) {
     uint8_t d[256];
     size_t bytes;
     mbedtls_nist_kw_context kw;
@@ -83,15 +85,21 @@ static bool group_key(const uint8_t *in, uint32_t n) {  // from the encrypted pa
     if (e)
         return false;
     static const uint8_t type[4] = {0, 0x0f, 0xac, 1};
+    uint32_t key_bytes = rsn[GROUP_CIPHER] == TKIP ? TKIP_KEY : 16;
+    const uint8_t *key = NULL;
+    bool repeated = !first;
     for (uint32_t i = 0; i + 2 <= bytes && i + 2 + d[i + 1] <= bytes && d[i + 1]; i += 2 + d[i + 1])
-        if (d[i] == 0xdd && d[i + 1] == 22 && !memcmp(d + i + 2, type, 4)) {
-            uint64_t last = 0;
-            for (int k = 5; k >= 0; k--)
-                last = last << 8 | in[65 + k];
-            ccmp_key(CCMP_GROUP + (d[i + 6] & 3), d + i + 8, last);
-            return true;
-        }
-    return false;
+        if (d[i] == offer[0])
+            repeated |= d[i + 1] == offer[1] && !memcmp(d + i, offer, 2 + offer[1]);
+        else if (d[i] == 0xdd && d[i + 1] == 6 + key_bytes && !memcmp(d + i + 2, type, 4))
+            key = d + i + 6;
+    if (!key || !repeated)
+        return false;
+    uint64_t last = 0;
+    for (int k = 5; k >= 0; k--)
+        last = last << 8 | in[65 + k];
+    ccmp_key(CCMP_GROUP + (key[0] & 3), key + 2, key_bytes, last);
+    return true;
 }
 
 int wpa_message(const uint8_t *in, uint32_t bytes, uint8_t *out, bool *new_keys) {
@@ -120,12 +128,12 @@ int wpa_message(const uint8_t *in, uint32_t bytes, uint8_t *out, bool *new_keys)
         make_keys();
         answer = MIC | PAIR | 2, more = sizeof rsn;
     } else if (info & PAIR && info & INSTALL && info & ENCRYPTED) {  // 3 of 4
-        if (memcmp(in + NONCE, theirs, 32) || !group_key(in, n))
+        if (memcmp(in + NONCE, theirs, 32) || !group_key(in, n, true))
             return 0;
         memcpy(wanted, ptk + 32, 16);
         answer = MIC | SECURE | PAIR | 2, *new_keys = true;
     } else if (!(info & PAIR) && info & MIC && info & ENCRYPTED) {  // a new key for the frames to everybody
-        if (!group_key(in, n))
+        if (!group_key(in, n, false))
             return 0;
         answer = MIC | SECURE | 2;
     } else
@@ -145,7 +153,7 @@ int wpa_message(const uint8_t *in, uint32_t bytes, uint8_t *out, bool *new_keys)
 }
 
 void wpa_install(void) {
-    ccmp_key(CCMP_PAIR, wanted, 0);
+    ccmp_key(CCMP_PAIR, wanted, sizeof wanted, 0);
     wpa_ready = true;
     draw();
 }

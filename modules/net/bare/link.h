@@ -4,8 +4,9 @@
 
 typedef struct {
     uint32_t which;  // CCMP_PAIR ...
-    uint8_t key[16];
-    uint64_t last;  // number of the last frame that used it
+    uint32_t bytes;  // see ccmp_key()
+    uint8_t key[32];
+    uint64_t last;
 } link_key_t;
 
 typedef struct {        // for measurements. The Pico may set all of it to 0
