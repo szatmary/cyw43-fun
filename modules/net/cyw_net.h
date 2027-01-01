@@ -85,8 +85,8 @@ int cyw_getsockname(int fd, struct sockaddr *address, socklen_t *bytes);
 int cyw_getpeername(int fd, struct sockaddr *address, socklen_t *bytes);
 int cyw_nonblock(int fd, bool on);  // in place of fcntl(fd, F_SETFL, O_NONBLOCK)
 int cyw_poll(struct pollfd *fds, uint32_t count, int timeout_ms);
-// IPv4 address of a name, in network byte order. errno ENOENT = the server knows no address of this name,
-// ETIMEDOUT = no answer from the server
+// IPv4 address of a name, in network byte order. Names with .local are asked from all devices in the network.
+// errno ENOENT = no such name, ETIMEDOUT = no answer from the server
 int cyw_resolve(const char *name, uint32_t *address);
 int inet_pton(int family, const char *text, void *address);
 const char *inet_ntop(int family, const void *address, char *text, socklen_t bytes);

@@ -634,6 +634,38 @@ def many(d):
 
 
 @case
+def crowd(d):
+    """More clients at once than sockets, and none closes its connection after the last byte"""
+    count = 3 * d.room()[0] if not d.native else 24
+    listener, port = d.listener(count)
+    together, done = threading.Barrier(count), threading.Event()
+
+    def client(i):
+        together.wait(30)
+        with socket.create_connection((d.ip, port), 90) as s:
+            seed = s.getsockname()[1]  # the device sees it too
+            s.sendall(pattern(seed, 500))
+            try:
+                good = read(s, 20000) == pattern(seed + 1, 20000) and s.recv(1) == b""
+            except ConnectionResetError:
+                return "reset"
+            done.wait(120)
+            return "good" if good else "wrong"
+    clients = [go(client, i) for i in range(count)]
+    try:
+        for _ in range(count):
+            fd, address = d.accept(listener)
+            d.do("pull %d 500 %d 500" % (fd, address[1]))
+            d.do("push %d 20000 %d 4096" % (fd, address[1] + 1))
+            d.close(fd)
+        time.sleep(1)
+    finally:
+        done.set()
+    results = [c.result() for c in clients]
+    ok("%d clients get all their data, none is reset" % count, results.count("good") == count, *sorted(set(results)))
+
+
+@case
 def backlog(d):
     """Connections before accept()"""
     listener, port = d.listener(3)
@@ -991,6 +1023,7 @@ def names(d):
         r = d.do("resolve " + d.name)
         ok(d.name, True, *r.words, "%.1f ms" % (r.us / 1000))
         d.fails("resolve nope.invalid", "ENOENT")
+        d.fails("resolve nobody-has-this-name.local", "ENOENT")  # asked from everybody, and nobody answers
     d.fails("resolve %s.test" % ("x" * 64), "ENOENT", "EINVAL")  # a part of a name has 63 letters at most
 
 
