@@ -729,26 +729,51 @@ def backlog(d):
     ok("close() of the listener ends who waits", ended)
 
 
+class Echo:
+    """Sends datagrams and compares what comes back. A reply that comes after the limit is late, not wrong, and must not
+    be taken for the reply to the next one"""
+
+    def __init__(e, s, address, limit):
+        e.s, e.address, e.limit = s, address, limit
+        e.good = e.wrong = e.late = 0
+        e.missing = []
+
+    def ask(e, data):
+        e.s.sendto(data, e.address)
+        end = time.monotonic() + e.limit
+        while (left := end - time.monotonic()) > 0:
+            e.s.settimeout(left)
+            try:
+                reply, address = e.s.recvfrom(2000)
+            except TimeoutError:
+                break
+            if address == e.address and reply == data:
+                e.good += 1
+                return
+            if address == e.address and reply in e.missing:
+                e.missing.remove(reply)
+                e.late += 1
+            else:
+                e.wrong += 1
+        e.missing.append(data)
+
+    def result(e):
+        return "%d good, %d wrong, %d late, %d lost" % (e.good, e.wrong, e.late, len(e.missing))
+
+
 @case
 def udp_echo(d):
     """Datagrams of each size there and back"""
     fd, port = d.bound("udp")
     s = d.udp_peer()
-    s.settimeout(1)
     rounds = 50
     for size in (0, 1, 2, 100, 1471, 1472):
         d.start("udp_echo %d %d 1500" % (fd, rounds), 90)
-        good = wrong = 0
+        e = Echo(s, (d.ip, port), 1)
         for i in range(rounds):
-            s.sendto(pattern(i, size), (d.ip, port))
-            try:
-                data, address = s.recvfrom(2000)
-            except TimeoutError:
-                continue
-            right = data == pattern(i, size) and address == (d.ip, port)
-            good, wrong = good + right, wrong + (not right)
+            e.ask(pattern(i, size))
         d.good()
-        ok("%d bytes" % size, good >= rounds - 1 and not wrong, "%d of %d, %d wrong" % (good, rounds, wrong))
+        ok("%d bytes" % size, e.good >= rounds - 1 and not e.wrong, e.result())
 
 
 @case
@@ -786,19 +811,14 @@ def udp_sizes(d):
     time.sleep(0.5)
     udp, port = d.bound("udp")
     ok("the same place", udp == fd, udp)
-    s = d.udp_peer()
-    s.settimeout(0.5)
-    sizes, good, wrong = range(1473), 0, 0
+    sizes, e = range(1473), Echo(d.udp_peer(), (d.ip, port), 0.5)
     d.start("udp_echo %d %d 3000" % (udp, len(sizes)), 90)
     for size in sizes:
-        s.sendto(pattern(size, size), (d.ip, port))
-        with contextlib.suppress(TimeoutError):
-            right = s.recv(2000) == pattern(size, size)
-            good, wrong = good + right, wrong + (not right)
-        if size > 50 and not good:
+        e.ask(pattern(size, size))
+        if size > 50 and not e.good:
             break
     d.good()
-    ok("0 to 1472 bytes", good >= len(sizes) * 0.98 and not wrong, "%d of %d, %d wrong" % (good, len(sizes), wrong))
+    ok("0 to 1472 bytes", e.good >= len(sizes) * 0.98 and not e.wrong, e.result())
 
 
 @case
