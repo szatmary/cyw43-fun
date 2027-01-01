@@ -2,10 +2,9 @@
 #pragma once
 #include <stdbool.h>
 #include "lwip/netif.h"
-#include "wmac.h"  // made from wmac.c
+#include "join.h"
 
 extern struct netif wifi_if;
-extern int wifi_channel, wifi_dbm;  // of the access point; 0 = not found yet
 
 void wifi_begin(void);  // starts the chip and lwIP
 // Finds the network, joins, asks for an address, and comes back by itself when it was lost. The
