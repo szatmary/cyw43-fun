@@ -127,6 +127,8 @@ static void beacon(const wmac_frame_t *m) {
     bool ours = false;
     int channel = 0;
     uint64_t clock;
+    if (p > end)
+        return;
     memcpy(&clock, m->data + HEAD, 8);
     if (state != SEARCH && memcmp(m->data + 10, home, 6))  // still from the search
         return;
@@ -224,7 +226,7 @@ bool join_frame(wmac_frame_t *m) {
             go(WAIT_KEYS);
         else
             printf("refused, status %d\n", p[2] | p[3] << 8);
-    } else if ((f[0] == OUT || f[0] == BYE) && state > SEARCH) {
+    } else if ((f[0] == OUT || f[0] == BYE) && state > SEARCH && m->bytes >= HEAD + 2) {
         printf("thrown out, reason %d\n", p[0] | p[1] << 8);
         search();
     } else if ((f[0] & 0xcf) == DATA && state >= WAIT_KEYS)
