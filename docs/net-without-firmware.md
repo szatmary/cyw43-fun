@@ -216,8 +216,9 @@ Open, and to be reviewed by somebody else before daily use:
 - **Forged management frames.** Anybody near can end the connection with a forged goodbye, as with every client without PMF.
   Worse than with the firmware: a forged beacon with an older clock also ends it, because `join.c` takes that for a
   restart of the access point.
-- **Keys**: that of the network goes over the bus to the chip in the clear. Nothing wipes it there, nor those of the frames,
-  when the network is left.
+- **Keys**: that of the network goes over the bus to the chip in the clear. `radio_leave()` wipes it there, and those of the
+  frames; a frame that still waits keeps its own copy until it is sent. Coming back by itself needs the key of the network, so
+  losing the network does not wipe it. The registers of the AES in the MAC keep the key of the last frame, until another one is sent.
 - **Random numbers** for the key exchange are the HMAC-SHA1 of a counter, with a key from `cyw_random()` at each start, see
   [protocols.md](protocols.md).
 - **AES in the ROM** uses tables, and its time depends on the data. The firmware uses hardware.

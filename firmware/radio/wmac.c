@@ -331,6 +331,7 @@ bool mac_send(const uint8_t *f, uint32_t bytes, bool fast) {
 
 static void over(int times) {
     count.lost += !times;
+    memset(waiting[waiting_out % PLACES].key, 0, sizeof waiting->key);
     mac_backoff(1);
     step = NEXT;
     settled();
@@ -412,6 +413,7 @@ static void turn(void) {
 
 CYW_CALL(int, tune, uint32_t channel) {  // 1 to 13
     waiting_out = waiting_in, step = NEXT;  // they were for the other channel
+    memset(waiting, 0, sizeof waiting);
     cyw_ccmp_stop();
     int e = cyw_radio_tune(2407 + 5 * channel);
     mac_drop();
@@ -443,7 +445,7 @@ CYW_CALL(void, join, const uint8_t address[6]) {  // from now on only this acces
     key_number = 0;
 }
 
-// for the frames between the access point and us. number: 1 to 255, another one for every key
+// for the frames between the access point and us. number: 1 to 255, another one for every key; 0 = no key
 CYW_CALL(void, key, const uint8_t k[16], uint32_t number) {
     uint32_t was = cyw_lock();
     memcpy(aes_key, k, 16);

@@ -40,7 +40,7 @@ int net_wifi_join(const char *ssid, const char *key, absolute_time_t end) {
     for (int i = 0; i < 64; i++)
         n.key[i / 2] = n.key[i / 2] << 4 | (key[i] & 15) + (key[i] > '9' ? 9 : 0);
     int e = cyw_net_chip_radio_enter(&n);
-    memset(&n, 0, sizeof n);
+    crypto_wipe(&n, sizeof n);
     if (e)
         return net_fail(EIO);
     for (;;) {
