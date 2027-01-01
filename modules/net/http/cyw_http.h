@@ -5,7 +5,8 @@
 //
 // Functions return -1 and set errno on failure. Besides the errors of sockets:
 //   EPROTO      the other side does not follow HTTP/1.1
-//   EMSGSIZE    headers over HTTP_HEAD_MAX, a body of 2 GB, or a buffer is too small
+//   EMSGSIZE    headers over HTTP_HEAD_MAX, a body of 2 GB, or a buffer is too small. Some websites send more than
+//               the 2048 bytes of headers that are the default; the CMake option -DHTTP_HEAD_MAX=3072 makes room
 //   ETIMEDOUT   the other side was silent for HTTP_STALL_MS
 //   ECONNRESET  the connection ended too early
 //
@@ -35,7 +36,7 @@ typedef struct {
 // Starts a request. Waits for the address of the name only; the chip connects on its own.
 //   url      http[s]://host[:port][/path][?query]. https needs the CMake option CYW_NET_TLS, without it it is
 //            refused with EPROTONOSUPPORT. http_status() tells if the certificate is wrong, see ../tls/cyw_tls.h
-//   headers  more lines, each "Name: value\r\n", or NULL
+//   headers  more lines, each "Name: value\r\n", or NULL. "User-Agent: pico-http" is added if there is none
 //   length   of the body that follows with cyw_send(). 0 = none, -1 = not known:
 //            cyw_shutdown(fd, SHUT_WR) ends it
 // EINVAL = malformed method, URL or headers

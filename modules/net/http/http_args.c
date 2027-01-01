@@ -42,6 +42,13 @@ bool http_value_valid(const char *value) {
     return !*value;
 }
 
+bool http_lines_have(const char *lines, const char *name) {
+    for (; lines && *lines; lines = strchr(lines, '\n') + 1)
+        if (!strncasecmp(lines, name, strlen(name)))
+            return true;
+    return false;
+}
+
 bool http_lines_valid(const char *lines) {
     static const char *const ours[] = {
         "Content-Length:", "Transfer-Encoding:", "Connection:", "Host:", "Expect:"};

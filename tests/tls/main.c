@@ -58,6 +58,18 @@ static bool right(const uint8_t *data, uint32_t at, uint32_t n) {
     return !memcmp(data, expected, n);
 }
 
+#ifdef CYW_NET_HTTP
+static uint32_t crc32(uint32_t crc, const uint8_t *data, uint32_t n) {  // as in zlib
+    crc = ~crc;
+    while (n--) {
+        crc ^= *data++;
+        for (int i = 0; i < 8; i++)
+            crc = crc >> 1 ^ (crc & 1 ? 0xedb88320 : 0);
+    }
+    return ~crc;
+}
+#endif
+
 // ---- Connections --------------------------------------------------------------------------------
 
 static int begin(const char *name, const char *ip, uint32_t port, bool wait) {
@@ -354,14 +366,19 @@ static int command(char *line) {
 #endif
 #ifdef CYW_NET_HTTP
     if (IS("get")) {
-        int fd = http_open("GET", a[1], NULL, 0), status = fd < 0 ? -1 : http_status(fd, NULL), k = 0;
-        uint32_t sum = 0;
-        while (status > 0 && (k = cyw_recv(fd, block, BLOCK, 0)) > 0)
+        char agent[64] = "";
+        if (*a[2])
+            snprintf(agent, sizeof agent, "User-Agent: %s\r\n", a[2]);
+        int fd = http_open("GET", a[1], agent, 0), status = fd < 0 ? -1 : http_status(fd, NULL), k = 0;
+        uint32_t sum = 0, crc = 0;
+        while (status > 0 && (k = cyw_recv(fd, block, BLOCK, 0)) > 0) {
             sum += k;
+            crc = crc32(crc, block, k);
+        }
         int e = errno;
         if (fd >= 0)
             cyw_closesocket(fd);
-        printf("%lu bytes\n", sum);
+        printf("%lu bytes, CRC %08lx\n", sum, crc);
         errno = e;
         return k < 0 ? -1 : status;
     }

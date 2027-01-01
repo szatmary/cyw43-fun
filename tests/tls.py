@@ -5,7 +5,7 @@ USB. The case "web" uses the internet. --list shows the cases; "notime" is only 
 built with -DCYW_NET_TIME_SERVER=none.test, "two" for one with -DCYW_NET_TLS_CONNECTIONS=2 -DCYW_NET_SOCKETS=2
 -DCYW_NET_RX_BYTES=2048 -DCYW_NET_TX_BYTES=2048 and without HTTP and MQTT. Needs pyserial and openssl."""
 
-import contextlib, hashlib, http.server, os, pathlib, socket, ssl, struct, subprocess, sys, tempfile, threading, time
+import contextlib, hashlib, http.server, os, pathlib, socket, ssl, struct, subprocess, sys, tempfile, threading, time, zlib
 import serial
 
 MB = 1 << 20
@@ -185,6 +185,8 @@ class Web(http.server.BaseHTTPRequestHandler):
         w.wfile.write(data)
 
     def do_GET(w):
+        if w.path == "/agent":
+            return w.reply(w.headers["User-Agent"].encode())
         w.reply(BIG[: int(w.path[1:].split("-")[0])], "-" not in w.path)
 
     def do_POST(w):
@@ -192,6 +194,10 @@ class Web(http.server.BaseHTTPRequestHandler):
 
     def log_message(w, *a):
         pass
+
+
+def whole(data):
+    return "%d bytes, CRC %08x" % (len(data), zlib.crc32(data))
 
 
 def web(c, n):
@@ -402,8 +408,8 @@ class Test:
         t.fails("another root with the same name", EPERM, listen(fake.server()))
         own = pathlib.Path(t.folder.name) / "own"
         Authority.make_key(own.with_suffix(".key"), "P-256")
-        openssl("req", "-x509", "-new", "-key", own.with_suffix(".key"), "-out", own.with_suffix(".pem"), "-days", 99,
-                "-subj", "/CN=" + NAME, "-addext", "subjectAltName=DNS:" + NAME)
+        openssl("req", "-x509", "-new", "-key", own.with_suffix(".key"), "-out", own.with_suffix(".pem"), "-not_before",
+                "20250101000000Z", "-not_after", "20400101000000Z", "-subj", "/CN=" + NAME, "-addext", "subjectAltName=DNS:" + NAME)
         t.fails("signed by itself", EPERM, listen((own.with_suffix(".pem"), own.with_suffix(".key"))))
         new = context(t.files)
         new.maximum_version = ssl.TLSVersion.TLSv1_3
@@ -511,10 +517,13 @@ class Test:
         url = "https://%s:%d/" % (NAME, s.port)
         for path, size in ("100", 100), ("300000", 300000), ("50000-", 50000):
             r = t.b.do("get " + url + path)
-            ok("GET " + path, r == 200 and t.b.text[-1] == "%d bytes" % size, r, t.b.errno, "%d ms" % (t.b.us / 1000), *t.b.text)
+            ok("GET " + path, r == 200 and t.b.text[-1] == whole(BIG[:size]), r, t.b.errno, "%d ms" % (t.b.us / 1000), *t.b.text)
         ok("POST 200000", t.b.do("post %s 200000" % url) == 0, t.b.errno, "%d ms" % (t.b.us / 1000), *t.b.text)
         r = t.b.do("get https://other.test:%d/100" % s.port)
         ok("GET, wrong name", r == -1 and t.b.errno == ENXIO, r, t.b.errno)
+        for agent in "", "test/1":
+            r = t.b.do("get %sagent %s" % (url, agent))
+            ok("User-Agent", r == 200 and t.b.text[-1] == whole((agent or "pico-http").encode()), agent or "of its own")
         r = t.b.do("get http://%s:%d/100" % (NAME, Listener(web).port))
         ok("GET without TLS", r == 200, r, t.b.errno)
 
@@ -538,8 +547,10 @@ class Test:
 
     def case_web(t):
         t.b.do("roots")
-        r = t.b.do("get https://www.raspberrypi.com/")
-        ok("www.raspberrypi.com", r > 0, "status", r, t.b.errno, "%d ms" % (t.b.us / 1000), *t.b.text)
+        url = "https://www.rfc-editor.org/rfc/rfc5246.txt"
+        page = subprocess.run(["curl", "-sf", "-m", "30", url], capture_output=True, check=True).stdout
+        r = t.b.do("get " + url)
+        ok(url + ", the same as with curl", r == 200 and t.b.text[-1] == whole(page), r, t.b.errno, "%d ms" % (t.b.us / 1000), *t.b.text)
         r = t.b.do("get https://www.example.com/")
         ok("www.example.com, its root is not in tls_roots.h", r == -1 and t.b.errno == EPERM, r, t.b.errno)
         t.b.do("root " + t.ca.root())
