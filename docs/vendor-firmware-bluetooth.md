@@ -270,6 +270,37 @@ The two radios share one antenna; arbitration is split between the two firmwares
 - The Bluetooth controller limits its own activity (AFH to avoid busy channels, scheduled events) so the two can
   interleave. The exact grant/priority signalling between the cores is **unknown** from this reading.
 
+### Who signals whom, read from the ROM (code + guess)
+
+This is the answer we most wanted, so it is worth being exact about what the ROM does and does not show. The Bluetooth
+CPU's side has **two** channels to the rest of the chip, and they are different things:
+
+- The **HCI channel** is the 0x360000 mailbox (point 3). It carries commands/events/data and a wake handshake. It is *not*
+  the coexistence channel — losing the antenna is not an HCI event.
+- For **antenna coexistence**, the Bluetooth ROM writes **no explicit grant-request register** that we could find. The
+  0x640000/0x650000 blocks the ROM does touch are radio/PMU power sequencing (e.g. 0x2ef8), not a coex handshake, and the
+  ROM has no coex/MWS/grant strings. The most consistent reading (guess) is that the Bluetooth **baseband exposes its
+  activity to the Wi-Fi PHY in hardware** — the Wi-Fi side's `bt_regs_read` / `mws_coex_bitmap` *reads* the Bluetooth
+  core's state rather than being handed a grant — so **the decision lives on the Wi-Fi side**, not in the Bluetooth
+  firmware. The Bluetooth firmware's only contribution is to keep its own air time bounded (AFH, scheduled events).
+
+So for **our own Wi-Fi firmware** to let the vendor Bluetooth firmware run beside it, it must, in order:
+
+1. **Power and clock the Bluetooth core.** Set `BT_WLAN_PWRUP` (0x640894 = 3) and keep the shared PLL/37.4 MHz reference
+   up; without it the reset vector at 0x1dc never runs. Then leave the Bluetooth-owned PMU/PLL/baseband regions alone.
+2. **Be the HCI host.** Allocate the H2B/B2H rings in Wi-Fi RAM, publish their descriptor at `CC_BT_BUFFER` (0x18000d68),
+   raise `FW_READY`/`HOST_READY`/`WAKE_BT`, and service the `DATA_VALID` doorbell in both directions. The controller side
+   of this is wholly in ROM (the 0x360000 mailbox + IRQ15), so we only have to match the protocol — which is exactly what
+   the vendor adds as the `btsdio` module in `wb.raw`.
+3. **Honour the wake handshake** (`AWAKE`/`WAKE_BT`) so the controller may sleep between events without dropping packets.
+4. **Arbitrate the antenna.** Because the decision is ours, our Wi-Fi firmware must read the Bluetooth core's activity and
+   (a) hand the antenna switch (`MAC_ANT_A`/`MAC_ANT_B`) to Bluetooth during its events and (b) step Wi-Fi RX gain/ack down
+   while Bluetooth is active — the `btc` arbiter. Skip this and the two radios fight over the one antenna (~23 dB loss,
+   measured). This is the part our bare stack does **not** have yet.
+
+The gap for a full implementation is the arbiter's algorithm and the exact Bluetooth-activity lines the Wi-Fi PHY samples;
+those live in the Wi-Fi side's `btc` code in `wb.raw`, which is not disassembled, not in the Bluetooth ROM.
+
 For our use: running Bluetooth next to TCP/IP means loading the combined image `wb.raw` on the Wi-Fi CPU and the
 controller patch on the Bluetooth CPU. What `wb.raw` (7.95.61) actually adds over the Wi-Fi-only `w.raw` (7.95.49) is the
 **`btsdio` transport** — the HCI-over-shared-bus glue above — which is its only extra module in the build banner and
