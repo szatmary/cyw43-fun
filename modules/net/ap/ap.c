@@ -10,7 +10,7 @@
 enum { DEFAULT_CHANNEL = 6, LAST_CHANNEL = 11 };
 enum { SIGN_OFF_MS = 1000 };           // after joining. The devices may have to follow to another channel before
 enum { REASON_LEAVING = 3 };           // IEEE 802.11: the sender leaves, or has left
-enum { IOCTL_DEAUTH = 201 << 1 | 1 };  // command of the firmware, as in cyw43_ll.h
+enum { IOCTL_DEAUTH = 201 << 1 | 1, IOCTL_GET_ASSOCLIST = 159 << 1 };  // commands of the firmware, as in cyw43_ll.h
 
 static uint32_t ip, mask;
 static bool portal, open, secret;  // secret = it has a password
@@ -40,36 +40,61 @@ static bool is_open(void) {
     return !e && on == 1;
 }
 
+// The devices of the access point, -1 = no answer from the chip. cyw43_wifi_ap_get_stas() does not tell of that
+static int devices(uint32_t command, uint8_t *data, uint32_t bytes, uint8_t macs[CYW_NET_AP_LEASES][6]) {
+    uint32_t n;
+    if (cyw43_ioctl(&cyw43_state, command, bytes, data, CYW43_ITF_AP))
+        return net_fail(EIO);
+    memcpy(&n, data, sizeof n);
+    if (n > CYW_NET_AP_LEASES)
+        return net_fail(EIO);
+    memcpy(macs, data + sizeof n, 6 * n);
+    return n;
+}
+
+// All, also those that still try with a wrong password
+static int associated(uint8_t macs[CYW_NET_AP_LEASES][6]) {
+    uint8_t data[4 + 6 * CYW_NET_AP_LEASES] = {CYW_NET_AP_LEASES};  // room for so many, then their number
+    return devices(IOCTL_GET_ASSOCLIST, data, sizeof data, macs);
+}
+
+// Only who has the right password. In an open network this list is empty
+static int authorized(uint8_t macs[CYW_NET_AP_LEASES][6]) {
+    static const char name[] = "autho_sta_list";
+    uint8_t data[sizeof name + 4 + 6 * CYW_NET_AP_LEASES] = {0};
+    memcpy(data, name, sizeof name);
+    data[sizeof name] = CYW_NET_AP_LEASES;
+    return devices(CYW43_IOCTL_GET_VAR, data, sizeof data, macs);
+}
+
 // When the board joins another network, the firmware goes on hearing the devices of the access point, but mostly what
 // it sends them does not arrive any more until they join again. So this signs them off. They hear of it at the latest
 // when they send something
 static void sign_off(async_context_t *context, async_at_time_worker_t *worker) {
     uint8_t macs[CYW_NET_AP_LEASES][6];
-    int n = CYW_NET_AP_LEASES;
-    if (!open)
-        return;
-    cyw43_wifi_ap_get_stas(&cyw43_state, &n, macs[0]);
-    for (int i = 0; i < n; i++) {
+    int n = associated(macs), e = n < 0;
+    for (int i = 0; i < n && !e; i++) {
         uint8_t who[12] = {REASON_LEAVING};
         memcpy(who + 4, macs[i], 6);
-        if (cyw43_ioctl(&cyw43_state, IOCTL_DEAUTH, sizeof who, who, CYW43_ITF_AP)) {
-            async_context_add_at_time_worker_in_ms(context, worker, SIGN_OFF_MS);  // no answer from the chip: once more
-            return;
-        }
+        e = cyw43_ioctl(&cyw43_state, IOCTL_DEAUTH, sizeof who, who, CYW43_ITF_AP);
     }
+    if (e)  // no answer from the chip: once more
+        async_context_add_at_time_worker_in_ms(context, worker, SIGN_OFF_MS);
 }
+static async_at_time_worker_t signing_off = {.do_work = sign_off};
 
 void net_ap_on_link(void) {
-    static async_at_time_worker_t worker = {.do_work = sign_off};
     async_context_t *context = cyw43_arch_async_context();
-    async_context_remove_at_time_worker(context, &worker);
-    async_context_add_at_time_worker_in_ms(context, &worker, SIGN_OFF_MS);
+    async_context_remove_at_time_worker(context, &signing_off);
+    if (open)
+        async_context_add_at_time_worker_in_ms(context, &signing_off, SIGN_OFF_MS);
 }
 
 int cyw_net_ap_stop(void) {
     if (!open)
         return 0;
     open = false;
+    async_context_remove_at_time_worker(cyw43_arch_async_context(), &signing_off);  // not the devices of the next one
     int e = cyw_net_chip_ap_down();
     cyw43_wifi_set_up(&cyw43_state, CYW43_ITF_AP, false, cyw43_arch_get_country_code());
     return e || is_open() ? net_fail(EIO) : 0;
@@ -107,22 +132,6 @@ int cyw_net_ap(const char *ssid, const char *password, int channel) {
     return net_fail(EIO);
 }
 
-// Who has the right password. The driver's list also has the others. In an open network this one is empty
-static int authorized(uint8_t macs[CYW_NET_AP_LEASES][6]) {
-    static const char name[] = "autho_sta_list";
-    uint8_t data[sizeof name + 4 + 6 * CYW_NET_AP_LEASES] = {0};
-    uint32_t n = CYW_NET_AP_LEASES;  // room for so many, then their number
-    memcpy(data, name, sizeof name);
-    memcpy(data + sizeof name, &n, sizeof n);
-    if (cyw43_ioctl(&cyw43_state, CYW43_IOCTL_GET_VAR, sizeof data, data, CYW43_ITF_AP))
-        return net_fail(EIO);
-    memcpy(&n, data, sizeof n);
-    if (n > CYW_NET_AP_LEASES)
-        return net_fail(EIO);
-    memcpy(macs, data + sizeof n, 6 * n);
-    return n;
-}
-
 int cyw_net_ap_stations(cyw_net_station_t *list, int most) {
     uint8_t macs[CYW_NET_AP_LEASES][6];
     cyw_net_info_t info;
@@ -130,11 +139,7 @@ int cyw_net_ap_stations(cyw_net_station_t *list, int most) {
         return net_fail(EINVAL);
     if (!open)
         return cyw_net_info(&info);  // 0, or the error that there is no chip
-    int n = CYW_NET_AP_LEASES;
-    if (secret)
-        n = authorized(macs);
-    else
-        cyw43_wifi_ap_get_stas(&cyw43_state, &n, macs[0]);
+    int n = secret ? authorized(macs) : associated(macs);
     n = MIN(n, most);
     for (int i = 0; i < n; i++) {
         uint8_t mac[8] = {0};

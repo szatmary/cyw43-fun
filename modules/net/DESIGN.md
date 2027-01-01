@@ -137,6 +137,9 @@ chip together with Bluetooth, ESPHome or HomeKit; CMake refuses that.
 - When the board joins another network, the firmware still hears the devices of the access point, but what it sends does
   not reach them until they join again. Measured with a second Pico W in 8 of 9 tries, also without a change of the
   channel; with power saving switched off in the second one it went on. So `ap/ap.c` signs all devices off then.
+- Not solved: the same can happen to a device that joins after the board has gone from one network to another with the
+  access point open. Its DHCP requests arrive and the offers are sent, but do not reach it. In 2 of 40 tries a
+  cyw_net_join() of 10 s ended with ETIMEDOUT because of that; the next one worked.
 - A Pico W that has lost an access point asks for a reassociation when it is back. The firmware of our access point
   accepts that, but never sends keys. `socket.c` notices that none came, leaves and joins anew.
 - `cyw_net_ap_stations()` asks the firmware for the devices that have their keys. The list of the driver also has those

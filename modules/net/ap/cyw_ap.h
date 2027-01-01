@@ -9,7 +9,8 @@
 // the joined network. Its devices are signed off then and have to join again; otherwise they would stay, but mostly get
 // nothing any more. Packets are not forwarded between the two networks. What is sent to 255.255.255.255 goes to the
 // joined one, and broadcasts to the devices of the access point can get lost, 2 to 10 of 10 arrived in several runs.
-// Names of mdns/cyw_mdns.h are only known in the joined one.
+// Names of mdns/cyw_mdns.h are only known in the joined one. After a change of the joined network a device sometimes gets
+// no address and has to join once more, see DESIGN.md.
 //
 // Functions return -1 and set errno on failure.
 #pragma once
