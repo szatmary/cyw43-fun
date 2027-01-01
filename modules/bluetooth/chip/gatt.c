@@ -17,6 +17,7 @@ static struct {
 static uint32_t count;
 static hci_con_handle_t client;
 static bt_characteristic_t first, last;  // the service of the first one is advertised
+static void (*on_link)(bool connected);
 static int indicated;                    // waits for the confirmation
 
 static struct {  // a long value comes in parts
@@ -123,6 +124,17 @@ void bt_gatt_link(hci_con_handle_t handle) {
             list[i].user->subscribed(list[i].arg, 0);
         list[i].subscribed = 0;
     }
+    if (on_link)
+        on_link(handle != HCI_CON_HANDLE_INVALID);
+}
+
+void bt_gatt_on_link(void (*f)(bool connected)) {
+    on_link = f;
+}
+
+void bt_gatt_disconnect(void) {
+    if (client != HCI_CON_HANDLE_INVALID)
+        gap_disconnect(client);
 }
 
 // ---- The table ----------------------------------------------------------------------------------

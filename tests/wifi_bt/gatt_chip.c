@@ -7,6 +7,8 @@ CYW_SHARED(uint32_t, test_reads);
 CYW_SHARED(uint32_t, test_subscribed);
 CYW_SHARED(uint32_t, test_confirmed);
 CYW_SHARED(uint32_t, test_written);
+CYW_SHARED(uint32_t, test_writes);
+CYW_SHARED(uint32_t, test_links);  // connected + 100 * disconnected
 uint8_t test_value[BT_GATT_LONGEST];
 
 enum { SLOW, LONG, COUNTER };
@@ -23,6 +25,7 @@ static int long_write(void *arg, const uint8_t *data, uint32_t bytes) {
         return 0x81;  // an error of the application
     memcpy(test_value, data, bytes);
     test_written = bytes;
+    test_writes++;
     return 0;
 }
 
@@ -32,6 +35,10 @@ static void counter_subscribed(void *arg, uint32_t how) {
 
 static void counter_confirmed(void *arg) {
     test_confirmed++;
+}
+
+static void link_changed(bool connected) {
+    test_links += connected ? 1 : 100;
 }
 
 CYW_CALL(int, test_table) {
@@ -53,6 +60,7 @@ CYW_CALL(int, test_table) {
     }
     c.uuid[1] = 3;
     c.flags = CYW_GATT_READ;
+    bt_gatt_on_link(link_changed);
     return bt_gatt_add_fixed(&c, "fixed", 5);
 }
 
@@ -62,8 +70,12 @@ CYW_CALL(void, test_answer, int bytes) {  // below 0: an error
     bt_gatt_answer(SLOW, bytes);
 }
 
-CYW_CALL(int, test_send, uint32_t value) {
-    return bt_gatt_send(COUNTER, &value, sizeof value);
+CYW_CALL(int, test_send, uint32_t value, uint32_t bytes) {
+    return bt_gatt_send(COUNTER, &value, bytes);
+}
+
+CYW_CALL(void, test_disconnect) {
+    bt_gatt_disconnect();
 }
 
 CYW_CALL(void, test_advertise, uint32_t ms) {

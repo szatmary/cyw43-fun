@@ -33,6 +33,8 @@ void bt_gatt_answer(int index, int result);  // as read() would have returned it
 // not now, in particular while an indication is not confirmed. What is longer than the MTU - 3 is cut.
 int bt_gatt_send(int index, const void *data, uint32_t bytes);
 uint32_t bt_gatt_mtu(void);  // 0 = not connected
+void bt_gatt_on_link(void (*f)(bool connected));  // after subscribed(0) of all characteristics
+void bt_gatt_disconnect(void);
 
 // Own advertisement in place of the one of bt_advertise(): up to 31 bytes each, and the time between two in
 // ms (20 to 10240). It can be changed at any time. It pauses during a connection and goes on by itself.

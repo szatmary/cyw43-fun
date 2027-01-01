@@ -1,6 +1,6 @@
 """Pairing between two Pico W: tests/wifi_bt on one, tests/wifi_bt/peer on the other.
 
-CHIP and PEER are the serial ports: CHIP=/dev/... PEER=/dev/... python tests/wifi_bt/pair.py [classic] [case ...]
+CHIP and PEER are the serial ports: CHIP=/dev/... PEER=/dev/... python tests/wifi_bt/pair.py [case ...]
 Needs pyserial.
 """
 
@@ -89,10 +89,16 @@ def start(io, forget=True):
 
 
 def connect():
-    peer.send("c\n")
-    peer.expect(r"connected, error 0x00", 20)
-    chip.expect("connected: link")
-    peer.expect(r"characteristics 3, error 0x00")
+    global lost
+    for _ in range(3):
+        peer.send("c\n")
+        peer.expect(r"connected, error 0x00", 20)
+        # 0x3e: the chip has not heard the request, which can happen on the radio
+        if peer.expect(r"characteristics 3, error 0x00|disconnected, reason 0x3e")[0][0] == "c":
+            chip.expect("connected: link")
+            return
+        lost += 1
+    raise AssertionError("3 connections were not established")
 
 
 def connect_again():
@@ -363,7 +369,6 @@ def case_look():
 
 
 CASES = {
-    "look": case_look,
     "compare": case_method(2, 1, "compare"),
     "data": case_data,
     "show": case_method(1, 2, "show"),
@@ -376,17 +381,16 @@ CASES = {
     "lost_by_chip": case_lost_by_chip,
     "wrong": case_wrong,
 }
-CLASSIC = {"classic": case_classic, "classic_no": case_classic_no}
+ONLY_WHEN_NAMED = {"look": case_look, "classic": case_classic, "classic_no": case_classic_no}
 
-names = sys.argv[1:]
-todo = CLASSIC if names[:1] == ["classic"] else {n: CASES[n] for n in names or CASES}
+todo = [(name, (CASES | ONLY_WHEN_NAMED)[name]) for name in sys.argv[1:] or CASES]
 chip = Board("chip", os.environ["CHIP"])
 boards = [chip]
 if "PEER" in os.environ:
     peer = Board("peer", os.environ["PEER"])
     boards.append(peer)
-failed = 0
-for name, case in todo.items():
+failed = lost = 0
+for name, case in todo:
     at = [len(b.text) for b in boards]
     try:
         case()
@@ -399,6 +403,7 @@ for name, case in todo.items():
         if "PEER" in os.environ:
             peer.send("x\n")
         time.sleep(2)
+print("connections that the chip has not heard:", lost)
 order("h", "HCI in")
 print(chip.text[chip.text.rindex("HCI in") - 90 :])
 sys.exit(failed > 0)

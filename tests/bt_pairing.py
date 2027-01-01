@@ -497,11 +497,11 @@ async def in_the_chip(w):
         assert len(notes) == 1 and await notes[0].read_value() == bytes([i, 0x12])
     assert await fixed.read_value() == b"fixed"
 
-    async def answer(n):
+    async def answer(n, seconds=0.5):
         before = value("reads")
         while value("reads") == before:
             await asyncio.sleep(0.01)
-        await asyncio.sleep(0.5)
+        await asyncio.sleep(seconds)
         chip.call("test_answer", n)
 
     for n in (0, 5, 22, 23, 300, 512):  # the MTU is 23: read in parts, from one call
@@ -510,12 +510,27 @@ async def in_the_chip(w):
         assert await slow.read_value() == bytes(i & 255 for i in range(n)), n
         await later
         assert value("reads") == before + 1, n
+    later = asyncio.create_task(answer(40, 2.5))
+    assert await slow.read_value() == bytes(range(40))
+    await later
     later = asyncio.create_task(answer(-0x82))
     try:
         await slow.read_value()
         assert False, "no error"
     except att.ATT_Error as e:
         assert e.error_code == 0x82
+    whole = bytes(i * 7 & 255 for i in range(512))
+    for size in (512, 19):  # in parts of 18 bytes; the chip gets it once, with the last request
+        before = value("writes")
+        for i in range(0, size, 18):
+            part = whole[i : i + 18][: size - i]
+            r = await c.gatt_client.send_request(att.ATT_Prepare_Write_Request(
+                attribute_handle=long.handle, value_offset=i, part_attribute_value=part))
+            assert r.op_code == att.Opcode.ATT_PREPARE_WRITE_RESPONSE and r.part_attribute_value == part, r
+        assert value("writes") == before
+        r = await c.gatt_client.send_request(att.ATT_Execute_Write_Request(flags=1))
+        assert r.op_code == att.Opcode.ATT_EXECUTE_WRITE_RESPONSE and value("writes") == before + 1, r
+        assert value("written") == size and chip.cpu.mem_read(chip.at["test_value"], size) == whole[:size]
     await peer.request_mtu(517)
     await long.write_value(bytes(range(200)), with_response=True)
     assert value("written") == 200 and chip.cpu.mem_read(chip.at["test_value"], 200) == bytes(range(200))
@@ -524,19 +539,22 @@ async def in_the_chip(w):
         assert False, "no error"
     except att.ATT_Error as e:
         assert e.error_code == 0x81
-    assert chip.call("test_send", 0) == -128 and not value("subscribed")
+    assert chip.call("test_send", 0, 4) == -128 and not value("subscribed")
     got = asyncio.Queue()
     await counter.subscribe(got.put_nowait, prefer_notify=False)
     assert value("subscribed") == 2
     for i in range(5):
-        assert chip.call("test_send", i) == 0
-        assert i or chip.call("test_send", 0) == -11  # the one before is not confirmed
+        assert chip.call("test_send", i, 4) == 0
+        assert i or chip.call("test_send", 0, 4) == -11  # the one before is not confirmed
         assert await asyncio.wait_for(got.get(), 2) == struct.pack("<I", i)
         await asyncio.sleep(0.1)
         assert value("confirmed") == i + 1
-    await c.disconnect()
+    assert chip.call("test_send", 0, 0) == 0 and await asyncio.wait_for(got.get(), 2) == b""
+    await asyncio.sleep(0.1)
+    assert value("confirmed") == 6 and value("links") == 1
+    chip.call("test_disconnect")
     await chip.event(DISCONNECTED)
-    assert not value("subscribed")
+    assert not value("subscribed") and value("links") == 101
     chip.stop()
 
 
