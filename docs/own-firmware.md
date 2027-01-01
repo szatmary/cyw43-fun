@@ -213,7 +213,7 @@ firmware.
 | | queue for sending | board. No gain in speed proved |
 | | DMA straight into the block | board: 1 MB and UDP in both directions at home, no frame missing |
 | | choice of the rate | tried, no gain, not built in: 24 Mb/s stays, see [the numbers](net-without-firmware.md#a-choice-of-the-rate-that-was-not-worth-it) |
-| | 802.11n | studied. Sending has the right length, receiving does not work |
+| | 802.11n | studied, [80211n.md](80211n.md). Board: single frames go both ways, MCS 0 to 4 with few losses, MCS 5 to 7 with many. Aggregates: the MAC makes them and finds the parts, but only the first part arrives right; the Block Ack is in time |
 | | temperature, power saving | missing |
 | joining | WPA2, mixed WPA/WPA2, in the chip, coming back | board: after 2 and 12 s without the access point, and the Pico did nothing |
 | | new keys for the frames to everybody, and for ours | board: 44 and 27 new keys, one each second, all answered |
@@ -242,6 +242,49 @@ firmware.
 4. Later: 802.11n, an interrupt for each frame and not each 10 us, then sleep of the chip between frames.
 
 The reasons for 1, 3 and 4 are in [stock-gaps.md](stock-gaps.md).
+
+### To do: the program checks a certificate
+
+`cyw_tls_on_verify(fd, check, arg)`, for one connection and before `cyw_connect()`. Wanted for pinning a key, and for devices that
+sign their own certificate.
+
+- It runs on the Pico while the chip waits, as the search for a root does now.
+- It gets the result of our own check (0, `EPERM`, `ESTALE`, `ENXIO` and so on) and the SHA-256 of the server's public key. It returns 0
+  to go on, or the errno for `cyw_connect()`. So it can refuse a good certificate, and accept one that our check refuses.
+- Without it nothing changes: the check stays on. With it the server still has to prove that it has the key.
+- A connection that goes on with an old session sees no certificate. It has to be checked too, with the hash kept in the session.
+- HTTP and MQTT need a way to set it, as they open their sockets themselves.
+
+### To do: roots that can be changed in the field
+
+Today twelve roots of the web are built in (`pico/tls/tls_roots.h`), and `cyw_tls_roots()` takes another table, which the program
+has to have in the form that `roots.py` makes. Authorities replace their roots every few years, so a device in use for long needs:
+
+- **Add and remove.** One root at a time, from a certificate in PEM or DER that the program got at run time, next to those built in or
+  in their place. This is also the way to trust a server's own self-signed certificate.
+- **Keep.** The list survives a restart: in the flash of the Pico, written so that a power cut leaves the old or the new one.
+- **Update.** New data only, not new firmware. A new list must be signed with a key of the maker of the device or come from a server
+  that is pinned, and must be newer than the one in use. Else whoever sends it decides whom the device trusts.
+- **Revoke.** A list of refused keys, by their SHA-256, that is checked for each certificate of the chain and not only for the
+  server's. It is updated in the same way, and wins over a trusted root. Sessions kept for such a server are dropped.
+- Not planned: asking the authority for each connection (OCSP) or loading its complete lists (CRL). It costs a second connection or
+  much memory, and when it fails the choice is to trust anyway or not to connect.
+
+### Goals for later: TLS 1.3 and what builds on it
+
+Not started, and only after the steps above. In the order in which they need each other:
+
+| | needs | why |
+|---|---|---|
+| TLS 1.3, next to 1.2 | its handshake and key schedule. Ciphers, curves and hashes are there, RSA-PSS is to be checked | one round trip less, the certificate is not sent in the clear |
+| our own code instead of BearSSL | TLS 1.2 and 1.3 in one handshake of ours, and our own check of certificates | BearSSL has no 1.3. About 20 KB of it are in the program (code and constants), our records and the AES and SHA-256 of the ROM already replace parts |
+| DTLS | the same handshake over UDP, with repeats and a window against replays | CoAP and other protocols over UDP |
+| QUIC | TLS 1.3, and streams, repeats and congestion control of its own over UDP | each packet is decrypted alone and fits one block of the pool, so no record of 16 KB has to wait. A connection can survive a new address |
+| HTTP/3 | QUIC, and QPACK for the headers | |
+
+Our own code means the protocol and the parsers. For the ciphers and curves we keep small, published implementations that run in constant
+time, unless we can test ours as well. Each step has to pass the published test vectors, tests against other implementations such as
+OpenSSL, and random damaged input before it is used.
 
 ## Decisions
 
