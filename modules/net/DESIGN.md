@@ -15,7 +15,7 @@ All network and Bluetooth protocol code runs in the chip. The Pico has only the 
 | `socket.c` | the API on the Pico |
 | `http/` | HTTP/1.1 client and server engine. Runs in the chip; the Pico opens requests as file descriptors |
 | `mqtt/` | MQTT 3.1.1 client engine, with the CMake option `CYW_NET_MQTT`. Runs in the chip; the Pico has a file descriptor for each broker |
-| `tls/` | TLS 1.2 client, with the CMake option `CYW_NET_TLS`: `tls_client.c` with BearSSL, micro-ecc and the chip's ROM, also used by `examples/tls`; roots, names and random numbers on the Pico |
+| `tls/` | TLS 1.2 client, with the CMake option `CYW_NET_TLS`: `tls_client.c` with BearSSL, micro-ecc and the chip's ROM; roots, names and random numbers on the Pico |
 | `mdns/` | the device's name and services in the local network (multicast DNS, DNS-SD), with the CMake option `CYW_NET_MDNS`. Runs in the chip, for the Pico (`cyw_mdns.h`) and for protocols in the chip (`net_mdns.h`) |
 | `esphome/` | the device side of ESPHome's native API for Home Assistant, with the CMake option `CYW_NET_ESPHOME`. Runs in the chip; the Pico has one file descriptor for the device |
 | `crypto/` | Monocypher, X25519 in slices, random numbers, and SHA-256 with the chip's ROM |

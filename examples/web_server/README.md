@@ -32,6 +32,6 @@ On a Mac, with stubs for the hardware and the HTTP code on the sockets of the sy
 
 ## Limitations
 
-- `http` only, no `https`. Anybody in the network can switch the LED.
+- The server speaks `http` only, no `https`. The command `g` also gets `https://` pages if the build has `-DCYW_NET_TLS=ON`, see [`examples/tls`](../tls). Anybody in the network can switch the LED.
 - One request at a time: while a handler waits for the body of a slow client, nobody else gets an answer. The chip gives up such a client after 15 s of silence. A client that sends a byte now and then can hold it longer; use `cyw_nonblock()` and `cyw_poll()` instead of `http_serve()` where this matters.
 - The client does not follow redirects.
