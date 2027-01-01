@@ -34,6 +34,70 @@ A prototype mixed up to 20 predictions for each bit: previous halfwords, previou
 
 So in this form it is **worse than LZMA with the memory that the chip has**. The limit is memory, not only time: the firmware is 1.8 million bits, and each context needs its own counters. Its speed on the chip was not measured.
 
+## A compression made for this purpose: measured, not built in
+
+The matches stay as in LZMA, but are counted in halfwords. Everything that is not copied is coded as a halfword, from its top bit down, and the model knows if it starts an instruction of 16 or 32 bits, is the second half of one, or a literal. Opcode first, then each field of its operands. Each bit gets 2 to 4 predictions, which are added up with fixed weights. The weights were trained on the Wi-Fi firmware and a program of `modules/net` together, belong to the unpacker, and were then used for all other images too.
+
+| | now: LZMA | LZMA with kinds | 2 contexts | 3 contexts | 4 contexts and 2 last halfwords |
+|---|---:|---:|---:|---:|---:|
+| Wi-Fi firmware, 224,190 | 114,484 | 113,003 | 112,667 | 111,704 | 108,110 |
+| the one with Bluetooth, 231,077 | 118,766 | 117,241 | 116,840 | 115,850 | 112,243 |
+| `modules/net`, only sockets, 38,416 | 26,252 | 25,878 | 23,842 | 23,616 | 23,082 |
+| with TLS, HTTP and MQTT, 96,264 | 62,234 | 61,404 | 57,792 | 57,260 | 55,703 |
+| with HomeKit too, 147,724 | 93,989 | 92,556 | 87,668 | 86,811 | 84,291 |
+| with Bluetooth LE, 84,800 | 54,289 | 53,447 | 49,857 | 49,370 | 47,912 |
+| `ieee802154`, 52,056 | 28,285 | 27,745 | 25,725 | 25,431 | 24,716 |
+| `elrs`, 25,752 | 16,371 | 16,058 | 14,821 | 14,673 | 14,347 |
+| `picopad`, 22,688 | 13,131 | 12,832 | 11,801 | 11,656 | 11,353 |
+| `motion`, 18,088 | 11,182 | 10,921 | 10,198 | 10,069 | 9,796 |
+| unpacker | 1,780 | about 1,900 | about 3,150 | about 3,300 | about 3,600 |
+| RAM for its work | 8 KB | 8 KB | 135 KB | 136 KB | 150 KB |
+| million instructions, firmware and TLS program | 33.6 + 17.6 | as now | 76.6 + 41.0 | 95.9 + 52.4 | 299 for the firmware |
+
+The three columns on the right come from real unpackers. In an emulator they gave back every byte of the firmware, and with 2 and 3 contexts of the TLS program too; the other sizes come from the same code on a PC. 150 KB fit between the unpacked and the packed firmware, with Bluetooth 8 KB are left. Programs have that much room only if their variables are large enough; with smaller tables they get larger. "LZMA with kinds" only counts bits. It takes the literal contexts of LZMA from the kind of the halfword instead of the address. "About": these unpackers still lack the filter and the CRC, 450 bytes are added for them.
+
+Time on a Pico W, without the filter and the CRC (only the TLS program with LZMA has them in it), counted in cycles of the chip at 96 MHz:
+
+| | Wi-Fi firmware | TLS program | both |
+|---|---:|---:|---:|
+| LZMA | 0.43 s | 0.25 s | 0.69 s |
+| 2 contexts, packed for fewer bits to decode: 113,515 and 58,491 bytes | 1.07 s | 0.57 s | 1.64 s |
+| 3 contexts, the same: 112,802 and 58,081 bytes | 1.30 s | 0.70 s | 2.00 s |
+
+The sizes in the table above need 6 to 9 % more instructions. The variant with 4 contexts was only run in the emulator; by its instructions the firmware alone takes about 4 s.
+
+**Not worth it now.** The start should take about 1 s at most, with the firmware and a program of `modules/net` together. None of these keeps to that, and the larger unpacker eats most of the gain for the firmware: 400 bytes are left with 2 contexts, 1.3 KB with 3. Programs gain more, 7 to 10 % each. The best ratio saves 11.1 KB for the firmware and the TLS program together, but takes far too long. Loops in assembler might save a third of the time, which would still be over 1 s for 2 contexts; not tried.
+
+The Pico cannot use it for programs that the chip has no room to unpack: with 16 KB of heap the tables are too small and the TLS program gets 64,675 bytes instead of 63,594. LZMA would have to stay for these.
+
+LZMA with kinds is the cheap part of it: 1.4 KB less for the firmware and about 1.5 % less for programs in the same time. It needs its own packer, because `lzma` of Python cannot do it.
+
+### Which idea saves how much
+
+Bits counted for the Wi-Fi firmware, with the model of 4 contexts, more exact numbers than a chip would use and a search that does not look at the time:
+
+| idea | bytes |
+|---|---:|
+| fields of the instruction as contexts, instead of all bits before in the halfword | −1,300 |
+| counters that remember how often each bit came, with a learned chance for each such history | −1,600 |
+| weights fixed in the unpacker instead of learned while unpacking | 0, and much faster |
+| weights that fit only this file instead of several | −140 |
+| a check in each slot, so that contexts do not push each other out (128 KB) | −1,000 |
+| a 6th to 9th context | −150 to −470 each |
+| registers written last, last base register | 0 to −50 |
+| last halfword that followed the same halfword or the same two opcodes | −950 |
+| base register before the offset | −100 |
+| only 2 last distances instead of 4 | −60 |
+| the place where the same halfwords came last, as another distance to copy from | 0 |
+| other contexts for the flags, lengths and distances | 0 to +500 |
+| one flag for "the predicted halfword", instead of 16 bits | +50 |
+| the plain mean of the predictions | +6,000 |
+| no matches at all, 19 contexts instead of 8 | −350, 1.3 times the bits to decode |
+
+Nothing was gained for LZMA itself by counters that start fast (+250), opcodes before operands with contexts for them (0), or a better search: one with the real adapted costs, repeated 10 times, ends within 0.2 % of what `lzma` finds.
+
+The Wi-Fi firmware as a dictionary for the programs next to it would save 400 to 700 bytes for each.
+
 ## Built in: loads from the literal pool
 
 Compilers use the slots of a literal pool mostly in order, so the filter stores the distance from the next unused slot instead of the offset of `LDR Rt, [pc, #n]`. Both directions follow the same rule while walking through the code, so no side data is needed. The walk also knows which words are literals and leaves them alone.
@@ -68,17 +132,13 @@ It needs 13,012 bytes of heap in one piece. `tests/firmware.py` tests both sides
 ## Ideas not measured
 
 - **The ROM of the chip as a dictionary, read by the packer from the board.** The unpacker can copy from the ROM, which costs no flash, and firmware in RAM often contains changed copies of ROM functions. The ROM may differ between revisions of the chip, so the packer reads it from the very board it packs for, through `examples/monitor`. Such an image fits only chips with the same ROM: the unpacker has to compare a CRC of the parts it uses before it starts, and the option has to stay off by default. The revision (`CC_CHIP_ID`, bits 19:16) helps to explain a failure, but does not prove that the ROM is the same. Only for the Wi-Fi firmware, not for programs next to it, because the running firmware patches the ROM. The ROM itself must not be published. `python tools/rom_gain.py PORT` measures what it would save, `tools/rom_dump.py` compares boards. Measured on a Pico W: 98,886 bytes with the ROM as it is, 15,598 less than now, and 95,148 with the code in the ROM filtered too, 19,336 less; both without the larger unpacker. Learning the probabilities from the ROM would add only about 250. Two Pico W had the same ROM (revision 5); a Pico 2 W was not compared.
-- **A better search in the packer.** Same format and same unpacker: choose matches by their real cost with the adapted probabilities, repeated until nothing improves. Costs nothing on the chip. Probably about 1 %.
-- **Starting probabilities and rates fitted to the file.** LZMA starts every probability at one half. Stored starts cost bytes themselves, so only a few are worth it. The mean of a fast and a slow counter also predicts better, for more time and twice the work area.
-- **LZMA with better contexts for its literals.** Keeps the matches of LZMA, which need no counters, and its small tables. Instead of the top bit of the previous byte use the kind of the instruction and which half of it comes next. The most promising way to use knowledge of the instructions within the memory of the chip.
-- **Calls as an index** into a table of the functions, or as "one of the last targets".
-- **Different settings for different parts.** By a rough count about 80 % of the firmware is code, the rest tables, text and zeros. The packer can try all settings for each block.
+- **Starting probabilities fitted to the file.** LZMA starts every probability at one half. Stored starts cost bytes themselves, so only a few are worth it.
 - **A neural predictor** is unlikely to pay: its weights would have to be stored too.
 
 ## What did not work
 
 - **Swapping the bytes of a halfword**, so that the opcode comes before its operands: 2.7 KB worse with every setting tried.
-- **Hashed contexts in 128 KB**, see above. More contexts make it worse, because they push each other out.
+- **Hashed contexts in 128 KB**, see above. More contexts make it worse, because they push each other out. With a check in each slot they do not.
 
 ## To keep in mind
 
