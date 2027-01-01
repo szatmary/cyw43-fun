@@ -25,6 +25,7 @@ void tls_read(net_tls_t *l, tip_socket_t *s, uint32_t place);  // the Pico has r
 void tls_read_all(net_tls_t *l, tip_socket_t *s);              // all that it knows of
 int tls_error(const net_tls_t *l);      // NET_E_..., of a broken record
 bool tls_peer_goodbye(const net_tls_t *l);
+bool tls_starves(net_tls_t *l, const tip_socket_t *s);  // net_status_t.starves. In every round
 
 uint32_t tls_written(net_tls_t *l, tip_socket_t *s);  // the Pico has written one more record. Gives its bytes
 bool tls_goodbye(net_tls_t *l, tip_socket_t *s);      // false = not now

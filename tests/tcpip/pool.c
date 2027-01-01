@@ -1,32 +1,42 @@
-// The shared memory of our TCP/IP under load: pool steps [seed]. Connections, datagrams and pings at random, with programs
-// that do not read, and servers that send nothing or acknowledge nothing for a while. Whatever the others do, each socket
-// must get its share, no window may be taken back, nobody may wait for ever, and at the end all memory must be free.
+// The shared memory of our TCP/IP under load: pool steps [seed]. Connections, TLS records, datagrams and pings at random,
+// with programs that do not read, and servers that send nothing or acknowledge nothing for a while. Whatever the others do,
+// each socket must get its share, no window may be taken back, nobody may wait for ever, and at the end all memory must be
+// free. Records are only there with TIP_RECORD.
 #include "peer.h"
 
-enum { LOST_MS = 300, UDP_PORT = 4000 };
+enum { STREAM, RECORDS, DATAGRAMS, KINDS };
+enum { LONGEST = 16384 + 5 + 8 + 16, HEADER = 5, LOST_MS = 300, UDP_PORT = 4000 };
 
 typedef struct {  // number i is for tip.sockets[i]
-    bool datagrams;                  // else a connection
+    uint8_t kind;
     uint16_t port;
     // The server. What it sends is byte_at(seq), so it only needs the numbers
     bool silent;                     // sends nothing
     uint32_t deaf_until;             // acknowledges nothing
     uint32_t seq, acked, edge, mss;  // edge: the end of our window
-    uint32_t moved_at;               // when it went on
+    uint32_t moved_at, new_at;       // it went on; we took a new byte
     uint32_t heard, told;            // the end of what it has of ours, and has acknowledged
     // The program
     bool reads, writes;
     uint32_t read;                   // up to here
+    uint32_t record;                 // bytes of the next one, 0 = not known
+    bool asked, granted, proved;
+    bool calm;                       // granted without trouble
+    bool needs;                      // more than what is left of its share
+    uint32_t turn, granted_at;
 } side_t;
 
 static side_t sides[TIP_SOCKETS];
-static uint32_t progress[TIP_SOCKETS];  // bytes or datagrams that were read
+static uint32_t progress[TIP_SOCKETS];  // bytes of a connection, otherwise records or datagrams that were read
 static uint32_t steps_done, last_port, pings, pongs, loss;
-static uint32_t count_datagrams;
+static bool trouble;
+static uint32_t count_granted, count_stalls, count_starves, count_datagrams;
 static uint64_t count_bytes;
 
 static uint32_t chance(uint32_t below) { return net_random() % below; }
 static bool one_of(uint32_t n) { return !chance(n); }
+
+static bool gets_memory(const side_t *d) { return d->granted && !d->proved && d->needs; }
 
 // ---- The servers ---------------------------------------------------------------------------------
 
@@ -38,7 +48,7 @@ static void answer(side_t *d, uint32_t seq, uint32_t flags, uint32_t bytes) {
 
 static void heard_segment(const got_t *g) {
     side_t *d = sides;
-    while (d < sides + TIP_SOCKETS && (d->datagrams || d->port != g->to_port))
+    while (d < sides + TIP_SOCKETS && (d->kind == DATAGRAMS || d->port != g->to_port))
         d++;
     if (d == sides + TIP_SOCKETS || g->flags & R)
         return;
@@ -96,8 +106,11 @@ static void server_sends(side_t *d) {
     d->seq += n;
     if (loss && one_of(loss))
         return;
-    bool next = seq == s->rcv_nxt, must = s->held < TIP_SHARE_PACKETS;
+    uint32_t before = s->rcv_nxt;
+    bool next = seq == before, must = s->held < TIP_SHARE_PACKETS;
     answer(d, seq, A | P, n);
+    if (s->rcv_nxt != before)
+        d->new_at = tip.now;
     MUST(!next || !must || after(s->rcv_nxt, seq + n) >= 0);  // its share is always there
 }
 
@@ -106,10 +119,10 @@ static void server_sends(side_t *d) {
 static void restart(side_t *d) {
     tip_socket_t *s = d - sides + tip.sockets;
     if (s->state != TIP_FREE)
-        d->datagrams ? tip_forget(s) : tip_abort(s);
+        d->kind == DATAGRAMS ? tip_forget(s) : tip_abort(s);
     servers_hear();
-    *d = (side_t){.datagrams = d->datagrams, .reads = true, .writes = true, .port = UDP_PORT + d - sides};
-    if (d->datagrams) {
+    *d = (side_t){.kind = d->kind, .reads = true, .writes = true, .port = UDP_PORT + d - sides};
+    if (d->kind == DATAGRAMS) {
         MUST(tip_reserve(s, 0, d->port, true, false));
         s->state = TIP_DATAGRAMS;
         return;
@@ -141,13 +154,95 @@ static void read_bytes(side_t *d, tip_socket_t *s, uint32_t n) {
     }
     tip_read(s, n);
     count_bytes += n;
-    progress[d - sides] += n;
+    if (d->kind == STREAM)
+        progress[d - sides] += n;
 }
 
 static uint32_t some(uint32_t n) { return one_of(2) ? n : 1 + chance(n); }
 
+#if TIP_RECORD
+static uint32_t last_turn;
+
+static uint32_t length(void) {
+    switch (chance(4)) {
+    case 0: return LONGEST;
+    case 1: return HEADER + 17 + chance(40);
+    case 2: return HEADER + 17 + chance(3000);
+    default: return HEADER + 17 + chance(LONGEST - HEADER - 17);
+    }
+}
+
+static void read_records(side_t *d, tip_socket_t *s) {
+    uint32_t there = s->rcv_nxt - d->read;
+    if (!d->proved) {
+        if (!d->record)
+            d->record = length();
+        if (there >= HEADER && !d->granted) {
+            if (!d->asked)
+                d->turn = ++last_turn;
+            d->asked = true;
+            uint32_t free = s->held < TIP_SHARE_PACKETS ? TIP_SHARE_PACKETS - s->held : 0;
+            d->needs = after(d->read + d->record, s->rcv_nxt + free * TIP_MSS) > 0;
+            d->granted = tip_expect(s, d->record);
+            d->granted_at = tip.now;
+            d->calm = !trouble;
+            count_granted += d->granted;
+            for (const side_t *o = sides; gets_memory(d) && o < sides + TIP_SOCKETS; o++)  // first come, first served
+                MUST(o == d || !o->asked || o->granted || !o->needs || after(o->turn, d->turn) > 0);
+        }
+        if (!d->granted || there < d->record)
+            return;
+        tip_proved(s);
+        d->proved = true;
+    }
+    if (!d->reads)
+        return;
+    uint32_t n = some(d->record);
+    read_bytes(d, s, n);
+    d->record -= n;
+    if (!d->record) {
+        d->asked = d->granted = d->proved = false;
+        progress[d - sides]++;
+    }
+}
+
+static bool waits(const side_t *d) { return d->asked && !d->granted; }
+
+// Somebody who waits must see one of these before long: memory, the end of who is too slow, or that nobody reads
+static void look_at_waiting(void) {
+    static uint32_t moved_at, granted;
+    uint32_t waiting = 0;
+    for (const side_t *d = sides; d < sides + TIP_SOCKETS; d++)
+        waiting += waits(d);
+    for (side_t *d = sides; d < sides + TIP_SOCKETS; d++) {
+        tip_socket_t *s = d - sides + tip.sockets;
+        if (tip_starves(s)) {
+            MUST(waits(d));
+            for (const side_t *o = sides; o < sides + TIP_SOCKETS; o++)
+                MUST(!gets_memory(o));
+            count_starves++;
+            moved_at = tip.now;
+        }
+        if (tip_stalls(s)) {
+            MUST(d->granted && !d->proved && waiting && (trouble || !d->calm));
+            MUST(after(tip.now, d->new_at) >= 5000 || after(tip.now, d->granted_at) >= 20000);
+            count_stalls++;
+            moved_at = tip.now;
+            restart(d);
+        }
+    }
+    if (!waiting || granted != count_granted)
+        moved_at = tip.now;
+    granted = count_granted;
+    MUST(after(tip.now, moved_at) < 25000);
+}
+#else
+static void read_records(side_t *d, tip_socket_t *s) { (void)d, (void)s; }
+static void look_at_waiting(void) {}
+#endif
+
 static void write_some(side_t *d, tip_socket_t *s) {
-    uint32_t wanted = some(one_of(3) ? d->datagrams ? TIP_DATAGRAM : 3000 : 40), room = wanted;
+    uint32_t wanted = some(one_of(3) ? d->kind == DATAGRAMS ? TIP_DATAGRAM : 3000 : 40), room = wanted;
     bool share = !s->sending;
     uint8_t *to = tip_space(s, &room);
     MUST(to || !share);  // the share again
@@ -157,7 +252,7 @@ static void write_some(side_t *d, tip_socket_t *s) {
     for (uint32_t i = 0; i < n; i++)
         to[i] = byte_at(s->ready + i);
     tip_written(s, n);
-    if (d->datagrams) {
+    if (d->kind == DATAGRAMS) {
         if (tip_send_datagram(s, THEM, 9, n) == TIP_LATER)
             tip_sent_bytes(s, n);
         MUST(!s->sending);
@@ -166,12 +261,14 @@ static void write_some(side_t *d, tip_socket_t *s) {
 
 static void program(side_t *d) {
     tip_socket_t *s = d - sides + tip.sockets;
-    MUST(s->state == (d->datagrams ? TIP_DATAGRAMS : TIP_OPEN));
+    MUST(s->state == (d->kind == DATAGRAMS ? TIP_DATAGRAMS : TIP_OPEN));
     if (d->writes)
         write_some(d, s);
-    if (d->reads && s->rx && !d->datagrams) {
+    if (d->kind == RECORDS)
+        read_records(d, s);
+    else if (d->reads && s->rx && d->kind == STREAM)
         read_bytes(d, s, some(s->rcv_nxt - d->read));
-    } else if (d->reads && s->rx) {
+    else if (d->reads && s->rx) {
         for (uint32_t i = 0; i < s->rx->bytes; i++)
             MUST(tip_piece_data(s->rx)[i] == (uint8_t)i);
         tip_read_datagram(s);
@@ -206,15 +303,16 @@ static void step(void) {
     switch (chance(8)) {
     case 0: case 1: case 2:
         for (uint32_t k = 1 + chance(6); k; k--)
-            d->datagrams ? send_datagram(d) : server_sends(d);
+            d->kind == DATAGRAMS ? send_datagram(d) : server_sends(d);
         break;
     case 3: case 4: case 5:
         program(d);
         break;
     default:
-        pass(1 + chance(3));
+        pass(1 + chance(trouble ? 30 : 3));  // long enough for somebody to be too slow
     }
     servers_hear();
+    look_at_waiting();
     invariants();
     void *radio[TIP_RADIO + 1];  // it can always receive
     for (uint32_t k = 0; k < TIP_RADIO; k++)
@@ -224,7 +322,7 @@ static void step(void) {
     steps_done++;
 }
 
-static void trouble(void) {
+static void cause_trouble(void) {
     side_t *d = &sides[chance(TIP_SOCKETS)];
     switch (chance(7)) {
     case 0: d->reads = !d->reads; break;
@@ -243,8 +341,10 @@ static void trouble(void) {
 static void calm(bool all_read) {
     uint32_t end = tip.now + 200000;
     loss = 0;
+    trouble = false;
     for (uint32_t i = 0; i < TIP_SOCKETS; i++) {
         sides[i].silent = false;
+        sides[i].deaf_until = tip.now;
         sides[i].reads |= all_read;
         progress[i] = 0;
     }
@@ -253,25 +353,32 @@ static void calm(bool all_read) {
         done = true;
         for (uint32_t i = 0; i < TIP_SOCKETS; i++) {
             const side_t *d = &sides[i];
-            done &= !d->reads || progress[i] >= (d->datagrams ? 3 : 20000);
+            done &= !d->reads || (d->kind == RECORDS && !all_read) ||
+                    progress[i] >= (d->kind == STREAM ? 20000 : 3);
         }
         MUST(after(tip.now, end) < 0);
     }
+    trouble = true;
 }
 
 int main(int n, char **a) {
+    trouble = true;
     uint32_t steps = n > 1 ? strtoul(a[1], NULL, 0) : 100000;
     random_state = (n > 2 ? strtoul(a[2], NULL, 0) : 1) * 2654435761u | 1;
     while (steps_done < steps) {
         begin_test();
         for (uint32_t i = 0; i < TIP_SOCKETS; i++) {
-            sides[i].datagrams = one_of(3);
+#if TIP_RECORD
+            sides[i].kind = one_of(2) ? RECORDS : chance(KINDS);
+#else
+            sides[i].kind = one_of(3) ? DATAGRAMS : STREAM;
+#endif
             restart(&sides[i]);
         }
         for (uint32_t round = 0; round < 4; round++) {
             for (uint32_t k = 0; k < 5000; k++) {
                 if (one_of(100))
-                    trouble();
+                    cause_trouble();
                 step();
             }
             calm(false);
@@ -283,7 +390,10 @@ int main(int n, char **a) {
         MUST(!tip.held && !tip.out && tip.free == TIP_BLOCKS);
     }
     MUST(pings == pongs);
+#if TIP_RECORD
+    MUST(count_stalls && count_starves);  // else the test did not get that far
+#endif
     free(frame);
-    printf("%llu bytes, %u datagrams, %u pings, no room %u times\n",
-           (unsigned long long)count_bytes, count_datagrams, pings, tip.no_room);
+    printf("%llu bytes, %u records, %u stalls, %u starves, %u datagrams, %u pings, no room %u times\n",
+           (unsigned long long)count_bytes, count_granted, count_stalls, count_starves, count_datagrams, pings, tip.no_room);
 }

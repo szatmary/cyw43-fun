@@ -69,7 +69,7 @@ ROM of the chip, whose functions for radio, AES and SHA-1 we call, and one table
 | | does | rules |
 |---|---|---|
 | **interrupt**, each 10 us | `mac_poll()`: takes frames, acknowledges them, sends | never waits for the main loop. Is there memory for a frame? Else it is not acknowledged, and comes again |
-| **main loop** | everything else: opening frames, TCP/IP, TLS, joining | may take long. One step of TLS takes up to 63 ms, and the radio goes on meanwhile |
+| **main loop** | everything else: opening frames, TCP/IP, TLS, joining | may take long. A round with TLS took up to 175 ms, and the radio goes on meanwhile |
 
 The time limit comes from Wi-Fi: an acknowledgement must begin 10 us after the end of a frame. The CPU prepares it while the
 frame is still on air. The longest time between two looks fell from 21 to 10 us (measured) since the DMA writes straight
@@ -127,7 +127,7 @@ its program reads. Of the rest, one socket may take three times what stays free.
 
 A ping is answered in the frame it came in, and takes neither a socket nor the Pico.
 
-**For TLS** (PC, not used by TLS yet): a received record of up to 16 KB waits in its packets until its tag has proved it. Its 13 blocks are
+**For TLS:** a received record of up to 16 KB waits in its packets until its tag has proved it. Its 13 blocks are
 reserved together or not at all, as two halves would wait for each other for ever. The default is then 56 blocks.
 
 ## Between chip and Pico
@@ -174,7 +174,8 @@ builds of 2027-01-01:
 | own firmware, lwIP | 217 KB | about 288 KB |
 | **own firmware, our TCP/IP** | **114 KB** | **about 391 KB** |
 
-The pool has 50 KB of the 114, and code and constants 38 KB. The pool for TLS with 56 blocks will take 38 KB more.
+The pool has 50 KB of the 114, and code and constants 38 KB. With TLS it is 218 KB (`tests/tls`): 88 KB for the pool of 56 blocks, 87 KB of
+code and constants.
 
 Flash: 195 KB less than with the vendor firmware (both not packed).
 
@@ -183,7 +184,7 @@ Flash: 195 KB less than with the vendor firmware (both not packed).
 The vendor firmware knows the rules of each country. Ours does not, so it stays well below what is usual:
 
 - it sends only on the channel of the access point that it has heard;
-- 10 dBm at most, and lower where a rate is not clean at that power (planned for 48 and 54 Mb/s);
+- 10 dBm at most;
 - 20 MHz, and it waits for a free channel and a random time before each frame;
 - while it searches it only listens.
 
@@ -200,19 +201,19 @@ firmware.
 | | answer to RTS | board: 400 of 400 datagrams on a full channel, 46 of 200 before |
 | | queue for sending | board. No gain in speed proved |
 | | DMA straight into the block | board: 1 MB and UDP in both directions at home, no frame missing |
-| | choice of the rate | written, not tested |
+| | choice of the rate | tried, no gain, not built in: 24 Mb/s stays, see [the numbers](net-without-firmware.md#a-choice-of-the-rate-that-was-not-worth-it) |
 | | 802.11n | studied. Sending has the right length, receiving does not work |
 | | temperature, power saving | missing |
 | joining | WPA2, mixed WPA/WPA2, in the chip, coming back | board: after 2 and 12 s without the access point, and the Pico did nothing |
-| | new keys for the frames to everybody, and for ours | PC. Board: open since it is in the chip |
+| | new keys for the frames to everybody, and for ours | board: 44 and 27 new keys, one each second, all answered |
 | | WPA3, open networks, roaming | missing. A network with only WPA3 gives `EOPNOTSUPP` |
-| main loop | a round should be short | open: up to 73 ms were measured at home without TLS, the cause is not known |
+| main loop | a round should be short | open: up to 134 ms were measured at home without TLS, 114 of them in the interrupt |
 | pool | received packets and data to send | board: all blocks came back. Never without a free one |
-| | TLS records | the pool: PC, random tests. TLS does not use it yet |
-| TCP/IP | TCP, UDP, DHCP, DNS, ping | board: all with the pool, DNS before it. 1 MB at 350 to 380 KB/s each way, with lwIP 190 to 290 |
+| | TLS records of 16 KB | PC: random tests. Board: one connection, and two at once with 300 KB each way. Three or more at once: PC only |
+| TCP/IP | TCP, UDP, DHCP, DNS, ping | board: all with the pool, DNS before it. 1 MB at 195 to 410 KB/s each way, depending on the channel, with lwIP 190 to 290 in one run |
 | sockets | as with the vendor firmware | board: 7 cases of `tests/net.py` with the pool, more before it |
-| TLS | | board with the vendor firmware. Without it: open |
-| HTTP | | board with the vendor firmware. Without it: open |
+| TLS | client 1.2, up to three connections | board: all of `tests/tls.py` but MQTT. 1 MB at 110 to 290 KB/s each way in two runs, a handshake in 0.33 s, 0.07 s with an old session. Open: a round of the main loop took up to 175 ms during a transfer |
+| HTTP | client, also over TLS, and server | board. Open: of 160 requests by 20 clients at once that keep their connections, 155 or 156 got an answer, with lwIP and the vendor firmware 138 |
 | MQTT | | not yet with our TCP/IP |
 | waiting | signal to the Pico | board: `on_ready`, 300 of 300 signals came |
 | | chip sleeps until the next timer | planned. Of no use before the radio has an interrupt for each frame: today one each 10 us wakes it |
@@ -220,10 +221,12 @@ firmware.
 
 ## Next, from the bottom up
 
-1. Choice of the rate; what makes a round of the main loop long.
-2. TLS records in the pool.
-3. HTTP and MQTT on all of this.
-4. Later: 802.11n, temperature, power saving between beacons, an interrupt for each frame and not each 10 us, then sleep of the chip.
+1. Less time in the interrupt, which makes a round of the main loop long. The time on air that we reserve, and that others reserve.
+2. More clients of the HTTP server than sockets. Then MQTT on all of this.
+3. Sleep between beacons, calibration with the temperature.
+4. Later: 802.11n, an interrupt for each frame and not each 10 us, then sleep of the chip between frames.
+
+The reasons for 1, 3 and 4 are in [stock-gaps.md](stock-gaps.md).
 
 ## Decisions
 

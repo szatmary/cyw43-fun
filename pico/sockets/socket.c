@@ -187,6 +187,14 @@ int net_wait_more(net_wait_t *w, int late) {
     return net_pause(w->limit_us && end < check ? end : check);
 }
 
+int net_wait_received(net_wait_t *w, const net_status_t *s) {
+#if defined CYW_NET_TLS && defined CYW_NET_TIGHT
+    if (s->starves)  // the program has to read from its other connections
+        return net_fail(ENOBUFS);
+#endif
+    return net_wait_more(w, EAGAIN);
+}
+
 // All calls for a socket come through here. Without net_follow_link() a program that never waits, for example one that
 // only tries connect() again and again, would not get back into the network after a loss
 int net_look_at(int first, int count, net_status_t *s) {
@@ -542,7 +550,7 @@ int cyw_recvfrom(int fd, void *data, size_t bytes, int flags, struct sockaddr *f
             return s.error ? net_fail(net_errno(s.error)) : 0;
         if (net_fds[fd].nonblocking || flags & MSG_DONTWAIT)
             return net_fail(EAGAIN);
-        if (net_wait_more(&w, EAGAIN))
+        if (net_wait_received(&w, &s))
             return -1;
     }
 }

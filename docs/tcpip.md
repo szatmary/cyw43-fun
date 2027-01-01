@@ -3,7 +3,10 @@
 The overview of it without the vendor firmware is [own-firmware.md](own-firmware.md).
 
 State: built with `CYW_NET_TIGHT`, with sockets, HTTP and TLS; without that option the chip still runs lwIP as
-[protocols.md](protocols.md) says. Received TLS records can have 4096 bytes of text until they use the pool. **Measured** numbers are marked so, all others are calculated or estimated.
+[protocols.md](protocols.md) says.
+Received TLS records can have all 16 KB with `CYW_NET_BARE`, and 4096 bytes of text with the vendor firmware: a larger one ends the
+connection with EMSGSIZE, as `tip_expect()` cannot lend packets of the radio. **Measured** numbers are marked so, all others are
+calculated or estimated.
 
 ## Result
 
@@ -132,8 +135,9 @@ memory of the radio, with the vendor firmware into a packet to send. If there is
 ### Records that have to be complete
 
 Nobody may read a TLS record of up to 16 KB before its tag at the end was right. So all of it waits in blocks, and two
-connections that each hold a half would wait for each other for ever. `tip_expect()` in `pool.c` prevents that. It is tested on
-the PC; `tls_tight.c` does not use it yet, and `CYW_NET_BARE` only.
+connections that each hold a half would wait for each other for ever. `tip_expect()` in `pool.c` prevents that, with
+`CYW_NET_BARE` only. `tls_tight.c` asks for the rest of a record when its header is there and the Pico has read everything before
+it. This is tested on the PC (`tests/tcpip/pool.c`, `tests/tls_pieces.c`) and has not run on a board yet.
 
 - **`TIP_RECORD` blocks are always kept for one record**: 13, as a record in full segments needs 12, and the first may have only
   a byte of it. They are not lent for a window in the meantime, because a window is never taken back. More records at
@@ -148,7 +152,7 @@ the PC; `tls_tight.c` does not use it yet, and `CYW_NET_BARE` only.
 - **Who is too slow.** `tip_stalls()`: the record is not complete, somebody else waits, and since then no new byte has come for 5 s, or
   20 s are over. Then the connection has to end, with ETIMEDOUT. Repeated bytes that were refused do not count.
 - **Who does not read.** `tip_starves()`: all memory for records is with complete ones that the program does not read. A call that waits for
-  another connection should return ENOBUFS after 5 s of that. The connection stays.
+  data of another connection returns ENOBUFS after 5 s of that. The connection stays, and goes on when the others were read.
 - A share that looks large enough is not enough: its promise lapses after a second without data. So a record needs no
   reservation only if it is there already.
 
@@ -361,6 +365,6 @@ These numbers compare the two; they do not tell what the radio and the bus allow
 1. `KEEP_FREE` in `pico/bus/cyw_wifi.c` leaves 56 KB of the heap to the firmware. Measured by others: 251 KB are free without
    a program, transfers take at most 7 to 9 KB, an open access point 6 to 9 KB. So perhaps 30 KB more could be used. That
    needs measurements with access point and stations, TLS, Bluetooth and long runs first.
-2. TLS records in the pool, then MQTT with `CYW_NET_TIGHT`.
+2. MQTT with `CYW_NET_TIGHT`, and TLS records of 16 KB with the vendor firmware.
 3. IGMP, and multicast DNS above it.
 4. Take the place of lwIP in the normal build, once it has run long enough on boards against many other sides.
