@@ -128,8 +128,8 @@ def srp(code, salt, B, a):
 
 
 class Connection:
-    def __init__(self, port):
-        self.socket = socket.create_connection(("127.0.0.1", port), 20)
+    def __init__(self, port, host="127.0.0.1"):
+        self.socket = socket.create_connection((host, port), 20)
         self.keys = None
         self.plain = self.sealed = b""
         self.events = []
@@ -296,6 +296,7 @@ class Controller:
         names = "Control-Read-Encryption-Key", "Control-Write-Encryption-Key"
         c.keys = [derive(shared, "Control-Salt", n) for n in names]
         c.sent = c.received = 0
+        c.shared = shared
 
 
 def add_pairing(c, other, permissions=0):

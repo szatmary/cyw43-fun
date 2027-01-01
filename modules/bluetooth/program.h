@@ -17,3 +17,4 @@
 // with_net.c or alone.c: starts it and the Bluetooth firmware. 0, or an error of cyw_err_t. The
 // address is the one that the device gets, first byte of the text first.
 int cyw_bt_program_start(uint8_t address[6]);
+int cyw_bt_adopt(int slot);  // bt.c: gives a slot that the chip has taken a file descriptor

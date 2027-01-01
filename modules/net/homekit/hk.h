@@ -25,7 +25,10 @@ enum {
     HK_NEWS_IDENTIFY = 2,  // the accessory shall show itself, for example blink
 };
 
-#ifndef HK_SESSIONS
+#if HK_BLE
+#include "hk_resume.h"
+#define HK_SESSIONS 1
+#elif !defined HK_SESSIONS
 #define HK_SESSIONS 8  // connections at a time. HomeKit asks for 8
 #endif
 // After this another phone may begin to pair; the code is typed in meanwhile
@@ -41,6 +44,9 @@ typedef struct {
     uint8_t stage;    // of pair-verify
     uint64_t events;  // a bit for each characteristic it wants to hear of
     uint64_t news;    // and the ones it has not heard of yet
+#if HK_BLE
+    uint8_t shared[32];  // the secret that the keys come from
+#endif
 
     union {
         struct {
@@ -61,6 +67,10 @@ typedef struct {
     uint32_t news;
     uint64_t written;
     hk_session_t *sessions[HK_SESSIONS];
+#if HK_BLE
+    uint64_t changed;  // a bit for each characteristic with a new value, for its owner to clear
+    hk_resume_t resume;
+#endif
 
     crypto_random_t random;
     uint8_t secret[64], public[32];  // long-term key of the accessory
@@ -123,9 +133,12 @@ enum {  // HomeKit's status codes
 };
 
 uint32_t hk_characteristic_iid(const hk_t *hk, uint32_t i);
+uint32_t hk_service_iid(const hk_t *hk, uint32_t service);
+uint32_t hk_service_of(const hk_t *hk, uint32_t i);  // place of the service of a characteristic
 int hk_find(const hk_t *hk, uint32_t iid);  // place in the table, or -1
 int hk_subscribe(hk_t *hk, hk_session_t *s, uint32_t i, bool on);
-// From a controller. The other sessions hear of it if they want to
+// From a controller, which may be not secured only for "identify" without a pairing. The other
+// sessions hear of it if they want to
 int hk_write(hk_t *hk, hk_session_t *s, uint32_t i, hk_value_t v, bool timed);
 // From the application, with its own number. False = there is none, or the value is not allowed
 bool hk_set(hk_t *hk, uint32_t id, hk_value_t v);

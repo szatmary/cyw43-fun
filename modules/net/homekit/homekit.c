@@ -3,10 +3,7 @@
 // ../chip/homekit.c.
 #include <string.h>
 #include "../socket.h"
-#include "cyw_homekit.h"
-#include "hardware/structs/rosc.h"
-#include "pico/rand.h"
-#include "pico/time.h"
+#include "homekit_pico.h"
 
 static const homekit_storage_t *storage;
 
@@ -18,29 +15,6 @@ static union {  // too large for the stack
 
 static int check(int fd) {
     return net_valid(fd) && net_fds[fd].records == NET_HOMEKIT ? 0 : net_fail(EBADF);
-}
-
-// ---- Random numbers -----------------------------------------------------------------------------
-
-// The chip hashes this to 256 bits. Most of it are raw bits of the ring oscillator, far more than
-// needed because they depend on each other; the rest comes from pico-sdk
-static int make_random(uint8_t to[HOMEKIT_RANDOM]) {
-    enum { SDK = 32 };
-
-    uint32_t ones = 0;
-    for (int i = 0; i < HOMEKIT_RANDOM - SDK; i++)
-        for (int bit = 0; bit < 8; bit++) {
-            uint32_t b = rosc_hw->randombit & 1;
-            to[i] = to[i] << 1 | b;
-            ones += b;
-            busy_wait_us(1);
-        }
-    for (int i = HOMEKIT_RANDOM - SDK; i < HOMEKIT_RANDOM; i += 8) {
-        uint64_t x = get_rand_64();
-        memcpy(to + i, &x, sizeof x);
-    }
-    uint32_t all = (HOMEKIT_RANDOM - SDK) * 8;
-    return ones > all / 4 && ones < all / 4 * 3 ? 0 : net_fail(EIO);  // the oscillator stands still
 }
 
 // ---- Start --------------------------------------------------------------------------------------
@@ -61,7 +35,7 @@ static int give_all(int fd, const homekit_accessory_t *accessory) {
     memset(&shared, 0, sizeof shared);
     if (storage->load(&shared.store, sizeof shared.store) < 0 || put(fd, &shared.store, sizeof shared.store, false))
         return -1;
-    return make_random(shared.random) || put(fd, shared.random, sizeof shared.random, false) ? -1 : 0;
+    return homekit_random(shared.random) || put(fd, shared.random, sizeof shared.random, false) ? -1 : 0;
 }
 
 static int start(int fd, const homekit_accessory_t *accessory) {
@@ -89,11 +63,6 @@ int homekit_open(const homekit_accessory_t *accessory, const homekit_storage_t *
     return net_fail(e);
 }
 
-int homekit_forget(const homekit_storage_t *where) {
-    memset(&shared, 0, sizeof shared);
-    return where->save(&shared.store, sizeof shared.store);
-}
-
 // ---- Events -------------------------------------------------------------------------------------
 
 static int save(int fd) {
@@ -111,19 +80,12 @@ static int save(int fd) {
 // 1 = there was none
 static int next(int fd, homekit_event_t *event) {
     homekit_news_t news;
-    int kind = 0;
-    if (net_outcome(cyw_net_chip_homekit_next(fd, &news, &kind), kind) < 0)
+    int r = 0;
+    if (net_outcome(cyw_net_chip_homekit_next(fd, &news, &r), r) < 0)
         return -1;
-    if (kind == HOMEKIT_NO_NEWS)
+    if (news.kind == HOMEKIT_NO_NEWS)
         return 1;
-    *event = (homekit_event_t){.id = news.id, .value = news.value, .number = news.value};
-    if (news.is_float) {
-        memcpy(&event->number, &news.value, sizeof event->number);
-        event->value = event->number;
-    }
-    event->type = kind == HOMEKIT_NEWS_WRITTEN    ? HOMEKIT_WRITTEN
-                  : kind == HOMEKIT_NEWS_IDENTIFY ? HOMEKIT_IDENTIFY
-                                                  : HOMEKIT_PAIRED;
+    *event = homekit_event(&news);
     return 0;
 }
 

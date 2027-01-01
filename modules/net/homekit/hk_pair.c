@@ -3,7 +3,7 @@
 // each step looks at the stage first and does its long work only once.
 #include "hk.h"
 #include <string.h>
-#include "monocypher-ed25519.h"
+#include "hk_keys.h"
 
 enum {  // errors in TLV8
     E_UNKNOWN = 1,
@@ -14,7 +14,7 @@ enum {  // errors in TLV8
     E_BUSY = 7,
 };
 
-enum { METHOD_SETUP, METHOD_SETUP_MFI, METHOD_ADD = 3, METHOD_REMOVE, METHOD_LIST };
+enum { METHOD_SETUP, METHOD_SETUP_MFI, METHOD_ADD = 3, METHOD_REMOVE, METHOD_LIST, METHOD_RESUME };
 
 enum {  // hk->setup
     SETUP_IDLE,
@@ -55,14 +55,7 @@ static const char user[] = "Pair-Setup";
 
 static void derive(uint8_t key[32], const uint8_t *secret, uint32_t bytes, const char *salt,
                    const char *info) {
-    crypto_sha512_hkdf(key, 32, secret, bytes, (const uint8_t *)salt, strlen(salt),
-                       (const uint8_t *)info, strlen(info));
-}
-
-static void start_aead(crypto_aead_ctx *c, const uint8_t key[32], const char *name) {  // 8 letters
-    uint8_t nonce[12] = {0};
-    memcpy(nonce + 4, name, 8);
-    crypto_aead_init_ietf(c, key, nonce);
+    hk_derive(key, secret, bytes, salt, strlen(salt), info);
 }
 
 // Puts TLV_SEALED, which has the list `inner` in it
@@ -70,7 +63,7 @@ static void put_sealed(hk_out_t *o, const uint8_t key[32], const char *name,
                        const hk_out_t *inner) {
     uint8_t sealed[INNER_MAX + TAG];
     crypto_aead_ctx c;
-    start_aead(&c, key, name);
+    hk_aead_named(&c, key, name);
     crypto_aead_write(&c, sealed, sealed + inner->n, NULL, 0, inner->data, inner->n);
     hk_tlv_put(o, TLV_SEALED, sealed, inner->n + TAG);
     crypto_wipe(&c, sizeof c);
@@ -84,7 +77,7 @@ static int open_sealed(hk_in_t in, const uint8_t key[32], const char *name,
     if (n < TAG)
         return -1;
     n -= TAG;
-    start_aead(&c, key, name);
+    hk_aead_named(&c, key, name);
     bool good = !crypto_aead_read(&c, plain, plain + n, NULL, 0, plain, n);
     crypto_wipe(&c, sizeof c);
     return good ? n : -1;
@@ -500,6 +493,9 @@ static bool open_m3(hk_t *hk, hk_session_t *s, hk_in_t in) {
 static void make_keys(hk_session_t *s) {
     uint8_t shared[32];
     memcpy(shared, s->verify.shared, sizeof shared);
+#if HK_BLE
+    memcpy(s->shared, shared, sizeof shared);
+#endif
     derive(s->keys.read, shared, 32, "Control-Salt", "Control-Read-Encryption-Key");
     derive(s->keys.write, shared, 32, "Control-Salt", "Control-Write-Encryption-Key");
     crypto_wipe(shared, sizeof shared);
@@ -527,13 +523,65 @@ static hk_result_t verify_m3(hk_t *hk, hk_session_t *s, hk_in_t in, hk_out_t *o)
     if (!good)
         return reply_error(o, 4, E_AUTHENTICATION);
     make_keys(s);
+#if HK_BLE
+    uint8_t id[32];
+    derive(id, s->shared, 32, "Pair-Verify-ResumeSessionID-Salt", "Pair-Verify-ResumeSessionID-Info");
+    hk_resume_keep(&hk->resume, id, s->shared, s->pairing);
+#endif
     return reply_state(o, 4);
 }
+
+#if HK_BLE
+// ---- Pair-resume --------------------------------------------------------------------------------
+
+// HK_WAIT = its secret is not known here any more, so it gets the answer of pair-verify
+static hk_result_t resume(hk_t *hk, hk_session_t *s, hk_in_t in, hk_out_t *o) {
+    uint8_t salt[KEY + HK_RESUME_ID], tag[TAG], key[32];
+    crypto_aead_ctx c;
+    if (hk_tlv_get(in, TLV_PUBLIC_KEY, salt, KEY) != KEY ||
+        hk_tlv_get(in, TLV_SESSION, salt + KEY, HK_RESUME_ID) != HK_RESUME_ID ||
+        hk_tlv_get(in, TLV_SEALED, tag, TAG) != TAG)
+        return HK_BAD;
+    int pairing = hk_resume_take(&hk->resume, salt + KEY, s->shared);
+    if (pairing < 0)
+        return HK_WAIT;
+    hk_derive(key, s->shared, 32, salt, sizeof salt, "Pair-Resume-Request-Info");
+    hk_aead_named(&c, key, "PR-Msg01");
+    if (crypto_aead_read(&c, NULL, tag, NULL, 0, NULL, 0))
+        return reply_error(o, 2, E_AUTHENTICATION);
+    crypto_random(&hk->random, salt + KEY, HK_RESUME_ID);
+    hk_derive(key, s->shared, 32, salt, sizeof salt, "Pair-Resume-Response-Info");
+    hk_aead_named(&c, key, "PR-Msg02");
+    crypto_aead_write(&c, NULL, tag, NULL, 0, NULL, 0);
+    crypto_wipe(&c, sizeof c);
+    hk_derive(key, s->shared, 32, salt, sizeof salt, "Pair-Resume-Shared-Secret-Info");
+    memcpy(s->verify.shared, key, sizeof key);
+    crypto_wipe(key, sizeof key);
+    s->pairing = pairing;
+    make_keys(s);
+    hk_resume_keep(&hk->resume, salt + KEY, s->shared, pairing);
+    s->stage = VERIFY_KEYS;
+    reply_state(o, 2);
+    hk_tlv_put_byte(o, TLV_METHOD, METHOD_RESUME);
+    hk_tlv_put(o, TLV_SESSION, salt + KEY, HK_RESUME_ID);
+    hk_tlv_put(o, TLV_SEALED, tag, TAG);
+    return HK_DONE;
+}
+#endif
 
 hk_result_t hk_pair_verify(hk_t *hk, hk_session_t *s, hk_in_t in, hk_out_t *o) {
     int state = hk_tlv_byte(in, TLV_STATE);
     if (s->secured || s->stage == VERIFY_KEYS)
         return HK_BAD;
+#if HK_BLE
+    if (state == 1 && hk_tlv_byte(in, TLV_METHOD) == METHOD_RESUME &&
+        (s->stage == VERIFY_IDLE || s->stage == VERIFY_M2_SENT)) {
+        end_slices(hk, s);
+        hk_result_t r = resume(hk, s, in, o);
+        if (r != HK_WAIT)
+            return r;
+    }
+#endif
     return state == 1 ? verify_m1(hk, s, in, o) : state == 3 ? verify_m3(hk, s, in, o) : HK_BAD;
 }
 
@@ -612,6 +660,11 @@ static void after_change(hk_t *hk) {
         clear_pairings(hk);
         hk->news |= HK_NEWS_PAIRED;
     }
+#if HK_BLE
+    for (int i = 0; i < HK_PAIRINGS; i++)
+        if (!hk->store.pairings[i].id_bytes)
+            hk_resume_forget(&hk->resume, i);
+#endif
     for (int i = 0; i < HK_SESSIONS; i++) {
         hk_session_t *s = hk->sessions[i];
         if (s && (s->secured || s->stage >= VERIFY_CHECKING) &&
