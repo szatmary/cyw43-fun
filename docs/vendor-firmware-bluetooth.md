@@ -61,7 +61,42 @@ below 0xa0000) and a few calls among themselves, and they read RAM globals at 0x
 (0x318xxx) directly. The sizes and call fan-out vary widely — for example one 336-byte function calls ~21 different ROM
 routines, and one 748-byte function calls ROM routines spread from 0x0fe24 to 0x81f6e — which is the shape of link-layer
 and HCI glue, not a data blob. **Which ROM function each one replaces, and what behaviour it fixes, cannot be named from
-the patch alone** because the ROM has no symbols here; that needs the ROM itself (see *What is unknown*).
+the patch alone** because the ROM has no symbols here; that needs the ROM itself — which we now have (see below).
+
+## The ROM at the CPU level: start, interrupts, scheduler, idle
+
+The Bluetooth ROM was read over the bus window (0–0x8ffff, identical across four reads on two boards — **measured**; the
+private tool is `btdump.py`, the bytes stay out of the repository) and disassembled (`arm-none-eabi-objdump`, Thumb-2). It
+has almost no log strings, so everything here is read from the **code**; addresses are Bluetooth-CPU ROM.
+
+- **CPU and vector table.** A standard ARM **Cortex-M**. The vector table is at ROM 0x0: initial **SP = 0x00200400** (top
+  of data RAM), **reset = 0x1dc**, **NMI = 0x2b4**, the four fault handlers funnel to a common one at **0x2c0** (which
+  saves MSP/PSP/PSR, calls the fault reporter at 0x9268 and then halts in a tight loop), **DebugMon = 0x2ba** (halt),
+  **SVCall and PendSV both = 0x6ee0**, **SysTick = 0 (unused)**, then 16 IRQ vectors from offset 0x40.
+- **Reset (0x1dc, code).** Masks interrupts (`cpsid i`), clears every NVIC enable/pending bit (ICER/ICPR at 0xe000e180),
+  sets SP, paints low RAM with 0xefefefef, then runs the C startup at **0x44c** (copies init data from a table at 0x480,
+  clears BSS) and the main at 0x574. A RAM-range check at 0x280 marks the RAM as **0xd0000–0xd8000** (the 32 KB patch RAM)
+  and **0x200000–0x228000** (160 KB data RAM).
+- **Interrupts (code).** Every IRQ vector is a uniform stub: `push {lr}` → `bl 0x6e54` (ISR-enter: bumps a nesting counter
+  at RAM 0x201fdc) → the handler → `b.w 0x6e10` (ISR-exit: drops the counter and, if a higher-priority thread is now
+  ready, pends a context switch). Several lines share one handler and demux by a small group number through **0x16cce**,
+  which reads the radio/baseband **event block at 0x314000** (`BT_RADIO_EVENTS`) and dispatches per status bit — so the
+  main interrupt source is the radio/baseband. A second block at **0x650000** is the wake/PMU source: its status is
+  cleared by 0x5f814, which then calls the registered wake callback held in the context struct at RAM 0x2038cc (+0x18).
+- **Scheduler and tasks (0x6ee0, in PendSV, code).** This is a **preemptive multitasking RTOS**, not the single-context
+  loop the Wi-Fi CPU runs. The handler saves the running thread's PSP and {r4–r11} into its control block (TCB: +8 saved
+  stack, +4 run count, +24 a per-thread word), takes the next thread off a ready list (current thread at RAM 0x201fe4,
+  ready list at 0x201fe8), and returns to it in thread mode on the process stack. Tasks are real threads with their own
+  stacks; the host's HCI work, the link-layer scheduling and timers run as such threads.
+- **Idle (0x6f36–0x6f46, code).** When the ready list is empty the scheduler loops on `cpsie i; wfi; isb`: the CPU sleeps
+  in **WFI** until an interrupt, then re-checks. (Other WFI sites: 0x5a4, 0x60e, 0x8dcc8.)
+- **Timer / tick (code).** There is no SysTick; the time base is the **SP804 dual timer at 0x32a000** (its pointer and a
+  RAM shadow are at 0x202008), started by 0x6f64 (control 0x3 = enable + periodic, with a reload). Thread delays and the
+  scheduled radio events run off it.
+- **Sleep and wake (code + measured).** Idle is WFI; deep sleep additionally powers the radio/baseband down
+  (`BT_RADIO_SLEEP` 0x320050 reads asleep ~0.1 ms after a wake — measured, registers.md) and is woken through the 0x650000
+  wake block and any enabled IRQ — the radio event, the SP804 timer, or the HCI doorbell from the host. The 1 s hardware
+  watchdog (0x329000, measured) resets the controller if the loop stops.
 
 ## Memory map of the Bluetooth CPU (measured, registers.md)
 
