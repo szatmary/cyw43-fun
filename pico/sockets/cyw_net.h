@@ -24,8 +24,9 @@ int cyw_net_start(void);
 // not take WPA2 from that name any more until it restarts.
 // Tries again until the time is over, except with a wrong password. Leaves the network before, also if it is the same.
 // 0, or -1 with errno EINVAL (a name has 1 to 32 bytes, a password 8 to 63 characters or those 64 digits),
-// EACCES (wrong password), ENOENT (no such network), ETIMEDOUT, EOPNOTSUPP (the network has only WPA3, and that needs
-// the password itself; or it had WPA3 before and has only WPA2 now)
+// EACCES (wrong password; with WPA3 some access points only stop answering then, and it takes until the end of the time),
+// ENOENT (no such network), ETIMEDOUT, EOPNOTSUPP (the network has only WPA3, and that needs the password itself; or it had
+// WPA3 before and has only WPA2 now)
 int cyw_net_join(const char *ssid, const char *password, uint32_t timeout_ms);
 void cyw_net_leave(void);
 

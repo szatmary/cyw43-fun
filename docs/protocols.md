@@ -272,7 +272,15 @@ chip together with Bluetooth, ESPHome or HomeKit; CMake refuses that.
 - The PC test of `offer.c` is in `tests/ap_native.py`, the cases `wpa3` and `no_step_down` of `tests/ap.py` join our own
   access point. No router with WPA3 was there to test with.
 
-**WPA3 has not run on a board yet**, only the way to WPA2. That the firmware has SAE for both sides is known from its code.
+Measured between two boards: with the right password there are keys 1.7 s after the request, about 1 s of that for SAE, in
+which the chip stands still for up to 0.46 s at a time. WPA2 against an access point with only WPA3 is refused (reason 43).
+
+A wrong password ends with an `AUTH` event of status 1 and reason 16 after 6.6 s, against the access point of the same
+firmware. In the code of the firmware that reason only comes from the timers for SAE (ROM 0x87d184 and 0x87df5c): the other
+side has stopped answering. That one is busy looks the same. So `cyw_net_join()` tries again and gives `EACCES` when the time
+is over. Reason 15 is what an access point sends that refuses the password, and is `EACCES` at once; the firmware passes on
+such codes as they come (read), but none of ours sends it, so that is not tested. When the frames are not even acknowledged, the
+event has status 5 (read), and that is no sign of a wrong password.
 
 ## Access point
 

@@ -205,7 +205,7 @@ firmware.
 | | temperature, power saving | missing |
 | joining | WPA2, mixed WPA/WPA2, in the chip, coming back | board: after 2 and 12 s without the access point, and the Pico did nothing |
 | | new keys for the frames to everybody, and for ours | PC. Board: open since it is in the chip |
-| | WPA3, open networks, roaming | missing |
+| | WPA3, open networks, roaming | missing. A network with only WPA3 gives `EOPNOTSUPP` |
 | main loop | a round should be short | open: up to 73 ms were measured at home without TLS, the cause is not known |
 | pool | received packets and data to send | board: all blocks came back. Never without a free one |
 | | TLS records | the pool: PC, random tests. TLS does not use it yet |

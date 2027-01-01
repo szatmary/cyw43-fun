@@ -9,6 +9,7 @@
 #include "socket.h"
 
 enum { LEAVE_MS = 1000, SEARCH_MS = 10000, PROVEN = 4 };
+enum { WPA3_REFUSED = 15, WPA3_SILENT = 16 };  // reasons of CYW43_EV_AUTH: status codes of IEEE 802.11, 9.4.1.9
 enum { NO_KEYS_STATUS = 4, NO_KEYS_REASON = 15 };  // of CYW43_EV_PSK_SUP: the access point sent no keys in time
 
 // CYW43_LINK_JOIN of the driver also means that it still tries, and it does not tell when it is back in an open network
@@ -83,9 +84,13 @@ void __wrap_cyw43_cb_process_async_event(void *self, const cyw43_async_event_t *
     if (wpa3)  // the driver goes down to the first WPA when an access point with this name does not have WPA3
         cyw43_state.pend_rejoin_wpa = false;
     on_link_event(event);
-    // WPA3 checks the password before there is a link
-    if (wpa3 && event->event_type == CYW43_EV_AUTH && event->status == CYW43_STATUS_FAIL)
-        key_failed = key_refused = true;
+    // WPA3 checks the password before there is a link. Not every access point says that it is wrong, some just stop
+    // answering, and so does one that has no time. So only the first is sure at once
+    if (wpa3 && event->event_type == CYW43_EV_AUTH && event->status != CYW43_STATUS_UNSOLICITED) {
+        bool failed = event->status == CYW43_STATUS_FAIL;
+        key_refused = failed && event->reason == WPA3_REFUSED;
+        key_failed = key_refused || (failed && event->reason == WPA3_SILENT);
+    }
     if (event->event_type != CYW43_EV_PSK_SUP)
         return;
     key_failed = event->status != 6;  // 6 = done. Some access points say nothing to a wrong password
@@ -249,7 +254,7 @@ int net_wifi_join(const char *ssid, const char *password, absolute_time_t end) {
                 return net_fail(EIO);
         }
         int s = cyw43_wifi_link_status(&cyw43_state, CYW43_ITF_STA);
-        if (s == CYW43_LINK_BADAUTH && key_refused)
+        if (key_refused && (wpa3 || s == CYW43_LINK_BADAUTH))  // with WPA3 the driver has LINK_FAIL right after it
             return net_fail(EACCES);
         cyw_net_info_t info;
         if (cyw_net_info(&info))
