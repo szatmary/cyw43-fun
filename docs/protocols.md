@@ -226,8 +226,8 @@ with the ring of 4096, did not help enough to be an option.
   a session is used for 24 hours at most, the limit that RFC 5246 suggests, and not after the first end of a certificate
   in the chain. Going on with it does not extend that.
 - **Random numbers**, for TLS and for all the other protocols, start from `cyw_random()` (`pico/random`): BLAKE2b of 1536 bits of the
-  Pico's ring oscillator. TLS puts them in an HMAC-DRBG at its first use. `pico_rand` is not used for this: on the RP2040 it has one reading of 64 bits of the oscillator, and a generator
-  that can be calculated backwards.
+  Pico's ring oscillator. TLS puts them in an HMAC-DRBG at its first use. `pico_rand` is not used for this: on the RP2040 it has
+  one reading of 64 bits of the oscillator, and a generator that can be calculated backwards.
 - A connection without a goodbye of the server ends with `ECONNRESET`, never as a normal end.
 
 Measured on a Pico W with a PC as the server, 3 sockets, rings of 4 KB and one TLS connection, the defaults with TLS:
