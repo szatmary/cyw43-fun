@@ -7,6 +7,7 @@
 #include "cyw/program.h"
 #include "cyw/regs.h"
 #include "socket.h"
+#include "wpa_key.h"
 #if CYW_NET_BLUETOOTH  // descriptors from CYW_BT_FD on are not ours
 #include "../bluetooth/cyw_bt.h"
 #define BLUETOOTH_HAS(fd, call)  \
@@ -170,8 +171,12 @@ int cyw_net_join(const char *ssid, const char *password, uint32_t timeout_ms) {
     if (!started)
         return net_fail(ENETDOWN);
     absolute_time_t end = make_timeout_time_ms(timeout_ms);
-    if (password && !*password)
-        password = NULL;
+    char key[65] = "";
+    size_t name_bytes = strlen(ssid), password_bytes = password ? strlen(password) : 0;
+    if (!name_bytes || name_bytes > 32 || (password_bytes && (password_bytes < 8 || password_bytes > 63)))
+        return net_fail(EINVAL);
+    if (password_bytes)
+        wpa_key(ssid, name_bytes, password, password_bytes, key);
     if (disconnect())  // otherwise an old address looks like a success, and a wrong password stays in use
         return -1;
     key_failed = false;
@@ -180,7 +185,7 @@ int cyw_net_join(const char *ssid, const char *password, uint32_t timeout_ms) {
     for (bool ask = true;;) {
         if (ask) {
             key_refused = false;
-            if (cyw43_arch_wifi_connect_async(ssid, password, password ? CYW43_AUTH_WPA2_MIXED_PSK : CYW43_AUTH_OPEN))
+            if (cyw43_arch_wifi_connect_async(ssid, *key ? key : NULL, *key ? CYW43_AUTH_WPA2_MIXED_PSK : CYW43_AUTH_OPEN))
                 return net_fail(EIO);
         }
         int s = cyw43_wifi_link_status(&cyw43_state, CYW43_ITF_STA);

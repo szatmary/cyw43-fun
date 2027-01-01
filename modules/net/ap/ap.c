@@ -4,7 +4,7 @@
 #include "pico/cyw43_arch.h"
 #include "../socket.h"
 #include "cyw_ap.h"
-#include "wpa_key.h"
+#include "../wpa_key.h"
 
 enum { DEFAULT_CHANNEL = 6, LAST_CHANNEL = 11 };
 
@@ -62,7 +62,7 @@ int cyw_net_ap(const char *ssid, const char *password, int channel) {
     open = true;
     cyw43_wifi_ap_set_ssid(&cyw43_state, name_bytes, (const uint8_t *)ssid);
     if (key_bytes) {
-        // With the password the firmware would make the key again for everybody who joins, and do nothing else for 2.2 s
+        // With the password the firmware would make the key again for everybody who joins, see wpa_key.h
         char key[64];
         wpa_key(ssid, name_bytes, password, key_bytes, key);
         cyw43_wifi_ap_set_password(&cyw43_state, sizeof key, (const uint8_t *)key);
