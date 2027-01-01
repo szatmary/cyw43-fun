@@ -563,6 +563,28 @@ def peer_reset(d):
 
 
 @case
+def peer_resets(d):
+    """Resets while recv() waits, on each socket: none may look like a proper end. Whether that could happen depends on
+    the address of the socket's status in the chip"""
+    count = min(d.room()[0], 8)
+    for place in range(count):
+        others = [d.open() for _ in range(place)]
+        got, used, rounds = collections.Counter(), set(), 150
+        for i in range(rounds):
+            fd, s = d.outgoing()
+            used.add(fd)
+            d.start("recv %d 10" % fd)
+            time.sleep(0.005 + i % 50 / 50000)
+            reset(s)
+            r = d.finish()
+            got["ok " + r.words[0] if r.ok else r.words[0]] += 1
+            d.close(fd)
+        ok("socket %s" % sorted(used), got == {"ECONNRESET": rounds}, dict(got))
+        for fd in others:
+            d.close(fd)
+
+
+@case
 def closed_peer(d):
     """send() after the PC has closed its socket"""
     fd, s = d.outgoing()
