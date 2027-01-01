@@ -695,6 +695,28 @@ def udp_echo(d):
 
 
 @case
+def udp_ring(d):
+    """So many datagrams that one starts just before the end of each ring of the chip"""
+    fd, port = d.bound("udp")
+    s = d.udp_peer()
+    s.settimeout(0.5)
+    rounds, good = 1600, 0  # 12 bytes each in the rings of 4096 and 8192 bytes
+    d.start("udp_echo %d %d 3000" % (fd, rounds), 60)
+    for first in range(0, rounds, 4):
+        want = {pattern(i, 4) for i in range(first, first + 4)}
+        for data in want:
+            s.sendto(data, (d.ip, port))
+        with contextlib.suppress(TimeoutError):
+            while want:
+                want.remove(s.recv(2000))
+        good += 4 - len(want)
+        if len(want) == 4:
+            break
+    d.good()
+    ok("returned and right", good >= rounds * 0.98, good, "of", rounds)
+
+
+@case
 def udp_address(d):
     """Addresses, truncation, peek"""
     fd, s = d.open("udp"), d.udp_peer()
