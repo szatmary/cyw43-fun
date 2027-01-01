@@ -230,6 +230,30 @@ The loader refuses programs over about 194 KB. With `CYW_NET_TLS_CONNECTIONS=2` 
 Not there: TLS 1.3, servers, client certificates, IP addresses as names, revocation. TLS does not fit into the
 chip together with Bluetooth, ESPHome or HomeKit; CMake refuses that.
 
+## WPA2 and WPA3
+
+- The list of the driver only says "WPA2 or later" of a network. So `cyw_net_join()` searches the name itself, and `offer.c`
+  reads in the answers how the password can be proven: SAE, that is WPA3, or something else. The strongest access point
+  with WPA3 is taken, and if none has it, the strongest at all. The search runs while the chip makes the key of WPA2, and
+  the firmware is then told channel and address, so that it need not search all channels again.
+- WPA3 needs the password itself, a finished key is only good for WPA2.
+- **No step down.** WPA2 lets everybody who hears the start of a connection, or plays the access point, try passwords at
+  home for as long as they like; WPA3 does not. The rule: if one access point with this name has WPA3, this call of
+  `cyw_net_join()` only takes WPA3, also in its later tries. Once the board has joined a name with WPA3, that holds until
+  the next start, for the last four such names. Getting back after a loss only takes what the join has used.
+- What the rule does not do: a board that has never joined the network, or has restarted, and hears only a fake one with WPA2
+  believes it. Nothing is saved over a restart. A finished key always means WPA2. A network that has lost its WPA3 on
+  purpose needs a restart of the board; `cyw_net_join()` gives `EOPNOTSUPP` until then. Having seen WPA3 is not enough for
+  the lasting part, because then anybody could lock the board out of a network with WPA2 by showing its name once.
+- Two others would go down by themselves. The driver of pico-sdk switches to the first WPA when an access point does not
+  fit; `wifi.c` takes that back. The firmware also takes WPA2 when it is asked for WPA3 only and the access point has only
+  WPA2; its variable `sae_transition_mode`, on by default, allows that, and `wifi.c` switches it off. The second is read in the
+  code of the firmware (RAM 0xb604 to 0xb690 and ROM 0x87ecbc in version 7.95.49), not measured.
+- The PC test of `offer.c` is in `tests/ap_native.py`, the cases `wpa3` and `no_step_down` of `tests/ap.py` join our own
+  access point. No router with WPA3 was there to test with.
+
+**Not run on a board yet.** That the firmware has SAE for both sides is known from its code only.
+
 ## Access point
 
 - The firmware has one interface object for each network. Where received packets go to the Pico, the sender is the device
@@ -265,6 +289,11 @@ chip together with Bluetooth, ESPHome or HomeKit; CMake refuses that.
   option, otherwise the program does not fit together with HTTP.
 - `ap/dhcp_server.c` and `ap/dns_server.c` have neither sockets nor a clock, `chip/ap.c` connects them with lwIP. A device
   can only ask for its own MAC, so it cannot use up all addresses. A new address is offered only if nobody answers to ARP.
+- `cyw_net_ap_security()` has WPA3 alone or together with WPA2. WPA2 alone stays the default: every device knows it, and with
+  both the firmware needs the password instead of the finished key, so it makes the key again for every device that joins
+  with WPA2, which takes 2.2 s in which the chip stands still. With WPA3 the firmware seems to take a changed password only
+  after a restart of the board: the code for `sae_password` (ROM 0x87d436) refuses it for an access point while the
+  firmware runs, and the driver does not pass on errors of the firmware. Read, not measured.
 - The DHCP server tells of no gateway and no DNS server unless the portal is on. Option 114 (RFC 8910) is not sent, because
   the address in it has to be https.
 - Multicast DNS only works in the station's network. Devices of the access point get no answer to names with `.local`.
