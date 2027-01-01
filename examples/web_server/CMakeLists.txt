@@ -1,0 +1,5 @@
+add_executable(web_server main.c ${CYW_GUARD_SRC})
+target_link_libraries(web_server cyw_net hardware_adc hardware_watchdog hardware_exception)
+pico_enable_stdio_usb(web_server 1)
+pico_enable_stdio_uart(web_server 0)
+pico_add_extra_outputs(web_server)

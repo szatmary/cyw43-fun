@@ -358,6 +358,7 @@ The examples below have READMEs with requirements, test results and limitations.
 |---|---|
 | [`espnow`](examples/espnow) | ESP-NOW with the standard Wi-Fi firmware, also while connected to a network. Does not need this library |
 | [`espnow_bare`](examples/espnow_bare) | ESP-NOW without vendor firmware, with optional encryption |
+| [`web_server`](examples/web_server) | web server and client whose HTTP and TCP/IP run in the chip. Needs `-DCYW_NET_HTTP=ON` |
 | [`wifi_bare`](examples/wifi_bare) | WPA2 client without vendor firmware, 1 MB in about 1.4 s. An experiment; for products use the pico-sdk driver |
 
 | Thread and Zigbee | |
@@ -431,6 +432,8 @@ To build the examples, set `PICO_SDK_PATH` and run `cmake -S examples -B build -
 | `regs/` | register tables; `tools/gen_regs.py` generates the headers and the document |
 | `template/` | project template for `new_project.py` |
 | `tests/offline.py` | generator, Python API and host tests with a simulated bus, using GCC and arm-none-eabi-gcc |
+| `tests/http_native.py` | HTTP of `modules/net/http` on a PC, with its sockets and with random input. Needs a C compiler with sanitizers |
+| `tests/mqtt_native.py` | MQTT engine of `modules/net` against a broker on the PC, and with random input |
 | `tests/emulate.py` | optional chip tests with Unicorn 2 after building examples with `-DCYW_GUARD=1` |
 | `tests/board.py` | board test through the monitor, about a minute |
 | `tests/air.py` | radio test with two boards running the monitor |

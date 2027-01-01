@@ -9,6 +9,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <sys/time.h>  // struct timeval
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -89,24 +90,56 @@ int cyw_resolve(const char *name, uint32_t *address);
 int inet_pton(int family, const char *text, void *address);
 const char *inet_ntop(int family, const void *address, char *text, socklen_t bytes);
 
-// The POSIX names, unless CYW_NET_NO_POSIX_NAMES is defined
+// The POSIX names, unless CYW_NET_NO_POSIX_NAMES is defined. Functions and not macros, which would also replace
+// members of other structures, such as poll() in pico/async_context.h
 #ifndef CYW_NET_NO_POSIX_NAMES
-#define socket(a, b, c)            cyw_socket(a, b, c)
-#define bind(a, b, c)              cyw_bind(a, b, c)
-#define listen(a, b)               cyw_listen(a, b)
-#define accept(a, b, c)            cyw_accept(a, b, c)
-#define connect(a, b, c)           cyw_connect(a, b, c)
-#define send(a, b, c, d)           cyw_send(a, b, c, d)
-#define recv(a, b, c, d)           cyw_recv(a, b, c, d)
-#define sendto(a, b, c, d, e, f)   cyw_sendto(a, b, c, d, e, f)
-#define recvfrom(a, b, c, d, e, f) cyw_recvfrom(a, b, c, d, e, f)
-#define shutdown(a, b)             cyw_shutdown(a, b)
-#define close(a)                   cyw_closesocket(a)
-#define setsockopt(a, b, c, d, e)  cyw_setsockopt(a, b, c, d, e)
-#define getsockopt(a, b, c, d, e)  cyw_getsockopt(a, b, c, d, e)
-#define getsockname(a, b, c)       cyw_getsockname(a, b, c)
-#define getpeername(a, b, c)       cyw_getpeername(a, b, c)
-#define poll(a, b, c)              cyw_poll(a, b, c)
+static inline int socket(int domain, int type, int protocol) {
+    return cyw_socket(domain, type, protocol);
+}
+static inline int bind(int fd, const struct sockaddr *address, socklen_t bytes) {
+    return cyw_bind(fd, address, bytes);
+}
+static inline int listen(int fd, int backlog) {
+    return cyw_listen(fd, backlog);
+}
+static inline int accept(int fd, struct sockaddr *address, socklen_t *bytes) {
+    return cyw_accept(fd, address, bytes);
+}
+static inline int connect(int fd, const struct sockaddr *address, socklen_t bytes) {
+    return cyw_connect(fd, address, bytes);
+}
+static inline int send(int fd, const void *data, size_t bytes, int flags) {
+    return cyw_send(fd, data, bytes, flags);
+}
+static inline int recv(int fd, void *data, size_t bytes, int flags) {
+    return cyw_recv(fd, data, bytes, flags);
+}
+static inline int sendto(int fd, const void *data, size_t bytes, int flags, const struct sockaddr *to,
+                         socklen_t to_bytes) {
+    return cyw_sendto(fd, data, bytes, flags, to, to_bytes);
+}
+static inline int recvfrom(int fd, void *data, size_t bytes, int flags, struct sockaddr *from, socklen_t *from_bytes) {
+    return cyw_recvfrom(fd, data, bytes, flags, from, from_bytes);
+}
+static inline int shutdown(int fd, int how) {
+    return cyw_shutdown(fd, how);
+}
+static inline int setsockopt(int fd, int level, int option, const void *value, socklen_t bytes) {
+    return cyw_setsockopt(fd, level, option, value, bytes);
+}
+static inline int getsockopt(int fd, int level, int option, void *value, socklen_t *bytes) {
+    return cyw_getsockopt(fd, level, option, value, bytes);
+}
+static inline int getsockname(int fd, struct sockaddr *address, socklen_t *bytes) {
+    return cyw_getsockname(fd, address, bytes);
+}
+static inline int getpeername(int fd, struct sockaddr *address, socklen_t *bytes) {
+    return cyw_getpeername(fd, address, bytes);
+}
+static inline int poll(struct pollfd *fds, uint32_t count, int timeout_ms) {
+    return cyw_poll(fds, count, timeout_ms);
+}
+#define close(fd) cyw_closesocket(fd)  // the C library has a close() of its own
 #endif
 #ifdef __cplusplus
 }

@@ -9,7 +9,8 @@
 //
 // Receiving: TCP adds raw bytes at ring.end, and the application reads up to ring.out. There is room for
 // size - (ring.end - what it has read) bytes. First comes the head as a list of texts (see http_in.h),
-// c->in.head_out bytes long, then the body. Nothing is for the application before http_conn_ready().
+// c->in.head_out bytes long, then the body. Nothing is for the application before http_conn_ready():
+// until then ring.out can also go back.
 // The end of the body is http_conn_received().
 //
 // Sending: the application puts its texts and then its body in a ring. The pieces HTTP_PIECE_RING are the next
