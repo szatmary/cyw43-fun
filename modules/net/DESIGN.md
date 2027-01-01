@@ -15,6 +15,7 @@ All network and Bluetooth protocol code runs in the chip. The Pico has only the 
 | `socket.c` | the API on the Pico |
 | `http/` | HTTP/1.1 client and server engine. Runs in the chip; the Pico opens requests as file descriptors |
 | `mqtt/` | MQTT 3.1.1 client engine, with the CMake option `CYW_NET_MQTT`. Runs in the chip; the Pico has a file descriptor for each broker |
+| `mdns/` | the device's name and services in the local network (multicast DNS, DNS-SD), with the CMake option `CYW_NET_MDNS`. Runs in the chip, for the Pico (`cyw_mdns.h`) and for protocols in the chip (`net_mdns.h`) |
 | `net.cmake` | library `cyw_net` |
 
 `chip/net.h` is how a protocol gets between TCP and the rings of a socket; `chip/http.c` does so for HTTP
@@ -45,6 +46,17 @@ All network and Bluetooth protocol code runs in the chip. The Pico has only the 
   broker would send them again forever; the Pico gets topic, length and `EMSGSIZE`.
 
 `tests/mqtt_native.py` tests the engine on the PC.
+
+## Multicast DNS
+
+- `mdns/mdns.c` works on lwIP's UDP and IGMP. lwIP has a responder of its own; with it the program grows by 21.6 KB,
+  with this one by 10.6 KB, and lwIP's has no goodbye. This one sends a packet for the host and one for each service.
+- `cyw_resolve()` asks for names with `.local` with lwIP's DNS client. That works without the option.
+- The Wi-Fi firmware drops multicast frames unless the driver has set their address. In the same test, 50 frames arrived
+  with the address of multicast DNS set, and 20 without.
+- Access points do not repeat multicast frames that get lost, so everything that matters is sent two or three times.
+
+`tests/mdns_native.py` tests it with lwIP on the PC.
 
 ## Tests
 
