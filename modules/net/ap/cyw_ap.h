@@ -7,9 +7,10 @@
 //
 // cyw_net_join() works at the same time. The radio has only one channel, so the access point moves to the channel of
 // the joined network. Its devices are signed off then and have to join again; otherwise they would stay, but mostly get
-// nothing any more. Another Pico with this library does that with cyw_net_join(); on its own it does not get back in.
-// Packets are not forwarded between the two networks. What is sent to 255.255.255.255 goes to the joined one, and
-// broadcasts to the devices of the access point mostly get lost, measured 2 of 10 arrived. Names of mdns/cyw_mdns.h are only known in the joined one.
+// nothing any more. Packets are not forwarded between the two networks. What is sent to 255.255.255.255 goes to the
+// joined one, and broadcasts to the devices of the access point can get lost, 0 to 10 of 10 arrived in several runs.
+// Names of mdns/cyw_mdns.h are only known in the joined one. After a change of the joined network a device sometimes gets
+// no address and has to join once more, see DESIGN.md.
 //
 // Functions return -1 and set errno on failure.
 #pragma once
@@ -43,7 +44,8 @@ typedef struct {
     uint8_t mac[6];
     uint32_t ip;  // in network byte order, 0 = has not asked for one
 } cyw_net_station_t;
-// Who is there now, for a while also who has a wrong password. Fills at most `most` entries, no more than CYW_NET_AP_LEASES, and returns their number
+// Who is there now, with the right password. Fills at most `most` entries, no more than CYW_NET_AP_LEASES, and returns
+// their number
 int cyw_net_ap_stations(cyw_net_station_t *list, int most);
 
 #ifdef __cplusplus
