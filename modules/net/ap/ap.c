@@ -10,6 +10,7 @@ enum { IOCTL_GET_ASSOCLIST = 159 << 1 };  // a command of the firmware, as in cy
 
 static uint32_t ip, mask;
 static bool portal, open, secret;  // secret = it has a password
+static int security;
 
 void cyw_net_ap_address(uint32_t new_ip, uint32_t new_mask) {
     ip = new_ip;
@@ -18,6 +19,10 @@ void cyw_net_ap_address(uint32_t new_ip, uint32_t new_mask) {
 
 void cyw_net_ap_portal(bool on) {
     portal = on;
+}
+
+void cyw_net_ap_security(int new_security) {
+    security = new_security;
 }
 
 static int station_channel(uint32_t *channel) {
@@ -76,6 +81,18 @@ static int set_mac(const uint8_t station[6], uint8_t mac[6]) {
     return cyw43_ioctl(&cyw43_state, CYW43_IOCTL_SET_VAR, sizeof data, data, CYW43_ITF_STA) ? net_fail(EIO) : 0;
 }
 
+// The driver gives the firmware the same text for WPA2 and WPA3, and that is the finished key of WPA2. WPA3 needs the
+// password
+static int set_wpa3_password(const char *password) {
+    static const char name[] = "sae_password";
+    uint8_t data[sizeof name + 2 + 128] = {0};
+    size_t bytes = strlen(password);
+    memcpy(data, name, sizeof name);
+    data[sizeof name] = bytes;
+    memcpy(data + sizeof name + 2, password, bytes);
+    return cyw43_ioctl(&cyw43_state, CYW43_IOCTL_SET_VAR, sizeof data, data, CYW43_ITF_AP) ? net_fail(EIO) : 0;
+}
+
 int cyw_net_ap_stop(void) {
     if (!open)
         return 0;
@@ -89,7 +106,12 @@ int cyw_net_ap(const char *ssid, const char *password, int channel) {
     cyw_net_info_t info;
     uint8_t mac[8] = {0};
     char key[65];  // with the password the firmware would make the key again for everybody who joins, see wpa_key.h
-    if (channel < 0 || channel > LAST_CHANNEL)
+    static const uint32_t auth[] = {CYW43_AUTH_WPA2_AES_PSK, CYW43_AUTH_WPA3_WPA2_AES_PSK, CYW43_AUTH_WPA3_SAE_AES_PSK};
+    int kind = net_secret(ssid, password);
+    if (kind < 0)
+        return -1;
+    if (channel < 0 || channel > LAST_CHANNEL || security < CYW_AP_WPA2 || security > CYW_AP_WPA3 ||
+        (security != CYW_AP_WPA2 && kind != SECRET_PASSWORD))
         return net_fail(EINVAL);
     if (cyw_net_info(&info) || net_key(ssid, password, key) || cyw_net_ap_stop())
         return -1;
@@ -105,10 +127,10 @@ int cyw_net_ap(const char *ssid, const char *password, int channel) {
     secret = *key;
     cyw43_wifi_ap_set_ssid(&cyw43_state, strlen(ssid), (const uint8_t *)ssid);
     cyw43_wifi_ap_set_password(&cyw43_state, strlen(key), (const uint8_t *)key);
-    cyw43_wifi_ap_set_auth(&cyw43_state, secret ? CYW43_AUTH_WPA2_AES_PSK : CYW43_AUTH_OPEN);
+    cyw43_wifi_ap_set_auth(&cyw43_state, secret ? auth[security] : CYW43_AUTH_OPEN);
     cyw43_wifi_ap_set_channel(&cyw43_state, on);
     cyw43_wifi_set_up(&cyw43_state, CYW43_ITF_AP, true, cyw43_arch_get_country_code());
-    if (is_open())
+    if (is_open() && (security == CYW_AP_WPA2 || !set_wpa3_password(password)))
         return 0;
     cyw_net_ap_stop();
     return net_fail(EIO);

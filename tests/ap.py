@@ -191,6 +191,76 @@ def without_password(p):
     p.open()
 
 
+WPA2, MIXED, WPA3 = range(3)  # of cyw_ap.h
+
+
+def secure(p, security, anew=True):
+    "A opens its network with this, under a new name if it is not to be the one that B knows"
+    if anew:
+        p.b.do("leave")
+        p.name = "cyw-test-" + secrets.token_hex(3)
+    p.a.do("ap_security %d" % security)
+    p.open()
+
+
+def proof(p):
+    return {"40000": "WPA3", "80": "WPA2"}.get(p.b.do("proof").words[0], "something else")
+
+
+def wait_up(p, limit=60):
+    start = time.time()
+    while not (up := p.b.values("info")["up"] == "1") and time.time() < start + limit:
+        time.sleep(0.5)
+    return up, "%.0f s" % (time.time() - start)
+
+
+@case
+def wpa3(p):
+    "B takes WPA3 from a network that has only that, and from one that also has WPA2"
+    key = lambda: hashlib.pbkdf2_hmac("sha1", p.password.encode(), p.name.encode(), 4096, 32).hex()
+    for security, name in (WPA3, "only WPA3"), (MIXED, "WPA2 and WPA3"):
+        secure(p, security)
+        r = p.join()
+        ok(name, r.ok and proof(p) == "WPA3" and answers(p), proof(p), "%.1f s" % (r.us / 1e6), *r.words)
+        ok("A has it in its list", list(p.a.stations().values()) == [p.b.values("info")["ip"]])
+        r = p.join("not " + p.password, 15000)
+        ok("wrong password", not r.ok and r.words[0] == "EACCES", *r.words, "%.1f s" % (r.us / 1e6))
+        ok("B is not in the list", p.a.stations() == {})
+        r = p.join(key(), 15000)
+        if security == WPA3:
+            ok("a finished key is for WPA2", not r.ok and r.words[0] == "EOPNOTSUPP", *r.words, "%.1f s" % (r.us / 1e6))
+        else:
+            ok("finished key", r.ok and proof(p) == "WPA2" and answers(p), proof(p), *r.words)
+        r = p.join()
+        ok("right password", r.ok and proof(p) == "WPA3", "%.1f s" % (r.us / 1e6), *r.words)
+        p.a.do("ap_stop")
+        time.sleep(20)
+        ok("B knows that the network is gone", p.b.values("info")["up"] == "0")
+        p.open()
+        up, after = wait_up(p)
+        ok("B is back", up and proof(p) == "WPA3" and answers(p), after)
+    secure(p, WPA2)
+
+
+@case
+def no_step_down(p):
+    "B does not take WPA2 from a name that it has joined with WPA3"
+    secure(p, MIXED)
+    p.together()
+    secure(p, WPA2, anew=False)
+    up, after = wait_up(p, 20)
+    ok("B does not come back with WPA2", not up, after)
+    r = p.join(ms=6000)
+    ok("nor with another call", not r.ok and r.words[0] == "EOPNOTSUPP", *r.words)
+    secure(p, WPA3, anew=False)
+    r = p.join()
+    ok("with WPA3 it does", r.ok and proof(p) == "WPA3", *r.words)
+    for password in "", secrets.token_hex(32):
+        r = p.a.with_secret("ap 0 0", p.name, password)
+        ok("no network with WPA3 without the password itself", not r.ok and r.words[0] == "EINVAL", *r.words)
+    secure(p, WPA2)
+
+
 @case
 def finished_key(p):
     "64 hexadecimal digits instead of the password, on either side"
@@ -218,11 +288,9 @@ def away(p):
     time.sleep(20)
     ok("B knows that the network is gone", p.b.values("info")["up"] == "0")
     p.open()
-    start = time.time()
-    while p.b.values("info")["up"] == "0" and time.time() < start + 60:
-        time.sleep(0.5)
+    up, after = wait_up(p)
     i = p.b.values("info")
-    ok("B is back, same address", i["up"] == "1" and i["ip"] == ip, "%.0f s" % (time.time() - start), i["ip"])
+    ok("B is back, same address", up and i["ip"] == ip, after, i["ip"])
     fd = p.a.open()
     r = p.a.call("connect %d %s %d" % (fd, ip, port), 40)
     ok("connection to the server of B", r.ok, *r.words)
