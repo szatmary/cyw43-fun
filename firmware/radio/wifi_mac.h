@@ -55,16 +55,6 @@ static inline bool mac_begins(uint32_t us) {
     return true;
 }
 
-// Waits until the frame is over, at most `longest` us. False = it did not get on air within `us`
-static inline bool mac_on_air(uint32_t us, uint32_t longest) {
-    uint32_t t = cyw_time_us();
-    if (!mac_begins(us))
-        return false;
-    while (mac_sends() && cyw_time_us() - t < longest) {
-    }
-    return true;
-}
-
 // A random number of free slots to wait, so that two devices do not start at once. It is drawn after
 // a frame of ours and counts while the next one is prepared, or when the channel was busy. The range
 // doubles with each try

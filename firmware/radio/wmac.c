@@ -1,6 +1,6 @@
 // Wi-Fi frames for a client of a WPA2 network, without the firmware of the chip and without
-// microcode. Long frames come through the DMA (cyw_rx.h), the MAC decrypts them and encrypts what is sent
-// (cyw_ccmp.h), and it sends at 24 Mb/s. Joining and the keys are in ../wifi.
+// microcode. Encrypted frames for us come through the DMA (cyw_rx.h), the MAC decrypts them and encrypts what
+// is sent (cyw_ccmp.h), and it sends at 24 Mb/s. Joining and the keys are in ../wifi.
 #include <string.h>
 #include "cyw_ccmp.h"
 #include "frame.h"
@@ -72,7 +72,7 @@ typedef struct {
     uint8_t mbit;   // per s
     uint16_t ofdm;  // MAC_TX_OFDM, 0 = 1 Mb/s
 } rate_t;
-static const rate_t rate_24 = {0x9, 24, 0x1002}, rate_6 = {0xb, 6, 2}, rate_1 = {10, 1, 0};
+static const rate_t rate_24 = {0x9, 24, 0x1002}, rate_12 = {0xa, 12, 0x802}, rate_6 = {0xb, 6, 2}, rate_1 = {10, 1, 0};
 
 // The 6 bytes that come before the `bytes` of a frame on air
 static void plcp(uint8_t *p, uint32_t bytes, rate_t r) {
@@ -91,12 +91,29 @@ static uint32_t air_us(uint32_t bytes, rate_t r) {  // without the checksum, as 
     return r.ofdm ? 20 + (16 + 8 * bytes + 6 + 4 * r.mbit - 1) / (4 * r.mbit) * 4 : 192 + 8 * bytes;
 }
 
+// The rate at which a frame of `mbit` is answered: the fastest one that all in the network must know and that is not above it
+static uint32_t basic;  // bits: 6, 12, 24 Mb/s. 0 = the access point asks for none of them, then each of them is right
+static rate_t answer_rate(bool ofdm, uint32_t mbit) {
+    uint32_t known = basic ? basic : 7;
+    return !ofdm ? rate_1 : mbit >= 24 && known & 4 ? rate_24 : mbit >= 12 && known & 2 ? rate_12 : rate_6;
+}
+
+// For how long a frame keeps the channel for its answer, with the pause. After OFDM it is 6 us longer
+static uint32_t answer_us(rate_t r) {
+    return (r.ofdm ? 16 : 10) + air_us(ACK_BYTES, r);
+}
+
 // ---- receiver ----------------------------------------------------------------------------------
 
 static uint32_t length(const uint8_t *p) {  // of the frame with its checksum, from the PLCP header
     if (mac_is_ofdm(p))
         return (p[0] | p[1] << 8 | p[2] << 16) >> 5 & 0xfff;
     return (p[2] | p[3] << 8) * p[0] / 80 - (p[0] == 110 && p[1] & 0x80);
+}
+
+static uint32_t bits_per_10us(const uint8_t *p) {  // of the frame, from the PLCP header
+    static const uint8_t mbit[8] = {48, 24, 12, 6, 54, 36, 18, 9};
+    return mac_is_ofdm(p) ? 10 * mbit[p[0] & 7] : p[0] ? p[0] : 1;
 }
 
 static bool same(const uint8_t *a, const uint8_t *b) {
@@ -117,13 +134,13 @@ static void load_answer(const uint8_t *in) {
     static uint32_t w[4];
     const uint8_t *f = in + HEAD;
     uint8_t *p = (uint8_t *)w;
-    rate_t r = mac_is_ofdm(in + 2) ? rate_6 : rate_1;
+    rate_t r = answer_rate(mac_is_ofdm(in + 2), bits_per_10us(in + 2) / 10);
     memset(w, 0, sizeof w);
     plcp(p, ACK_BYTES, r);
     p[6] = 0xd4;
     if (f[0] == RTS) {
         p[6] = 0xc4;  // CTS, with the time that is left for the others to be quiet
-        uint32_t asked = f[2] | f[3] << 8, used = 10 + air_us(ACK_BYTES, r);
+        uint32_t asked = f[2] | f[3] << 8, used = answer_us(r);
         asked = asked > used ? asked - used : 0;
         p[8] = asked, p[9] = asked >> 8;
     }
@@ -132,19 +149,20 @@ static void load_answer(const uint8_t *in) {
     mac_ready(ACK_AT, 6 + ACK_BYTES, r.ofdm, r.ofdm);
 }
 
-// What to do with a frame longer than ROOM. Ours are opened by the MAC, so it is known at their end
-// if they are good. Others are checked by the CPU, which takes too long for an answer
-enum { DROP, OPEN, CHECK };
-static int long_one(const uint8_t *b, bool ours) {
+// What to do with a frame. Ours are opened by the MAC, so it is known at their end if they are good: in time for the answer.
+// Others the CPU reads and checks word by word, for which there is only ROOM. Longer ones come by the DMA, and are checked later
+enum { READ, OPEN, CHECK };
+enum { OPEN_FROM = 80 };  // bytes, the MAC must have begun before the end. No packet of IP or ARP is shorter with all around it
+static int way_of(const uint8_t *b, uint32_t bytes, bool ours) {
     const uint8_t *f = b + HEAD;
-    if (length(b + 2) > WMAC_MOST + 4 || !(searching() || same(f + 10, home)))
-        return DROP;
+    if (bytes > HEAD + WMAC_MOST + 4 || !(searching() || same(f + 10, home)))
+        return READ;
     if (ours)
-        return key_number && f[1] & HIDDEN ? OPEN : DROP;
-    return f[4] & 1 && have_place() ? CHECK : DROP;
+        return key_number && f[1] & HIDDEN && bytes >= OPEN_FROM ? OPEN : READ;
+    return bytes > ROOM && f[4] & 1 && have_place() ? CHECK : READ;
 }
 
-enum { NOTHING, HEARD, ACK };
+enum { NOTHING, HEARD, ACK, PART };  // PART: the rest of it is still on air
 
 static int give(const uint8_t *f, uint32_t bytes, bool ours, uint8_t opened, int8_t dbm) {
     if (f[0] == 0xd4)
@@ -177,88 +195,133 @@ static bool foreign(const uint8_t *f, bool ours) {  // nobody here wants it
     return searching() ? f[0] != 0x80 : !same(f + 10, home) || !(ours || f[4] & 1);
 }
 
-// One look. If a frame for us is on air, it stays until that has ended and is answered
-static int hear(void) {
-    static bool skips;  // a frame for somebody else is on air
-    static uint32_t since;
+// The frame that comes in. Between two looks the CPU does something else, and it stays only for the last STAY us
+// before something has to be done: an answer must begin 10 us after the end
+enum { STAY = 20, LAG = 6, LONGEST_US = 25000, MHZ = 96 };  // LAG: bytes, MAC_RX_BYTES is about 4 behind
+enum { REST_US = 20 };  // after the signal the last bytes still come, with OFDM for about 10 us
+static struct {
+    enum { QUIET, SKIPPED, COMES } is;
+    bool timed, asked, ours;
+    uint8_t opened;     // the number of the key, 0 = not by the MAC
+    int way;
+    uint32_t bytes;     // of all of it, from its PLCP header
+    uint32_t since;     // us
+    uint32_t due;       // us, its head is there, later: its end
+    uint32_t words, c;  // read, and their checksum
+} in;
+
+static void due_after(const uint8_t *b, uint32_t bytes) {  // that many, with the 2 before the PLCP header
+    int32_t left = bytes - 2 - LAG - REG16(MAC_RX_BYTES);
+    left = left > 0 ? left * 80 / bits_per_10us(b + 2) : 0;
+    in.due = cyw_time_us() + (left < LONGEST_US ? left : LONGEST_US);
+}
+
+static bool too_early(void) {
+    return (int32_t)(in.due - cyw_time_us()) > STAY;
+}
+
+static int hear(void) {  // one look
     static uint32_t w[ROOM / 4 + 1];
     const uint8_t *b = (const uint8_t *)w, *f = b + HEAD;
-    uint32_t s = REG16(MAC_RX_STATUS), t, i = 0, bytes, c = ~0u;
-    bool ours = false, asked = false, good, there = true;
-    int way = DROP;
-    if (skips) {
-        if (s & SIGNAL && cyw_time_us() - since < 25000)
+    uint32_t s = REG16(MAC_RX_STATUS), bytes;
+    bool good, there = true, answers = false;
+    if (in.is == SKIPPED) {
+        if (s & SIGNAL && cyw_time_us() - in.since < LONGEST_US)
             return NOTHING;
-        skips = false;
+        in.is = QUIET;
         mac_drop();
         return HEARD;
     }
-    if (!(s & SIGNAL))
-        return NOTHING;
-    t = cyw_time_us();
-    while ((s & (SIGNAL | HEADER)) == SIGNAL)
-        s = REG16(MAC_RX_STATUS);
-    if (!(s & SIGNAL))
-        return HEARD;
-    REG16(MAC_RX_TO) = BUFFER;
-    REG16(MAC_RX_MOST) = ROOM;
-    REG16(MAC_RX_QUEUE) = 0x40;
-    REG32(MAC_MEM_ADDR) = 0x02010000 | BUFFER / 2;  // goes on by itself with every word that is read
-    for (bool more = true;;) {
-        if (more)
-            more = REG16(MAC_RX_STATUS) & SIGNAL && cyw_time_us() - t < 25000;
-        if (way != DROP) {
-            if (more)
-                continue;
-            break;
-        }
-        bytes = REG16(MAC_RX_BYTES) + 2;
-        if (!more && (bytes < HEAD + 14 || bytes > ROOM)) {
-            mac_drop();
-            count.bad++;
+    if (in.is == QUIET) {
+        if (!(s & SIGNAL))
+            return NOTHING;
+        in = (typeof(in)){.since = cyw_time_us(), .way = READ, .c = ~0u};
+        while ((s & (SIGNAL | HEADER)) == SIGNAL)
+            s = REG16(MAC_RX_STATUS);
+        if (!(s & SIGNAL))
             return HEARD;
-        }
-        uint32_t end = more ? (bytes > 6 ? (bytes - 3) / 4 : 0) : (bytes + 3) / 4;  // the last are on their way
-        end = end > ROOM / 4 ? ROOM / 4 : end;
-        if (!asked && end > ASK)
-            end = ASK;
-        if (i == end && !more && asked)
-            break;
-        for (; i < end; i++) {
-            w[i] = REG32(MAC_MEM_DATA);
-            uint32_t k = bytes - 4 * i;
-            if (i >= HEAD / 4)
-                c = crc(c, w + i, k < 4 ? k : 4);
-        }
-        if (i == ASK && !asked) {
-            asked = true;
-            ours = wants_answer(f) && have_place();  // without room it must not be acknowledged, then it comes again
-            if (more && foreign(f, ours)) {
-                skips = true, since = t;
+        REG16(MAC_RX_TO) = BUFFER;
+        REG16(MAC_RX_MOST) = ROOM;
+        REG16(MAC_RX_QUEUE) = 0x40;
+        in.is = COMES;
+    } else if (!(s & SIGNAL))
+        in.ours = false;  // the end was missed, and with it the time for an answer
+    REG32(MAC_MEM_ADDR) = 0x02010000 | (BUFFER / 2 + in.words);  // goes on by itself with every word that is read
+    // From its end on 7 us are left for the answer, so nothing slow may be in here, as cyw_time_us()
+    uint32_t words = in.words, c = in.c, from = cyw_cycles(), gone = 0;
+    for (bool stays = false;;) {
+        bool more = REG16(MAC_RX_STATUS) & SIGNAL && cyw_cycles() - from < LONGEST_US * MHZ;
+        if (!more && !gone)
+            gone = cyw_cycles() | 1;
+        if (in.way == READ) {
+            bytes = REG16(MAC_RX_BYTES) + 2;
+            bool all = gone && ((in.timed && bytes >= in.bytes) || cyw_cycles() - gone > REST_US * MHZ);
+            if (all && (bytes < HEAD + 14 || bytes > ROOM)) {
+                in.is = QUIET;
+                mac_drop();
+                count.bad++;
                 return HEARD;
             }
-            if (ours)
+            uint32_t end = all ? (bytes + 3) / 4 : bytes > 6 ? (bytes - 3) / 4 : 0;  // the last are on their way
+            end = end > ROOM / 4 ? ROOM / 4 : end;
+            if (!in.asked && end > ASK)
+                end = ASK;
+            if (words == end && all && in.asked)
+                break;
+            for (; words < end; words++) {
+                uint32_t k = bytes - 4 * words;
+                w[words] = REG32(MAC_MEM_DATA);
+                if (words >= HEAD / 4)
+                    c = crc(c, w + words, k < 4 ? k : 4);
+            }
+        } else if (!more)
+            break;
+        if (words >= HEAD / 4 && !in.timed) {
+            in.timed = true;
+            in.bytes = HEAD + length(b + 2);
+            due_after(b, 4 * ASK + 3);
+        }
+        if (words == ASK && !in.asked) {
+            in.asked = true, stays = false;
+            in.ours = wants_answer(f) && have_place();  // without room it must not be acknowledged, then it comes again
+            if (more && foreign(f, in.ours)) {
+                in.is = SKIPPED;
+                return HEARD;
+            }
+            if (in.ours)
                 load_answer(b);
-            if (HEAD + length(b + 2) > ROOM)
-                way = long_one(b, ours);
-            if (way == OPEN)
+            due_after(b, in.bytes);
+            in.way = way_of(b, in.bytes, in.ours);
+            if (in.way == OPEN) {
+                in.opened = key_number;
                 cyw_ccmp_go_on(aes_key, mac_is_ofdm(b + 2), next, sizeof *next);
-            else if (way == CHECK)
+            } else if (in.way == CHECK)
                 cyw_rx_go_on(next, sizeof *next);
         }
+        if (more && in.timed && !stays) {
+            if (too_early()) {
+                in.words = words, in.c = c;
+                return PART;
+            }
+            stays = true;
+        }
     }
-    if (way == DROP) {
+    in.is = QUIET;
+    if (in.way == READ) {
         good = c == GOOD;
-        if (good && ours)
+        if (good && in.ours) {
             REG16(MAC_TX_CONTROL) = ANSWER;
+            answers = mac_begins(100);
+        }
     } else {
         // If it is good but does not come, it was answered all the same. TCP asks for it again
-        good = way == OPEN ? cyw_ccmp_end(ANSWER) : (cyw_rx_end(), true);
-        for (t = cyw_time_us(); !(there = cyw_rx_there()) && cyw_time_us() - t < 60;) {
+        good = in.way == OPEN ? cyw_ccmp_end(in.ours ? ANSWER : 0) : (cyw_rx_end(), true);
+        answers = mac_sends();  // now, as it can be over before the frame is there
+        for (uint32_t t = cyw_time_us(); !(there = cyw_rx_there()) && cyw_time_us() - t < 60;) {
         }
-        if (way == OPEN)
+        if (in.way == OPEN)
             cyw_ccmp_stop();
-        f = next->data, bytes = HEAD + length(b + 2);
+        f = next->data, bytes = in.bytes;
     }
     int8_t dbm = REG16(MAC_RX_RSSI);
     mac_drop();
@@ -267,23 +330,24 @@ static int hear(void) {
         count.missing++;
         return HEARD;
     }
-    if (way == CHECK)
+    if (in.way == CHECK)
         good = crc(~0u, (const uint32_t *)f, bytes - HEAD) == GOOD;
     if (!good) {
         count.bad++;
         return HEARD;
     }
     count.good++;
-    if (ours && mac_on_air(100, 15000))
-        count.acknowledged++;
-    return give(f, bytes - HEAD - 4, ours, way == OPEN ? key_number : 0, dbm);
+    count.acknowledged += answers;
+    for (uint32_t t = cyw_time_us(); mac_sends() && cyw_time_us() - t < 1000;) {
+    }
+    return give(f, bytes - HEAD - 4, in.ours, in.opened, dbm);
 }
 
 // ---- sending -----------------------------------------------------------------------------------
 
 // Frames wait in the sample memory, and turn() sends them one after the other. It can run in an interrupt
 typedef struct {
-    uint32_t start[2];  // the PLCP header and the frame control, which change from try to try
+    uint32_t start[3];  // the PLCP header, the frame control and the duration, which change from try to try
     uint16_t key[8];
     uint16_t bytes;     // of the frame, without its checksum
     bool hidden, fast, group;
@@ -292,7 +356,7 @@ static waiting_t waiting[PLACES];
 static volatile uint32_t waiting_in, waiting_out;
 static enum { NEXT, CHANNEL, ON_AIR, ANSWER_COMES } step;  // what the first of them waits for
 static uint32_t tries, began;  // began: the work on this frame, us
-static uint32_t ends;          // when it is over on air, us
+static uint32_t ends, patience;  // when it is over on air, and how long its answer may take to begin, us
 
 enum { TRIES = 8, LIFE_US = 500000 };  // after so many, or so long without a free channel, a frame is given up
 
@@ -316,7 +380,7 @@ bool mac_send(const uint8_t *f, uint32_t bytes, bool fast) {
     waiting_t *w = &waiting[waiting_in % PLACES];
     *w = (waiting_t){.bytes = bytes, .hidden = f[1] & HIDDEN, .fast = fast, .group = f[4] & 1};
     memcpy(w->key, aes_key, sizeof w->key);
-    memcpy((uint8_t *)w->start + 6, f, 2);
+    memcpy((uint8_t *)w->start + 6, f, 6);
     for (uint32_t at = 2; at < bytes; at += 4) {  // the interrupt writes there too, but only between two words
         uint32_t v = 0;
         memcpy(&v, f + at, bytes - at < 4 ? bytes - at : 4);
@@ -354,6 +418,8 @@ static void go(waiting_t *w) {
     plcp(p, w->bytes, r);
     if (tries > 1)
         p[7] |= AGAIN;
+    uint32_t us = w->group ? 0 : answer_us(answer_rate(r.ofdm, r.mbit));
+    p[8] = us, p[9] = us >> 8;
     mac_put(at, w->start, sizeof w->start);
     if (w->hidden)
         cyw_ccmp_send(w->key, r.ofdm);
@@ -362,6 +428,7 @@ static void go(waiting_t *w) {
     if (mac_begins(20)) {
         count.sent++;
         ends = cyw_time_us() + air_us(w->bytes, r);
+        patience = r.ofdm ? 80 : 250;  // the answer begins after 10 us, and is seen after 20 more, or 144
         step = ON_AIR;
         return;
     }
@@ -390,10 +457,12 @@ static void turn(void) {
         return;
     }
     int what = hear();
+    if (what == PART)
+        return;
     if (step == ANSWER_COMES) {
         if (what == ACK)
             over(tries);
-        else if (cyw_time_us() - ends > 250)  // it begins 10 us later, and is seen after 144 more
+        else if (cyw_time_us() - ends > patience)
             once_more();
         return;
     }
@@ -417,6 +486,9 @@ CYW_CALL(int, tune, uint32_t channel) {  // 1 to 13
     cyw_ccmp_stop();
     int e = cyw_radio_tune(2407 + 5 * channel);
     mac_drop();
+    if (in.is == COMES && in.way != READ)
+        cyw_rx_start();  // without its end
+    in.is = QUIET;
     return e < 0 ? e : CYW_OK;
 }
 
@@ -440,8 +512,10 @@ CYW_CALL(void, slot, bool is_short) {  // as the access point says: 9 or 20 us
     REG16(MAC_EIFS) = (is_short ? 20 : 42) * 8;  // 28 or 50 us between frames
 }
 
-CYW_CALL(void, join, const uint8_t address[6]) {  // from now on only this access point; zeros: all
+// From now on only this access point; zeros: all. rates: those that it wants everybody to know, see `basic`
+CYW_CALL(void, join, const uint8_t address[6], uint32_t rates) {
     memcpy(home, address, 6);
+    basic = rates;
     key_number = 0;
 }
 

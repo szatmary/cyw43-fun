@@ -118,6 +118,12 @@ With the firmware it is 8 sockets without TLS, or 2 TLS connections with 2 socke
   in between, 1 and 2 us were bad and 3, 4, 6, 8 and 12 us good. The length of the frame made no difference, and no
   register shows it. `cyw_ccmp_send()` waits for 5 us.
 
+### Reservations of others are not why our frames get lost
+
+Each frame says for how long the channel stays reserved after it. We do not look at that. Counted on channel 11, for RTS and CTS of the right
+length, 7 transfers of 1 MB: of the tries inside a reservation of others 29 % were not acknowledged (712 of 2421), of those outside 25 %
+(800 of 3207). Respecting them would save at most 7 % of the failed tries, and take away nearly half of the time to send. So we do not.
+
 ### A choice of the rate that was not worth it
 
 Tried: the sender counts which tries are acknowledged and takes the rate with the least time on air for a frame, with the repeats. Each 16th
@@ -142,7 +148,8 @@ stays. Acknowledged at the first try, board a on channel 6, -53 dBm:
 - So 10 dBm is too much for 48 and 54 Mb/s. With less, the higher rates work on a good channel: the 421 and 374 ms above came with 54 Mb/s.
 - On board b about half of the frames at 36 Mb/s got lost and nearly all at 48 and 54, at a similar signal. Whether that is the board,
   its place or the channel is not known.
-- TCP acknowledgements, about 90 bytes, got lost at 48 and 54 Mb/s at each power: 10 of 332 were acknowledged. Cause not known.
+- TCP acknowledgements, about 90 bytes, got lost at 48 and 54 Mb/s at each power: 10 of 332 were acknowledged. Without encryption, from board
+  to board, 80 to 87 of 100 arrived. So it has to do with the encryption or the access point; the cause is not known.
 
 ### Measured
 
@@ -258,9 +265,9 @@ acknowledgement, whatever the rate. With 1460 bytes of data in a frame of 1552:
 | transmissions to send 1 MB | **834 to 935 (measured)**; 719 segments are the least | not known: the firmware's counters were not read |
 | received twice, as our answer got lost | **about 2 % (measured)**, 175 of 9614 | not known |
 | TCP acknowledgements to receive 1 MB | **600 to 642 transmissions (measured)**. 360 would do | the same lwIP, so probably as many |
-| CPU of the chip, for the radio alone | **13 to 16 % with little traffic, 27 to 34 % while receiving 1 MB, 23 to 28 % while sending (measured)**, the last since the interrupt sends too | not measured. The PSM acknowledges by itself |
+| CPU of the chip, for the radio alone | **11 % with little traffic, 32 to 35 % while receiving 1 MB, 30 to 32 % while sending (measured)**, on a full channel. 15, 45 to 49 and 34 to 37 % on the same board in turns when the CPU waited for each frame | not measured. The PSM acknowledges by itself |
 | CPU and receiver asleep between beacons | no, neither | yes: the version with it switches power saving on with a wake time of 200 ms after the last packet |
-| AES | hardware for all that is sent and for received frames above 512 bytes, else software | hardware |
+| AES | hardware for all that is sent and for received frames to us, software for those to everybody | hardware |
 | aggregation | none | yes, if the access point has 802.11n |
 | slow rates for a weak link | 24, 6, 1 Mb/s, always from the top | follows the link |
 
@@ -290,9 +297,8 @@ calibration, and telling the access point. The time to turn the radio on is not 
 time of the CPU. What limits it:
 
 - It is not a unit for memory to memory, so TLS cannot use it.
-- Received frames must go to RAM by DMA, and ours do that only above 512 bytes. Whether shorter ones can is open.
-  **The experiment:** pass encrypted frames of 100 to 500 bytes to `cyw_ccmp_go_on()` and count how many arrive with `MAC_CRYPTO_WRONG`
-  clear. The time is short: it must be called after 54 bytes have arrived and before the end.
+- Received frames must go to RAM by DMA. It has to begin after 54 bytes and before the end of the frame. That works for all packets
+  of TCP/IP: of 1513 frames, most of about 100 bytes, 1511 were good, none was missing.
 - It checks neither repeated numbers nor makes new ones. `ccmp.c` does.
 - It knows a header of 24 bytes only. The two more of QoS, and so 802.11n, need another setting, which is not known.
 

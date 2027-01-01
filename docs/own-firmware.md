@@ -69,11 +69,16 @@ ROM of the chip, whose functions for radio, AES and SHA-1 we call, and one table
 | | does | rules |
 |---|---|---|
 | **interrupt**, each 10 us | `mac_poll()`: takes frames, acknowledges them, sends | never waits for the main loop. Is there memory for a frame? Else it is not acknowledged, and comes again |
-| **main loop** | everything else: opening frames, TCP/IP, TLS, joining | may take long. A round took up to 270 ms, and the radio goes on meanwhile |
+| **main loop** | everything else: opening frames, TCP/IP, TLS, joining | may take long. A round took up to 270 ms with TLS, and the radio goes on meanwhile |
 
 The time limit comes from Wi-Fi: an acknowledgement must begin 10 us after the end of a frame. The CPU prepares it while the
-frame is still on air. The longest time between two looks fell from 21 to 10 us (measured) since the DMA writes straight
-into the packets.
+frame is still on air. A look does not wait for a frame: it reads what has come, works out when the head or the end is due, and returns. Only
+for the last 20 us it stays. So the main loop goes on while a frame is on air, and the longest time between two looks is 10 to 12 us (measured).
+
+**What needs its checksum from the CPU is answered about 5 us late** (measured). The MAC gives the last 40 or so bytes of a frame at
+24 Mb/s only in the 10 us after the signal has gone. Then the CPU knows the checksum 12 us after the end, but the transmitter must be told
+within 7. So 4 to 17 % of these answers never got on air, as somebody else had begun. Encrypted frames for us do not wait for it: the MAC has
+checked their proof in time. What is left are RTS and the frames of joining.
 
 They exchange only addresses of blocks in a queue, and counters with one writer each.
 
@@ -82,9 +87,10 @@ They exchange only addresses of blocks in a queue, and counters with one writer 
 1. The interrupt sees a frame and reads its first 24 bytes. Is it for somebody else, or is there no block? Then it does not care for it.
 2. It loads the acknowledgement into the transmitter. The answer to RTS is CTS: an access point on a full channel asks with RTS
    before it sends.
-3. **More than 512 bytes:** the block goes into the descriptor of the DMA. The MAC decrypts the frame on its way, and the DMA writes
+3. **Encrypted and for us:** the block goes into the descriptor of the DMA. The MAC decrypts the frame on its way, and the DMA writes
    it into the block. The MAC tells if it is genuine, and only then the acknowledgement goes out.
-   **Up to 512 bytes:** the CPU reads the frame word by word into a block, and the main loop decrypts it there in software.
+   **All others:** the CPU reads the frame word by word and checks it. Frames to everybody are decrypted by the main loop. If they are longer
+   than 512 bytes, the DMA brings them too.
 4. The address of the block goes into the queue. The interrupt is done with it.
 5. The main loop checks the number of the packet (none may come twice), turns the Wi-Fi header into an Ethernet header in place, and
    calls `tip_input()`.
@@ -103,7 +109,10 @@ acknowledgement got lost is noticed by its number and dropped.
    block must stay for a repeat by TCP. The main loop goes on at once. If all 8 are full, TCP tries again later.
 4. The interrupt works the places off: wait until the channel is free and a random time is over, send, wait for the acknowledgement, and
    repeat without one. The MAC encrypts on the way out.
-5. A frame is given up after 8 times on air or 0.5 s. The first four are at 24 Mb/s, two at 6, two at 1. Waiting for a free channel is
+5. Each try says in its header how long its answer takes, 44 us at 24 Mb/s, so that the others keep quiet for no longer. The answer comes at
+   the fastest rate that all must know and that is not above ours: what the beacon says, and if it says nothing about OFDM 6, 12 and 24 Mb/s.
+   Ours follow the same rule.
+6. A frame is given up after 8 times on air or 0.5 s. The first four are at 24 Mb/s, two at 6, two at 1. Waiting for a free channel is
    not counted as a try.
 
 Each place keeps the key with which it got its number, so new keys cannot be used with an old number.
@@ -154,8 +163,8 @@ The other way there is no signal: the interrupt each 10 us wakes the chip, and i
 
 | | by | |
 |---|---|---|
-| Wi-Fi, all that is sent, and received frames above 512 bytes | MAC | no time of the CPU |
-| Wi-Fi, short received frames | CPU, AES of the ROM | about 125 us for a TCP acknowledgement (calculated) |
+| Wi-Fi, all that is sent, and received frames for us | MAC | no time of the CPU. Of 1513 frames up to 512 bytes, most of them TCP acknowledgements, it opened 1511 |
+| Wi-Fi, frames to everybody | CPU, AES of the ROM | 171 us for 88 bytes: 124 for ten blocks of AES, 18 for the bytes, and about 29 for the looks in between (measured) |
 | Wi-Fi, frames to everybody in mixed WPA/WPA2 networks | CPU, TKIP | only for reading |
 | keys of the network | CPU, SHA-1 and AES of the ROM | joining, and new group keys |
 | TLS | CPU | the AES of the MAC only works on frames |
@@ -198,7 +207,9 @@ firmware.
 | layer | | state |
 |---|---|---|
 | radio | start, channel, receive, send at 1, 6, 24 Mb/s | board |
+| | time that we reserve, and the rate of our answers | board: as the standard says, before it was 314 us for each frame instead of 44. Fewer repeats are not proved: 937 transmissions for 1 MB before, 917 now, which is within the scatter |
 | | answer to RTS | board: 400 of 400 datagrams on a full channel, 46 of 200 before |
+| | AES of the MAC for short frames | board: with it 2, 0, 1 and 0 frames for each MB sent came twice, before 22, 27, 77 and 41. Likely because our answers are now in time |
 | | queue for sending | board. No gain in speed proved |
 | | DMA straight into the block | board: 1 MB and UDP in both directions at home, no frame missing |
 | | choice of the rate | tried, no gain, not built in: 24 Mb/s stays, see [the numbers](net-without-firmware.md#a-choice-of-the-rate-that-was-not-worth-it) |
@@ -206,8 +217,8 @@ firmware.
 | | temperature, power saving | missing |
 | joining | WPA2, mixed WPA/WPA2, in the chip, coming back | board: after 2 and 12 s without the access point, and the Pico did nothing |
 | | new keys for the frames to everybody, and for ours | board: 44 and 27 new keys, one each second, all answered |
+| main loop | a round should be short | board: at most 2 to 6 ms in all runs without TLS, up to 190 ms before. The CPU had waited in the interrupt for each frame. With TLS only measured without this change: up to 270 ms in 12 transfers and handshakes. The two over 100 ms, 205 and 270 ms, were spent in `link_round()`, which goes on until no received frame is left, and not in TLS. A handshake alone makes rounds of up to 71 ms |
 | | WPA3, open networks, roaming | missing |
-| main loop | a round should be short | open: up to 134 ms were measured at home without TLS, 114 of them in the interrupt. With TLS up to 270 ms in one run of 12 transfers and handshakes; the two over 100 ms, 205 and 270 ms, were spent in `link_round()`, which goes on until no received frame is left, and not in TLS. A handshake alone makes rounds of up to 71 ms |
 | pool | received packets and data to send | board: all blocks came back. Never without a free one |
 | | TLS records of 16 KB | PC: random tests. Board: one connection, and two at once with 300 KB each way. Three or more at once: PC only |
 | TCP/IP | TCP, UDP, DHCP, DNS, ping | board: all with the pool, DNS before it. 1 MB at 195 to 410 KB/s each way, depending on the channel, with lwIP 190 to 290 in one run |
@@ -221,13 +232,16 @@ firmware.
 
 ## Next, from the bottom up
 
-1. Less time in the interrupt, which makes a round of the main loop long. The time on air that we reserve, and that others reserve.
-2. Sleep between beacons. The receiver takes nearly all of the power that the chip needs while it waits (measured), not the look each 10 us.
-3. More clients of the HTTP server than sockets. Then MQTT on all of this.
-4. Calibration with the temperature.
-5. Later: 802.11n, an interrupt for each frame and not each 10 us, then sleep of the chip between frames.
+1. Sleep between beacons, as the receiver takes nearly all the power.
+   A program for the small processor in the MAC that wakes the CPU when a frame begins comes later. Tried: its interrupt is on line 2, answered
+   after 0.3 to 0.5 us on average and 2.7 at most (measured twice, all of 3985). With it a look each 100 us is enough while nothing happens, and the
+   CPU share in quiet falls from 10 or 11 to 7 or 8 %. While 1 MB goes through nothing changes (29 to 35 %), nor do speed and repeats
+   (three rounds in turns). So it is not built in.
+2. More clients of the HTTP server than sockets. Then MQTT on all of this.
+3. Calibration with the temperature.
+4. Later: 802.11n, an interrupt for each frame and not each 10 us, then sleep of the chip between frames.
 
-The reasons for 1, 2, 4 and 5 are in [stock-gaps.md](stock-gaps.md).
+The reasons for 1, 3 and 4 are in [stock-gaps.md](stock-gaps.md).
 
 ### To do: roots that can be changed in the field
 
