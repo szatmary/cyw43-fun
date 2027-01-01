@@ -52,6 +52,13 @@ All network and Bluetooth protocol code runs in the chip. The Pico has only the 
 
 `tests/mqtt_native.py` tests the engine on the PC.
 
+### More clients than sockets
+
+While no socket is free, the chip ignores requests for a connection (`net_room()`), and does not reset them. The other
+side asks again by itself and gets in when a socket is free. It does not do so for ever: macOS got in after 3 and 6 s
+without room, and gave up after 11 to 14 s. So a server has to be done with its clients faster than that, also when lost
+frames slow it down.
+
 ### Size of the send ring
 
 The send ring limits how much is on its way. 4096 bytes are less than three full segments, too few for the three

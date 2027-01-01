@@ -71,6 +71,8 @@ static inline uint32_t ntohl(uint32_t v) { return __builtin_bswap32(v); }
 
 int cyw_socket(int domain, int type, int protocol);
 int cyw_bind(int fd, const struct sockaddr *address, socklen_t bytes);
+// Each connection needs a socket, also before accept(). While none is free, new ones get no answer and the other side
+// asks again, but not for ever: macOS gives up after about 11 s
 int cyw_listen(int fd, int backlog);
 int cyw_accept(int fd, struct sockaddr *address, socklen_t *bytes);
 int cyw_connect(int fd, const struct sockaddr *address, socklen_t bytes);
