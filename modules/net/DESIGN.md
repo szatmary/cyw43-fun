@@ -29,6 +29,8 @@ All network and Bluetooth protocol code runs in the chip. The Pico has only the 
 
 - The chip takes **all** IPv4 and ARP frames in `cyw_wifi_on_packet()`, which runs in an interrupt: it only copies
   the frame into a pbuf. `cyw_loop()` does the protocol work.
+- Of two ARP answers for one address within a second the first one counts, as in Linux; lwIP would take the last. In the
+  network of the tests a second device has the gateway's address: after joining, everything went to it for 5 s.
 - Each socket has a receive and a send ring in chip RAM. Each index has one writer. TCP sends straight from the send
   ring (`tcp_write()` without copy); bytes leave the ring when the peer acknowledges them. The receive window is the
   free room of the receive ring, so a slow Pico slows the sender down and nothing is dropped.
