@@ -232,9 +232,13 @@ firmware.
 
 ## Next, from the bottom up
 
-1. A program for the small processor in the MAC that wakes the CPU when a frame begins.
+1. Sleep between beacons, as the receiver takes nearly all the power.
+   A program for the small processor in the MAC that wakes the CPU when a frame begins comes later. Tried: its interrupt is on line 2, answered
+   after 0.3 to 0.5 us on average and 2.7 at most (measured twice, all of 3985). With it a look each 100 us is enough while nothing happens, and the
+   CPU share in quiet falls from 10 or 11 to 7 or 8 %. While 1 MB goes through nothing changes (29 to 35 %), nor do speed and repeats
+   (three rounds in turns). So it is not built in.
 2. More clients of the HTTP server than sockets. Then MQTT on all of this.
-3. Sleep between beacons, calibration with the temperature.
+3. Calibration with the temperature.
 4. Later: 802.11n, an interrupt for each frame and not each 10 us, then sleep of the chip between frames.
 
 The reasons for 1, 3 and 4 are in [stock-gaps.md](stock-gaps.md).
