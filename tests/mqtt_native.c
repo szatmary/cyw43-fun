@@ -97,7 +97,7 @@ static struct {
     const uint8_t *from;  // NULL = own
     uint8_t own;
 } held[HELD];
-static uint32_t held_count;
+static uint32_t held_count, held_most = HELD;
 
 static void take_pieces(void) {
     for (;;) {
@@ -105,8 +105,8 @@ static void take_pieces(void) {
         uint32_t n = p.bytes;
         if (n > tx_chunk)
             n = tx_chunk;
-        if (n > HELD - held_count)
-            n = HELD - held_count;
+        if (n > held_most - held_count)
+            n = held_most - held_count;
         for (uint32_t i = 0; i < n; i++) {
             held[held_count].from = p.copy ? NULL : p.data + i;
             held[held_count++].own = p.data[i];
@@ -245,7 +245,7 @@ static void run(int port, uint32_t start) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     signal(SIGPIPE, SIG_IGN);
     fcntl(0, F_SETFL, O_NONBLOCK);
-    while (!ended || bytes) {
+    while (!ended) {  // at the end of stdin
         ssize_t n = read(0, text + bytes, sizeof text - 1 - bytes);
         ended |= !n;
         bytes += n > 0 ? n : 0;
@@ -257,6 +257,7 @@ static void run(int port, uint32_t start) {
             if (command(text, port, start)) {
                 bytes -= end + 1 - text;
                 memmove(text, end + 1, bytes);
+                ended = false;
             } else {
                 *end = '\n';
                 idle = true;
@@ -298,12 +299,13 @@ static uint32_t dice(uint32_t n) {
 static uint32_t make_packet(uint8_t *to, bool first) {
     uint8_t *p = to;
     if (!c.connected) {
-        if (!first || !c.greeted || held_count)
+        if (!first || !c.greeted || c.own_left || held_count)
             return 0;
         memcpy(p, (uint8_t[]){0x20, 2, 0, 0}, 4);
         return 4;
     }
-    bool sends = c.own_left || c.topic_left || c.after_left || c.data_left;
+    bool is_ours = c.head[0] >> 4 != MQTT_PUBACK && c.head[0] >> 4 != MQTT_PINGREQ;  // has a number of ours
+    bool sends = is_ours && (c.own_left || c.topic_left || c.after_left || c.data_left);
     int i = dice(MQTT_INFLIGHT);
     if (first && i < c.slots_sent - sends && !c.slots[i].answered) {
         mqtt_slot_t s = c.slots[i];
@@ -390,6 +392,7 @@ static void fuzz(uint32_t seed, int rounds) {
         rx_size = 512u << dice(4);
         tx_size = 512u << dice(4);
         tx_chunk = dice(2) ? 1 + dice(5) : 65536;
+        held_most = dice(2) ? 1 + dice(200) : HELD;
         rx = malloc(rx_size);
         tx = malloc(tx_size);
         mqtt_options_t o = {.persistent = dice(2), .keep_alive_s = dice(2) ? 1 + dice(60) : 0};

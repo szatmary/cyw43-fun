@@ -39,7 +39,8 @@ option `CYW_NET_HTTP`. Without the option nothing of it is in the program. On th
 - The rings have records instead of raw MQTT (`mqtt_record.h`). Topic and data go to TCP straight from the send ring.
 - A message with QoS 1 stays in the send ring until the broker's PUBACK, and is sent again after `mqtt_reconnect()`.
   The engine does not reconnect on its own.
-- A received message with QoS 1 is acknowledged when the Pico has read it, so nothing is lost if the Pico fails before.
+- A received message with QoS 1 is acknowledged when the Pico has read it. If the Pico fails before, the broker
+  sends it again to a `persistent` client.
 - Messages that do not fit in a ring: sending fails with `EMSGSIZE`. Received ones are skipped and acknowledged, or the
   broker would send them again forever; the Pico gets topic, length and `EMSGSIZE`.
 
