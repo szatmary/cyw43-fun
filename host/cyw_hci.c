@@ -9,7 +9,12 @@
 #ifndef CYW43_RESOURCE_ATTRIBUTE
 #define CYW43_RESOURCE_ATTRIBUTE
 #endif
+#ifdef CYW_BT_IMAGE_IN_DRIVER  // pico_cyw43_driver always brings the image along
+extern const unsigned char cyw43_btfw_43439[];
+extern const unsigned int cyw43_btfw_43439_len;
+#else
 #include "cyw43_btfw_43439.h"
+#endif
 
 enum {
     RING = 0x1000,
@@ -70,6 +75,8 @@ static void download(void) {
 }
 
 static int start(uint32_t buffer) {
+    if (!buffer)
+        buffer = cyw_r32(CC_BT_BUFFER);  // from the Wi-Fi firmware
     if (cyw_bt_owner == CYW_BT_FIRMWARE && buffer == base)
         return CYW_OK;
     if (cyw_bt_owner != CYW_BT_FREE)

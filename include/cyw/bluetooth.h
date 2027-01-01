@@ -1,6 +1,6 @@
 // Runs the vendor Bluetooth firmware on the Bluetooth CPU, with an optional program on the Wi-Fi
 // CPU. Link cyw_bluetooth for raw HCI packets or cyw_btstack for BTstack. The firmware is taken
-// from your pico-sdk. Wi-Fi is not available.
+// from your pico-sdk. Wi-Fi is available only with cyw_wifi_bt.
 #pragma once
 #include "cyw/host.h"
 #ifdef __cplusplus
@@ -10,7 +10,8 @@ enum { CYW_HCI_COMMAND = 1, CYW_HCI_ACL = 2, CYW_HCI_SCO = 3, CYW_HCI_EVENT = 4 
 
 // Starts the firmware in about 0.35 s. `buffer` is the address of a packet buffer of CYW_HCI_BYTES
 // in Wi-Fi RAM. Reserve it in the chip program with CYW_HCI_BUFFER(name), pass program_name, and
-// call this after cyw_run(). Without a chip program, any address can be used.
+// call this after cyw_run(). Without a chip program, any address can be used. With cyw_wifi_bt
+// `buffer` is 0: the Wi-Fi firmware has one, call this after cyw_run().
 int cyw_bt_firmware(uint32_t buffer);
 int cyw_hci_send(uint8_t type, const void *packet, size_t len);  // waits up to 0.1 s for buffer space
 int cyw_hci_recv(uint8_t *type, void *packet,

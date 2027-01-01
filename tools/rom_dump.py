@@ -50,6 +50,20 @@ def read_rom(c, progress=lambda done: None):
     return report, rom
 
 
+def read_board(port):
+    """-> report, ROM of the board at this port"""
+    sys.path.insert(0, str(ROOT / "python"))
+    from cyw import Chip
+
+    c = Chip(port)
+    c.up()
+    try:
+        return read_rom(c, lambda n: print(f"\r{n // 1024} of {SIZE // 1024} KB", end="", file=sys.stderr, flush=True))
+    finally:
+        print(file=sys.stderr)
+        c.down()
+
+
 def differences(a, b):
     """[(from, to)] address ranges, whole blocks"""
     if (a["start"], a["block"], len(a["crc32"])) != (b["start"], b["block"], len(b["crc32"])):
@@ -99,16 +113,7 @@ def main():
     if a.dump and ROOT in a.dump.resolve().parents:
         p.error("--dump: the ROM belongs to the vendor, choose a file outside of this repository")
 
-    sys.path.insert(0, str(ROOT / "python"))
-    from cyw import Chip
-
-    c = Chip(a.port)
-    c.up()
-    try:
-        report, rom = read_rom(c, lambda n: print(f"\r{n // 1024} of {SIZE // 1024} KB", end="", flush=True))
-    finally:
-        print()
-        c.down()
+    report, rom = read_board(a.port)
     a.report.write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
     missing = report["crc32"].count(None)
     print(f"chip {report['chip']} revision {report['revision']}, ROM {report['sha256'][:16]}, report in {a.report}")

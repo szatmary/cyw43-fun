@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: MIT
+// BSD sockets whose TCP/IP stack (lwIP) runs in the Wi-Fi chip, next to its firmware. The Pico has no
+// network stack: it moves bytes to and from ring buffers in the chip.
+//
+// Functions return -1 and set errno on failure, as in POSIX. Call them from one core and not from
+// interrupts. Nothing runs in the background on the Pico; blocking calls poll the chip.
+#pragma once
+#include <errno.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <sys/time.h>  // struct timeval
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// ---- Network ------------------------------------------------------------------------------------
+
+// Starts the chip and the stack. Returns 0, or an error of cyw_err_t (cyw_strerror() has its text).
+int cyw_net_start(void);
+// Joins a network and waits for an address from DHCP. password NULL or "" = open network.
+// Tries again until the time is over, except with a wrong password.
+// 0, or -1 with errno EACCES (wrong password), ENOENT (no such network), ETIMEDOUT
+int cyw_net_join(const char *ssid, const char *password, uint32_t timeout_ms);
+void cyw_net_leave(void);
+
+typedef struct {
+    uint32_t ip, mask, gateway, dns;  // network byte order
+    uint8_t mac[6];
+    bool up;  // joined, and there is an address
+} cyw_net_info_t;
+int cyw_net_info(cyw_net_info_t *info);
+// A fixed address instead of DHCP, in network byte order. ip 0 = DHCP again. Call it before cyw_net_join()
+int cyw_net_static(uint32_t ip, uint32_t mask, uint32_t gateway, uint32_t dns);
+
+// ---- Sockets ------------------------------------------------------------------------------------
+
+enum { AF_UNSPEC = 0, AF_INET = 2 };
+enum { SOCK_STREAM = 1, SOCK_DGRAM = 2 };
+enum { IPPROTO_IP = 0, IPPROTO_TCP = 6, IPPROTO_UDP = 17 };
+enum { SOL_SOCKET = 0xfff };
+enum { SO_REUSEADDR = 4, SO_KEEPALIVE = 8, SO_BROADCAST = 0x20, SO_SNDTIMEO = 0x1005, SO_RCVTIMEO = 0x1006,
+       SO_ERROR = 0x1007 };
+enum { TCP_NODELAY = 1 };
+enum { SHUT_RD, SHUT_WR, SHUT_RDWR };
+enum { MSG_PEEK = 1, MSG_DONTWAIT = 8 };
+#define INADDR_ANY       0u
+#define INADDR_BROADCAST 0xffffffffu
+#define INET_ADDRSTRLEN  16
+
+typedef uint32_t socklen_t;
+typedef uint16_t in_port_t;
+typedef uint32_t in_addr_t;
+typedef uint16_t sa_family_t;
+struct in_addr { in_addr_t s_addr; };
+struct sockaddr { sa_family_t sa_family; char sa_data[14]; };
+struct sockaddr_in {
+    sa_family_t sin_family;
+    in_port_t sin_port;       // network byte order
+    struct in_addr sin_addr;
+    char sin_zero[8];
+};
+struct pollfd { int fd; short events, revents; };
+enum { POLLIN = 1, POLLOUT = 4, POLLERR = 8, POLLHUP = 16, POLLNVAL = 32 };
+
+static inline uint16_t htons(uint16_t v) { return __builtin_bswap16(v); }
+static inline uint16_t ntohs(uint16_t v) { return __builtin_bswap16(v); }
+static inline uint32_t htonl(uint32_t v) { return __builtin_bswap32(v); }
+static inline uint32_t ntohl(uint32_t v) { return __builtin_bswap32(v); }
+
+int cyw_socket(int domain, int type, int protocol);
+int cyw_bind(int fd, const struct sockaddr *address, socklen_t bytes);
+int cyw_listen(int fd, int backlog);
+int cyw_accept(int fd, struct sockaddr *address, socklen_t *bytes);
+int cyw_connect(int fd, const struct sockaddr *address, socklen_t bytes);
+int cyw_send(int fd, const void *data, size_t bytes, int flags);
+int cyw_recv(int fd, void *data, size_t bytes, int flags);  // 0 = the other side has ended
+int cyw_sendto(int fd, const void *data, size_t bytes, int flags, const struct sockaddr *to, socklen_t to_bytes);
+int cyw_recvfrom(int fd, void *data, size_t bytes, int flags, struct sockaddr *from, socklen_t *from_bytes);
+int cyw_shutdown(int fd, int how);
+int cyw_closesocket(int fd);
+int cyw_setsockopt(int fd, int level, int option, const void *value, socklen_t bytes);  // timeouts: struct timeval
+int cyw_getsockopt(int fd, int level, int option, void *value, socklen_t *bytes);
+int cyw_getsockname(int fd, struct sockaddr *address, socklen_t *bytes);
+int cyw_getpeername(int fd, struct sockaddr *address, socklen_t *bytes);
+int cyw_nonblock(int fd, bool on);  // in place of fcntl(fd, F_SETFL, O_NONBLOCK)
+int cyw_poll(struct pollfd *fds, uint32_t count, int timeout_ms);
+// IPv4 address of a name, in network byte order. errno ENOENT = no such name
+int cyw_resolve(const char *name, uint32_t *address);
+int inet_pton(int family, const char *text, void *address);
+const char *inet_ntop(int family, const void *address, char *text, socklen_t bytes);
+
+// The POSIX names, unless CYW_NET_NO_POSIX_NAMES is defined. Functions and not macros, which would also replace
+// members of other structures, such as poll() in pico/async_context.h
+#ifndef CYW_NET_NO_POSIX_NAMES
+static inline int socket(int domain, int type, int protocol) {
+    return cyw_socket(domain, type, protocol);
+}
+static inline int bind(int fd, const struct sockaddr *address, socklen_t bytes) {
+    return cyw_bind(fd, address, bytes);
+}
+static inline int listen(int fd, int backlog) {
+    return cyw_listen(fd, backlog);
+}
+static inline int accept(int fd, struct sockaddr *address, socklen_t *bytes) {
+    return cyw_accept(fd, address, bytes);
+}
+static inline int connect(int fd, const struct sockaddr *address, socklen_t bytes) {
+    return cyw_connect(fd, address, bytes);
+}
+static inline int send(int fd, const void *data, size_t bytes, int flags) {
+    return cyw_send(fd, data, bytes, flags);
+}
+static inline int recv(int fd, void *data, size_t bytes, int flags) {
+    return cyw_recv(fd, data, bytes, flags);
+}
+static inline int sendto(int fd, const void *data, size_t bytes, int flags, const struct sockaddr *to,
+                         socklen_t to_bytes) {
+    return cyw_sendto(fd, data, bytes, flags, to, to_bytes);
+}
+static inline int recvfrom(int fd, void *data, size_t bytes, int flags, struct sockaddr *from, socklen_t *from_bytes) {
+    return cyw_recvfrom(fd, data, bytes, flags, from, from_bytes);
+}
+static inline int shutdown(int fd, int how) {
+    return cyw_shutdown(fd, how);
+}
+static inline int setsockopt(int fd, int level, int option, const void *value, socklen_t bytes) {
+    return cyw_setsockopt(fd, level, option, value, bytes);
+}
+static inline int getsockopt(int fd, int level, int option, void *value, socklen_t *bytes) {
+    return cyw_getsockopt(fd, level, option, value, bytes);
+}
+static inline int getsockname(int fd, struct sockaddr *address, socklen_t *bytes) {
+    return cyw_getsockname(fd, address, bytes);
+}
+static inline int getpeername(int fd, struct sockaddr *address, socklen_t *bytes) {
+    return cyw_getpeername(fd, address, bytes);
+}
+static inline int poll(struct pollfd *fds, uint32_t count, int timeout_ms) {
+    return cyw_poll(fds, count, timeout_ms);
+}
+#define close(fd) cyw_closesocket(fd)  // the C library has a close() of its own
+#endif
+#ifdef __cplusplus
+}
+#endif

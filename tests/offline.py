@@ -10,11 +10,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "python"), str(ROOT / "tools")]
+import pack
 import rom_dump
+import rom_gain
 with patch.dict(sys.modules, serial=Mock()):
     from cyw import Chip, Program, CywError, ERR
 
@@ -100,6 +103,33 @@ class Rom(unittest.TestCase):
             r = run("read", "no port", "r.json", "--dump", str(ROOT / "rom.bin"))
             self.assertEqual(r.returncode, 2)
             self.assertIn("outside of this repository", r.stderr)
+
+
+class RomGain(unittest.TestCase):
+    def test_calls_from_rom(self):
+        # a call of 0x800100 from RAM and one from the ROM look the same after the filter
+        def bl(at, to):
+            d = (to - at - 4) // 2 & 0xFFFFFF
+            s = d >> 23
+            return struct.pack("<HH", 0xF000 | s << 10 | d >> 11 & 0x3FF,
+                               0xD000 | (1 ^ d >> 22 & 1 ^ s) << 13 | (1 ^ d >> 21 & 1 ^ s) << 11 | d & 0x7FF)
+
+        self.assertEqual(pack.calls(bl(0, 0x800100), True), pack.calls(bl(0x800000, 0x800100), True, 0x800000))
+        code = bytes(6) + bl(0x800006, 0x100)
+        self.assertEqual(pack.calls(pack.calls(code, True, 0x800000), False, 0x800000), code)
+
+    def test_gain(self):
+        firmware = like_code(20000)
+        copied = bytes(2000) + firmware[4000:14000] + bytes(500)
+        noise = random.Random(2).randbytes(12500)
+        sizes = {n: rom_gain.measure(firmware, r) for n, r in (("copied", copied), ("noise", noise))}
+        now = len(pack.pack(firmware))
+        for r in sizes.values():
+            self.assertEqual(r["now"], now)
+        if "rom" not in sizes["copied"]:
+            self.skipTest("no liblzma")
+        self.assertLess(sizes["copied"]["rom"], now * 0.7)
+        self.assertGreater(sizes["noise"]["rom"], now * 0.98)
 
 
 class Monitor(unittest.TestCase):
@@ -330,6 +360,55 @@ class Build(unittest.TestCase):
                 "tests/classic.c", "examples/classic_bare/proto.c", "-o", exe,
             ], cwd=ROOT, check=True)
             subprocess.run([exe], check=True)
+
+
+def like_code(size):
+    """Bytes like a program: repeated parts, calls and noise"""
+    r, out = random.Random(1), bytearray()
+    while len(out) < size:
+        kind = r.randrange(4)
+        if kind == 0:
+            out += r.randbytes(2 * r.randrange(1, 20))
+        elif kind == 1:
+            out += struct.pack("<HH", 0xF000 | r.randrange(0x800), 0xD000 | r.randrange(0x3000))
+        elif kind == 2:
+            out += struct.pack("<H", 0x4600 | r.randrange(256)) * r.randrange(1, 200)
+        elif out:
+            i = r.randrange(len(out))
+            out += out[i : i + r.randrange(2, 300)]
+    return bytes(out[:size])
+
+
+class Unpack(unittest.TestCase):
+    def images(self):
+        """With rounds of damage. The whole Wi-Fi firmwares too if there is a pico-sdk"""
+        yield like_code(30001), 1000
+        if "PICO_SDK_PATH" in os.environ:
+            for f in Path(os.environ["PICO_SDK_PATH"]).glob("lib/cyw43-driver/firmware/w*43439A0_7_95_49_00_combined.h"):
+                text = f.read_text()
+                length = int(re.search(r"#define CYW43_WIFI_FW_LEN \((\d+)\)", text)[1])
+                data = re.findall(r"0x([0-9a-fA-F]{2})\b", text.split("};")[0])[:length]
+                yield bytes.fromhex("".join(data)), 20
+
+    def test_unpack(self):
+        with tempfile.TemporaryDirectory() as t:
+            exe, file = Path(t) / "unpack", Path(t) / "image"
+            subprocess.run([
+                "gcc", "-std=c11", "-O2", "-Wall", "-Werror", "-fsanitize=address,undefined",
+                "-fno-sanitize-recover=all", "tests/unpack.c", "-o", exe,
+            ], cwd=ROOT, check=True)
+            for data, rounds in self.images():
+                packed = pack.pack(data)
+                self.assertEqual(packed, pack.pack(data))
+                file.write_bytes(struct.pack("<3I", len(packed), len(data), zlib.crc32(data)) + packed + data)
+                subprocess.run([exe, file, str(rounds)], check=True)
+
+    def test_calls(self):
+        # bl to 0x100 at 0 and at 4: after the filter both have the same target, its address / 2
+        code = bytes.fromhex("00f07ef8 00f07cf8")
+        a = struct.unpack("<4H", pack.calls(code, True))
+        self.assertEqual(a, (0xF000, 0xD080, 0xF000, 0xD080))
+        self.assertEqual(pack.calls(pack.calls(code, True), False), code)
 
 
 if __name__ == "__main__":

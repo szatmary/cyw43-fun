@@ -1,0 +1,107 @@
+"""Packs images for the chip, which unpacks them itself (chip/unpack.c). tools/wifi_firmware.py and tools/chip_build.py
+use it; only the standard library is needed. By itself it writes the unpacker for the programs of cyw_host:
+
+    python tools/pack.py OUT.c --gcc GCC
+"""
+
+import argparse, lzma, pathlib, re, struct, subprocess, zlib
+
+CHIP = pathlib.Path(__file__).resolve().parent.parent / "chip"
+H = (CHIP / "unpack.h").read_text()
+number = lambda name: int(re.search(rf"(?:#define {name}|\b{name} =)\s+(\w+?)u?\b", H)[1], 0)
+FILTERS = [
+    dict(
+        id=lzma.FILTER_LZMA1, lc=number("UNPACK_LC"), lp=number("UNPACK_LP"), pb=number("UNPACK_PB"),
+        dict_size=1 << 20, mode=lzma.MODE_NORMAL, nice_len=273, mf=lzma.MF_BT4, depth=1000,
+    )
+]  # fmt: skip
+RUNS, START = number("UNPACK_RUNS"), 2
+WORK, CODE, JOB = number("UNPACK_WORK"), number("UNPACK_CODE"), 32
+# A packed firmware is moved to just below this. Above are the work area, the stack and the NVRAM of the driver
+FIRMWARE_END, STACK = 0x7C000, 0x7F000
+assert FIRMWARE_END + WORK + 1024 <= STACK
+
+
+def calls(data, absolute, base=0):
+    """Turns the relative targets of BL instructions into absolute ones, or back. base: address of the data in the chip"""
+    data = bytearray(data)
+    i = 0
+    while i + 4 <= len(data):
+        a, b = struct.unpack_from("<HH", data, i)
+        if a & 0xF800 != 0xF000 or b & 0xD000 != 0xD000:
+            i += 2
+            continue
+        s, j1, j2, low = a >> 10 & 1, b >> 13 & 1, b >> 11 & 1, (a & 0x3FF) << 11 | b & 0x7FF
+        here = (base + i + 4) // 2
+        if absolute:
+            v = (s << 23 | (1 ^ j1 ^ s) << 22 | (1 ^ j2 ^ s) << 21 | low) + here
+            s, j1, j2 = v >> 23 & 1, v >> 22 & 1, v >> 21 & 1
+        else:
+            v = (s << 23 | j1 << 22 | j2 << 21 | low) - here
+            s = v >> 23 & 1
+            j1, j2 = 1 ^ s ^ v >> 22 & 1, 1 ^ s ^ v >> 21 & 1
+        struct.pack_into("<HH", data, i, 0xF000 | s << 10 | v >> 11 & 0x3FF, 0xD000 | j1 << 13 | j2 << 11 | v & 0x7FF)
+        i += 4
+    return bytes(data)
+
+
+def pack(data):
+    packed = lzma.compress(calls(data, True), lzma.FORMAT_RAW, filters=FILTERS)
+    if calls(lzma.decompress(packed, lzma.FORMAT_RAW, filters=FILTERS), False) != data:
+        raise SystemExit("pack.py: the packed image does not unpack to the same bytes")
+    return packed
+
+
+def build(gcc, out, name, *options):
+    """Compiles something small for the chip, without libraries -> its bytes"""
+    flags = "-mcpu=cortex-m3 -mthumb -Wall -ffreestanding -nostdlib --param=min-pagesize=0 -Wl,--no-warn-rwx-segments".split()
+    subprocess.run([gcc, *flags, *options, "-o", f"{name}.elf"], cwd=out, check=True)
+    objcopy = re.sub(r"gcc(\.exe)?$", lambda m: "objcopy" + (m[1] or ""), gcc)
+    subprocess.run([objcopy, "-O", "binary", f"{name}.elf", f"{name}.bin"], cwd=out, check=True)
+    return (out / f"{name}.bin").read_bytes()
+
+
+def unpacker(gcc, out):
+    options = ["-O2", "-fno-tree-loop-distribute-patterns"]  # no memcpy()
+    return build(gcc, out, "unpack", *options, f"-T{CHIP / 'unpack.ld'}", "-Wl,-e,entry", CHIP / "unpack.c")
+
+
+def firmware(image, gcc, out):
+    """-> (an image for address 0 that unpacks itself and starts, offset of the unpacker in it, its bytes, address of
+    the job in the chip)"""
+    code, packed = unpacker(gcc, out), pack(image)
+    size = len(code) + JOB + len(packed) + 3 & ~3
+    to = FIRMWARE_END - size
+    if len(image) > to:
+        raise SystemExit("pack.py: the firmware is too large to unpack itself")
+    job = struct.pack("<8I", RUNS, START, FIRMWARE_END, len(packed), 0, len(image), 0, zlib.crc32(image))
+    defines = [f"-DTO={to:#x}", f"-DBYTES={size}", f"-DSTACK={STACK:#x}"]
+    boot = build(gcc, out, "unpack_boot", *defines, "-Wl,-Ttext=0,-e,0", CHIP / "unpack_boot.S")
+    return boot + (code + job + packed).ljust(size, b"\0"), len(boot), len(code), to + len(code)
+
+
+def c_unpacker(code, size, job=0):
+    """C source of what the host needs to unpack its own programs; job: address of the firmware's job, 0 without one"""
+    return f"const cyw_unpacker_t cyw_unpacker = {{.code = {code}, .bytes = {size}, .firmware_job = {job:#x}}};\n"
+
+
+def c_array(data):
+    return "\n".join("    " + ",".join(map(str, data[i : i + 32])) + "," for i in range(0, len(data), 32))
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("out", type=pathlib.Path)
+    p.add_argument("--gcc", default="arm-none-eabi-gcc")
+    a = p.parse_args()
+    a.out.parent.mkdir(parents=True, exist_ok=True)
+    code = unpacker(a.gcc, a.out.resolve().parent)
+    a.out.write_text(
+        '// Made by tools/pack.py from chip/unpack.c\n#include "cyw/program.h"\n'
+        f"static const uint8_t code[] __attribute__((aligned(4))) = {{\n{c_array(code)}\n}};\n"
+        + c_unpacker("code", len(code))
+    )
+
+
+if __name__ == "__main__":
+    main()

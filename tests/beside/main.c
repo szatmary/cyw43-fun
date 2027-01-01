@@ -204,7 +204,7 @@ int main(void) {
             }
         }
         if (c == 'm') {
-            uint32_t a = cyw_r32(0x16000), b[2];
+            uint32_t a = cyw_r32(cyw_r32(0x1b40 + 24)), b[2];
             printf("magic %lx used %lu overhead %lu total %lu program %lu\n", cyw_r32(0x1b40), cyw_r32(0x414), cyw_r32(0x448), cyw_r32(0x3f4), echo.total);
             for (int i = 0; a && i < 20; i++) {
                 cyw_read(a, b, 8);

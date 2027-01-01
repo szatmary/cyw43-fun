@@ -24,4 +24,5 @@ typedef enum {
     CYW_E_BUS = -20,          // no data on the bus; recover with cyw_up()
     CYW_E_BAND = -21,         // cyw_radio_play_...() refused: not tuned to 2400 to 2483 MHz
     CYW_E_RESET = -22,        // the chip was reset by cyw_watchdog(); cyw_run() restarts it
+    CYW_E_DAMAGED = -23,      // the packed program or Wi-Fi firmware in flash is damaged
 } cyw_err_t;

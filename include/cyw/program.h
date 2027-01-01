@@ -32,6 +32,16 @@ typedef struct {
     uint16_t line;
 } __attribute__((packed)) cyw_line_t;
 
+#if CYW_FIRMWARE_COMPRESSED
+// What unpacks packed images in the chip, see chip/unpack.h
+typedef struct {
+    const uint8_t *code;
+    uint32_t bytes;
+    uint32_t firmware_job;  // address in the chip of the job for the Wi-Fi firmware
+} cyw_unpacker_t;
+extern const cyw_unpacker_t cyw_unpacker;
+#endif
+
 struct cyw_program {
     const void *image;
     uint32_t len;
@@ -43,10 +53,15 @@ struct cyw_program {
     uint32_t line_count, line_base;
     // WIFI only. Offsets from the start of the program; moved[] lists the words to relocate
     uint32_t total, box, log, move_count;
-    const uint16_t *moved;
+    const uint16_t *moved;  // NULL if the image is packed: the list is part of it then
     // WIFI only. Reads the next bytes of an image stored outside memory, for example in a file;
     // false = read error
     bool (*read)(void *to, uint32_t bytes);
+#if CYW_FIRMWARE_COMPRESSED
+    // A packed image; `len` is its length when unpacked. NULL: not packed
+    const cyw_unpacker_t *unpacker;
+    uint32_t packed_len, crc;
+#endif
 };
 
 // Call sequence: cyw_may_call(), cyw_put() for the arguments, cyw_begin(), cyw_finish(), cyw_get()

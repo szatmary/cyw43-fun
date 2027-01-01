@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: MIT
+// What tests/http_native.py runs: a server with odd handlers, or a client.
+//   program serve
+//   program fetch METHOD URL HEADERS LENGTH      the body comes from stdin
+//   program get URL SIZE
+#include <stdio.h>
+#include "pc.h"
+#include <string.h>
+#include "cyw_http.h"
+#include "driver.h"
+
+// ---- Server -------------------------------------------------------------------------------------
+
+static char data[100000];
+
+static void hello(int fd, const http_head_t *r) {
+    http_reply_text(fd, 200, "text/plain", "hello");
+}
+
+static void echo(int fd, const http_head_t *r) {
+    int n = http_recv_all(fd, data, 5000);
+    if (n < 0 && errno == EMSGSIZE) {
+        http_reply(fd, 413, NULL, 0, NULL);
+    } else if (n >= 0) {
+        const char *type = http_header(r, "content-type");
+        http_reply(fd, 200, type, n, NULL);
+        cyw_send(fd, data, n, 0);
+    }
+}
+
+static void about(int fd, const http_head_t *r) {  // all that came, as text
+    http_reply(fd, 200, "text/plain", -1, "X-One: 1\r\nX-Two:  2\r\n");
+    cyw_send(fd, r->method, strlen(r->method), 0);
+    cyw_send(fd, " ", 1, 0);
+    cyw_send(fd, r->path, strlen(r->path), 0);
+    cyw_send(fd, " ", 1, 0);
+    cyw_send(fd, r->query, strlen(r->query), 0);
+    for (const char *p = r->headers; *p;) {
+        for (int i = 0; i < 2; i++, p += strlen(p) + 1) {
+            cyw_send(fd, "\n", 1, 0);
+            cyw_send(fd, p, strlen(p), 0);
+        }
+    }
+}
+
+static void query(int fd, const http_head_t *r) {
+    char value[16];
+    int n = http_form_value(r->query, "v", value, sizeof value);
+    http_reply_text(fd, 200, NULL,
+                    n >= 0            ? value
+                    : errno == ENOENT ? "none"
+                    : errno == EINVAL ? "bad"
+                                      : "long");
+}
+
+static void big(int fd, const http_head_t *r) {
+    for (size_t i = 0; i < sizeof data; i++)
+        data[i] = i * 7 + i / 251;
+    http_reply(fd, 200, NULL, *r->query ? -1 : (int32_t)sizeof data, NULL);
+    for (size_t at = 0, n;
+         at < sizeof data &&
+         cyw_send(fd, data + at, n = at + 777 > sizeof data ? sizeof data - at : 777, 0) >= 0;)
+        at += n;
+}
+
+static void empty(int fd, const http_head_t *r) {
+    http_reply(fd, 204, NULL, 0, NULL);
+}
+
+static void little(int fd, const http_head_t *r) {  // less than promised
+    http_reply(fd, 200, NULL, 10, NULL);
+    cyw_send(fd, "short", 5, 0);
+}
+
+static void much(int fd, const http_head_t *r) {  // more than promised
+    http_reply(fd, 200, NULL, 5, NULL);
+    cyw_send(fd, "hello, this is too much", 23, 0);
+}
+
+static void nothing(int fd, const http_head_t *r) {}
+
+static void wrong(int fd, const http_head_t *r) {  // all of these must be refused
+    bool ok = http_reply(fd, 200, "a\r\nb: c", 0, NULL) < 0 &&
+              http_reply(fd, 200, NULL, 0, "X: a\nb\r\n") < 0 &&
+              http_reply(fd, 200, NULL, 0, "Content-Length: 5\r\n") < 0 &&
+              http_reply(fd, 200, NULL, 0, "X: a") < 0 && http_reply(fd, 99, NULL, 0, NULL) < 0 &&
+              http_reply(fd, 204, NULL, 1, NULL) < 0 && http_reply(fd, 200, NULL, -2, NULL) < 0;
+    http_reply_text(fd, 200, NULL, ok ? "refused" : "accepted");
+    http_reply(fd, 500, NULL, 0, NULL);  // the second one too
+}
+
+static void unread(int fd, const http_head_t *r) {  // does not want the body
+    http_reply_text(fd, 403, NULL, "no");
+}
+
+static const http_route_t routes[] = {
+    {"GET", "/hello", hello},   {"POST", "/hello", echo},     {"POST", "/echo", echo},
+    {"GET", "/about/*", about}, {"GET", "/query", query},     {"GET", "/big", big},
+    {"GET", "/empty", empty},   {"GET", "/little", little},   {"GET", "/much", much},
+    {"GET", "/wrong", wrong},   {"GET", "/nothing", nothing}, {"POST", "/unread", unread},
+};
+
+static int serve(void) {
+    int fd = http_listen(0);
+    printf("%u\n", driver_port);
+    fflush(stdout);
+    while (!http_serve(fd, routes, sizeof routes / sizeof routes[0]))
+        ;
+    perror("http_serve");
+    return 1;
+}
+
+// ---- Client -------------------------------------------------------------------------------------
+
+static int fetch(const char *method, const char *url, const char *headers, int32_t length) {
+    static http_head_t head;
+    int n, status;
+    int fd = http_open(method, url, headers, length);
+    if (fd < 0)
+        return perror("http_open"), 1;
+    while (length && (n = fread(data, 1, 1000, stdin)) > 0)
+        if (cyw_send(fd, data, n, 0) < 0)
+            return perror("cyw_send"), 1;
+    if (length < 0)
+        cyw_shutdown(fd, SHUT_WR);
+    if ((status = http_status(fd, &head)) < 0)
+        return perror("http_status"), 1;
+    printf("%d %d\n", status, head.length);
+    for (const char *p = head.headers; *p;)
+        for (int i = 0; i < 2; i++, p += strlen(p) + 1)
+            printf("%s\n", p);
+    printf("\n");
+    while ((n = cyw_recv(fd, data, 1000, 0)) > 0)
+        fwrite(data, 1, n, stdout);
+    fflush(stdout);
+    if (n < 0)
+        return perror("cyw_recv"), 1;
+    return cyw_closesocket(fd);
+}
+
+static int get(const char *url, size_t size) {
+    int status = http_get(url, data, size);
+    if (status < 0)
+        return perror("http_get"), 1;
+    printf("%d %s", status, data);
+    return 0;
+}
+
+int main(int count, char **args) {
+    if (count == 2 && !strcmp(args[1], "serve"))
+        return serve();
+    if (count == 6 && !strcmp(args[1], "fetch"))
+        return fetch(args[2], args[3], args[4], atoi(args[5]));
+    if (count == 4 && !strcmp(args[1], "get"))
+        return get(args[2], atoi(args[3]));
+    return 2;
+}
