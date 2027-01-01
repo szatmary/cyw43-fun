@@ -15,7 +15,7 @@ brcmsmac, **names** = only strings in the firmware, which prove little, **guess*
 | 2 | [Sleep between beacons](#2-sleep-between-beacons), first with the clocks on | **now** | the largest saving of all, and it needs no PSM program |
 | 3 | [Calibration with the temperature](#3-calibration-with-the-temperature) | **now** | small, and without it nobody knows what happens after hours |
 | 4 | [PSM wakes the CPU for a frame](#4-acknowledgement-in-the-psm), then the acknowledgement in the PSM | experiment now, the rest after 2 | helps only while data flows. The experiment is small and answers an open question |
-| 5a | [Receive 48 and 54 Mb/s without losses](#5-80211n-with-aggregation) | **in work** | our receiver loses many of these frames, the vendor's does not (measured). Half the time on air of 24 Mb/s, for old and new rates alike, so it comes before aggregation |
+| 5a | [48 and 54 Mb/s without losses](#5-80211n-with-aggregation) | **in work** | many of these frames are lost at 8 dBm, on one board more than on the other, and few at 2 dBm (measured). Half the time on air of 24 Mb/s, for old and new rates alike, so it comes before aggregation |
 | 5b | [802.11n with aggregation](#5-80211n-with-aggregation) | after 5a | another fifth to a quarter less time on air for bulk (calculated), much more for small packets |
 | 6 | Sleep with the clocks off | after 2 | saves more, but only 2 shows if it is worth it |
 | 7 | [Protected management frames, open networks, WPA3](#7-security-of-joining) | later | needed for networks with only WPA3, saves nothing |
@@ -99,8 +99,21 @@ not count, but `hear()` leaves the frames of others before their checksum. The P
 **We.** Never sleep. `look()` runs each 10 us, the receiver is always on, `join.c` does not read the list of waiting packets (TIM) in the beacon. The CPU
 stops in `cyw_loop()` until the next look, so for less than 10 us.
 
-**Cost.** A whole Pico W took about 72 mA without and 43 mA with power saving, connected and idle (somebody else's measurement with
-MicroPython and the vendor firmware, [peppe8o](https://peppe8o.com/?p=8819), not checked). So some 30 mA; ours has probably the 72 (guess). Awake
+**Cost.** Measured 2027-01-01 with a USB meter that somebody read by eye, a whole Pico W with `tests/net`, joined at home and idle, our TCP/IP
+in each:
+
+| | W | readings |
+|---|---:|---|
+| Wi-Fi off or not started yet | about 0.30 | 0.28 to 0.34, while it was programmed or started |
+| vendor firmware with its power saving (PM2, 200 ms) | 0.51 | 15 in two rounds, jumps between 0.42 and 0.58 |
+| vendor firmware without it | 0.56 | 3, steady |
+| **our firmware** | **0.58** | 7, steady |
+| ours, sending and receiving 1 MB at 215 to 250 KB/s | about 0.67 | 3 |
+
+- So ours takes nearly as much when it waits as when it works, and the look each 10 us costs at most 0.02 W of it: **the receiver is the cost**.
+- Asleep the vendor firmware is at about 0.42, but it is awake for over half of the time here. If ours slept whenever nothing is to do, 0.15 W
+  or more could be saved (calculated from these numbers). Why the vendor firmware is awake so much is open: broadcasts of the network, or its 200 ms.
+- The Pico and the meter are not exact: compare the rows, do not take them as absolute. Awake
 time if each beacon is heard: 1.3 to 6.3 ms of 102, 1 to 6 % (calculated: 0.3 or 2.4 ms before, a beacon of 300 bytes with 0.4 ms at 6 Mb/s or 2.6 at 1, and
 0.5 to 1.5 ms because beacons come late on a full channel).
 
@@ -116,8 +129,8 @@ time if each beacon is heard: 1.3 to 6.3 ms of 102, 1 to 6 % (calculated: 0.3 or
 Risks: an access point drops packets if we sleep without having told it, so the bit counts only after the empty frame was acknowledged. A packet
 from outside may wait for up to 102 ms, as with stock. The bus must still reach the RAM of the chip.
 
-**Recommendation: now**, clocks on. It needs nothing from point 4. Before building more, measure the current: **there is no meter at the
-boards**, and without one nobody can say if step two is worth it.
+**Recommendation: now**, clocks on. It needs nothing from point 4. After step one, measure with the
+meter again: it says if step two is worth it.
 
 **Experiment.** One board at home, a build that does only this after joining: receiver off, on again `lead` before the beacon, 300 beacons each for
 a lead of 0.3, 1, 2 and 5 ms. Count the beacons heard and their strength against 300 with the receiver on. Good: with one of these leads no
@@ -206,8 +219,8 @@ On chip-sockets-11n; only the relation to the rest here.
 
 - **Stock** sends and receives aggregates with Block Ack (code). **We** have single frames of 802.11g. In a test: single HT frames both ways, and the
   Block Ack in time, 6.4 us after the frame, where about 7 are allowed (measured).
-- **64-QAM first.** 48 and 54 Mb/s and MCS 5 to 7 use it. Our sender is good enough: the vendor firmware got 93 of 100 frames at 54 Mb/s and 76 at MCS 7.
-  Our receiver got 27 and 10 of 50 (measured, 1500 bytes, 8 dBm, boards not yet swapped). More in [80211n.md](80211n.md#who-loses-64-qam).
+- **64-QAM first.** 48 and 54 Mb/s and MCS 5 to 7 use it. At 8 dBm the vendor firmware got 93 of 100 frames at 54 Mb/s from board b, but 26 of 99 from board a, and 91 of 100 from it at 2 dBm.
+  Our receiver took the vendor's frames at 54 Mb/s on board a, 96 of 99 for example. All measured with 1500 bytes. More in [80211n.md](80211n.md#who-loses-64-qam).
 - **Cost** (calculated, without repeats; the quality of the rates is measured):
 
 | | 1 MB on air | with pauses | rate usable today |
@@ -218,15 +231,15 @@ On chip-sockets-11n; only the relation to the rest here.
 | 36 Mb/s, A-MSDU of 2 | 269 ms | 307 ms | yes |
 | MCS 4, A-MSDU of 2 (short guard interval) | 256 ms (233) | 294 ms (271) | yes |
 | MCS 4, A-MPDU of 4 | 245 ms | 264 ms | yes |
-| 48 Mb/s | 230 ms | 306 ms | sending |
-| 54 Mb/s | 210 ms | 286 ms | sending |
+| 48 Mb/s | 230 ms | 306 ms | at 2 dBm |
+| 54 Mb/s | 210 ms | 286 ms | at 2 dBm |
 | MCS 7, A-MSDU of 2 | 165 ms | 203 ms | no |
 | MCS 7, A-MPDU of 4 | 153 ms | 172 ms | no |
 
 - **Small packets gain most**: 360 TCP acknowledgements take 30 ms on air at 36 Mb/s, and 8 ms with 8 of them in one A-MSDU (calculated).
   Only if 8 wait at the same time.
 - **Takes**: QoS headers, and with them another place for the packet number in AES, an agreement for Block Ack, memory in the transmitter.
-- **Recommendation**: 1. 64-QAM in our receiver. 2. A-MSDU of 2 for sending: the queue and the acknowledgement stay as they are. 3. A-MPDU: the CPU is
+- **Recommendation**: 1. Find out why 64-QAM is weak, and until then send it with 5 dBm or less. 2. A-MSDU of 2 for sending: the queue and the acknowledgement stay as they are. 3. A-MPDU: the CPU is
   in time for the Block Ack, so it does not have to wait for point 4. But of a received aggregate only the first part is right so far.
 - **Experiment**: the ones in work there.
 
@@ -333,7 +346,7 @@ comparisons until now: how often stock repeats under the same conditions.
 ## Not found out
 
 - Why 16 to 30 % of our frames are repeated, and how many stock repeats.
-- The current of the chip: receiver, CPU, both asleep. It needs a meter.
+- The current of the chip alone: receiver, CPU, both asleep. The meter shows the whole board, see point 2.
 - Which interrupt number the MAC has at the CPU, and what wakes a CPU whose clock is off.
 - How long the receiver needs after `ROM_RX_OFF`, and if the zero stays right.
 - Whether stock wakes 300 or 2400 us before a beacon on this chip.

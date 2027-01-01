@@ -222,11 +222,27 @@ firmware.
 ## Next, from the bottom up
 
 1. Less time in the interrupt, which makes a round of the main loop long. The time on air that we reserve, and that others reserve.
-2. More clients of the HTTP server than sockets. Then MQTT on all of this.
-3. Sleep between beacons, calibration with the temperature.
-4. Later: 802.11n, an interrupt for each frame and not each 10 us, then sleep of the chip between frames.
+2. Sleep between beacons. The receiver takes nearly all of the power that the chip needs while it waits (measured), not the look each 10 us.
+3. More clients of the HTTP server than sockets. Then MQTT on all of this.
+4. Calibration with the temperature.
+5. Later: 802.11n, an interrupt for each frame and not each 10 us, then sleep of the chip between frames.
 
-The reasons for 1, 3 and 4 are in [stock-gaps.md](stock-gaps.md).
+The reasons for 1, 2, 4 and 5 are in [stock-gaps.md](stock-gaps.md).
+
+### To do: roots that can be changed in the field
+
+Today twelve roots of the web are built in (`pico/tls/tls_roots.h`), and `cyw_tls_roots()` takes another table, which the program
+has to have in the form that `roots.py` makes. Authorities replace their roots every few years, so a device in use for long needs:
+
+- **Add and remove.** One root at a time, from a certificate in PEM or DER that the program got at run time, next to those built in or
+  in their place. This is also the way to trust a server's own self-signed certificate.
+- **Keep.** The list survives a restart: in the flash of the Pico, written so that a power cut leaves the old or the new one.
+- **Update.** New data only, not new firmware. A new list must be signed with a key of the maker of the device or come from a server
+  that is pinned, and must be newer than the one in use. Else whoever sends it decides whom the device trusts.
+- **Revoke.** A list of refused keys, by their SHA-256, that is checked for each certificate of the chain and not only for the
+  server's. It is updated in the same way, and wins over a trusted root. Sessions kept for such a server are dropped.
+- Not planned: asking the authority for each connection (OCSP) or loading its complete lists (CRL). It costs a second connection or
+  much memory, and when it fails the choice is to trust anyway or not to connect.
 
 ### Goals for later: TLS 1.3 and what builds on it
 

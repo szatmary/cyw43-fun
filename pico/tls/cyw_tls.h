@@ -11,7 +11,7 @@
 // cyw_tls_on_verify() can allow others. cyw_connect(), and the calls of HTTP and MQTT that wait, fail with errno
 //   ENXIO    the certificate is for another name
 //   ESTALE   it is too old, or not valid yet
-//   EPERM    no root that we trust has signed it. tls_roots.h has ten of the web; roots.py can add others
+//   EPERM    no root that we trust has signed it. tls_roots.h has twelve of the web; roots.py can add others
 //   EBADMSG  a signature is wrong or the certificate is malformed. Later: a record was changed on its way
 //   ETIME    the chip does not know the time, see cyw_tls_time()
 //   EPROTO   the server speaks no TLS 1.2 with a cipher that we know, or breaks the rules
