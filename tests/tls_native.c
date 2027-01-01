@@ -30,7 +30,7 @@ static uint32_t smaller(uint32_t a, uint32_t b) {
     return a < b ? a : b;
 }
 
-static void keys(const job_t *j, tls_reader_t *reader, tls_cipher_t *writer) {
+static void keys(const job_t *j, tls_reader_t *reader, tls_keys_t *writer) {
     static br_ssl_engine_context e;
     memset(&e, 0, sizeof e);
     if (j->gcm) {
@@ -44,7 +44,7 @@ static void keys(const job_t *j, tls_reader_t *reader, tls_cipher_t *writer) {
 }
 
 // The same record, with the text in parts of a size that comes from the test
-static void check_parts(tls_cipher_t *w, const uint8_t *text, uint32_t bytes, uint32_t part, const uint8_t *whole) {
+static void check_parts(tls_keys_t *w, const uint8_t *text, uint32_t bytes, uint32_t part, const uint8_t *whole) {
     uint32_t before = tls_before(w);
     uint8_t head[TLS_BEFORE], tag[TLS_AFTER];
     tls_seal_begin(w, TLS_DATA, bytes, head);
@@ -57,8 +57,16 @@ static void check_parts(tls_cipher_t *w, const uint8_t *text, uint32_t bytes, ui
         need(!memcmp(p, whole + before + at, n));
         free(p);
     }
-    tls_tag(w, tag);
+    tls_seal_end(w, tag);
     need(!memcmp(tag, whole + before + bytes, sizeof tag));
+}
+
+// Another connection works in between, and takes the place of the expanded keys
+static void others_work(void) {
+    static tls_keys_t k = {.aes_bytes = 32, .key = {1}};
+    uint8_t record[TLS_BEFORE + 20 + TLS_AFTER];
+    size_t n = 20;
+    tls_seal(&k, TLS_DATA, record + TLS_BEFORE, &n);
 }
 
 int main(void) {
@@ -67,7 +75,7 @@ int main(void) {
         uint8_t *all = malloc(j.bytes + 1), *text = malloc(j.bytes + 1);
         need(fread(all, 1, j.bytes, stdin) == j.bytes);
         tls_reader_t r;
-        tls_cipher_t w;
+        tls_keys_t w;
         answer_t a = {0};
         keys(&j, &r, &w);
         for (uint32_t at = 0, piece = j.first; at < j.bytes && !a.error; at += piece, piece = j.then) {
@@ -91,9 +99,10 @@ int main(void) {
                     a.error = r.error;
             }
             free(p);
+            others_work();
         }
         size_t n = smaller(a.sure, TLS_RECORD_MAX);
-        tls_cipher_t same = w;
+        tls_keys_t same = w;
         uint8_t *own = malloc(TLS_BEFORE + n + TLS_AFTER);
         memcpy(own + TLS_BEFORE, text, n);
         uint8_t *start = tls_seal(&w, TLS_DATA, own + TLS_BEFORE, &n);

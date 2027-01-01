@@ -203,6 +203,13 @@ with the ring of 4096, did not help enough to be an option.
   One handshake runs at a time, and its memory is there once: BearSSL's client (3.4 KB), its input (0.8 KB) and the stack.
   Afterwards a connection only has its keys. Others wait with an open TCP connection; that does not count for their
   limit of 15 s.
+- **Keys.** A connection keeps 32 bytes of key and 12 of nonce for each direction. AES needs 260 bytes more for a key that is
+  ready for use; they are there once, for the direction used last. To make them again takes 29 us with AES-128 and 35 us with
+  AES-256, 1.2 and 1.3 % of the time for a record of 1 KB (measured on a Pico W), and only when another connection or
+  direction had its turn. ChaCha20 needs nothing like it.
+- **Records of 16 KB** are always expected. A client can ask for smaller ones (max_fragment_length, RFC 6066), but of 19 well
+  known servers, asked once each, 9 did not agree, among them those of Google, Amazon, Cloudflare and Netlify, and records
+  of 16 KB came from some of these. So that way is needed in any case, and then it is the only one.
 - After the handshake a server can send alerts and ask for a new handshake, which is declined. `tls_record.c` takes alerts
   that are complete in one record; BearSSL would also take one that is cut into two.
 - **Roots** are in the Pico's flash. The chip puts the hash of a name into `root`, and every call on the Pico that
