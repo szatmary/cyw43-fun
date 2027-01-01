@@ -1,7 +1,8 @@
 // ESP-NOW with the normal Wi-Fi firmware of pico-sdk: short messages between a Pico W and ESP32
 // boards, without a network or next to one. Not encrypted. Up to 250 bytes, as in version 1.
 //
-// Take espnow.c and this file, and add the line with --wrap from CMakeLists.txt.
+// Take espnow.c and this file, and add the line with --wrap from examples/espnow/CMakeLists.txt.
+// With modules/net only switch on CYW_NET_ESPNOW.
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
@@ -26,7 +27,7 @@ enum {
 
 extern const uint8_t espnow_all[6];  // to everybody: nobody acknowledges that
 
-// After cyw43_arch_enable_sta_mode(). Without a network it listens on this channel, 1 to 13. In a
+// After cyw43_arch_enable_sta_mode() or cyw_net_start(). Without a network it listens on this channel, 1 to 13. In a
 // network the channel is that of the network, whatever you say here, and the other side has to be
 // there too: call it again after joining, with 0. Switches power saving off, or messages get lost.
 // Returns the channel.
