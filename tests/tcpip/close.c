@@ -24,6 +24,7 @@ tls_took_t tls_take(net_tls_t *l, tip_socket_t *s, uint32_t place, uint8_t **tex
 void tls_read(net_tls_t *l, tip_socket_t *s, uint32_t place) {}
 void tls_read_all(net_tls_t *l, tip_socket_t *s) {}
 int tls_error(const net_tls_t *l) { return 0; }
+bool tls_starves(net_tls_t *l, const tip_socket_t *s) { return false; }
 bool tls_peer_goodbye(const net_tls_t *l) { return false; }
 uint32_t tls_written(net_tls_t *l, tip_socket_t *s) { return 0; }
 bool tls_goodbye(net_tls_t *l, tip_socket_t *s) { return tip_insert(s, (uint8_t[GOODBYE]){21}, GOODBYE); }

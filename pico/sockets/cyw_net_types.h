@@ -83,7 +83,9 @@ typedef struct {
     uint32_t eof;              // the other side has ended
     int32_t error;
     uint32_t rx_in;
-#if defined CYW_NET_TLS && !defined CYW_NET_TIGHT
+#if defined CYW_NET_TLS && defined CYW_NET_TIGHT
+    uint32_t starves;          // TLS: a record waits for memory, and for 5 s only records that the program does not read have it
+#elif defined CYW_NET_TLS
     uint32_t rx_ahead;         // TLS: text up to here is in the ring, but after rx_in it may be forged. It goes into the
                                // holding buffer of tls/tls.c and no further. Written before rx_in, so it is never behind it
 #endif
