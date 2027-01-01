@@ -7,11 +7,12 @@ built with -DCYW_NET_TIME_SERVER=none.test, "two" for one with -DCYW_NET_TLS_CON
 
 import contextlib, hashlib, http.server, os, pathlib, socket, ssl, struct, subprocess, sys, tempfile, threading, time, zlib
 import serial
+import dns_port
 
 MB = 1 << 20
 NAME = "board.test"
 # errno of the Pico
-EPERM, EIO, ENXIO, ENFILE, ESTALE, EPROTO, EBADMSG, EOPNOTSUPP, ECONNRESET, ETIME = 1, 5, 6, 23, 133, 71, 77, 95, 104, 62
+EPERM, EIO, ENXIO, ENFILE, ESTALE, EPROTO, EBADMSG, EOPNOTSUPP, ECONNRESET, ETIME, ENOSYS = 1, 5, 6, 23, 133, 71, 77, 95, 104, 62, 88
 EINVAL, EAGAIN, EPROTONOSUPPORT, ECONNREFUSED, ETIMEDOUT, ENODATA, EMSGSIZE = 22, 11, 123, 111, 116, 61, 122
 REFUSED = EPERM, ENXIO, ESTALE, EPROTO, EBADMSG
 bad = 0
@@ -309,7 +310,7 @@ class Dns:
     def __init__(d, me):
         d.me, d.clock, d.asked = me, None, []
         d.s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        d.s.bind(("", 53))
+        dns_port.bind(d.s)
         threading.Thread(target=d.run, daemon=True).start()
 
     def run(d):
@@ -565,10 +566,15 @@ class Test:
         ok("name with a slash", t.b.do("name %d a/b" % fd) == -1 and t.b.errno == EINVAL, t.b.errno)
         ok("name", t.b.do("name %d %s" % (fd, NAME)) == 0, t.b.errno)
         ok("listen()", t.b.do("listen %d" % fd) == -1 and t.b.errno == EOPNOTSUPP, t.b.errno)
-        other = t.b.do("socket")
-        ok("one connection too many", t.b.do("name %d %s" % (other, NAME)) == -1 and t.b.errno == ENFILE, t.b.errno)
+        others = []  # as many as CYW_NET_TLS_CONNECTIONS has room for, and one more
+        while len(others) < 8:
+            others.append(t.b.do("socket"))
+            if t.b.do("name %d %s" % (others[-1], NAME)):
+                break
+        ok("one connection too many", t.b.errno == ENFILE, t.b.errno, "room for %d" % len(others))
         t.b.do("close %d" % fd)
-        t.b.do("close %d" % other)
+        for other in others:
+            t.b.do("close %d" % other)
         fd = t.open()
         ok("shutdown()", t.b.do("shutdown %d" % fd) == -1 and t.b.errno == EOPNOTSUPP, t.b.errno)
         ok("name when connected", t.b.do("name %d %s" % (fd, NAME)) == -1 and t.b.errno == EINVAL, t.b.errno)
@@ -734,6 +740,8 @@ class Test:
     def case_mqtt(t):
         s = Listener(broker, t.server.tls)
         r = t.b.do("mqtt %s %d %s 50" % (NAME, s.port, NAME))
+        if r == -1 and t.b.errno == ENOSYS:
+            return print("--   no MQTT in this build")
         ok("MQTT, 50 messages", r >= 0, r, t.b.errno, "%d ms" % (t.b.us / 1000), *t.b.text)
         ok("the broker saw a goodbye", (time.sleep(0.5), s.seen[-1:] == ["end"])[1], s.seen)
         r = t.b.do("mqtt %s %d other.test 1" % (NAME, s.port))

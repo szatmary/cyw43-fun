@@ -16,7 +16,7 @@
 #define BLUETOOTH_HAS(fd, call)
 #endif
 
-enum { POLL_US = 20, CHECK_US = 10000, KEY_MS = 20000 };
+enum { CHECK_US = 10000, KEY_MS = 20000 };
 
 net_fd_t net_fds[CYW_NET_SOCKETS];
 
@@ -86,6 +86,8 @@ int cyw_net_start(void) {
     for (int i = 0; i < 4; i++)
         ((uint64_t *)setup.seed)[i] = get_rand_64();
     e = cyw_net_chip_begin(&setup);
+    if (!e)
+        net_signals_begin();
     started = !e;
     return e;
 }
@@ -173,8 +175,16 @@ int net_wait_more(net_wait_t *w, int late) {
         if (cyw_box(&cyw_net_chip).state != CYW_ALIVE)
             return net_fail(EIO);  // cyw_print_log() tells why
     }
-    sleep_us(POLL_US);
-    return 0;
+    uint64_t check = w->checked + CHECK_US, end = w->start + w->limit_us;
+    return net_pause(w->limit_us && end < check ? end : check);
+}
+
+int net_wait_received(net_wait_t *w, const net_status_t *s) {
+#if defined CYW_NET_TLS && defined CYW_NET_TIGHT
+    if (s->starves)  // the program has to read from its other connections
+        return net_fail(ENOBUFS);
+#endif
+    return net_wait_more(w, EAGAIN);
 }
 
 // All calls for a socket come through here. Without net_follow_link() a program that never waits, for example one that
@@ -532,7 +542,7 @@ int cyw_recvfrom(int fd, void *data, size_t bytes, int flags, struct sockaddr *f
             return s.error ? net_fail(net_errno(s.error)) : 0;
         if (net_fds[fd].nonblocking || flags & MSG_DONTWAIT)
             return net_fail(EAGAIN);
-        if (net_wait_more(&w, EAGAIN))
+        if (net_wait_received(&w, &s))
             return -1;
     }
 }
@@ -694,6 +704,8 @@ int cyw_poll(struct pollfd *fds, uint32_t count, int timeout_ms) {
     net_status_t all[CYW_NET_SOCKETS];
     if (!started)
         return net_fail(ENETDOWN);
+    if (!timeout_ms && net_call_next())
+        return -1;
     for (net_wait_t w = net_wait_begin(MAX(timeout_ms, 0));;) {
         int ready = 0;
         if (net_look_at(0, CYW_NET_SOCKETS, all))
@@ -711,6 +723,17 @@ int cyw_poll(struct pollfd *fds, uint32_t count, int timeout_ms) {
             return errno == ETIMEDOUT ? 0 : -1;
     }
 }
+
+#ifndef CYW_NET_SIGNALS
+int net_pause(uint64_t until_us) {
+    sleep_us(20);
+    return 0;
+}
+
+int cyw_net_on_ready(void (*f)(void *context), void *context) {
+    return net_fail(EOPNOTSUPP);
+}
+#endif
 
 // ---- Names --------------------------------------------------------------------------------------
 

@@ -92,6 +92,7 @@ Hold BOOTSEL while plugging the board in, then copy `build/web_server/web_server
 | [tcpip.md](docs/tcpip.md) | our own TCP/IP and its pool in detail |
 | [protocols.md](docs/protocols.md) | how the stack with lwIP, TLS and the protocols works inside, and what was measured |
 | [net-without-firmware.md](docs/net-without-firmware.md) | the study that our own firmware began with |
+| [vendor-firmware.md](docs/vendor-firmware.md) | how the vendor firmware works, Wi-Fi and Bluetooth, and what we can learn from it |
 | [chip-programs.md](docs/chip-programs.md) | programs of your own for the chip, direct use of the radio, Python |
 | [registers.md](docs/registers.md), [psm.md](docs/psm.md) | the hardware |
 | [compression.md](docs/compression.md) | packing the vendor firmware |

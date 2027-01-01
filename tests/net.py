@@ -6,6 +6,7 @@ password line 2; they only go to the board over USB. --list shows the cases."""
 import argparse, array, collections, concurrent.futures, contextlib, functools, ipaddress, os, pathlib, pty, random
 import socket, statistics, struct, subprocess, sys, tempfile, threading, time, zlib
 import serial
+import dns_port
 
 HERE = pathlib.Path(__file__).resolve().parent
 POLLIN, POLLOUT, POLLERR, POLLHUP, POLLNVAL = 1, 4, 8, 16, 32
@@ -955,6 +956,24 @@ def poll(d):
     ok("no limit", r.words[0] == "1" and r.us > 900e3, r.us, "us")
 
 
+@case(board=True)
+def on_ready(d):
+    """A call when something is ready, cyw_net_on_ready()"""
+    fd, s = d.outgoing()
+    r = d.call("on_ready %d 1 300" % fd)
+    if r.words == ["EOPNOTSUPP"]:
+        return note("not in this build")
+    ok("nothing for 300 ms", r.words[0] == "0", *r.words)
+    late = []
+    for i in range(300):
+        d.start("on_ready %d 1 2000" % fd)
+        time.sleep(0.002 * (i % 7))  # before, while and after the program asks
+        s.sendall(b"x")
+        late += [i] * (d.good().words[0] != "1")
+        d.do("recv %d 1" % fd)
+    ok("a call for each of 300", not late, "missing:", late)
+
+
 @case
 def nonblocking(d):
     """Calls that must not wait"""
@@ -1324,9 +1343,9 @@ def dns_server(d, server):
 
 @case(board=True)
 def dns(d):
-    """A DNS server on the PC with unusual answers. Its port 53 must be free"""
+    """A DNS server on the PC with unusual answers"""
     s = d.peer(socket.SOCK_DGRAM)
-    s.bind(("", 53))  # macOS allows this port to everyone only without an address
+    dns_port.bind(s)
     s.settimeout(None)
     asked = collections.Counter()
     threading.Thread(target=dns_serve, args=(s, asked), daemon=True).start()

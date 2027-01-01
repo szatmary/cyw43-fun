@@ -322,6 +322,7 @@ static void look_for_end(int i) {
         status[i].eof = true;
     else if (!sides[i].error && (e || over))
         fail(i, e ? e : NET_E_RESET);
+    status[i].starves = tls_starves(sides[i].tls, s);
 }
 
 // The Pico has closed it. The rest goes out, then our goodbye, and then another connection can have the keys' place
@@ -767,6 +768,28 @@ void cyw_setup(void) {
     cyw_timer(WAKE_US, wake);
 }
 
+#if CYW_NET_BARE
+CYW_SHARED(volatile uint32_t, watch);  // the Pico writes a new number, and looks at the status after that
+
+// Signals once for each number, if the status has changed in a round that was not over when it came
+static void tell_change(void) {
+    static net_status_t told[CYW_NET_SOCKETS];
+    static net_name_t told_name;
+    static uint32_t answered;
+    if (!memcmp(told, status, sizeof told) && !memcmp(&told_name, &name, sizeof name))
+        return;
+    memcpy(told, status, sizeof told);
+    memcpy(&told_name, &name, sizeof name);
+    publish();
+    if (watch != answered) {
+        answered = watch;
+        cyw_signal();
+    }
+}
+#else
+static void tell_change(void) {}
+#endif
+
 static bool idle(void) {
     if (busy || !link_idle() || CYW_BOX->seq != CYW_BOX->done)
         return false;
@@ -807,6 +830,7 @@ void cyw_loop(void) {
     more = false;
     if (started)
         do_round();
+    tell_change();
     busy = key_round() || more;
     health.stack_left = cyw_stack_left();
     health.longest_us = most(health.longest_us, cyw_time_us() - start);

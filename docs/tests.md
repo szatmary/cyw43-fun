@@ -26,7 +26,7 @@ examples, with `-DCYW_GUARD=1`. Each Python file says at its top how to start it
 
 | | |
 |---|---|
-| `tests/mqtt.py` | MQTT of `pico/mqtt` with Mosquitto on the PC and `tests/net` on the board, `--tls` with TLS. Needs the programs of Mosquitto in `PATH`; without them it says that nothing was tested |
+| `tests/mqtt.py` | MQTT of `pico/mqtt` with Mosquitto on the PC and `tests/net` on the board, `--tls` with TLS. Needs the programs of Mosquitto in `PATH`; without them it fails |
 | `tests/homekit_ble_board.py` | HomeKit over Bluetooth LE on a board, with a second one as the radio of the controller |
 | `tests/homekit_board.py` | HomeKit on a board, with `tests/homekit/board.c` on it and the PC as the controller |
 | `tests/board.py` | board test through the monitor, about a minute |
@@ -45,3 +45,5 @@ examples, with `-DCYW_GUARD=1`. Each Python file says at its top how to start it
 | `tests/wifi_bt` | `addons/bluetooth` on a board; `pair.py` pairs it with a second one that runs `peer` |
 | `tests/bt_mac.py` | pairs a Mac with `tests/wifi_bt`. Not run yet |
 | `tests/bt.py` | connects from a Windows PC to `tests/bt_echo` |
+
+`tests/net.py` and `tests/tls.py` answer names themselves on port 53 of the PC. Only one of them can have it, the other waits.

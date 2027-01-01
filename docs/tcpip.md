@@ -1,7 +1,12 @@
 # One tight program in the chip: design
 
+The overview of it without the vendor firmware is [own-firmware.md](own-firmware.md).
+
 State: built with `CYW_NET_TIGHT`, with sockets, HTTP and TLS; without that option the chip still runs lwIP as
-[protocols.md](protocols.md) says. Received TLS records can have 4096 bytes of text until they use the pool. **Measured** numbers are marked so, all others are calculated or estimated.
+[protocols.md](protocols.md) says.
+Received TLS records can have all 16 KB with `CYW_NET_BARE`, and 4096 bytes of text with the vendor firmware: a larger one ends the
+connection with EMSGSIZE, as `tip_expect()` cannot lend packets of the radio. **Measured** numbers are marked so, all others are
+calculated or estimated.
 
 ## Result
 
@@ -101,7 +106,7 @@ sockets now; a share for each comes with this case, if it is wanted.
 
 ## One pool for everything that waits
 
-Received packets and data to send lie in blocks of **one** pool in `tcpip/pool.c`, TCP and UDP alike.
+Received packets and data to send lie in blocks of **one** pool in `firmware/ip/pool.c`, TCP and UDP alike.
 
 **A block has 1600 bytes**: one whole frame, with what the radio puts in front of it, and its 1460 bytes of data. For
 sending, one can be cut into three parts of 528 bytes, 512 of them for data. Who wants to send more than a part gets a whole
@@ -127,35 +132,32 @@ it always finds one while it holds fewer. It may hold more while they are free.
 **A ping** is answered in the frame it came in, and needs no block: with `CYW_NET_BARE` that is changed and copied into the
 memory of the radio, with the vendor firmware into a packet to send. If there is no place for it, it is lost.
 
-### Next: TLS records in the pool
+### Records that have to be complete
 
-A decision, not built yet. Another guarantee comes before the rest is shared: the blocks of one record of 16 KB, 13 of them,
-or 11 where everything is copied, as no headers are in between. They cannot be lent for a window in the meantime, because a
-window is never taken back. The defaults are then 56 blocks with `CYW_NET_BARE`, for two records at once, and 21 with the
-vendor firmware.
+Nobody may read a TLS record of up to 16 KB before its tag at the end was right. So all of it waits in blocks, and two
+connections that each hold a half would wait for each other for ever. `tip_expect()` in `pool.c` prevents that, with
+`CYW_NET_BARE` only. `tls_tight.c` asks for the rest of a record when its header is there and the Pico has read everything before
+it. This is tested on the PC (`tests/tcpip/pool.c`, `tests/tls_pieces.c`) and has not run on a board yet.
 
-    bool tip_expect(tip_socket_t *s, uint32_t bytes);  // s->rx will have so many before any can be read: a record
-    void tip_proved(tip_socket_t *s);    // it is complete and genuine. Its blocks go back as they are read
-    bool tip_stalls(const tip_socket_t *s);  // the connection has to end, with ETIMEDOUT
-    bool tip_starves(const tip_socket_t *s); // it waits, and only text that the program does not read has the blocks
+- **`TIP_RECORD` blocks are always kept for one record**: 13, as a record in full segments needs 12, and the first may have only
+  a byte of it. They are not lent for a window in the meantime, because a window is never taken back. More records at
+  once take from the rest. With 56 blocks, the default then, two of the largest fit.
+- **All or nothing, first come first served.** `tip_expect()` is asked in each round until it is true. Only then the window grows
+  to the end of the record. It may only be asked when everything before the record was read: to save
+  blocks it moves what is there, and the Pico may still have addresses of text that it was given.
+- The blocks of a record count apart from the share of the socket, so what comes after it is held as always. Its last
+  block counts for both, as it may have the beginning of the next record and stay longer.
+- **Short segments** fill each block before another one is begun, also when a gap is filled. Else 16 KB in segments of
+  500 bytes would take 33 blocks. Segments after a gap that are in the way of the missing one are dropped, as always.
+- **Who is too slow.** `tip_stalls()`: the record is not complete, somebody else waits, and since then no new byte has come for 5 s, or
+  20 s are over. Then the connection has to end, with ETIMEDOUT. Repeated bytes that were refused do not count.
+- **Who does not read.** `tip_starves()`: all memory for records is with complete ones that the program does not read. A call that waits for
+  data of another connection returns ENOBUFS after 5 s of that. The connection stays, and goes on when the others were read.
+- A share that looks large enough is not enough: its promise lapses after a second without data. So a record needs no
+  reservation only if it is there already.
 
-- `tip_expect()` is called when the header of a record has come, and in each round until it is true. All or nothing, first
-  come first served. One reservation at a time may use the guaranteed blocks, others the rest if it is enough. Nothing is
-  taken if the record fits into the share. The window grows by it only after that.
-- `tip_stalls()`: its record is not complete, somebody else waits, and since then no byte has come for 5 s or 20 s are over.
-- After 5 s of `tip_starves()` a call of the program that waits for this connection returns ENOBUFS. The connection stays.
-- `tip_forget()` gives everything back, and its place in the line too.
-
-**With the vendor firmware** packets come from its pool, and only 16 of them may wait. The difference is in one function,
-`tip_keep()`: for a socket with a reservation it copies the segment into blocks and gives the packet back at once. In all
-other cases, and always with `CYW_NET_BARE`, it keeps the packet. So TLS has nothing to copy and does not see it.
-
-Short segments: 16 KB in segments of 500 bytes would take 33 blocks. With a reservation `tip_keep()` therefore fills the last
-block before it begins another one. A record then takes at most 13 blocks (11 where everything is
-copied, as no headers are in between).
-
-So one pool does **not** save memory with TLS: a record in packets needs 13 x 1600 bytes and not 16 KB. What it gives: no
-copy of a record with `CYW_NET_BARE`, and memory that is free can be used for whatever is going on.
+One pool does **not** save memory with TLS: a record in packets needs 13 x 1600 bytes and not 16 KB. What it gives: no
+copy of a record, and memory that is free can be used for whatever is going on. The code for records takes 1 KB.
 
 ## Sending: the chip keeps the data
 
@@ -175,7 +177,7 @@ with its checksum, each time it is sent.
 
 ## Who gets how much
 
-`tcpip/pool.c`. Each socket has a share that nobody else can take: 1 packet (2 if there are at least 3 for each socket)
+`firmware/ip/pool.c`. Each socket has a share that nobody else can take: 1 packet (2 if there are at least 3 for each socket)
 and one part of a block to send, two with TLS. Of the rest a socket may have three times as much as stays free: one alone gets 3/4 of it, two get
 3/7 each. So
 
@@ -192,7 +194,8 @@ and one part of a block to send, two with TLS. Of the rest a socket may have thr
 ## Sleeping
 
 Efficiency goes before the highest speed: fewer wake-ups, frames and bus transfers for the same data. None of this is
-built or measured yet.
+built or measured yet. It comes in this order: the Pico without the vendor firmware, the timer of the chip, and the Pico with
+the vendor firmware.
 
 **The chip** sleeps (`cyw_sleep()`, WFI) until there is a reason. Two exist today:
 
@@ -209,27 +212,47 @@ The third one is new, in place of a timer that wakes the chip every 10 ms, also 
 
 As today, interrupts are off between the last look at the queue and WFI, so no reason can slip in between.
 
-**The Pico.** Today a call that waits asks over the bus again and again: 20 us of pause, then a read of more than 50 us.
-Instead the chip tells it: the line for data of the Pico W is also an interrupt when no transfer runs, and the Wi-Fi
-driver already waits for it. The chip signals once when a socket becomes readable or writable, or ends, and not again
-until the Pico has read the status; the Pico then reads the status of all sockets in one transfer. So a program that
-waits has no bus traffic, and can sleep. Two ways to make the signal have to be tried on a board: the mailbox of the bus
-core, or a short event frame on the firmware's own way to the driver, which certainly raises the line but costs a read more.
-The chip waits with "writable" until a quarter of the socket's part is free, so that single blocks make no wake-ups.
+**The Pico**, built for `CYW_NET_BARE` in `pico/sockets/signal.c`. Without it a call that waits asks over the bus again and
+again: 20 us of pause, then a read of more than 50 us. With it the chip tells the Pico, which sleeps until then (WFE).
+
+- **For the program** `cyw_poll()` stays the call to wait for several sockets, and there are no functions like epoll. One is
+  new: `cyw_net_on_ready(f, context)`, for programs that do not want to wait in a call. If `cyw_poll()` with no time to wait
+  says 0, `f` is called once, from an interrupt, when that may have changed. It is not called again until the program has used
+  `cyw_poll()` once more. In `f` only a flag is set or a task is woken: no call for sockets, as it needs the bus.
+- **No event gets lost.** The Pico first writes a new number, `watch`, and looks at the status after that. At the end of each
+  round the chip compares the status with that of the round before. If it has changed, and there is a `watch` that it has not
+  answered yet, it signals. So a change before the number is seen by the look of the Pico, and the chip signals one after
+  it. If the number comes in the middle of a round both can happen: then the Pico looks once too often.
+- A number that is not answered yet stays valid. So only the first call that waits after a signal writes one.
+- **Writable** needs no rule of its own: the chip only lists room that the Pico has asked for with `tx_wanted`.
+- **The line.** The chip sets `SDIO_HOST_MAILBOX`, and that makes the data line of the bus high while CS is high. During a
+  transfer it carries data. So the interrupt of the pin is off while one runs, and the handler switches it off too. It never
+  uses the bus: who waits clears the signal, before writing the next number.
+- **Who has the line.** Without the vendor firmware we do, in `pico/bus/cyw_host.c`. With it the driver cyw43-driver has the pin,
+  its interrupt and the bus, and it does not clear this signal: the line would stay high, and its interrupt come again and
+  again. There the chip has to send a frame on the firmware's own way, which the driver already waits for. That
+  is not built; until then calls ask again and again there, and `cyw_net_on_ready()` says EOPNOTSUPP.
+- **Time limits** on the Pico still end a wait: it sleeps until the signal or the earliest limit, and for at most 10 ms, as
+  that is how often a call that waits looks after the Wi-Fi and the chip (`CHECK_US`). The limits of HTTP and MQTT are
+  looked at then too. Once the chip alone keeps the connection to the access point this can be much longer.
+
+**Measured** with `CYW_NET_BARE`, while `recv()` waits for 10 s: 3,001 transfers on the bus in place of 393,295, and the Pico sleeps
+99.4 % of the time in place of 39 %. What is left are the looks each 10 ms. An echo of 20
+bytes is not slower: medians of 7.1 and 7.0 ms, and 7.7 and 7.3 ms without signals, in turns with 600 each.
 
 ## What lwIP does today
 
 | | |
 |---|---|
-| Ethernet, ARP | `tcpip/ip.c`. Only answers to our questions are believed |
-| IPv4, ICMP echo | `tcpip/ip.c` |
-| UDP, with broadcast and multicast | `tcpip/ip.c` |
-| TCP, keepalive | `tcpip/tcp.c` |
+| Ethernet, ARP | `firmware/ip/ip.c`. Only answers to our questions are believed |
+| IPv4, ICMP echo | `firmware/ip/ip.c` |
+| UDP, with broadcast and multicast | `firmware/ip/ip.c` |
+| TCP, keepalive | `firmware/ip/tcp.c` |
 | several interfaces | `TIP_NETS`. No forwarding between them, as today |
-| DHCP client with renewal | to be written with the integration, above `tip_datagram()`. States of RFC 2131 without DHCPINFORM; the address is checked by ARP |
-| DNS | to be written: A records, several questions at once, random ports and numbers |
+| DHCP client with renewal | `firmware/ip/dhcp.c`, above `tip_datagram()`. States of RFC 2131 without DHCPINFORM; the address is checked by ARP |
+| DNS | `firmware/ip/dns.c`: A records, one question for each who asks, random ports and numbers |
 | IGMP | to be written: reports for the groups of mDNS and of `IP_ADD_MEMBERSHIP`. Version 2 only |
-| SNTP | stays in `firmware/sockets/clock.c`, which only needs UDP |
+| SNTP | `firmware/ip/time.c`, for TLS |
 | IP fragments | dropped, as today. Nothing here sends datagrams above 1472 bytes |
 | ICMP errors, both ways | dropped. A connection that is refused by a router ends after 18 s and not at once |
 | IP options | skipped when received, never sent |
@@ -280,7 +303,7 @@ Code for Cortex-M3 with -Os, in bytes:
 | ARP, IP, ICMP, UDP, checksums, interfaces | 5454 | 2704 |
 | memory, packets, timers | 2968 | 1180 |
 | together | 21592 | 9420 |
-| DHCP and DNS | 5946 | not written |
+| DHCP and DNS | 5946 | 2404 |
 
 **Transfers of 1 MB** through a simulated network: 20 Mbit/s, 5 ms each way, data and ACKs lost alike. The other side is
 lwIP with the buffers of a PC. 16 runs each: KB/s and the longest pause are the middle of them (in brackets the longest
@@ -327,13 +350,13 @@ These numbers compare the two; they do not tell what the radio and the bus allow
 
 `python tests/tcpip_native.py`, half a minute on a Mac with nothing else to do, with AddressSanitizer and UndefinedBehaviorSanitizer:
 
-- `tcpip/states.c`: every state with every kind of segment, at sequence numbers around 2^32 too; each of the rules above;
+- `tests/tcpip/states.c`: every state with every kind of segment, at sequence numbers around 2^32 too; each of the rules above;
   no memory; a flood of 20000 requests; damaged headers.
-- `tcpip/sim.c`: two sides and a network between them with loss, doubles, reordering, damage and delay. Every byte is
+- `tests/tcpip/sim.c`: two sides and a network between them with loss, doubles, reordering, damage and delay. Every byte is
   compared, no window may get smaller, and nothing may be left afterwards. Against itself and against lwIP, with 250
   random settings, each single segment lost, thousands of connections, and readers that stand still.
-- `tcpip/fuzz.c`: random segments with numbers close to the right ones, random calls, and no frames to send at times.
-  `tcpip/invariants.h` is checked after each.
+- `tests/tcpip/fuzz.c`: random segments with numbers close to the right ones, random calls, and no frames to send at times.
+  `tests/tcpip/invariants.h` is checked after each.
 
 `--long MINUTES` goes on with new random cases and prints the ones that fail.
 
@@ -342,6 +365,6 @@ These numbers compare the two; they do not tell what the radio and the bus allow
 1. `KEEP_FREE` in `pico/bus/cyw_wifi.c` leaves 56 KB of the heap to the firmware. Measured by others: 251 KB are free without
    a program, transfers take at most 7 to 9 KB, an open access point 6 to 9 KB. So perhaps 30 KB more could be used. That
    needs measurements with access point and stations, TLS, Bluetooth and long runs first.
-2. DHCP, DNS and IGMP, with the tests of the access point's server as the other side.
-3. Replace lwIP in `firmware/lwip/net.c`, then the rings in `socket.c`, each with `tests/net.py` on both boards.
-4. TLS and the protocols on pieces and blocks.
+2. MQTT with `CYW_NET_TIGHT`, and TLS records of 16 KB with the vendor firmware.
+3. IGMP, and multicast DNS above it.
+4. Take the place of lwIP in the normal build, once it has run long enough on boards against many other sides.

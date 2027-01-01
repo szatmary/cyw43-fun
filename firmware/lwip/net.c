@@ -184,6 +184,8 @@ err_t net_link_init(struct netif *n) {
 }
 
 #ifdef CYW_NET_TLS
+static uint32_t asked_as;  // our address when the time was asked. 0 = ask as soon as there is one
+
 static void ask_time(void) {  // now, and then every hour
     sntp_stop();
     sntp_setservername(0, CYW_NET_TIME_SERVER);
@@ -197,10 +199,10 @@ static void tell_address(struct netif *n) {
     address.dns = dns_getserver(0)->addr;
     address.ip = netif_is_link_up(n) ? n->ip_addr.addr : 0;
 #ifdef CYW_NET_TLS
-    static uint32_t asked_as;
-    if (address.ip && address.ip != asked_as)
+    if (address.ip && address.ip != asked_as) {
+        asked_as = address.ip;
         ask_time();
-    asked_as = address.ip;
+    }
 #endif
 #if CYW_NET_MDNS
     net_mdns_address(address.ip);
@@ -661,6 +663,10 @@ int net_link(bool up) {
         } else
             e = net_error(dhcp_start(&nif));
     }
+#ifdef CYW_NET_TLS
+    else
+        asked_as = 0;  // not above, where the address is gone for a moment also when only the DNS server changes
+#endif
     tell_address(&nif);
     return e;
 }

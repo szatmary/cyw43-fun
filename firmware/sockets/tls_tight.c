@@ -8,7 +8,10 @@
 
 enum {
     OUT_BYTES = TLS_BEFORE + 1024 + TLS_AFTER,  // for what we send in a handshake
-    TEXT_MAX = 4096,  // of a received record: it stays in its packets until its end tells that it is genuine
+    // Text of a received record. It stays in its packets until its end tells that it is genuine. Without tip_expect() nobody
+    // keeps memory for the whole of it
+    TEXT_MAX = TIP_RECORD ? TLS_RECORD_MAX : 4096,
+    STARVES_MS = 5000,
 };
 
 struct net_tls {
@@ -29,6 +32,10 @@ struct net_tls {
     tls_keys_t writer;
     // Counts of received bytes: up to here the reader has them, and up to here their packets were given back
     uint32_t in, read;
+    uint32_t start;           // of the last record that the reader has seen
+    bool expects;             // it has asked for memory for this one
+    bool starves;             // since then
+    uint32_t starves_at;
     uint32_t text, text_end;  // what the Pico does not know yet of the last record with text. It is genuine if `sure`
     bool open, sure;          // open: there is some
     uint32_t ends[NET_RX_PLACES];  // of each place
@@ -38,6 +45,7 @@ _Static_assert(sizeof links[0].peer.name >= CYW_NET_NAME, "");
 _Static_assert(NET_TLS_AROUND == TLS_BEFORE + TLS_AFTER && TIP_INSERT >= TLS_BEFORE + 2 + TLS_AFTER, "");
 // Else a socket could wait for room with the rest of a block that is too small for a record
 _Static_assert(TIP_SHARE_PARTS > 1, "");
+_Static_assert(!TIP_RECORD || TIP_SHARE_PACKETS > 1, "the header can be in two segments, and only then we ask for memory");
 
 net_tls_t *tls_open(const char *name, uint32_t trust) {
     for (net_tls_t *l = links; l < links + CYW_NET_TLS_CONNECTIONS; l++) {
@@ -172,6 +180,39 @@ static void look_at(net_tls_t *l, tls_found_t found, uint32_t from) {
 
 static bool send_alert(net_tls_t *l, tip_socket_t *s, int what);
 
+#if TIP_RECORD
+// After all that came was looked at. Memory for the rest of a record, as soon as the Pico has read everything before it
+static void expect_rest(net_tls_t *l, tip_socket_t *s) {
+    uint32_t left = tls_reader_left(&l->reader);
+    if (left && after(l->read, l->start) >= 0) {
+        tip_expect(s, l->in + left - l->read);
+        l->expects = true;
+    }
+    if (tip_stalls(s))
+        l->error = NET_E_TIMEOUT;
+}
+
+static void record_complete(net_tls_t *l, tip_socket_t *s) {
+    if (l->expects) {
+        tip_expect(s, l->in - l->read);  // it may still wait for memory that it does not need now
+        tip_proved(s);
+    }
+    l->expects = false;
+}
+
+bool tls_starves(net_tls_t *l, const tip_socket_t *s) {
+    bool before = l->starves;
+    l->starves = tip_starves(s);
+    if (!before)
+        l->starves_at = tip.now;
+    return l->starves && tip.now - l->starves_at >= STARVES_MS;
+}
+#else
+static void expect_rest(net_tls_t *l, tip_socket_t *s) {}
+static void record_complete(net_tls_t *l, tip_socket_t *s) {}
+bool tls_starves(net_tls_t *l, const tip_socket_t *s) { return false; }
+#endif
+
 tls_took_t tls_take(net_tls_t *l, tip_socket_t *s, uint32_t place, uint8_t **text, uint32_t *bytes) {
     if (l->sure) {
         *text = find(l, s, l->text, bytes);
@@ -183,20 +224,26 @@ tls_took_t tls_take(net_tls_t *l, tip_socket_t *s, uint32_t place, uint8_t **tex
     }
     uint32_t n;
     for (uint8_t *data; !l->error && !l->peer_goodbye && (data = find(l, s, l->in, &n));) {
-        uint32_t from = l->in;
+        uint32_t from = l->in, left = tls_reader_left(&l->reader);
+        if (!left && !l->reader.have)
+            l->start = from;
         tls_found_t found = tls_reader_take(&l->reader, data, &n, n);
         l->in += n;
         look_at(l, found, from);
+        if (left && !tls_reader_left(&l->reader) && !l->error)
+            record_complete(l, s);
         if (found == TLS_SURE)
             return TLS_RECORD;
     }
     if (l->asked)
         l->asked = !send_alert(l, s, TLS_NO_RENEGOTIATION);
+    if (!l->error)
+        expect_rest(l, s);
     return TLS_NOTHING;
 }
 
 static void read_to(net_tls_t *l, tip_socket_t *s, uint32_t to) {
-    if (to != l->read)
+    if (to != l->read && s->rx)  // a connection that broke has no half record any more
         tip_read(s, to - l->read);
     l->read = to;
 }
@@ -258,5 +305,8 @@ static bool send_alert(net_tls_t *l, tip_socket_t *s, int what) {  // false = no
 }
 
 bool tls_goodbye(net_tls_t *l, tip_socket_t *s) {
-    return send_alert(l, s, TLS_CLOSE_NOTIFY);
+    if (!send_alert(l, s, TLS_CLOSE_NOTIFY))
+        return false;
+    tip_expect_over(s);  // others may get the memory now
+    return true;
 }

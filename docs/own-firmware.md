@@ -9,7 +9,8 @@ commit. "Measured" means on a board, "PC" in a test on a computer, "planned" tha
 Details are in
 [tcpip.md](tcpip.md) (TCP/IP and the pool),
 [net-without-firmware.md](net-without-firmware.md) (the study it began with: measurements, what is missing, security),
-[registers.md](registers.md) (the hardware) and [protocols.md](protocols.md) (protocols above the sockets).
+[registers.md](registers.md) (the hardware), [stock-gaps.md](stock-gaps.md) (where the vendor firmware is still ahead, and what to do about it) and
+[protocols.md](protocols.md) (protocols above the sockets).
 
 ## Goal
 
@@ -68,7 +69,7 @@ ROM of the chip, whose functions for radio, AES and SHA-1 we call, and one table
 | | does | rules |
 |---|---|---|
 | **interrupt**, each 10 us | `mac_poll()`: takes frames, acknowledges them, sends | never waits for the main loop. Is there memory for a frame? Else it is not acknowledged, and comes again |
-| **main loop** | everything else: opening frames, TCP/IP, TLS, joining | may take long. One step of TLS takes up to 63 ms, and the radio goes on meanwhile |
+| **main loop** | everything else: opening frames, TCP/IP, TLS, joining | may take long. A round with TLS took up to 175 ms, and the radio goes on meanwhile |
 
 The time limit comes from Wi-Fi: an acknowledgement must begin 10 us after the end of a frame. The CPU prepares it while the
 frame is still on air. A look does not wait for a frame: it reads what has come, works out when the head or the end is due, and returns. Only
@@ -76,7 +77,7 @@ for the last 20 us it stays. So the main loop goes on while a frame is on air, a
 
 **Our answers begin about 5 us late** (measured, with the older code too). The MAC gives the last 40 or so bytes of a frame at 24 Mb/s only
 in the 10 us after the signal has gone. Then the CPU knows the checksum, 12 us after the end, but the transmitter must be told within 7. The
-access points we tried accept it, but of the answers 5 to 10 % never get on air. Only a MAC that answers by itself can be on time.
+access points we tried accept it, but 4 to 17 % of the answers never get on air, as somebody else has begun. Only a MAC that answers by itself can be on time.
 
 They exchange only addresses of blocks in a queue, and counters with one writer each.
 
@@ -91,7 +92,8 @@ They exchange only addresses of blocks in a queue, and counters with one writer 
 4. The address of the block goes into the queue. The interrupt is done with it.
 5. The main loop checks the number of the packet (none may come twice), turns the Wi-Fi header into an Ethernet header in place, and
    calls `tip_input()`.
-6. TCP checks it and hangs the block into the list of its socket. Headers that are not needed any more make room for its description.
+6. TCP checks it and hangs the block into the list of its socket. A small segment is copied behind the one before it if there is room, and
+   its block is free at once. Headers that are not needed any more make room for its description.
 7. The Pico reads the list and then the data straight from the blocks. It moves a counter, and the blocks are free.
 
 So the data of a long frame is written once by the DMA and read once over the bus. A frame that comes again because our
@@ -129,8 +131,8 @@ its program reads. Of the rest, one socket may take three times what stays free.
 
 A ping is answered in the frame it came in, and takes neither a socket nor the Pico.
 
-**Planned:** a received TLS record of up to 16 KB waits in its packets until its tag has proved it. Its 13 blocks are reserved together or
-not at all, as two halves would wait for each other for ever. The default is then 56 blocks.
+**For TLS:** a received record of up to 16 KB waits in its packets until its tag has proved it. Its 13 blocks are
+reserved together or not at all, as two halves would wait for each other for ever. The default is then 56 blocks.
 
 ## Between chip and Pico
 
@@ -141,13 +143,16 @@ the Pico.
   gets that of all sockets.
 - **The Pico writes** how far it has read and written.
 - Each counter has one writer, and data is written before the counter that makes it valid.
-- The Pico rings after moving a counter, so that a sleeping chip looks.
 - No word is ever written by both at the same time. The bus writes whole words, and puts back what was around our bytes.
 
 A transfer costs 53 us and 0.5 us for each byte (measured). So few large ones are better than many small ones.
 
-**Planned:** the chip signals over the data line when something is ready, and the Pico sleeps in `cyw_poll()` until then. Today it
-asks again and again.
+**To wait,** the Pico writes a number, looks at the status once more, and sleeps. At the end of a round in which the status has
+changed the chip answers that number with a signal over the data line. So no change gets lost, and nobody asks again and again. The Pico
+looks after at most 10 ms anyway. It sleeps 99.4 % of the time in a `recv()` that waits (measured), 39 % when it asked again and again.
+Programs that do not want to wait in a call get one with `cyw_net_on_ready()`.
+
+The other way there is no signal: the interrupt each 10 us wakes the chip, and it looks at the counters then.
 
 ## Encryption
 
@@ -163,16 +168,18 @@ Received text of TLS is given to the program only when its tag was right.
 
 ## Memory
 
-RAM of the chip for our program: about 505 KB, with a stack of 4 KB at the end. `tests/net` with 8 sockets, from the builds
-before the pool:
+RAM of the chip for our program: about 505 KB, with a stack of 4 KB at the end. `tests/net` with 8 sockets,
+builds of 2027-01-01:
 
 | | program | free |
 |---|---:|---:|
 | vendor firmware, lwIP | 172 KB | about 20 KB |
-| vendor firmware, our TCP/IP | 42 KB | about 150 KB |
-| own firmware, lwIP | 228 KB | about 275 KB |
-| **own firmware, our TCP/IP** | **112 KB** | **about 390 KB** |
-| the same with the pool of 32 blocks and joining in the chip | 116 KB | about 385 KB |
+| vendor firmware, our TCP/IP | 47 KB | about 145 KB |
+| own firmware, lwIP | 217 KB | about 288 KB |
+| **own firmware, our TCP/IP** | **114 KB** | **about 391 KB** |
+
+The pool has 50 KB of the 114, and code and constants 38 KB. With TLS it is 218 KB (`tests/tls`): 88 KB for the pool of 56 blocks, 87 KB of
+code and constants.
 
 Flash: 195 KB less than with the vendor firmware (both not packed).
 
@@ -205,23 +212,25 @@ firmware.
 | | new keys for the frames to everybody, and for ours | board: 44 and 27 new keys, one each second, all answered |
 | main loop | a round should be short | board: at most 2 to 6 ms in all runs without TLS, up to 190 ms before. The CPU had waited in the interrupt for each frame |
 | | WPA3, open networks, roaming | missing |
-| pool | received packets and data to send | board: the same run, all blocks came back. Never without a free one |
-| | TLS records | planned |
-| TCP/IP | TCP, UDP, DHCP, DNS, ping | board: TCP, UDP and DHCP with the pool, the others before it |
-| sockets | as with the vendor firmware | board: `udp_echo` of `tests/net.py` with the pool, more cases before it |
-| TLS | | board with the vendor firmware. Without it: open |
-| HTTP | | board with the vendor firmware. Without it: open |
+| pool | received packets and data to send | board: all blocks came back. Never without a free one |
+| | TLS records of 16 KB | PC: random tests. Board: one connection, and two at once with 300 KB each way. Three or more at once: PC only |
+| TCP/IP | TCP, UDP, DHCP, DNS, ping | board: all with the pool, DNS before it. 1 MB at 195 to 410 KB/s each way, depending on the channel, with lwIP 190 to 290 in one run |
+| sockets | as with the vendor firmware | board: 7 cases of `tests/net.py` with the pool, more before it |
+| TLS | client 1.2, up to three connections | board: all of `tests/tls.py` but MQTT. 1 MB at 110 to 290 KB/s each way in two runs, a handshake in 0.33 s, 0.07 s with an old session. Open: a round of the main loop took up to 175 ms during a transfer |
+| HTTP | client, also over TLS, and server | board. Open: of 160 requests by 20 clients at once that keep their connections, 155 or 156 got an answer, with lwIP and the vendor firmware 138 |
 | MQTT | | not yet with our TCP/IP |
-| waiting | signal to the Pico, chip sleeps until the next timer | planned. The interrupt each 10 us wakes the CPU today |
+| waiting | signal to the Pico | board: `on_ready`, 300 of 300 signals came |
+| | chip sleeps until the next timer | planned. Of no use before the radio has an interrupt for each frame: today one each 10 us wakes it |
 | others | access point, Bluetooth, ESP-NOW, mDNS, HomeKit, ESPHome | only with the vendor firmware or lwIP |
 
 ## Next, from the bottom up
 
-1. The time that we reserve on air, and the rate of our answers.
-2. Waiting with a signal, then sleep.
-3. TLS records in the pool.
-4. HTTP and MQTT on all of this.
-5. Later: 802.11n, temperature, power saving between beacons, an interrupt for each frame and not each 10 us.
+1. The time on air that we reserve, and the rate of our answers. Then two experiments with the MAC: wake the CPU when a frame begins, and its AES for short frames.
+2. More clients of the HTTP server than sockets. Then MQTT on all of this.
+3. Sleep between beacons, calibration with the temperature.
+4. Later: 802.11n, an interrupt for each frame and not each 10 us, then sleep of the chip between frames.
+
+The reasons for 1, 3 and 4 are in [stock-gaps.md](stock-gaps.md).
 
 ## Decisions
 
@@ -233,5 +242,7 @@ firmware.
 | the chip keeps data until it is acknowledged | it cannot read the RAM of the Pico, and a busy program must not stop repeats |
 | TLS in the chip, HTTP and MQTT on the Pico | keys and checks belong where the data is. The place of HTTP and MQTT is to be compared once this is stable |
 | a look each 10 us, no microcode of our own | works, and was quick to build. It costs CPU time and sleep, see "Later" |
+| the MAC gets what needs microseconds or is the same for each frame, the CPU keeps what is a decision | planned as experiments: a program of a few instructions in the PSM that wakes the CPU for a frame, and the AES of the MAC also for short frames. Retries, ping and TCP stay with the CPU. See [stock-gaps.md](stock-gaps.md) |
 | the standard headers stay | `stdint.h`, `stdbool.h` and `stddef.h` contain no code. Of the C library about 2 KB are in the program (measured), and `memcpy()`, `memset()` and `printf()` are our own |
 | no update over the air | not wanted |
+| Zigbee, Thread with Matter, SDR, and LoRa at 2.4 GHz later, each as a firmware of its own | wanted back, not now. They need the radio, but neither Wi-Fi nor our TCP/IP, so `firmware/radio` must stay usable alone. Their code is in the history, last in commit 284eb92 |
