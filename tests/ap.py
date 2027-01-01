@@ -476,6 +476,7 @@ def main():
                 leases(p, a.lease) if name == "leases" else cases[name](p)
             except Failed as e:
                 ok(name, False, e)
+                secure(p, WPA2)  # the next case begins with the network that it expects
             for d in p.a, p.b:
                 d.clean()
         for d in p.a, p.b:
