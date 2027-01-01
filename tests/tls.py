@@ -386,6 +386,25 @@ class Test:
         before = t.server.resumed
         ok("again, with the old session", t.one() == 0 and t.server.resumed == before + 1, "%d ms" % (t.b.us / 1000))
 
+    def case_sessions(t):
+        def old(s):  # None = no connection
+            before = s.resumed
+            return s.resumed > before if t.one(s) == 0 and (time.sleep(0.1), True)[1] else None
+
+        t.b.do("root " + t.ca.root())
+        end = time.time() + 8
+        s = Listener(commands, context(t.ca.server(end=time.strftime("%Y%m%d%H%M%SZ", time.gmtime(end)))))
+        ok("certificate that ends soon", [old(s), old(s)] == [False, True], t.b.errno)
+        time.sleep(max(0, end + 3 - time.time()))
+        ok("its session ends with it", old(s) is None and t.b.errno == ESTALE, t.b.errno)
+        ok("another one", [old(t.server), old(t.server)] == [False, True], t.b.errno)
+        now = time.time()
+        t.b.do("time %d" % (now + 23.9 * 3600))
+        ok("after 23.9 hours", old(t.server) is True, t.b.errno)
+        t.b.do("time %d" % (now + 24.1 * 3600))
+        ok("after 24.1 hours, used in between", [old(t.server), old(t.server)] == [False, True], t.b.errno)
+        t.b.do("time %d" % time.time())
+
     def case_clock(t):
         ok("a time before 2026", t.b.do("time 1000000000") == -1 and t.b.errno == EINVAL, t.b.errno)
         begins = time.time() + 8

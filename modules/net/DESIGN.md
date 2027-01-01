@@ -70,6 +70,9 @@ All network and Bluetooth protocol code runs in the chip. The Pico has only the 
   looks at a socket answers with `tls_root()`.
 - **Time** comes from SNTP in the chip (`chip/clock.c`) or from `cyw_tls_time()`. SNTP is not authenticated: who can forge
   its answers can make an old certificate look valid, but not one of another name or root.
+- **Sessions** of the last two servers stay in the chip, to go on with them. The certificate is not checked again then, so
+  a session is used for 24 hours at most, the limit that RFC 5246 suggests, and not after the first end of a certificate
+  in the chain. Going on with it does not extend that.
 - **Random numbers** start from 1536 bits of the Pico's ring oscillator, at the first use of TLS, in an HMAC-DRBG.
   `pico_rand` is not used for this: on the RP2040 it has one reading of 64 bits of the oscillator, and a generator
   that can be calculated backwards.
