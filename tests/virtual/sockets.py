@@ -27,6 +27,7 @@ def here(address):
 
 class Socket(Real):
     me = other = held = None  # me, other: addresses in the network of the boards. held: a port below 1024
+    window = None  # bytes. A Mac ignores SO_RCVBUF between two sockets of its own, so the gateway has to know what was read
     ports = None  # {(ip, port) of a board: real port}
 
     def virtual(s):
@@ -46,6 +47,26 @@ class Socket(Real):
                 raise OSError(errno.EADDRINUSE, os.strerror(errno.EADDRINUSE))
             s.held = held
         s.me = address[0] or "0.0.0.0", address[1] or super().getsockname()[1]
+
+    def setsockopt(s, level, name, value, *rest):
+        super().setsockopt(level, name, value, *rest)
+        if (level, name) == (socket.SOL_SOCKET, socket.SO_RCVBUF) and s.virtual() and s.kind() == "tcp" and s.me:
+            s.window = value
+            ask("window", port=s.me[1], bytes=value)
+
+    def was_read(s, size):
+        if s.window and s.other and size:
+            ask("read", board=s.other, bytes=size)
+
+    def recv(s, *a):
+        data = super().recv(*a)
+        s.was_read(len(data))
+        return data
+
+    def recv_into(s, *a):
+        size = super().recv_into(*a)
+        s.was_read(size)
+        return size
 
     def kind(s):
         return "udp" if s.type == socket.SOCK_DGRAM else "tcp"
@@ -131,6 +152,7 @@ class Socket(Real):
         if socket.getdefaulttimeout() is None and s.gettimeout():
             c.setblocking(True)
         if s.virtual() and (board := s.source(address)) != address:
+            c.window = s.window
             c.me, c.other = (PC, s.me[1] if s.me else super().getsockname()[1]), board
             address = board
         return c, address

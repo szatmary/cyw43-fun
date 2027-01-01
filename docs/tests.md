@@ -76,6 +76,7 @@ What this network cannot show:
 - **The TCP of the PC is lwIP's**, not that of a Mac: no timestamps, no window scaling, and it repeats data without SACK. The sizes of segments that a
   program makes with many small `send()` calls may change, as they pass two sockets.
 - **Windows:** a Mac keeps up to about 400 KB on a connection with 127.0.0.1, whatever `SO_RCVBUF` says. So a reader that stops stops the board later.
+  Only a Python server that sets `SO_RCVBUF` after `bind()` gets a small window, of about 64 KB and that size.
 - **RST** comes through in both directions, but data that waits for the other side is lost with it. What matters is when: a program of the PC sees a
   connection as soon as the board asks for it, before the handshake is over.
 - **Time:** the PC is not real time. Speeds and the time on air say nothing about a board.

@@ -8,10 +8,11 @@
 #include "lwip/timeouts.h"
 
 typedef enum { ACCEPTED, CONNECTED, DATA, SENT, ENDED, FAILED } event_t;
-enum { MOST = 1000 };
+enum { MOST = 1000, CONNECT_MS = 75000 };
 typedef struct {
     struct tcp_pcb *pcb;
     bool used, ended, ends;  // the last two: the board has sent its end, and so have we
+    uint32_t began;          // connect(), ms
 } connection_t;
 
 static connection_t connections[MOST];
@@ -80,7 +81,19 @@ void gateway_input(const uint8_t *packet, uint32_t bytes, uint32_t ms) {
 
 void gateway_round(uint32_t ms) {
     now = ms;
+    for (connection_t *c = connections; c < connections + MOST; c++)
+        if (c->used && c->pcb->state == SYN_SENT && now - c->began < CONNECT_MS)
+            c->pcb->nrtx = 0;  // lwIP gives up after 12 s at most, a Mac after 75 s
     sys_check_timeouts();
+}
+
+// The board begins again with the ports of a connection that is over. A Mac lets it, lwIP would answer with RST
+void gateway_begins(uint32_t ip, uint16_t from_port, uint16_t port) {
+    for (struct tcp_pcb *p = tcp_tw_pcbs; p; p = p->next)
+        if (p->remote_ip.addr == ip && p->remote_port == from_port && p->local_port == port) {
+            tcp_abort(p);
+            return;
+        }
 }
 
 // ---- connections ---------------------------------------------------------------------------------
@@ -132,7 +145,7 @@ static err_t on_connect(void *arg, struct tcp_pcb *p, err_t e) {
 static int use(struct tcp_pcb *p) {
     for (int i = 0; i < MOST; i++)
         if (!connections[i].used) {
-            connections[i] = (connection_t){p, true, false, false};
+            connections[i] = (connection_t){p, true, false, false, now};
             tcp_arg(p, (void *)(intptr_t)i), tcp_recv(p, on_recv), tcp_sent(p, on_sent), tcp_err(p, on_error);
             tcp_nagle_disable(p);  // the socket of the PC has decided that already
             return i;
@@ -150,13 +163,23 @@ static err_t on_accept(void *arg, struct tcp_pcb *p, err_t e) {
     return ERR_OK;
 }
 
+static struct tcp_pcb *listeners[65536];
+
 bool gateway_listen(uint16_t port) {
     struct tcp_pcb *p = tcp_new();
-    if (!p || tcp_bind(p, IP_ADDR_ANY, port) != ERR_OK)
+    if (!p)
+        return false;
+    ip_set_option(p, SOF_REUSEADDR);  // connections of this port may be there
+    if (tcp_bind(p, IP_ADDR_ANY, port) != ERR_OK)
         return false;
     p = tcp_listen(p);
     tcp_accept(p, on_accept);
+    listeners[port] = p;
     return p;
+}
+
+void gateway_listen_no_more(uint16_t port) {  // connections that are accepted stay
+    tcp_close(listeners[port]);
 }
 
 int gateway_connect(uint32_t ip, uint16_t from_port, uint16_t port, uint32_t ms) {  // -1 = not possible

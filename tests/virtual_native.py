@@ -148,6 +148,35 @@ class Joining(Tests):
             await asyncio.gather(*(t.exchange(w, s) for s in w.stations))
 
 
+class Faults(Tests):
+    """Known ones of firmware/wifi. Who mends one takes its mark away"""
+
+    @unittest.expectedFailure
+    async def test_message_4_lost(t):
+        """The access point did not get the last message about keys, and repeats message 3, not encrypted as the first time. The station
+        has its keys already and ignores it, so it is thrown out after 4 s"""
+        async with world(wait=False) as w:
+            take, lost = w.point.keys_message, []
+
+            def lose_one(s, message):
+                if s.waits == "4" and not lost:
+                    lost.append(message)
+                else:
+                    take(s, message)
+            w.point.keys_message = lose_one
+            await w.stations[0].until(lambda: w.point.count["pair keys"], 20)
+            t.assertEqual(w.stations[0].joins, 1)
+
+    @unittest.expectedFailure
+    async def test_new_start_before_a_beacon(t):
+        """The access point starts again before the station, just joined, has heard a beacon: it does not notice"""
+        async with world() as w:
+            s, = w.stations
+            w.point.switch_off()
+            w.point.switch_on()
+            await s.until(lambda: s.joins == 2, 8)
+
+
 class WithTrouble(Tests):
     async def test_on_the_air(t):
         for trouble in (dict(lost_to=20, lost_from=20), dict(unheard_to=20, unheard_from=20), dict(forged=20)):
@@ -266,8 +295,8 @@ class Sockets(Tests):
     async def test_slow_reader(t):
         """Who does not read stops the other side"""
         server = t.socket()
-        server.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8192)
         server.bind((PC, 0))
+        await in_thread(server.setsockopt, socket.SOL_SOCKET, socket.SO_RCVBUF, 8192)
         server.listen()
         i = await t.s.connect(*server.getsockname(), 50200)
         c, _ = await in_thread(server.accept)
@@ -276,7 +305,7 @@ class Sockets(Tests):
             sent += t.s.ip_stack.send(i, DATA, 4096)
             await asyncio.sleep(0.003)
         log("the station got rid of %d KB without a reader" % (sent // 1024))
-        t.assertLess(sent, 600000)  # a Mac keeps 400 KB itself, whatever SO_RCVBUF says
+        t.assertLess(sent, 110000)  # the window of lwIP, the buffer of the station, and 8 KB
         t.s.ip_stack.end(i)
         t.assertEqual(len(await in_thread(read_all, c)), sent)
         c.close()
