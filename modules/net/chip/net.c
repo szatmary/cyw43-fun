@@ -467,6 +467,8 @@ CYW_CALL(int, bind, uint32_t i, uint32_t ip, uint32_t port) {
         return NET_E_STATE;
     ip_addr_t a = {ip};
     bool udp = sockets[i].kind == NET_UDP;
+    if (status[i].local_port)  // tcp_bind() would put it into its list again, which then has no end
+        return NET_E_ARGUMENT;
     err_t e = udp ? udp_bind(sockets[i].udp, &a, port) : tcp_bind(sockets[i].tcp, &a, port);
     status[i].local_ip = ip;
     status[i].local_port = udp ? sockets[i].udp->local_port : sockets[i].tcp->local_port;
