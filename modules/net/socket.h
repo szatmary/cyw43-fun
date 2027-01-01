@@ -70,11 +70,6 @@ int net_wifi_join(const char *ssid, const char *key, absolute_time_t end);  // k
 int net_wifi_leave(void);
 extern volatile uint32_t net_link_changes;  // it counts every change of net_joined()
 int net_follow_link(void);               // tells the chip of them
-#if CYW_NET_BARE
-void net_wifi_poll(void);                // a part of joining, in all calls
-#else
-static inline void net_wifi_poll(void) {}
-#endif
 
 // TLS, tls/tls.c
 #ifdef CYW_NET_TLS

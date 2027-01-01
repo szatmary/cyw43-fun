@@ -453,8 +453,10 @@ CYW_CALL(void, join, const uint8_t address[6]) {  // from now on only this acces
 
 // for the frames between the access point and us. number: 1 to 255, another one for every key
 CYW_CALL(void, key, const uint8_t k[16], uint32_t number) {
+    uint32_t was = cyw_lock();
     memcpy(aes_key, k, 16);
     key_number = number;
+    cyw_unlock(was);
 }
 
 #ifdef CYW_NET_BARE

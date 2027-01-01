@@ -5,7 +5,10 @@
 #include "lwip/init.h"
 #include "lwip/timeouts.h"
 #include "netif/ethernet.h"
+#include "pico/rand.h"
 #include "pico/stdlib.h"
+#include "pico/unique_id.h"
+#include "wmac.h"  // made from wmac.c
 #include "wpa.h"
 
 enum { SNAP = 6 };
@@ -23,15 +26,17 @@ void join_link(bool up) {
     netif_set_addr(&wifi_if, IP4_ADDR_ANY4, IP4_ADDR_ANY4, IP4_ADDR_ANY4);
 }
 
-void join_packet(const uint8_t *f, const uint8_t *p, uint32_t n) {
+bool join_packet(wmac_frame_t *m, uint8_t *p, uint32_t n) {
+    const uint8_t *f = m->data;
     struct pbuf *b = pbuf_alloc(PBUF_RAW, 12 + n - SNAP, PBUF_POOL);
     if (!b)
-        return;
+        return false;
     pbuf_take_at(b, f + 4, 6, 0);   // to
     pbuf_take_at(b, f + 16, 6, 6);  // from
     pbuf_take_at(b, p + SNAP, n - SNAP, 12);
     if (wifi_if.input(b, &wifi_if))
         pbuf_free(b);
+    return false;
 }
 
 static err_t output(struct netif *n, struct pbuf *b) {
@@ -58,8 +63,17 @@ uint32_t sys_now(void) {
 }
 
 void wifi_begin(void) {
+    pico_unique_board_id_t u;
+    uint64_t seed[4];
+    int e;
+    pico_get_unique_board_id(&u);
+    memcpy(me, u.id + 2, 6), me[0] = (me[0] & 0xfc) | 2;  // an address nobody else has
+    for (int i = 0; i < 4; i++)
+        seed[i] = get_rand_64();
     cyw_check(cyw_run(&wmac));
+    cyw_check(wmac_start(me, WMAC_DBM, &e)), cyw_check(e);
     join_begin(me);
+    wpa_seed((const uint8_t *)seed);
     lwip_init();
     netif_add(&wifi_if, IP4_ADDR_ANY4, IP4_ADDR_ANY4, IP4_ADDR_ANY4, NULL, begin, ethernet_input);
     netif_set_default(&wifi_if), netif_set_up(&wifi_if);
@@ -80,7 +94,10 @@ bool wifi_up(void) {
 }
 
 void wifi_poll(void) {
-    join_poll();
+    static wmac_frame_t m;
+    while (wmac_pop_frames(&m, 1) > 0)
+        join_frame(&m);
+    join_step();
     cyw_print_log();
     sys_check_timeouts();
 }

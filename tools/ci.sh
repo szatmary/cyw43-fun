@@ -18,6 +18,7 @@ python3 "$root/tests/homekit_native.py"
 python3 "$root/tests/homekit_ble_native.py"
 python3 "$root/tests/elrs.py"
 python3 "$root/tests/ccmp_native.py"
+python3 "$root/tests/wpa_native.py"
 cmake -S "$root/examples" -B "$out/examples" -G Ninja -DPICO_BOARD=$board -DCYW_GUARD=1 ${OPENTHREAD_PATH:+-DOPENTHREAD_PATH="$OPENTHREAD_PATH"} \
   ${AVR_ZIGBEE_PATH:+-DAVR_ZIGBEE_PATH="$AVR_ZIGBEE_PATH"}
 cmake --build "$out/examples" --target all bluetooth bt_echo ${OPENTHREAD_PATH:+thread}

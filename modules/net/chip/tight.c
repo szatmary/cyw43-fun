@@ -7,6 +7,9 @@
 #include "link.h"
 #include "rom.h"
 #include "../tcpip/tcpip.h"
+#if CYW_NET_BARE
+#include "join.h"
+#endif
 
 _Static_assert(TIP_SOCKETS == CYW_NET_SOCKETS && TIP_BLOCK == NET_BLOCK && TIP_SENDING <= NET_TX_PLACES, "");
 _Static_assert(offsetof(net_received_t, ip) == offsetof(tip_piece_t, ip) && offsetof(net_received_t, start) ==
@@ -328,16 +331,26 @@ CYW_CALL(void, begin, const net_setup_t *setup) {
     started = true;
 }
 
-// The Pico has joined a network or lost it. fixed->ip 0 = ask DHCP
-CYW_CALL(int, link, bool up, const net_address_t *fixed) {
+static net_address_t fixed;  // ip 0 = ask DHCP
+
+int net_link(bool up) {
     tip.now = cyw_time_ms();
     tip_dhcp_stop();
     use_address(&(tip_lease_t){0});
-    if (up && fixed->ip)
-        use_address(&(tip_lease_t){fixed->ip, fixed->mask, fixed->gateway, {fixed->dns}});
+    if (up && fixed.ip)
+        use_address(&(tip_lease_t){fixed.ip, fixed.mask, fixed.gateway, {fixed.dns}});
     else if (up)
         tip_dhcp_start("cyw43-fun");
     return NET_OK;
+}
+
+// The Pico has joined a network or lost it, or changes the fixed address. address->ip 0 = ask DHCP
+CYW_CALL(int, link, bool up, const net_address_t *address) {
+    fixed = *address;
+#if CYW_NET_BARE
+    up = join_up();  // the chip knows it first
+#endif
+    return net_link(up);
 }
 
 CYW_CALL(int, open, uint32_t kind) {
