@@ -44,14 +44,14 @@ class Pair:
         p.a, p.b = a, b
         p.name, p.password = "cyw-test-" + secrets.token_hex(3), secrets.token_hex(12)
 
-    def open(p, channel=0, portal=0):
-        r = p.a.with_secret("ap %d %d" % (channel, portal), p.name, p.password)
+    def open(p, channel=0, portal=0, password=None):
+        r = p.a.with_secret("ap %d %d" % (channel, portal), p.name, p.password if password is None else password)
         if not r.ok:
             raise Failed("ap: " + " ".join(r.words))
         return r
 
     def join(p, password=None, ms=30000):
-        return p.b.with_secret("join %d" % ms, p.name, password or p.password, ms // 1000 + 35)
+        return p.b.with_secret("join %d" % ms, p.name, p.password if password is None else password, ms // 1000 + 35)
 
     def together(p):
         """B is in the network of A"""
@@ -121,7 +121,7 @@ def udp(p, alone=True):
                 good += receiver.call("recvfrom %d 1472" % into).ok
             if alone or sender is p.b:
                 ok("%s to everybody, %s" % (sender.name, to), good >= 8, "%d of 10" % good)
-            else:  # most get lost
+            else:  # 2 to 10 were seen
                 note("%s to everybody, %s: %d of 10" % (sender.name, to, good))
 
 
@@ -144,8 +144,7 @@ def wrong_password(p):
     p.b.do("leave")
     r = p.join("not " + p.password, 15000)
     ok("wrong password", not r.ok and r.words[0] == "EACCES", *r.words, "%.1f s" % (r.us / 1e6))
-    p.b.do("leave")
-    ok("nobody is there", p.wait_stations(0) == {})
+    ok("B is not in the list", p.a.stations() == {})
     r = p.join()
     ok("right password", r.ok, *r.words, "%.1f s" % (r.us / 1e6))
     r = p.join("not " + p.password, 15000)
@@ -176,6 +175,48 @@ def joins(p):
         else:
             bad.append(" ".join(r.words))
     ok("20 joins", not bad, "%.1f to %.1f s" % (min(times), max(times)), *bad)
+
+
+@case
+def without_password(p):
+    "An open network"
+    p.b.do("leave")
+    p.open(password="")
+    r = p.join(password="", ms=15000)
+    i = p.b.values("info")
+    ok("joined", r.ok and i["ip"] == HERE + "2", "%.1f s" % (r.us / 1e6), *r.words)
+    if r.ok:
+        ok("answers", answers(p))
+        ok("A has it in its list", list(p.a.stations().values()) == [i["ip"]])
+    p.a.clean()
+    p.b.clean()
+    p.b.do("leave")
+    p.open()
+
+
+@case
+def away(p):
+    "A goes away for 20 s. B comes back on its own, and its TCP server still works"
+    p.together()
+    ip = p.b.values("info")["ip"]
+    listener, port = p.b.listener()
+    p.a.do("ap_stop")
+    time.sleep(20)
+    ok("B knows that the network is gone", p.b.values("info")["up"] == "0")
+    p.open()
+    start = time.time()
+    while p.b.values("info")["up"] == "0" and time.time() < start + 60:
+        time.sleep(0.5)
+    i = p.b.values("info")
+    ok("B is back, same address", i["up"] == "1" and i["ip"] == ip, "%.0f s" % (time.time() - start), i["ip"])
+    fd = p.a.open()
+    r = p.a.call("connect %d %s %d" % (fd, ip, port), 40)
+    ok("connection to the server of B", r.ok, *r.words)
+    if r.ok:
+        other, _ = p.b.accept(listener)
+        for d, out, e, into in (p.a, fd, p.b, other), (p.b, other, p.a, fd):
+            d.do("push %d 8 7 8" % out)
+            ok("%s to %s" % (d.name, e.name), e.call("pull %d 8 7 8" % into).ok)
 
 
 @case
@@ -246,15 +287,14 @@ def both(p):
         p.together()
         a.do("leave")
         join_home(p)
-        end = time.time() + 20
-        while p.b.values("info")["up"] == "1" and time.time() < end:
-            fd = p.b.open("udp")  # B hears of it at the latest when it sends
-            p.b.do("sendto %d %s 9 10 0" % (fd, ME))
-            p.b.do("close %d" % fd)
-            time.sleep(0.5)
-        ok("channel %d: B is signed off" % channel, p.b.values("info")["up"] == "0", "%.0f s" % (time.time() - end + 20))
-        r = p.join()
-        ok("B joins again and gets answers", r.ok and answers(p), *r.words)
+        start = time.time()
+        time.sleep(2)  # A signs B off after a second
+        while not (good := answers(p)) and time.time() < start + 60:  # B hears of it at the latest when it sends
+            a.clean()
+            p.b.clean()
+            time.sleep(1)
+        ok("channel %d: B gets answers again, on its own" % channel, good, "%.0f s" % (time.time() - start))
+        ok("and goes on", answers(p))
         a.clean()
         p.b.clean()
         a.do("leave")
