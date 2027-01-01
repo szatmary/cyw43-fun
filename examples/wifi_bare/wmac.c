@@ -13,10 +13,14 @@ enum {
     ASK = 6,         // words, then it is known who gets it
     HEAD = 8,        // 2 bytes nobody needs and the PLCP header
     ACK_AT = 0,      // in the sample memory, in bytes
-    FRAME_AT = 64,
+    QUEUE_AT = 64,   // there, too: the frames that wait to be sent
+    PLACE = 1600,    // bytes for each of them
+    PLACES = 8,
+    ACK_BYTES = 10,
     PROOF = 8,       // bytes at the end of an encrypted frame
     HIDDEN = 0x40,   // in the second byte of a frame: it is encrypted
     AGAIN = 8,       // there, too: not the first try
+    RTS = 0xb4,
     ANSWER = MAC_TX_CONTROL_START_M | MAC_TX_CONTROL_CHECKSUM_M,
     SIGNAL = MAC_RX_STATUS_SIGNAL_M,
     HEADER = MAC_RX_STATUS_HEADER_M,
@@ -72,14 +76,13 @@ static uint32_t crc(uint32_t c, const uint32_t *w, uint32_t bytes) {
 
 typedef struct {
     uint8_t code;   // in the PLCP header
+    uint8_t mbit;   // per s
     uint16_t ofdm;  // MAC_TX_OFDM, 0 = 1 Mb/s
 } rate_t;
-static const rate_t rate_24 = {0x9, 0x1002}, rate_6 = {0xb, 2}, rate_1 = {10, 0};
+static const rate_t rate_24 = {0x9, 24, 0x1002}, rate_6 = {0xb, 6, 2}, rate_1 = {10, 1, 0};
 
-// w: room for the PLCP header, then the frame without its checksum. `bytes` of the frame on air,
-// the last `later` of them come from the MAC. From now on only MAC_TX_CONTROL is missing
-static void load(uint32_t at, uint32_t *w, uint32_t bytes, uint32_t later, rate_t r) {
-    uint8_t *p = (uint8_t *)w;
+// The 6 bytes that come before the `bytes` of a frame on air
+static void plcp(uint8_t *p, uint32_t bytes, rate_t r) {
     if (r.ofdm) {
         uint32_t v = r.code | (bytes + 4) << 5;
         v |= (__builtin_popcount(v) & 1) << 17;
@@ -88,16 +91,11 @@ static void load(uint32_t at, uint32_t *w, uint32_t bytes, uint32_t later, rate_
         uint32_t us = 8 * (bytes + 4);
         p[0] = r.code, p[1] = 4, p[2] = us, p[3] = us >> 8, p[4] = p[5] = 0;
     }
-    bytes += 6 - later;
-    mac_put(at, w, bytes);
-    mac_ready(at, bytes, r.ofdm, r.ofdm);
 }
 
-static bool on_air(uint32_t us) {  // false = it did not get there in this time
-    if (!mac_on_air(us, us + 15000))
-        return false;
-    count.sent++;
-    return true;
+static uint32_t air_us(uint32_t bytes, rate_t r) {  // without the checksum, as above
+    bytes += 4;
+    return r.ofdm ? 20 + (16 + 8 * bytes + 6 + 4 * r.mbit - 1) / (4 * r.mbit) * 4 : 192 + 8 * bytes;
 }
 
 // ---- receiver ----------------------------------------------------------------------------------
@@ -117,17 +115,28 @@ static bool searching(void) {
     return same(home, none);
 }
 
+// For us. Of the control frames only RTS: an access point that loses frames asks with it if it may send
 static bool wants_answer(const uint8_t *f) {
-    return same(f + 4, me) && (f[0] & 0x0c) != 4;  // for us, and no control frame
+    return same(f + 4, me) && ((f[0] & 0x0c) != 4 || f[0] == RTS);
 }
 
-static void load_ack(const uint8_t *in) {
+static void load_answer(const uint8_t *in) {
     static uint32_t w[4];
+    const uint8_t *f = in + HEAD;
     uint8_t *p = (uint8_t *)w;
+    rate_t r = mac_is_ofdm(in + 2) ? rate_6 : rate_1;
     memset(w, 0, sizeof w);
+    plcp(p, ACK_BYTES, r);
     p[6] = 0xd4;
-    memcpy(p + 10, in + HEAD + 10, 6);  // to the sender
-    load(ACK_AT, w, 10, 0, mac_is_ofdm(in + 2) ? rate_6 : rate_1);
+    if (f[0] == RTS) {
+        p[6] = 0xc4;  // CTS, with the time that is left for the others to be quiet
+        uint32_t asked = f[2] | f[3] << 8, used = 10 + air_us(ACK_BYTES, r);
+        asked = asked > used ? asked - used : 0;
+        p[8] = asked, p[9] = asked >> 8;
+    }
+    memcpy(p + 10, f + 10, 6);  // to the sender
+    mac_put(ACK_AT, w, 6 + ACK_BYTES);
+    mac_ready(ACK_AT, 6 + ACK_BYTES, r.ofdm, r.ofdm);
 }
 
 // What to do with a frame longer than ROOM. Ours are opened by the MAC, so it is known at their end
@@ -235,7 +244,7 @@ static int hear(void) {
                 return HEARD;
             }
             if (ours)
-                load_ack(b);
+                load_answer(b);
             if (HEAD + length(b + 2) > ROOM)
                 way = long_one(b, ours);
             if (way == OPEN)
@@ -271,14 +280,147 @@ static int hear(void) {
         return HEARD;
     }
     count.good++;
-    if (ours && on_air(100))
+    if (ours && mac_on_air(100, 15000))
         count.acknowledged++;
     return give(f, bytes - HEAD - 4, ours, way == OPEN ? key_number : 0, dbm);
+}
+
+// ---- sending -----------------------------------------------------------------------------------
+
+// Frames wait in the sample memory, and turn() sends them one after the other. It can run in an interrupt
+typedef struct {
+    uint32_t start[2];  // the PLCP header and the frame control, which change from try to try
+    uint16_t key[8];
+    uint16_t bytes;     // of the frame, without its checksum
+    bool hidden, fast, group;
+} waiting_t;
+static waiting_t waiting[PLACES];
+static volatile uint32_t waiting_in, waiting_out;
+static enum { NEXT, CHANNEL, ON_AIR, ANSWER_COMES } step;  // what the first of them waits for
+static uint32_t tries, began;  // began: the work on this frame, us
+static uint32_t ends;          // when it is over on air, us
+static int last_tries;  // of the frame before, 0 = nobody has acknowledged it
+
+enum { TRIES = 8, LIFE_US = 500000 };  // after so many, or so long without a free channel, a frame is given up
+
+static uint32_t place(uint32_t i) {
+    return QUEUE_AT + i % PLACES * PLACE;
+}
+
+static void settled(void) {  // everything before this is written before what follows
+    __asm volatile("" ::: "memory");
+}
+
+bool mac_full(void) {
+    return waiting_in - waiting_out == PLACES;
+}
+
+// f: from the frame control on, without the checksum. If it says that it is encrypted, the MAC does that with the key
+// of now, and the last 8 bytes are only their place. fast: begins with 24 Mb/s, else 1. False = no place
+bool mac_send(const uint8_t *f, uint32_t bytes, bool fast) {
+    if (mac_full() || bytes > WMAC_MOST || bytes < ACK_BYTES)
+        return false;
+    waiting_t *w = &waiting[waiting_in % PLACES];
+    *w = (waiting_t){.bytes = bytes, .hidden = f[1] & HIDDEN, .fast = fast, .group = f[4] & 1};
+    memcpy(w->key, aes_key, sizeof w->key);
+    memcpy((uint8_t *)w->start + 6, f, 2);
+    for (uint32_t at = 2; at < bytes; at += 4) {  // the interrupt writes there too, but only between two words
+        uint32_t v = 0;
+        memcpy(&v, f + at, bytes - at < 4 ? bytes - at : 4);
+        uint32_t was = cyw_lock();
+        mac_put(place(waiting_in) + 6 + at, &v, 4);
+        cyw_unlock(was);
+    }
+    settled();
+    waiting_in++;
+    return true;
+}
+
+static void over(int times) {
+    last_tries = times;
+    count.lost += !times;
+    mac_backoff(1);
+    step = NEXT;
+    settled();
+    waiting_out++;
+}
+
+static void once_more(void) {
+    if (++tries > TRIES) {
+        over(0);
+        return;
+    }
+    mac_backoff(tries);
+    step = CHANNEL;
+}
+
+static void go(waiting_t *w) {
+    rate_t r = !w->fast || tries > 6 ? rate_1 : tries > 4 ? rate_6 : rate_24;
+    uint32_t at = place(waiting_out);
+    uint8_t *p = (uint8_t *)w->start;
+    plcp(p, w->bytes, r);
+    if (tries > 1)
+        p[7] |= AGAIN;
+    mac_put(at, w->start, sizeof w->start);
+    if (w->hidden)
+        cyw_ccmp_send(w->key, r.ofdm);
+    mac_ready(at, 6 + w->bytes - (w->hidden ? PROOF : 0), r.ofdm, r.ofdm);
+    REG16(MAC_TX_CONTROL) = ANSWER | MAC_TX_CONTROL_LISTEN_M;
+    if (mac_begins(20)) {
+        count.sent++;
+        ends = cyw_time_us() + air_us(w->bytes, r);
+        step = ON_AIR;
+        return;
+    }
+    if (w->hidden)
+        cyw_ccmp_stop();
+    mac_backoff(tries);  // somebody else was faster, this was no try
+}
+
+// One look at the radio, and the next step of the frame that is sent
+static void turn(void) {
+    waiting_t *w = &waiting[waiting_out % PLACES];
+    if (step == ON_AIR) {
+        uint32_t t = cyw_time_us();
+        if (mac_sends() && (int32_t)(ends - t) > 15)
+            return;
+        // Now its end must not be missed: 10 us later the acknowledgement begins, and it does not come through cyw_ccmp.h
+        while (mac_sends() && cyw_time_us() - t < 15000) {
+        }
+        if (w->hidden)
+            cyw_ccmp_stop();
+        ends = cyw_time_us();
+        if (w->group)
+            over(tries);
+        else
+            step = ANSWER_COMES;
+        return;
+    }
+    int what = hear();
+    if (step == ANSWER_COMES) {
+        if (what == ACK)
+            over(tries);
+        else if (cyw_time_us() - ends > 250)  // it begins 10 us later, and is seen after 144 more
+            once_more();
+        return;
+    }
+    if (what != NOTHING && !REG16(MAC_BACKOFF))
+        mac_backoff(1);  // the answer to that frame may follow
+    if (waiting_out == waiting_in)
+        return;
+    if (step == NEXT)
+        tries = 1, began = cyw_time_us(), step = CHANNEL;
+    if (cyw_time_us() - began > LIFE_US)
+        over(0);
+    else if (what == NOTHING && !REG16(MAC_BACKOFF) && !(REG16(MAC_RX_STATUS) & SIGNAL))
+        go(w);
 }
 
 // ---- for the Pico ------------------------------------------------------------------------------
 
 CYW_CALL(int, tune, uint32_t channel) {  // 1 to 13
+    waiting_out = waiting_in, step = NEXT;  // they were for the other channel
+    cyw_ccmp_stop();
     int e = cyw_radio_tune(2407 + 5 * channel);
     mac_drop();
     return e < 0 ? e : CYW_OK;
@@ -315,69 +457,24 @@ CYW_CALL(void, key, const uint8_t k[16], uint32_t number) {
     key_number = number;
 }
 
-static int listen(void) {
-    int what = hear();
-    if (what != NOTHING && !REG16(MAC_BACKOFF))
-        mac_backoff(1);  // the answer to that frame may follow
-    return what;
-}
-
-// f: from the frame control on, without the checksum. If it says that it is encrypted, the MAC does
-// that, and the last 8 bytes are only their place. fast: begins with 24 Mb/s, else 1. Returns how
-// many times it was on air until it was acknowledged, 0 = never. A frame to everybody goes once
-CYW_CALL(int, send, const uint8_t f[WMAC_MOST], uint32_t bytes, uint32_t fast) {
-    static uint32_t w[(WMAC_MOST + 6) / 4 + 1];
-    uint8_t *p = (uint8_t *)w;
-    bool hidden = f[1] & HIDDEN;
-    if (bytes > WMAC_MOST)
-        return 0;
-    memcpy(p + 6, f, bytes);
-    for (int k = 1; k <= 8; k++) {
-        rate_t r = !fast || k > 6 ? rate_1 : k > 4 ? rate_6 : rate_24;
-        if (k == 2)
-            p[7] |= AGAIN;
-        uint32_t t = cyw_time_us();
-        bool out;
-        do {
-            do
-                listen();
-            while (REG16(MAC_BACKOFF) && cyw_time_us() - t < 50000);
-            if (hidden)
-                cyw_ccmp_send(aes_key, r.ofdm);
-            load(FRAME_AT, w, bytes, hidden ? PROOF : 0, r);
-            REG16(MAC_TX_CONTROL) = ANSWER | MAC_TX_CONTROL_LISTEN_M;
-            out = on_air(20);
-            if (hidden)
-                cyw_ccmp_stop();
-            if (!out)
-                mac_backoff(k);
-        } while (!out && cyw_time_us() - t < 50000);
-        if (!out)
-            continue;
-        if (f[4] & 1) {
-            mac_backoff(1);
-            return k;
-        }
-        t = cyw_time_us();
-        while (cyw_time_us() - t < 250)  // it begins 10 us later, and is seen after 144 more
-            if (listen() == ACK) {
-                mac_backoff(1);
-                return k;
-            }
-        mac_backoff(k + 1);
-    }
-    return 0;
-}
-
 #ifdef CYW_NET_BARE
 void mac_poll(void) {
     if (runs)
-        hear();
+        turn();
 }
 #else
+// See mac_send(). Returns how many times it was on air until it was acknowledged, 0 = never. A frame to everybody goes once
+CYW_CALL(int, send, const uint8_t f[WMAC_MOST], uint32_t bytes, uint32_t fast) {
+    if (!runs || !mac_send(f, bytes, fast))
+        return 0;
+    while (waiting_out != waiting_in)
+        turn();
+    return last_tries;
+}
+
 void cyw_loop(void) {
     if (runs)
         for (int i = 0; i < 100; i++)
-            hear();
+            turn();
 }
 #endif

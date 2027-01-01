@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Between net.c and the radio without vendor firmware, examples/wifi_bare/wmac.c. An EXPERIMENT, see
-// docs/net-without-firmware.md. A timer interrupt looks for frames and acknowledges them. The main loop opens them and
-// sends, and while it sends it does the work of the interrupt itself. Joining and keys are the work of the Pico.
+// docs/net-without-firmware.md. A timer interrupt looks for frames, acknowledges them and sends those that wait. The main
+// loop opens what came and fills the queue for sending. Joining and keys are the work of the Pico.
 #include <string.h>
 #ifdef CYW_NET_TIGHT
 #include "../chip/loop.h"
@@ -78,18 +78,11 @@ static void give_radio(void) {
     busy = false;
 }
 
-static int transmit(uint8_t *f, uint32_t bytes, bool fast) {
+static bool transmit(uint8_t *f, uint32_t bytes, bool fast) {  // false = the queue is full
     static uint16_t number;
-    uint32_t t = cyw_time_us();
     number += 16;
     memcpy(f + 22, &number, 2);
-    take_radio();
-    int times = send(f, bytes, fast);
-    give_radio();
-    radio.tries += times;
-    radio.lost += !times;
-    radio.send_us = larger(radio.send_us, cyw_time_us() - t);
-    return times;
+    return mac_send(f, bytes, fast);
 }
 
 // ---- For net.c or tight.c -----------------------------------------------------------------------
@@ -115,7 +108,7 @@ static uint32_t out_bytes;
 
 uint8_t *link_frame(uint32_t bytes) {
     out_bytes = bytes;
-    return ethernet_out;
+    return mac_full() ? NULL : ethernet_out;
 }
 
 bool link_send(void) {

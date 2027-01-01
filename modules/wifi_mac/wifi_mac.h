@@ -42,16 +42,27 @@ static inline void mac_ready(uint32_t at, uint32_t bytes, bool ofdm, uint32_t ra
     REG16(MAC_TX_MOVE) = 0x826;
 }
 
+static inline bool mac_sends(void) {
+    return REG16(MAC_TX_STATUS) & MAC_TX_STATUS_ON_AIR_M;
+}
+
+// False = the frame did not get on air within `us`, and will not any more
+static inline bool mac_begins(uint32_t us) {
+    uint32_t t = cyw_time_us();
+    while (!mac_sends())
+        if (cyw_time_us() - t > us) {
+            REG16(MAC_TX_CONTROL) = 0;
+            return mac_sends();
+        }
+    return true;
+}
+
 // Waits until the frame is over, at most `longest` us. False = it did not get on air within `us`
 static inline bool mac_on_air(uint32_t us, uint32_t longest) {
     uint32_t t = cyw_time_us();
-    while (!(REG16(MAC_TX_STATUS) & MAC_TX_STATUS_ON_AIR_M))
-        if (cyw_time_us() - t > us) {
-            REG16(MAC_TX_CONTROL) = 0;
-            if (!(REG16(MAC_TX_STATUS) & MAC_TX_STATUS_ON_AIR_M))
-                return false;
-        }
-    while (REG16(MAC_TX_STATUS) & MAC_TX_STATUS_ON_AIR_M && cyw_time_us() - t < longest) {
+    if (!mac_begins(us))
+        return false;
+    while (mac_sends() && cyw_time_us() - t < longest) {
     }
     return true;
 }
