@@ -242,14 +242,15 @@ firmware too), fewer copies, and fewer wake-ups.
 - The DMA of the MAC has interrupts of its own (public in the Linux driver brcmsmac). They come when a frame is in
   RAM, too late for the acknowledgement, but right for all that follows.
 - The PSM can wait for the start of a frame, check the address and send the acknowledgement within its 10 us, as the vendor's
-  microcode does. Then the CPU is needed only once for each frame, after its end. Whether a PSM program of ours can wake the CPU is
-  open: [psm.md](psm.md) knows no way yet. **The experiment:** a PSM program that waits for a received frame and then sets the MAC's
-  interrupt status (again as in brcmsmac), and a handler on each interrupt number of the CPU that tells if it was called.
+  microcode does. Then the CPU is needed only once for each frame, after its end. The vendor's microcode wakes the CPU by writing the MAC's
+  interrupt status at spr042 and spr043 (read in its code). That a program of ours can do the same, and with which interrupt number of the CPU,
+  is still to be tried: [stock-gaps.md](stock-gaps.md#4-acknowledgement-in-the-psm).
 
 **Sleeping between beacons** is possible in principle. The client tells the access point that it sleeps, wakes for a beacon every 102 ms
-and reads there whether something waits for it. 3 ms of each 102 would be 3 % of the time. Missing for it: a clock
-that runs on while the CPU sleeps, turning the receiver off and on without a new calibration, and the polls for waiting packets. The
-time to turn the radio on is not known and decides what it is worth.
+and reads there whether something waits for it. 3 ms of each 102 would be 3 % of the time. A clock that runs on meanwhile is there: the vendor's
+microcode uses `PMU_TIMER` and measures it against the crystal before each sleep. Missing: turning the receiver off and on without a new
+calibration, and telling the access point. The time to turn the radio on is not known and decides what it is worth. See
+[stock-gaps.md](stock-gaps.md#2-sleep-between-beacons).
 
 ### AES without the firmware
 
