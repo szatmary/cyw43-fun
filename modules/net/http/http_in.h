@@ -25,7 +25,7 @@ typedef struct {
     uint8_t name;          // of the current header
     uint8_t dots, byte;    // in a part of the path; of %xx
     uint8_t interim;       // replies 1xx
-    uint16_t spaces;       // in a value, they count only if more follows
+    uint16_t spaces;       // at the end of what has come of a value, where they do not count
     uint16_t head_in, head_out;  // raw and finished bytes of the head
     uint16_t extra;        // bytes around the chunks
     uint16_t status;       // of a reply; after HTTP_IN_BAD of a request, what to answer
@@ -33,7 +33,8 @@ typedef struct {
     uint32_t left;
 } http_in_t;
 
-// Counts run freely, the place in the ring is count % size. The result is never longer than what it comes from
+// Counts run freely, the place in the ring is count % size. No byte
+// makes more than one. Before the end of the head `out` can also go back
 typedef struct {
     char *data;
     uint32_t size;  // a power of two

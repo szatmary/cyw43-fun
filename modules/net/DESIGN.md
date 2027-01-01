@@ -16,6 +16,10 @@ All network and Bluetooth protocol code runs in the chip. The Pico has only the 
 | `http/` | HTTP/1.1 client and server engine. Runs in the chip; the Pico opens requests as file descriptors |
 | `net.cmake` | library `cyw_net` |
 
+`chip/net.h` is how a protocol gets between TCP and the rings of a socket; `chip/http.c` does so for HTTP, with the
+option `CYW_NET_HTTP`. Without the option nothing of it is in the program. On the Pico, `socket.h` is the inside of
+`socket.c` for such APIs.
+
 ## Data path
 
 - The chip takes **all** IPv4 and ARP frames in `cyw_wifi_on_packet()`, which runs in an interrupt: it only copies

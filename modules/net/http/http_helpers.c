@@ -30,8 +30,9 @@ int http_form_value(const char *form, const char *name, char *value, size_t size
     size_t name_bytes = strlen(name), n = 0;
     while (strncmp(form, name, name_bytes) || form[name_bytes] != '=') {
         form = strchr(form, '&');
-        if (!form++)
+        if (!form)
             return fail(ENOENT);
+        form++;
     }
     for (form += name_bytes + 1; *form && *form != '&'; form++) {
         char c = *form == '+' ? ' ' : *form;
