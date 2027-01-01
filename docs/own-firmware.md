@@ -127,7 +127,7 @@ its program reads. Of the rest, one socket may take three times what stays free.
 
 A ping is answered in the frame it came in, and takes neither a socket nor the Pico.
 
-**For TLS** (PC, not used by TLS yet): a received record of up to 16 KB waits in its packets until its tag has proved it. Its 13 blocks are
+**For TLS:** a received record of up to 16 KB waits in its packets until its tag has proved it. Its 13 blocks are
 reserved together or not at all, as two halves would wait for each other for ever. The default is then 56 blocks.
 
 ## Between chip and Pico
@@ -174,7 +174,8 @@ builds of 2027-01-01:
 | own firmware, lwIP | 217 KB | about 288 KB |
 | **own firmware, our TCP/IP** | **114 KB** | **about 391 KB** |
 
-The pool has 50 KB of the 114, and code and constants 38 KB. The pool for TLS with 56 blocks will take 38 KB more.
+The pool has 50 KB of the 114, and code and constants 38 KB. With TLS it is 218 KB (`tests/tls`): 88 KB for the pool of 56 blocks, 87 KB of
+code and constants.
 
 Flash: 195 KB less than with the vendor firmware (both not packed).
 
@@ -208,11 +209,11 @@ firmware.
 | | WPA3, open networks, roaming | missing |
 | main loop | a round should be short | open: up to 73 ms were measured at home without TLS, the cause is not known |
 | pool | received packets and data to send | board: all blocks came back. Never without a free one |
-| | TLS records | the pool: PC, random tests. TLS does not use it yet |
+| | TLS records of 16 KB | board, one connection at a time. Several that wait for memory: PC, random tests |
 | TCP/IP | TCP, UDP, DHCP, DNS, ping | board: all with the pool, DNS before it. 1 MB at 350 to 380 KB/s each way, with lwIP 190 to 290 |
 | sockets | as with the vendor firmware | board: 7 cases of `tests/net.py` with the pool, more before it |
-| TLS | | board with the vendor firmware. Without it: open |
-| HTTP | | board with the vendor firmware. Without it: open |
+| TLS | client 1.2 | board: all of `tests/tls.py` but MQTT. 1 MB at 110 to 220 KB/s, a handshake in 0.33 s, 0.07 s with an old session. Open: a round of the main loop took up to 175 ms during a transfer |
+| HTTP | client, also over TLS, and server | board. Open: of 160 requests by 20 clients at once that keep their connections, 155 or 156 got an answer, with lwIP 138 |
 | MQTT | | not yet with our TCP/IP |
 | waiting | signal to the Pico | board: `on_ready`, 300 of 300 signals came |
 | | chip sleeps until the next timer | planned. Of no use before the radio has an interrupt for each frame: today one each 10 us wakes it |
@@ -221,9 +222,8 @@ firmware.
 ## Next, from the bottom up
 
 1. Choice of the rate; what makes a round of the main loop long.
-2. TLS records in the pool.
-3. HTTP and MQTT on all of this.
-4. Later: 802.11n, temperature, power saving between beacons, an interrupt for each frame and not each 10 us, then sleep of the chip.
+2. HTTP and MQTT on all of this.
+3. Later: 802.11n, temperature, power saving between beacons, an interrupt for each frame and not each 10 us, then sleep of the chip.
 
 ## Decisions
 
