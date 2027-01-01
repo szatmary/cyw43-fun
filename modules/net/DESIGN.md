@@ -16,13 +16,14 @@ All network and Bluetooth protocol code runs in the chip. The Pico has only the 
 | `http/` | HTTP/1.1 client and server engine. Runs in the chip; the Pico opens requests as file descriptors |
 | `mqtt/` | MQTT 3.1.1 client engine, with the CMake option `CYW_NET_MQTT`. Runs in the chip; the Pico has a file descriptor for each broker |
 | `tls/` | TLS 1.2 client, with the CMake option `CYW_NET_TLS`: `tls_client.c` with BearSSL, micro-ecc and the chip's ROM; roots, names and random numbers on the Pico |
+| `ap/` | access point with a DHCP and a DNS server, with the CMake option `CYW_NET_AP`. Both servers run in the chip |
 | `mdns/` | the device's name and services in the local network (multicast DNS, DNS-SD), with the CMake option `CYW_NET_MDNS`. Runs in the chip, for the Pico (`cyw_mdns.h`) and for protocols in the chip (`net_mdns.h`) |
 | `esphome/` | the device side of ESPHome's native API for Home Assistant, with the CMake option `CYW_NET_ESPHOME`. Runs in the chip; the Pico has one file descriptor for the device |
 | `crypto/` | Monocypher, X25519 in slices, random numbers, and SHA-256 with the chip's ROM |
 | `net.cmake` | library `cyw_net` |
 
 `chip/net.h` is how a protocol gets between TCP and the rings of a socket; `chip/http.c` does so for HTTP
-(option `CYW_NET_HTTP`), `chip/mqtt.c` for MQTT (`CYW_NET_MQTT`). Without the options nothing of them is in the program. On the Pico, `socket.h` is the inside of
+(option `CYW_NET_HTTP`), `chip/mqtt.c` for MQTT (`CYW_NET_MQTT`). `chip/ap.c` is the second network interface. Without the options nothing of them is in the program. On the Pico, `socket.h` is the inside of
 `socket.c` for such APIs.
 
 ## Data path
@@ -117,6 +118,31 @@ rings of 2 KB: 188 KB.
 
 Not there: TLS 1.3, servers, client certificates, IP addresses as names, revocation. TLS does not fit into the
 chip together with Bluetooth, ESPHome or HomeKit; CMake refuses that.
+
+## Access point
+
+- The firmware has one interface object for each network. Where received packets go to the Pico, the sender is the device
+  of the station or that of the access point, see `cyw_wifi_interface()`. `fw_packet_send()` takes the interface object;
+  `fw_interface()` finds it in the table of networks that the firmware keeps. Code in the ROM uses the same table, so it
+  is the same for both firmwares.
+- lwIP has two interfaces then. `net_route()` sends a reply out where the question came in, also if both networks have the
+  same addresses. Packets are not forwarded between them.
+- Frames from one device of the access point to another are forwarded by the firmware. The program sees only what is for
+  the board, and broadcasts.
+- The driver of pico-sdk takes events of the access point for its own connection, for example a device that leaves.
+  `socket.c` keeps them from it.
+- `ap/wpa_key.c` makes the key of name and password on the Pico, once, in 0.6 s. The firmware can do that too, but it
+  does it again for everybody who joins, and the whole chip stands still meanwhile, measured 2.2 s: joining took 5.2 s
+  instead of 3.0 s, and calls of the Pico failed.
+- The firmware needs about 8 KB more with an access point and one device. So the receive rings are smaller with this
+  option, otherwise the program does not fit together with HTTP.
+- `ap/dhcp_server.c` and `ap/dns_server.c` have neither sockets nor a clock, `chip/ap.c` connects them with lwIP. A device
+  can only ask for its own MAC, so it cannot use up all addresses. A new address is offered only if nobody answers to ARP.
+- The DHCP server tells of no gateway and no DNS server unless the portal is on. Option 114 (RFC 8910) is not sent, because
+  the address in it has to be https.
+- Multicast DNS only works in the station's network. Devices of the access point get no answer to names with `.local`.
+
+`tests/ap_native.py` tests both servers on the PC, `tests/ap.py` the whole with two boards.
 
 ## Multicast DNS
 

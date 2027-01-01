@@ -4,8 +4,10 @@
 # CYW_NET_SOCKETS, CYW_NET_RX_BYTES, CYW_NET_TX_BYTES, CYW_NET_PACKETS and CYW_NET_TLS_CONNECTIONS change the size of
 # it, see cyw_net_types.h, and HTTP_HEAD_MAX that of HTTP headers, see http/http_config.h. CYW_NET_TLS needs BEARSSL_PATH
 # and MICRO_ECC_PATH, see tls/tls.cmake.
+# CYW_NET_AP_LEASES and CYW_NET_AP_LEASE_S are in ap/ap_config.h.
 include_guard(GLOBAL)
 option(CYW_NET_BLUETOOTH "Bluetooth LE in the chip too, see ../bluetooth/cyw_bt.h" OFF)
+option(CYW_NET_AP "Access point with a DHCP server in the chip, see ap/cyw_ap.h" OFF)
 option(CYW_NET_MQTT "MQTT client in the chip, see mqtt/cyw_mqtt.h" OFF)
 option(CYW_NET_HTTP "HTTP client and server in the chip, see http/cyw_http.h" OFF)
 option(CYW_NET_TLS "TLS client in the chip for sockets, HTTP and MQTT, see tls/cyw_tls.h" OFF)
@@ -95,6 +97,14 @@ if(CYW_NET_TLS)
     list(APPEND options "-DCYW_NET_TIME_SERVER=\"${CYW_NET_TIME_SERVER}\"")
   endif()
 endif()
+if(CYW_NET_AP)
+  list(APPEND chip ${dir}/chip/ap.c ${dir}/ap/dhcp_server.c ${dir}/ap/dns_server.c)
+  list(APPEND pico ${dir}/ap/ap.c ${dir}/ap/wpa_key.c)
+  list(APPEND definitions CYW_NET_AP=1)
+  if(NOT CYW_NET_RX_BYTES)
+    set(CYW_NET_RX_BYTES 4096)  # the firmware needs memory for the access point too, and this leaves 32 KB more
+  endif()
+endif()
 if(CYW_NET_BLUETOOTH)
   if(CYW_BT_CLASSIC)
     message(FATAL_ERROR "CYW_NET_BLUETOOTH with CYW_BT_CLASSIC: TCP/IP and classic Bluetooth together do not fit next to "
@@ -113,7 +123,7 @@ if(CYW_NET_ESPNOW)
 endif()
 
 foreach(v CYW_NET_SOCKETS CYW_NET_RX_BYTES CYW_NET_TX_BYTES CYW_NET_PACKETS CYW_NET_MDNS_SERVICES CYW_NET_TLS_CONNECTIONS CYW_NET_ESPHOME_CLIENTS
-    HTTP_HEAD_MAX)
+    HTTP_HEAD_MAX CYW_NET_AP_LEASES CYW_NET_AP_LEASE_S)
   if(${v})
     list(APPEND definitions ${v}=${${v}})
   endif()
@@ -133,7 +143,7 @@ cyw_add_program(cyw_net_chip SOURCES ${chip} HEADERS ${headers} WIFI STACK ${sta
 target_compile_definitions(cyw_net_chip PUBLIC ${definitions})
 add_library(cyw_net INTERFACE)
 target_sources(cyw_net INTERFACE ${pico})
-target_include_directories(cyw_net INTERFACE ${dir} ${dir}/http ${dir}/mqtt ${dir}/mdns ${dir}/homekit ${dir}/esphome ${dir}/tls)
+target_include_directories(cyw_net INTERFACE ${dir} ${dir}/ap ${dir}/http ${dir}/mqtt ${dir}/mdns ${dir}/homekit ${dir}/esphome ${dir}/tls)
 target_link_libraries(cyw_net INTERFACE ${links} cyw_net_chip pico_cyw43_arch_none pico_rand)
 if(CYW_NET_ESPNOW)
   target_compile_definitions(cyw_net INTERFACE CYW_NET_ESPNOW=1)

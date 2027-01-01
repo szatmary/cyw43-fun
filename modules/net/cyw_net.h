@@ -19,7 +19,7 @@ extern "C" {
 // Starts the chip and the stack. Returns 0, or an error of cyw_err_t (cyw_strerror() has its text).
 int cyw_net_start(void);
 // Joins a network and waits for an address from DHCP. password NULL or "" = open network.
-// Tries again until the time is over, except with a wrong password.
+// Tries again until the time is over, except with a wrong password. Leaves the network before, also if it is the same.
 // 0, or -1 with errno EACCES (wrong password), ENOENT (no such network), ETIMEDOUT
 int cyw_net_join(const char *ssid, const char *password, uint32_t timeout_ms);
 void cyw_net_leave(void);

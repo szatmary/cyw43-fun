@@ -558,6 +558,7 @@ void net_mdns_begin(struct netif *netif) {
     err_t e = udp_bind(pcb, IP4_ADDR_ANY, PORT);  // right after lwip_init(), so there is one, and the port is free
     LWIP_ASSERT("port for multicast DNS", e == ERR_OK);
     pcb->ttl = HOP_LIMIT;
+    udp_bind_netif(pcb, netif);
     udp_recv(pcb, on_packet, NULL);
     e = igmp_joingroup_netif(netif, &group);
     LWIP_ASSERT("group for multicast DNS", e == ERR_OK);

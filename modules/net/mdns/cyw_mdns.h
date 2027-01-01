@@ -10,6 +10,7 @@
 // names already and then takes lamp-2 and "Lamp in the hall (2)". cyw_net_leave() tells the others that the
 // device is gone.
 //
+// Only in the joined network, not in that of an access point (../ap/cyw_ap.h).
 // Other devices: cyw_resolve("printer.local", &ip), which works without this option.
 //
 // Functions return -1 and set errno on failure: EINVAL = a name or type that is not allowed.
