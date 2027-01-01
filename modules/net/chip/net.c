@@ -574,6 +574,8 @@ CYW_CALL(void, begin, const net_setup_t *setup) {
 CYW_CALL(int, link, bool up, const net_address_t *fixed) {
     netif_set_link_down(&nif);
     dhcp_release_and_stop(&nif);
+    for (int i = 0; i < DNS_MAX_SERVERS; i++)
+        dns_setserver(i, NULL);  // those of the last network; DHCP and fixed->dns set only as many as they have
     netif_set_addr(&nif, IP4_ADDR_ANY4, IP4_ADDR_ANY4, IP4_ADDR_ANY4);
     int e = NET_OK;
     if (up) {
