@@ -54,8 +54,8 @@ class Link(LocalLink):
 class Chip:
     """The program and what the Pico does with it"""
 
-    def __init__(self, folder, link, keys=None):
-        base = Path(folder) / "cyw_bt_chip_chip/cyw_bt_chip"
+    def __init__(self, folder, link, keys=None, program="cyw_bt_chip"):
+        base = Path(folder) / f"{program}_chip/{program}"
         symbols = subprocess.check_output(["arm-none-eabi-nm", base.with_suffix(".elf")], text=True)
         self.at = {k: int(a, 16) for a, k in re.findall(r"^([0-9a-f]+) \w (\S+)$", symbols, re.M)}
         self.cpu = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
@@ -207,6 +207,8 @@ class Chip:
             await asyncio.sleep(0.01)
             if self.task.done():
                 self.task.result()
+        if "test_table" in self.at:
+            assert self.call("test_table") == 0
         self.slots = [
             self.call("bt_gatt_add", struct.pack("<16s16s2B3H", *(bytes.fromhex(u.replace("-", "")) for u in (SERVICE, uuid)),
                                                  16, 16, flags, size, queue))
@@ -261,8 +263,8 @@ class World:
     def __init__(self, folder):
         self.folder, self.link = folder, Link()
 
-    async def chip(self, io, need_passkey=None, keys=None):
-        c = Chip(self.folder, self.link, keys)
+    async def chip(self, io, need_passkey=None, keys=None, program="cyw_bt_chip"):
+        c = Chip(self.folder, self.link, keys, program)
         await c.start(io, bool(io) if need_passkey is None else need_passkey)
         return c
 
@@ -474,6 +476,70 @@ async def data(w):
     chip.stop()
 
 
+async def in_the_chip(w):
+    """tests/wifi_bt/gatt_chip.c: characteristics that code in the chip answers for"""
+    chip, d = await w.chip(NOTHING, program="bt_gatt_test"), await w.peer()
+    value = lambda name: chip.r32(chip.at["test_" + name])
+    chip.call("test_advertise", 30)
+    found = asyncio.Queue()
+    d.on("advertisement", found.put_nowait)
+    await d.start_scanning(active=True)
+    while (a := await asyncio.wait_for(found.get(), 5)).data.get(0xFF, raw=True) not in (b"one", b"two"):
+        pass
+    await d.stop_scanning()
+    c = await d.connect(hci.Address(ADDRESS, hci.Address.PUBLIC_DEVICE_ADDRESS), timeout=5)
+    peer = Peer(c)
+    await peer.discover_services()
+    await peer.discover_characteristics()
+    slow, long, counter, fixed = (peer.get_characteristics_by_uuid(UUID.from_16_bits(0xA000 + i))[0] for i in range(4))
+    for i, x in enumerate((slow, long, counter)):
+        notes = [y for y in await peer.discover_descriptors(x) if y.type.to_bytes()[-4:] == bytes.fromhex("fef046dc")]
+        assert len(notes) == 1 and await notes[0].read_value() == bytes([i, 0x12])
+    assert await fixed.read_value() == b"fixed"
+
+    async def answer(n):
+        before = value("reads")
+        while value("reads") == before:
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.5)
+        chip.call("test_answer", n)
+
+    for n in (0, 5, 22, 23, 300, 512):  # the MTU is 23: read in parts, from one call
+        before = value("reads")
+        later = asyncio.create_task(answer(n))
+        assert await slow.read_value() == bytes(i & 255 for i in range(n)), n
+        await later
+        assert value("reads") == before + 1, n
+    later = asyncio.create_task(answer(-0x82))
+    try:
+        await slow.read_value()
+        assert False, "no error"
+    except att.ATT_Error as e:
+        assert e.error_code == 0x82
+    await peer.request_mtu(517)
+    await long.write_value(bytes(range(200)), with_response=True)
+    assert value("written") == 200 and chip.cpu.mem_read(chip.at["test_value"], 200) == bytes(range(200))
+    try:
+        await long.write_value(b"\xff", with_response=True)
+        assert False, "no error"
+    except att.ATT_Error as e:
+        assert e.error_code == 0x81
+    assert chip.call("test_send", 0) == -128 and not value("subscribed")
+    got = asyncio.Queue()
+    await counter.subscribe(got.put_nowait, prefer_notify=False)
+    assert value("subscribed") == 2
+    for i in range(5):
+        assert chip.call("test_send", i) == 0
+        assert i or chip.call("test_send", 0) == -11  # the one before is not confirmed
+        assert await asyncio.wait_for(got.get(), 2) == struct.pack("<I", i)
+        await asyncio.sleep(0.1)
+        assert value("confirmed") == i + 1
+    await c.disconnect()
+    await chip.event(DISCONNECTED)
+    assert not value("subscribed")
+    chip.stop()
+
+
 CASES = {
     "compare": method(YES_NO, D.DISPLAY_OUTPUT_AND_YES_NO_INPUT, "compare", 1),
     "show": method(DISPLAY, D.KEYBOARD_INPUT_ONLY, "show", 1),
@@ -489,6 +555,7 @@ CASES = {
     "chip asks": chip_asks,
     "gone in the middle": gone_in_the_middle,
     "data": data,
+    "in the chip": in_the_chip,
 }
 
 

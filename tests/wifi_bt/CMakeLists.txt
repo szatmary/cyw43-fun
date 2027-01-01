@@ -9,6 +9,11 @@ option(ALONE "Without Wi-Fi and TCP/IP" OFF)
 if(ALONE)
   include(${CMAKE_CURRENT_LIST_DIR}/../../modules/bluetooth/bluetooth.cmake)
   set(library cyw_bt)
+  cyw_add_program(bt_gatt_test SOURCES gatt_chip.c
+    ${CMAKE_CURRENT_LIST_DIR}/../../modules/bluetooth/chip/alone.c ${CYW_BT_SOURCES} LIBRARIES cyw_bt_stack
+    HEADERS ${CMAKE_CURRENT_LIST_DIR}/../../modules/bluetooth/cyw_bt_types.h
+    INCLUDES ${CYW_ROOT}/chip ${CMAKE_CURRENT_LIST_DIR}/../../modules/net
+    OPTIONS -Os ${CYW_BT_OPTIONS} -DCYW_BT_CHIP_CHARACTERISTICS=3)
 else()
   set(CYW_NET_BLUETOOTH ON)
   if(NOT CYW_NET_SOCKETS)
