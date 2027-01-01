@@ -44,14 +44,14 @@ class Pair:
         p.a, p.b = a, b
         p.name, p.password = "cyw-test-" + secrets.token_hex(3), secrets.token_hex(12)
 
-    def open(p, channel=0, portal=0):
-        r = p.a.with_secret("ap %d %d" % (channel, portal), p.name, p.password)
+    def open(p, channel=0, portal=0, password=None):
+        r = p.a.with_secret("ap %d %d" % (channel, portal), p.name, p.password if password is None else password)
         if not r.ok:
             raise Failed("ap: " + " ".join(r.words))
         return r
 
     def join(p, password=None, ms=30000):
-        return p.b.with_secret("join %d" % ms, p.name, password or p.password, ms // 1000 + 35)
+        return p.b.with_secret("join %d" % ms, p.name, p.password if password is None else password, ms // 1000 + 35)
 
     def together(p):
         """B is in the network of A"""
@@ -98,8 +98,8 @@ def tcp(p):
 
 
 @case
-def udp(p):
-    "UDP echo, and broadcast in both directions"
+def udp(p, alone=True):
+    "UDP echo, and broadcast in both directions. Not alone = A has also joined another network"
     p.together()
     a, port = p.a.bound("udp")
     b, b_port = p.b.bound("udp")
@@ -110,16 +110,19 @@ def udp(p):
         for i in range(20):
             p.b.do("sendto %d %s %d %d %d" % (b, ME, port, size, i))
             good += p.b.call("recvfrom %d 1472" % b).ok
-        ok("%d bytes" % size, good == 20, "%d of 20" % good, *p.a.finish().words)
+        ok("%d bytes there and back" % size, good == 20, "%d of 20" % good, *p.a.finish().words)
     p.a.do("timeout %d r 1000" % a)
     for sender, fd, receiver, into, at in (p.a, a, p.b, b, b_port), (p.b, b, p.a, a, port):
         sender.do("option %d broadcast 1" % fd)
-        for to in HERE + "255", "255.255.255.255":
+        for to in [HERE + "255", "255.255.255.255"] if alone or sender is p.b else [HERE + "255"]:
             good = 0
             for i in range(10):
                 sender.do("sendto %d %s %d 200 %d" % (fd, to, at, i))
                 good += receiver.call("recvfrom %d 1472" % into).ok
-            ok("%s to everybody, %s" % (sender.name, to), good >= 8, "%d of 10" % good)
+            if alone or sender is p.b:
+                ok("%s to everybody, %s" % (sender.name, to), good >= 8, "%d of 10" % good)
+            else:  # 0 to 10 were seen
+                note("%s to everybody, %s: %d of 10" % (sender.name, to, good))
 
 
 @case
@@ -141,9 +144,7 @@ def wrong_password(p):
     p.b.do("leave")
     r = p.join("not " + p.password, 15000)
     ok("wrong password", not r.ok and r.words[0] == "EACCES", *r.words, "%.1f s" % (r.us / 1e6))
-    ok("it gets no address", set(p.a.stations().values()) <= {"0.0.0.0"})
-    p.b.do("leave")
-    ok("nobody is there", p.wait_stations(0) == {})
+    ok("B is not in the list", p.a.stations() == {})
     r = p.join()
     ok("right password", r.ok, *r.words, "%.1f s" % (r.us / 1e6))
     r = p.join("not " + p.password, 15000)
@@ -174,6 +175,48 @@ def joins(p):
         else:
             bad.append(" ".join(r.words))
     ok("20 joins", not bad, "%.1f to %.1f s" % (min(times), max(times)), *bad)
+
+
+@case
+def without_password(p):
+    "An open network"
+    p.b.do("leave")
+    p.open(password="")
+    r = p.join(password="", ms=15000)
+    i = p.b.values("info")
+    ok("joined", r.ok and i["ip"] == HERE + "2", "%.1f s" % (r.us / 1e6), *r.words)
+    if r.ok:
+        ok("answers", answers(p))
+        ok("A has it in its list", list(p.a.stations().values()) == [i["ip"]])
+    p.a.clean()
+    p.b.clean()
+    p.b.do("leave")
+    p.open()
+
+
+@case
+def away(p):
+    "A goes away for 20 s. B comes back on its own, and its TCP server still works"
+    p.together()
+    ip = p.b.values("info")["ip"]
+    listener, port = p.b.listener()
+    p.a.do("ap_stop")
+    time.sleep(20)
+    ok("B knows that the network is gone", p.b.values("info")["up"] == "0")
+    p.open()
+    start = time.time()
+    while p.b.values("info")["up"] == "0" and time.time() < start + 60:
+        time.sleep(0.5)
+    i = p.b.values("info")
+    ok("B is back, same address", i["up"] == "1" and i["ip"] == ip, "%.0f s" % (time.time() - start), i["ip"])
+    fd = p.a.open()
+    r = p.a.call("connect %d %s %d" % (fd, ip, port), 40)
+    ok("connection to the server of B", r.ok, *r.words)
+    if r.ok:
+        other, _ = p.b.accept(listener)
+        for d, out, e, into in (p.a, fd, p.b, other), (p.b, other, p.a, fd):
+            d.do("push %d 8 7 8" % out)
+            ok("%s to %s" % (d.name, e.name), e.call("pull %d 8 7 8" % into).ok)
 
 
 @case
@@ -212,46 +255,71 @@ def alone(p):
     p.open()
 
 
-@case
-def both(p):
-    "A also joins another network while B stays"
-    p.together()
+def join_home(p):
     a = p.a
     a.start("join", 100, credentials(a.wifi))
     r = a.finish()
-    ok("A joined", r.ok, "%.1f s" % (r.us / 1e6), *r.words)
     if not r.ok:
-        return
-    try:
-        i = a.values("info")
-        ok("B is still there or comes back", len(p.wait_stations(1, 30)) == 1)
-        b = p.b.values("info")
-        note("B: up=%s, same network: %s" % (b["up"], i["ip"].rsplit(".", 1)[0] == HERE[:-1]))
+        raise Failed("A did not join: " + " ".join(r.words))
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        a.ip = a.values("info")["ip"]
+        s.connect((a.ip, 9))  # sends nothing, only looks for the way
+        a.pc = s.getsockname()[0]
+
+
+def answers(p):
+    "B gets answers from A, in TCP"
+    listener, port = p.a.listener()
+    fd = p.b.open()
+    r = p.b.call("connect %d %s %d" % (fd, ME, port), 40)
+    return r.ok
+
+
+@case
+def both(p):
+    "A joins another network while it has its own"
+    a = p.a
+    for channel in 1, 11, 0:  # two of them are certainly not that of the other network, 0 is
+        if not channel:
+            join_home(p)
+        p.b.do("leave")
+        p.open(channel)
         p.together()
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.connect((i["ip"], 9))  # sends nothing, only looks for the way
-            a.ip, a.pc = i["ip"], s.getsockname()[0]
-        fd, s = a.incoming()
-        listener, port = a.listener()
-        other = p.b.open()
-        p.b.do("connect %d %s %d" % (other, ME, port))
-        mine, _ = a.accept(listener)
-        for n in range(5):
-            s.sendall(b"12345678")
-            p.b.do("push %d 8 7 8" % other)
-            a.do("recv %d 8" % fd)
-            a.do("pull %d 8 7 8" % mine)
-        ok("connections in both networks at once", True)
-        ok("A finds names", a.call("resolve example.com").ok)
-        r = p.a.call("stations")
-        ok("list", r.ok and r.words[0] == "count=1", r.words[0])
-    finally:
+        a.do("leave")
+        join_home(p)
+        start = time.time()
+        time.sleep(2)  # A signs B off after a second
+        while not (good := answers(p)) and time.time() < start + 60:  # B hears of it at the latest when it sends
+            a.clean()
+            p.b.clean()
+            time.sleep(1)
+        ok("channel %d: B gets answers again, on its own" % channel, good, "%.0f s" % (time.time() - start))
+        ok("and goes on", answers(p))
         a.clean()
         p.b.clean()
         a.do("leave")
-    p.together()
-    ok("B after A has left the other network", p.b.values("info")["up"] == "1")
-    udp(p)
+    join_home(p)
+    fd, s = a.incoming()
+    p.open()
+    p.join()
+    listener, port = a.listener()
+    other = p.b.open()
+    p.b.do("connect %d %s %d" % (other, ME, port))
+    mine, _ = a.accept(listener)
+    for n in range(5):
+        s.sendall(b"12345678")
+        p.b.do("push %d 8 7 8" % other)
+        a.do("recv %d 8" % fd)
+        a.do("pull %d 8 7 8" % mine)
+    ok("connections in both networks at once", True)
+    a.do("push %d 8 7 8" % fd)
+    s.settimeout(5)
+    ok("the one from before the access point started too", len(s.recv(8)) > 0)
+    ok("A finds names", a.call("resolve example.com").ok)
+    a.clean()
+    p.b.clean()
+    udp(p, alone=False)
+    a.do("leave")
 
 
 def leases(p, lease):

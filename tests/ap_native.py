@@ -27,8 +27,8 @@ def setUpModule():
     program = Path(folder.name) / "ap_native"
     engine = ROOT / "modules/net/ap"
     subprocess.run(["cc", "-std=gnu11", "-g", "-O1", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
-                    "-fno-sanitize-recover=all", f"-I{engine}", ROOT / "tests/ap_native.c", engine / "dhcp_server.c",
-                    engine / "dns_server.c", engine / "wpa_key.c", "-o", program], check=True)
+                    "-fno-sanitize-recover=all", f"-I{engine}", f"-I{ROOT / 'modules/net'}", ROOT / "tests/ap_native.c", engine / "dhcp_server.c",
+                    engine / "dns_server.c", ROOT / "modules/net/wpa_key.c", "-o", program], check=True)
 
 
 def tearDownModule():

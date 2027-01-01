@@ -7,6 +7,10 @@
 #include "cyw/program.h"
 #include "cyw/regs.h"
 #include "socket.h"
+#include "wpa_key.h"
+#if CYW_NET_AP
+#include "ap/net_ap.h"
+#endif
 #if CYW_NET_BLUETOOTH  // descriptors from CYW_BT_FD on are not ours
 #include "../bluetooth/cyw_bt.h"
 #define BLUETOOTH_HAS(fd, call)  \
@@ -17,6 +21,7 @@
 #endif
 
 enum { POLL_US = 20, CHECK_US = 10000, LEAVE_MS = 1000 };
+enum { NO_KEYS_STATUS = 4, NO_KEYS_REASON = 15 };  // of CYW43_EV_PSK_SUP: the access point sent no keys in time
 
 net_fd_t net_fds[CYW_NET_SOCKETS];
 
@@ -67,13 +72,14 @@ static uint32_t link_seen;
 // CYW43_LINK_JOIN of the driver also means that it still tries, and it does not tell when it is back in an open network
 static volatile bool associated, keyed;
 static bool open_network;
+static volatile bool renews;  // the link ends and begins anew, see on_link_event()
 
-static bool joined(void) {
+bool net_joined(void) {
     return associated && (keyed || open_network);
 }
 
 static void unlinked(void) {
-    associated = keyed = false;
+    associated = keyed = renews = false;
     link_changes++;
 }
 
@@ -82,7 +88,7 @@ void cyw43_cb_tcpip_set_link_up(cyw43_t *self, int itf) {}
 void cyw43_cb_tcpip_set_link_down(cyw43_t *self, int itf) {}
 
 static void on_link_event(const cyw43_async_event_t *event) {
-    bool was = joined();
+    bool was = net_joined();
     // 6 = done. Other events can come when the access point renews its keys; if that fails, it ends the link
     if (event->event_type == CYW43_EV_PSK_SUP && event->status == 6)
         keyed = true;
@@ -90,8 +96,20 @@ static void on_link_event(const cyw43_async_event_t *event) {
         associated = event->flags & 1;
         keyed &= associated;
     }
-    if (joined() != was)
+    if (net_joined() != was)
         link_changes++;
+    // After a loss the firmware asks the access point to take it back. Some do and then send no keys, like that of a
+    // Pico W, and the driver would ask the same again for ever. Leaving first makes it a new connection. The firmware
+    // only takes the request after the end of the old one
+    if (event->event_type == CYW43_EV_PSK_SUP && event->status == NO_KEYS_STATUS && event->reason == NO_KEYS_REASON) {
+        cyw43_state.pend_rejoin = false;
+        cyw43_state.pend_disassoc = true;  // the driver has just asked for its poll function, which does this
+        renews = true;
+    } else if (renews && !associated) {
+        renews = false;
+        cyw43_state.pend_rejoin = true;
+        cyw43_schedule_internal_poll_dispatch(cyw43_poll);
+    }
 }
 
 // Frames that are no IP. The firmware and the driver handle what matters of them
@@ -118,6 +136,10 @@ void __wrap_cyw43_cb_process_async_event(void *self, const cyw43_async_event_t *
 #endif
     if (event->interface == CYW43_ITF_AP)
         return;  // the driver would take a device that leaves our access point for the end of our own connection
+#if CYW_NET_AP
+    if (event->event_type == CYW43_EV_LINK && event->flags & 1)
+        net_ap_on_link();
+#endif
     __real_cyw43_cb_process_async_event(self, event);
     on_link_event(event);
     if (event->event_type != CYW43_EV_PSK_SUP)
@@ -131,7 +153,7 @@ static int follow_link(void) {
     uint32_t now = link_changes;
     if (now == link_seen)
         return 0;
-    int result = 0, e = cyw_net_chip_link(joined(), &fixed, &result);
+    int result = 0, e = cyw_net_chip_link(net_joined(), &fixed, &result);
     if (net_outcome(e, result) < 0)
         return -1;
     link_seen = now;
@@ -173,6 +195,7 @@ static int disconnect(void) {
         sleep_ms(50);
     }
 #endif
+    renews = cyw43_state.pend_rejoin = false;
     if (cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA))
         return net_fail(EIO);
     for (absolute_time_t late = make_timeout_time_ms(LEAVE_MS); there && associated;) {
@@ -188,18 +211,22 @@ int cyw_net_join(const char *ssid, const char *password, uint32_t timeout_ms) {
     if (!started)
         return net_fail(ENETDOWN);
     absolute_time_t end = make_timeout_time_ms(timeout_ms);
-    if (password && !*password)
-        password = NULL;
+    char key[65] = "";
+    size_t name_bytes = strlen(ssid), password_bytes = password ? strlen(password) : 0;
+    if (!name_bytes || name_bytes > 32 || (password_bytes && (password_bytes < 8 || password_bytes > 63)))
+        return net_fail(EINVAL);
+    if (password_bytes)
+        wpa_key(ssid, name_bytes, password, password_bytes, key);
     if (disconnect())  // otherwise an old address looks like a success, and a wrong password stays in use
         return -1;
     key_failed = false;
-    open_network = !password;
+    open_network = !*key;
     bool unseen = false;  // the last search found no such network, and there was no link since
     for (bool ask = true;;) {
         if (ask) {
             key_refused = false;
             unlinked();
-            if (cyw43_arch_wifi_connect_async(ssid, password, password ? CYW43_AUTH_WPA2_MIXED_PSK : CYW43_AUTH_OPEN))
+            if (cyw43_arch_wifi_connect_async(ssid, *key ? key : NULL, *key ? CYW43_AUTH_WPA2_MIXED_PSK : CYW43_AUTH_OPEN))
                 return net_fail(EIO);
         }
         int s = cyw43_wifi_link_status(&cyw43_state, CYW43_ITF_STA);
@@ -235,7 +262,7 @@ int cyw_net_info(cyw_net_info_t *info) {
         return -1;
     if (cyw_net_chip_read_address(&a))
         return net_fail(EIO);
-    *info = (cyw_net_info_t){a.ip, a.mask, a.gateway, a.dns, .up = a.ip && joined()};
+    *info = (cyw_net_info_t){a.ip, a.mask, a.gateway, a.dns, .up = a.ip && net_joined()};
     memcpy(info->mac, mac, sizeof mac);
     return 0;
 }
@@ -269,8 +296,10 @@ int net_wait_more(net_wait_t *w, int late) {
     return 0;
 }
 
+// All calls for a socket come through here. Without follow_link() a program that never waits, for example one that only
+// tries connect() again and again, would not get back into the network after a loss
 static int look(int first, int count, net_status_t *s) {
-    if (net_tls_serve())
+    if (follow_link() || net_tls_serve())
         return -1;
     return cyw_net_chip_read_status(first, count, s) ? net_fail(EIO) : 0;
 }
