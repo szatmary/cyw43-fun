@@ -3,6 +3,7 @@
 // is sent (cyw_ccmp.h), and it sends at 24 Mb/s. Joining and the keys are in ../wifi.
 #include <string.h>
 #include "cyw_ccmp.h"
+#include "cyw_power.h"
 #include "doze.h"
 #include "frame.h"
 #include "queue.h"
@@ -23,6 +24,7 @@ enum {
     ACK_BYTES = 10,
     PROOF = 8,       // bytes at the end of an encrypted frame
     HIDDEN = 0x40,   // in the second byte of a frame: it is encrypted
+    IS_DATA = 0x08,  // in the first. The MAC does not encrypt or open others, as their nonce is another one
     AGAIN = 8,       // there, too: not the first try
     RTS = 0xb4, RTS_BYTES = 20,  // with the checksum
     POLL = 0xa4,     // a station that sleeps asks for a frame, as long as an RTS
@@ -52,6 +54,7 @@ static struct {
 static uint8_t opens, seals;  // with which of them, not as the access point
 static bool runs;
 static bool rests;  // nobody wants a network now
+static bool off;    // the receiver is, and Bluetooth has the antenna
 static wmac_frame_t *next;  // for the next frame, NULL = there was no room
 static score_t score[CLASSES];  // which frames came, for the Block Ack
 _Static_assert(offsetof(wmac_frame_t, data) == CYW_RX_FRAME, "where the DMA puts a frame");
@@ -282,7 +285,7 @@ static int way_of(const uint8_t *b, uint32_t bytes, bool ours, uint32_t with) { 
     if (bytes > HEAD + WMAC_MOST + 4 - in.from || !wanted(f, ours))
         return READ;
     if (ours)
-        return keys[with].number && f[1] & HIDDEN && bytes >= OPEN_FROM ? OPEN : READ;
+        return keys[with].number && f[0] & IS_DATA && f[1] & HIDDEN && bytes >= OPEN_FROM ? OPEN : READ;
     return bytes > WHOLE && f[4] & 1 && have_place() ? CHECK : READ;
 }
 
@@ -840,14 +843,14 @@ uint32_t mac_waiting(void) {
     return queue_count();
 }
 
-// f: from the frame control on, without the checksum. If it says that it is encrypted, the MAC does that with the key
+// f: from the frame control on, without the checksum. If it is data and says that it is encrypted, the MAC does that with the key
 // of now, and the last 8 bytes are only their place. fast: begins with 24 Mb/s, else 1. False = no place
 bool mac_send(const uint8_t *f, uint32_t bytes, bool fast) {
     uint32_t who = f[4] & 1 ? EVERYBODY : station_of(f + 4);
     waiting_t *w = bytes > WMAC_MOST || bytes < ACK_BYTES ? NULL : queue_new(who);
     if (!w)
         return false;
-    w->bytes = bytes, w->hidden = f[1] & HIDDEN, w->fast = fast;
+    w->bytes = bytes, w->hidden = f[0] & IS_DATA && f[1] & HIDDEN, w->fast = fast;
     memcpy(w->key, keys[serves ? who : seals].key, sizeof w->key);
     memcpy((uint8_t *)w->start + 6, f, 6);
     for (uint32_t at = 2; at < bytes; at += 4) {  // the interrupt writes there too, but only between two words
@@ -891,13 +894,15 @@ static void once_more(void) {
 }
 
 static void go(waiting_t *w) {
-    uint32_t at = place(w), us = 0;
+    uint32_t at, us = 0;
     uint8_t *p = (uint8_t *)w->start;
     rate_t r = !w->fast || w->tries > 6 ? rate_1 : w->tries > 4 ? rate_6 : rate_24;
 #if CYW_NET_AP
     if (w == &beacon.w)
         at = BEACON_AT, beacon_time();
+    else
 #endif
+        at = place(w);
     plcp(p, w->bytes, r);
     if (w->tries > 1)
         p[7] |= AGAIN;
@@ -929,7 +934,6 @@ static void go(waiting_t *w) {
 // Switches the receiver, and the antenna with it: while we do not listen, Bluetooth has it. False = it is off, as we sleep
 // or rest and there is nothing to send
 static bool listens(void) {
-    static bool off;
     static uint32_t since;
     if (!off && !rests && !doze_asleep())
         return true;
@@ -1014,7 +1018,7 @@ CYW_CALL(int, tune, uint32_t channel) {  // 1 to 13
     return e < 0 ? e : CYW_OK;
 }
 
-CYW_CALL(int, start, const uint8_t address[6], int dbm) {
+CYW_CALL(int, start, const uint8_t address[6]) {
     int e = cyw_radio_start();
     if (e)
         return e;
@@ -1023,10 +1027,19 @@ CYW_CALL(int, start, const uint8_t address[6], int dbm) {
     cyw_rx_start();
     mac_setup();
     mac_timing();
-    cyw_radio_power(dbm);
     e = tune(1);
     runs = !e;
+    if (runs)
+        cyw_power_start(CYW_POWER_MOST), mac_drop();
     return e;
+}
+
+bool mac_calibrate(void) {
+    if (!runs || off || step != NEXT || in.is != QUIET || REG16(MAC_RX_STATUS) & SIGNAL)
+        return false;
+    if (cyw_power_keep())
+        mac_drop();
+    return true;
 }
 
 CYW_CALL(void, slot, bool is_short) {  // as the access point says: 9 or 20 us

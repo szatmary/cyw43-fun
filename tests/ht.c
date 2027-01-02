@@ -3,6 +3,7 @@
 #include <string.h>
 #include "cyw_rx.h"
 #include "ht_frames.h"
+#include "cyw_power.h"
 #include "wifi_mac.h"
 
 enum { BUFFER = 0x100, ROOM = 512, HEAD = 8, PLCP = 6 };
@@ -280,14 +281,15 @@ CYW_CALL(int, start, uint32_t channel, int dbm) {
     cyw_rx_start();
     mac_setup();
     mac_timing();
-    cyw_radio_power(dbm > 10 ? 10 : dbm);
     e = to(channel);
     listens = e >= 0;
+    if (listens)
+        cyw_power_start(4 * dbm), mac_drop();
     return e;
 }
 
 CYW_CALL(void, power, int dbm) {
-    cyw_radio_power(dbm > 10 ? 10 : dbm);
+    cyw_power_most(4 * dbm);
 }
 
 CYW_CALL(int, tune, uint32_t channel) {

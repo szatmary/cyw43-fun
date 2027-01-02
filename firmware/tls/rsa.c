@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "rsa.h"
+#include <stdbool.h>
 #include <string.h>
-#include "tls_client.h"
-
-uint32_t br_rsa_pkcs1_sig_unpad(const unsigned char *sig, size_t len, const unsigned char *oid,
-                                size_t hash_len, unsigned char *hash);  // of BearSSL
+#include "../base/side.h"
 
 // t[0..n) += a[0..n) * b, returns the carry
 #ifdef __arm__
@@ -58,7 +56,7 @@ static bool rsa_less(const uint32_t *a, const uint32_t *b, uint32_t n) {
 }
 
 static void rsa_reduce(rsa_t *s) {  // a = t / 2^(32 n) mod m (Montgomery)
-    tls_pause();
+    side_pause();
     uint32_t n = s->n, *t = s->t, top = 0;
     for (uint32_t i = 0; i < n; i++) {
         uint64_t v = (uint64_t)t[i + n] + rsa_row(t + i, s->m, t[i] * s->inv, n) + top;
@@ -118,9 +116,7 @@ static void rsa_double(rsa_t *s, uint32_t times) {
     }
 }
 
-size_t rsa_public(rsa_t *s, uint8_t *out, const uint8_t *x, size_t xl, const br_rsa_public_key *k) {
-    const uint8_t *m = k->n, *eb = k->e;
-    size_t ml = k->nlen, el = k->elen;
+size_t rsa_public(rsa_t *s, uint8_t *out, const uint8_t *x, size_t xl, const uint8_t *m, size_t ml, const uint8_t *eb, size_t el) {
     uint32_t e = 0, n, i, bits;
     for (; ml && !*m; ml--)
         m++;
@@ -165,12 +161,4 @@ size_t rsa_public(rsa_t *s, uint8_t *out, const uint8_t *x, size_t xl, const br_
     for (i = 0; i < ml; i++)
         out[ml - 1 - i] = s->a[i / 4] >> 8 * (i % 4);
     return ml;
-}
-
-uint32_t rsa_verify(const unsigned char *x, size_t xl, const unsigned char *oid, size_t hash_len,
-                    const br_rsa_public_key *k, unsigned char *hash) {
-    rsa_t s;
-    uint8_t *out = (uint8_t *)s.t;  // not needed any more by then
-    size_t n = rsa_public(&s, out, x, xl, k);
-    return n && br_rsa_pkcs1_sig_unpad(out, n, oid, hash_len, hash);
 }

@@ -7,6 +7,7 @@
 #include "wpa_ap.h"
 #include "../radio/mac.h"
 #include "../radio/radio.h"
+#include "../radio/vendor_tables.h"
 
 enum { FOUND = 0x50, ASK_AGAIN = 0x20, ASKED_AGAIN = 0x30 };  // more types: who asked for networks gets this; a station comes back
 enum { WAITING = 5, ERP = 42 };                               // more parts: which stations have to fetch something; for 802.11g
@@ -162,7 +163,7 @@ static uint32_t let_in(const uint8_t address[6], const uint8_t *p, const uint8_t
     uint32_t i = find(address);
     if (!is_name(part(p, end, NAME)))
         return NOT_THIS_NAME;
-    if (secret && (!rsn || rsn[1] < 6 || rsn[2 + 5] != AES || !rsn_fits(rsn + 2, rsn[1])))
+    if (secret && (!rsn || rsn[1] < 6 || rsn[2 + 5] != AES || !(rsn_offers(rsn + 2, rsn[1]) & OFFERS_WPA2)))
         return NOT_THIS_RSN;
     for (uint32_t k = 0; i == STATIONS && k < STATIONS; k++)
         if (stations[k].state == GONE)
@@ -236,7 +237,7 @@ static bool got_data(wmac_frame_t *m) {
 }
 
 bool ap_frame(wmac_frame_t *m) {
-    const uint8_t *f = m->data;
+    const uint8_t *f = wmac_frame(m);  // one with a traffic class lies later, and is not taken
     uint32_t i = find(f + 10);
     if (state != OPENED)
         return false;
@@ -284,7 +285,7 @@ void ap_step(void) {
 
 bool ap_open(const uint8_t address[6], const char *n, const uint8_t *key, uint32_t on) {
     uint8_t *f, *waiting;
-    if (state != OFF || on < 1 || on > AP_CHANNELS || !*n || strlen(n) >= sizeof name)
+    if (state != OFF || on < 1 || on > CYW_CHANNEL_LAST || !*n || strlen(n) >= sizeof name)
         return false;
     strcpy(name, n);
     memcpy(me, address, 6);

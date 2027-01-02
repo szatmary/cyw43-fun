@@ -45,15 +45,18 @@ def build(folder):
     header.write_text("#include <stdio.h>\n#include <stdint.h>\nuint32_t cyw_time_us(void);\n")
     library = os.path.join(folder, "station.so")
     subprocess.run(["cc", "-std=gnu11", "-g", "-O1", "-shared", "-fPIC", "-Wall", "-Werror", "-DCYW_NET_BARE=1", "-DWPA_OF_TEST",
-                    "-DMAC_AES_OF_TEST", "-DTIP_ASKERS=2", "-I", folder, "-I", ROOT / "firmware/radio", "-I", ROOT / "firmware/wifi",
+                    "-DMAC_AES_OF_TEST", "-Wno-unused", "-I", os.environ["MICRO_ECC_PATH"], "-I", ROOT / "firmware/crypto", "-DTIP_ASKERS=2", "-I", folder, "-I", ROOT / "firmware/radio", "-I", ROOT / "firmware/wifi",
                     "-I", ROOT / "firmware/ip", ROOT / "tests/virtual/station.c", ROOT / "tests/tcpip/tip_endpoint.c",
-                    *(ROOT / f"firmware/wifi/{f}.c" for f in ("join", "parts", "wpa", "wpa_parts", "ccmp", "tkip", "block")), *(ROOT / "firmware/ip").glob("*.c"),
+                    *(ROOT / f"firmware/wifi/{f}.c" for f in ("join", "parts", "wpa", "wpa_parts", "wpa_key", "ccmp", "tkip", "block", "cmac", "kdf", "protect",
+                                                            "query", "sae", "sae_curve", "sae_join", "sae_work")),
+                    *(ROOT / f"firmware/crypto/{f}.c" for f in ("ecc", "sha256", "monocypher")), ROOT / "tests/sha256_blocks.c", *(ROOT / "firmware/ip").glob("*.c"),
                     "-o", library], check=True)
     return library
 
 
 class Station:
-    def __init__(s, loop, folder, library, index, name, password):
+    def __init__(s, loop, folder, library, index, name, password, finished=True):
+        """finished: it gets the key of WPA2 in place of the password"""
         s.loop, s.address, s.ip = loop, bytes([2, 0x11, 0x22, 0x33, 0x44, index]), "192.0.2.%d" % (100 + index)
         s.up, s.joins, s.channel, s.number, s.frames, s.waits = False, 0, 0, 0, collections.deque(), None
         s.keys, s.opens, s.seals, s.sequence = [(bytes(16), 0)] * 2, 0, 0, None  # the second key: the one before, see mac.h
@@ -73,13 +76,17 @@ class Station:
         s.host = Host(number(s.ip), number(MASK), number(ROUTER), index + 1, 0, (c_uint8 * 6)(*s.address),
                       OUT(lambda at, n: s.c.station_send(string_at(at, n), n)))
         s.ip_stack.start(s.host)
-        s.c.station_start(ctypes.byref(s.python), s.address, hashlib.sha256(b"%d" % index).digest(), network_key(name, password), name)
+        s.c.station_start(ctypes.byref(s.python), s.address, hashlib.sha256(b"%d" % index).digest(), name,
+                          network_key(name, password).hex().encode() if finished else password)
         s.step()
 
     def step(s):
         s.c.join_step()
         s.ip_stack.round(s.ms())
         s.timer = s.loop.call_later(0.002, s.step)
+
+    def start_again(s, name, password):
+        s.c.station_join(name, password)
 
     def close(s):
         s.timer.cancel()
@@ -102,7 +109,8 @@ class Station:
 
     def c_send(s, at, n):
         f = string_at(at, n)
-        if f[1] & HIDDEN:  # the MAC encrypts, with the number that is there
+        s.count[f[0]] += 1
+        if f[0] & 0x0c and f[1] & HIDDEN:  # the MAC encrypts, with the number that is there
             h = f[HEAD:HEAD + NUMBER]
             f = ccmp_seal(s.keys[s.seals][0], f[:HEAD], int.from_bytes(h[:2] + h[4:], "little"), f[HEAD + NUMBER:-8])
         s.frames.append([f, 0])
@@ -163,7 +171,7 @@ class Station:
                 s.next()
             elif kind == FRAME and (f[4] & 1 or f[4:10] == s.address):
                 again = f[1] & AGAIN and f[22:24] == s.sequence
-                opened = s.open(f) if f[1] & HIDDEN and not f[4] & 1 and len(f) + AROUND >= OPEN_FROM else (f, 0)
+                opened = s.open(f) if f[0] & 0x0c and f[1] & HIDDEN and not f[4] & 1 and len(f) + AROUND >= OPEN_FROM else (f, 0)
                 if not f[4] & 1:
                     s.message(ANSWER, number=number, acknowledged=opened is not None)
                     if opened:

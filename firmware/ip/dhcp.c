@@ -5,7 +5,7 @@
 
 enum { CLIENT = 68, SERVER = 67, COOKIE = 0x63825363, OPTIONS = 60, BROADCAST = 0xffffffff };
 enum { DISCOVER = 1, OFFER, REQUEST, DECLINE, ACK, NAK };
-enum { O_MASK = 1, O_ROUTER = 3, O_DNS = 6, O_NAME = 12, O_ADDRESS = 50, O_TIME = 51, O_TYPE = 53, O_SERVER = 54,
+enum { O_MASK = 1, O_ROUTER = 3, O_DNS = 6, O_NAME = 12, O_CLOCK = 42, O_ADDRESS = 50, O_TIME = 51, O_TYPE = 53, O_SERVER = 54,
        O_WANTED = 55, O_SIZE = 57, O_RENEW = 58, O_REBIND = 59, O_END = 255 };
 enum { FIRST_MS = 1000, MOST_MS = 16000, LEAST_RENEW_MS = 60000, REQUESTS = 4, LONGEST_S = 2000000 };
 
@@ -38,7 +38,7 @@ static uint8_t *put(uint8_t *to, uint32_t option, const void *data, uint32_t byt
 
 // False: it could not be sent now, as there was no room or the address of the server has to be asked for
 static bool ask(uint32_t type, uint32_t to) {
-    static const uint8_t wanted[] = {O_MASK, O_ROUTER, O_DNS, O_TIME, O_RENEW, O_REBIND};
+    static const uint8_t wanted[] = {O_MASK, O_ROUTER, O_DNS, O_CLOCK, O_TIME, O_RENEW, O_REBIND};
     bool has = dhcp.state >= HAS;
     tip_ends_t e = {.ip = has ? dhcp.lease.ip : 0, .to_ip = to, .port = CLIENT, .to_port = SERVER};
     tip_sent_t why;
@@ -55,7 +55,7 @@ static bool ask(uint32_t type, uint32_t to) {
         o = put(o, O_ADDRESS, &dhcp.lease.ip, 4);
         o = put(o, O_SERVER, &dhcp.server, 4);
     }
-    o = put(o, O_NAME, dhcp.name, least(strlen(dhcp.name), OPTIONS - 31));
+    o = put(o, O_NAME, dhcp.name, least(strlen(dhcp.name), OPTIONS - 32));
     *o = O_END;
     tip_datagram_go(&e, sizeof *h + OPTIONS, 64);
     dhcp.at = tip.now;
@@ -142,6 +142,7 @@ static void read_options(const uint8_t *o, const uint8_t *end, answer_t *a) {
             a->lease.dns[0] = word(v);
             a->lease.dns[1] = bytes >= 8 ? word(v + 4) : 0;
             break;
+        case O_CLOCK: a->lease.time = word(v); break;
         case O_SERVER: a->server = word(v); break;
         case O_TIME: a->time = swap32(word(v)); break;
         case O_RENEW: a->renew = swap32(word(v)); break;

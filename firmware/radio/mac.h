@@ -9,7 +9,7 @@
 enum { STATIONS = 4, EVERYBODY = STATIONS, NOBODY, RECEIVERS };
 
 extern wmac_count_t count;
-int start(const uint8_t address[6], int dbm);
+int start(const uint8_t address[6]);
 int tune(uint32_t channel);
 void slot(bool is_short);
 void join(const uint8_t address[6], uint32_t rates);
@@ -22,6 +22,8 @@ bool mac_full(void);                     // no place for one more frame to send
 uint32_t mac_waiting(void);              // frames that are not sent yet
 bool mac_send(const uint8_t *f, uint32_t bytes, bool fast);  // puts it into the queue, see wmac.c
 void mac_poll(void);
+bool mac_calibrate(void);  // now and then, see cyw_power_keep(). Not while mac_poll() can interrupt it. false = not now, a
+                           // frame is on air or the receiver off
 // No network is wanted: the receiver is off and Bluetooth has the antenna, but for the frames that still wait to be sent
 void mac_rest(bool on);
 // Sleep between beacons, doze.h. It begins when a frame with SLEEPS was acknowledged, and ends with one without

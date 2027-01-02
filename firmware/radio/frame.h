@@ -5,7 +5,6 @@
 #include <stdint.h>
 
 enum { WMAC_MOST = 1552 };  // 1500 of IP, 24 + 8 of headers, 16 of encryption
-enum { WMAC_DBM = 10 };     // power for sending
 #ifndef WMAC_HT
 #define WMAC_HT 0           // 1 = join as a station with 802.11n (HT) where the access point has it, see ../wifi/join.c
 #endif

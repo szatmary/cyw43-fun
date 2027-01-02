@@ -65,7 +65,6 @@ All are off at first. `cmake -DCYW_NET_HTTP=ON`, for example, switches one on.
 | Option | What it adds | Described in |
 |---|---|---|
 | `CYW_NET_HTTP` | HTTP client and server | [cyw_http.h](../pico/http/cyw_http.h) |
-| `CYW_NET_HTTP_GZIP` | the HTTP client takes replies packed with gzip. Needs 32 KB of RAM while it does | `http_unpack_window()` in [cyw_http.h](../pico/http/cyw_http.h) |
 | `CYW_NET_TLS` | TLS 1.2 client for HTTPS, MQTT and sockets. Needs BearSSL and micro-ecc | [cyw_tls.h](../pico/tls/cyw_tls.h) |
 | `CYW_NET_MQTT` | MQTT client | [cyw_mqtt.h](../pico/mqtt/cyw_mqtt.h) |
 | `CYW_NET_MDNS` | a name such as `lamp.local`, and services that others find | [cyw_mdns.h](../addons/mdns/cyw_mdns.h) |
@@ -77,7 +76,7 @@ All are off at first. `cmake -DCYW_NET_HTTP=ON`, for example, switches one on.
 | `CYW_FIRMWARE_COMPRESSED` | packs the firmware: less flash, a slower start | [Less flash](#less-flash) |
 | `CYW_NET_TIGHT` | our own TCP/IP in place of lwIP. Sockets, HTTP and TLS; not with MQTT, mDNS, HomeKit or ESPHome, and with Bluetooth only together with `CYW_NET_BARE` | [tcpip.md](tcpip.md) |
 | `CYW_NET_HT` | new, with `CYW_NET_BARE`: 802.11n where the access point has it. For now only what comes to the board: frames at MCS 0 to 7 and several in one (aggregates). Not yet compared with 802.11g at home, so it is off | [80211n.md](80211n.md#as-a-station) |
-| `CYW_NET_BARE` | an experiment: our own firmware in place of the vendor's, WPA2 only. Not with ESP-NOW, and the access point only together with `CYW_NET_TIGHT`. With `CYW_NET_TIGHT` and `CYW_NET_BLUETOOTH`: [Bluetooth LE next to it](own-firmware.md#bluetooth-next-to-wi-fi), the same calls of [cyw_bt.h](../addons/bluetooth/cyw_bt.h) | [own-firmware.md](own-firmware.md) |
+| `CYW_NET_BARE` | an experiment: our own firmware in place of the vendor's, WPA2 only. It sends with the vendor's power for each rate, and there is no setting for the country, see [Radio limits](own-firmware.md#radio-limits). Not with ESP-NOW, and the access point only together with `CYW_NET_TIGHT`. With `CYW_NET_TIGHT` and `CYW_NET_BLUETOOTH`: [Bluetooth LE next to it](own-firmware.md#bluetooth-next-to-wi-fi), the same calls of [cyw_bt.h](../addons/bluetooth/cyw_bt.h) | [own-firmware.md](own-firmware.md) |
 
 Bluetooth has its own options, described in [bluetooth.cmake](../addons/bluetooth/bluetooth.cmake):
 
@@ -92,7 +91,7 @@ Some sizes can be changed the same way, for example `cmake -DHTTP_HEAD_MAX=3072`
 | Setting | Default | |
 |---|---:|---|
 | `HTTP_HEAD_MAX` | 2048 | bytes of all headers of a request or reply, at most 8192. HTTP takes this much RAM of the Pico for each socket, as a power of two |
-| `CYW_NET_TLS_CONNECTIONS` | 1 | at a time. Each further one takes 11 KB of the chip and 12 KB of the Pico, with `CYW_NET_TIGHT` 0.5 KB of the chip |
+| `CYW_NET_TLS_CONNECTIONS` | 1 | at a time, with lwIP only: each further one takes 11 KB of the chip and 12 KB of the Pico. With `CYW_NET_TIGHT` it means nothing: every socket can have TLS, see [the pool](own-firmware.md#the-pool) for what they share |
 | `CYW_NET_MDNS_SERVICES` | 3 | at a time |
 | `CYW_NET_ESPHOME_CLIENTS` | 3 | at a time |
 | `CYW_NET_AP_LEASES` | 16 | addresses that the DHCP server has |
@@ -103,7 +102,8 @@ Some sizes can be changed the same way, for example `cmake -DHTTP_HEAD_MAX=3072`
 | `HK_SERVICES`, `HK_CHARACTERISTICS` | 8, 32 | of the HomeKit accessory over Wi-Fi, HomeKit's own included. At most 64 characteristics |
 | `HK_TEXT_BYTES` | 384 | all texts of the HomeKit accessory, each with a zero byte |
 | `CYW_NET_BLOCKS` | 32, 56 or 10 | with `CYW_NET_TIGHT`: blocks of 1600 bytes for all data that waits, see [tcpip.md](tcpip.md#one-pool-for-everything-that-waits). 32 with `CYW_NET_BARE`, 56 with TLS too, 10 with the vendor firmware |
-| `CYW_NET_TIME_SERVER` | `pool.ntp.org` | with TLS: the server that the chip asks for the time, which certificates need |
+| `CYW_NET_TIME_SERVER` | `pool.ntp.org` | the server that the chip asks for the time, until the program names another one with `cyw_net_time_server()` |
+| `CYW_NET_TIME_GOOD_MS` | 100 | with `CYW_NET_TIGHT`: the chip asks the time server again before its clock can be wrong by more, see [the time of day](own-firmware.md#the-time-of-day) |
 
 Limits and times that only the code on the Pico uses have their defaults in [http_config.h](../pico/http/http_config.h) and
 [mqtt_config.h](../pico/mqtt/mqtt_config.h) (and `HOMEKIT_PORT` in `cyw_homekit.h`). That code is compiled with the program, so the
@@ -186,16 +186,6 @@ int status = http_get("http://example.com/", page, sizeof page);
 printf("%d: %s\n", status, status < 0 ? strerror(errno) : page);
 ```
 
-Get it packed, with `CYW_NET_HTTP_GZIP`. Most servers send text four times smaller then, so the radio is on for a quarter of the
-time. The 32 KB are what a server may copy from; [compression.md](compression.md#gzip-for-http) says what happens with less:
-
-```c
-static uint8_t window[32768];
-http_unpack_window(window, sizeof window);
-int status = http_get("http://example.com/", page, sizeof page);  // as before: the page is unpacked
-http_unpack_window(NULL, 0);                                      // the memory is yours again
-```
-
 Talk only to a server with a known key, whoever has signed its certificate; [cyw_tls.h](../pico/tls/cyw_tls.h) says how to
 get the hash. It also works for sockets with `cyw_tls_on_verify()` and for MQTT with the option `tls_verify`:
 
@@ -255,6 +245,29 @@ while (cyw_poll(all, 1, 1000) >= 0) {
         sendto(fd, data, n, 0, (struct sockaddr *)&from, bytes);
     }
 }
+```
+
+The time of day, with `CYW_NET_TIGHT`. The chip asks a time server and keeps the clock, the Pico reads it:
+
+```c
+cyw_net_time_server("time.example.com", true);  // optional: first the server that the router names, then this one
+struct timespec now;
+uint32_t wrong_ms;
+while (cyw_net_time(&now, &wrong_ms) && errno == ETIME)  // the first answer takes 50 ms to a few seconds
+    sleep_ms(100);
+printf("%s, wrong by %lu ms at most\n", ctime(&now.tv_sec), wrong_ms);
+```
+
+Ping a host, with `CYW_NET_TIGHT`. The chip sends the ping and measures the time itself, so the bus and the Pico are not in it:
+
+```c
+cyw_net_info_t info;
+uint32_t us;
+cyw_net_info(&info);
+if (cyw_ping(info.gateway, 1000, &us) == 0)  // the address in network byte order, at most 1000 ms
+    printf("the router answers after %lu us\n", (unsigned long)us);
+else
+    printf("%s\n", errno == ETIMEDOUT ? "no answer" : strerror(errno));  // EHOSTUNREACH: nobody has this address
 ```
 
 Complete programs: [web_server](../examples/web_server), [tls](../examples/tls), [wifi_setup](../examples/wifi_setup), [esphome](../examples/esphome) and [homekit](../examples/homekit).
@@ -328,12 +341,29 @@ uses it does not link.
 
 ## When something goes wrong
 
-- `cyw_net_join()` tells the reason with `errno`: `EACCES` is a wrong password, `ENOENT` means that there is no such network.
+- `cyw_net_join()` tells the reason with `errno`: `EACCES` is a wrong password, `ENOENT` means that there is no such network. With `CYW_NET_BARE`, `EOPNOTSUPP` means
+  that it is there, but not in a way that the board takes: see [WPA3](#wpa3).
 - After a loss the board gets back into the network on its own. Connections can end with an error meanwhile; make new ones.
 - Most calls wait for as long as it takes. `SO_RCVTIMEO` and `SO_SNDTIMEO` set a limit.
 - `EIO` means that the program in the chip has stopped or does not answer. `cyw_print_log()` tells more.
 
 [protocols.md](protocols.md) explains how it works inside, and what was measured.
+
+## WPA3
+
+With our own firmware (`CYW_NET_BARE`) `cyw_net_join()` needs nothing more for a network with WPA3:
+
+```c
+if (cyw_net_join("My network", "secret password", 30000))
+    printf("%s\n", errno == EOPNOTSUPP ? "the network wants something else" : strerror(errno));
+```
+
+- A network that offers WPA2 and WPA3 is joined with WPA3. After that the board does not take WPA2 from a network of this name until it starts again.
+- 64 hexadecimal digits in place of the password are the finished key of WPA2. Then WPA3 is not used, and a network with only WPA3 gives `EOPNOTSUPP`. So they
+  are also the way to stay with WPA2 on purpose.
+- The chip needs the password for each new join and keeps it in its RAM until `cyw_net_leave()` or the next `cyw_net_join()`.
+
+With the vendor firmware it is WPA2 only. How it works: [own-firmware.md](own-firmware.md#wpa3).
 
 ## All calls
 
@@ -344,12 +374,16 @@ Network, from [cyw_net.h](../pico/sockets/cyw_net.h):
 | call | what it does |
 |---|---|
 | `cyw_net_start()` | starts the chip and the stack. Returns 0 or an error of `cyw_err_t`, whose text `cyw_strerror()` has |
-| `cyw_net_join()` | joins a network and waits for an address from DHCP, until the time is over. `EACCES` = wrong password, `ENOENT` = no such network, `ETIMEDOUT` |
+| `cyw_net_join()` | joins a network and waits for an address from DHCP, until the time is over. `EACCES` = wrong password, `ENOENT` = no such network, `ETIMEDOUT`. With `CYW_NET_BARE` [WPA3](#wpa3) too, and `EOPNOTSUPP` |
 | `cyw_net_leave()` | leaves the network |
 | `cyw_net_info()` | fills a `cyw_net_info_t`: address, mask, gateway, DNS server, MAC, and `up` if joined with an address |
 | `cyw_net_static()` | a fixed address in place of DHCP, in network byte order; `ip` 0 = DHCP again. Before `cyw_net_join()`, or later: then it takes effect at once |
 | `cyw_net_led()` | switches the LED of the board, which is a pin of the Wi-Fi chip. After `cyw_net_start()`, also with `CYW_NET_BARE` |
 | `cyw_net_on_ready()` | has a function called from an interrupt when a `cyw_poll()` that returned 0 may have changed. Only with `CYW_NET_TIGHT` and `CYW_NET_BARE`, else `EOPNOTSUPP` |
+| `cyw_net_time()` | the time since 1970 as a `struct timespec`, and by how many ms it can be wrong at most. `ETIME` = the chip does not know it yet. Only with `CYW_NET_TIGHT` |
+| `cyw_clock_gettime()`, `cyw_time()` | the same with the arguments of `clock_gettime(CLOCK_REALTIME, ...)` and `time()` |
+| `cyw_net_time_server()` | the time server, a name or an address, at run time; `NULL` = `CYW_NET_TIME_SERVER` again. Its second argument: first ask the server that DHCP names. `EINVAL` = no name |
+| `cyw_ping()` | pings an address (network byte order) and gives the time until the answer in microseconds, measured in the chip. `ETIMEDOUT` = no answer within the limit, `EHOSTUNREACH` = nobody in the network has the address, or the router is gone. One at a time. Only with `CYW_NET_TIGHT` |
 | `cyw_resolve()` | IPv4 address of a name, in network byte order; names with `.local` are asked from the devices in the network. `ENOENT` = no such name, `ETIMEDOUT` = no answer |
 | `inet_pton()` | an address as text to 4 bytes. Returns 1, or 0 if the text is no address; `AF_INET` only |
 | `inet_ntop()` | 4 bytes to an address as text. Returns the text, or `NULL` if the buffer has less than `INET_ADDRSTRLEN` bytes |

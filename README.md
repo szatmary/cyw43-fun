@@ -22,7 +22,7 @@ There are two ways, with the same calls for your program:
 | | Wi-Fi | TCP/IP | state |
 |---|---|---|---|
 | **with the vendor firmware** (default) | the firmware from your pico-sdk | lwIP, or our own with `CYW_NET_TIGHT` | the one to use today |
-| **our own firmware**: `CYW_NET_BARE` and `CYW_NET_TIGHT` | ours, WPA2 | ours | an experiment, and where the work goes on |
+| **our own firmware**: `CYW_NET_BARE` and `CYW_NET_TIGHT` | ours, WPA2 and WPA3 | ours | an experiment, and where the work goes on |
 
 With our own firmware we decide about each packet, from the air to the program: one pool of memory for all, no needless copies, little on the
 air. **[docs/own-firmware.md](docs/own-firmware.md) is its design, with a table of what works.** It is not for products: only the vendor
@@ -83,7 +83,6 @@ vendor firmware, as it looks for networks while it has one of its own, and is le
 | `pico/random` | random numbers for keys |
 | `pico/store` | what stays without power: records in the flash of the Pico |
 | `pico/http`, `pico/mqtt` | HTTP and MQTT on top of the sockets |
-| `pico/inflate` | unpacks gzip, for HTTP |
 | **`addons/`** | access point, mDNS, HomeKit, ESPHome, ESP-NOW, Bluetooth. What is in a folder `chip/` there runs only in the chip |
 | `include/cyw` | headers for both sides |
 | `cmake/net.cmake`, `cyw43_fun.cmake` | the library for your `CMakeLists.txt`: the network stack, and programs of your own |
@@ -103,7 +102,7 @@ vendor firmware, as it looks for networks while it has one of its own, and is le
 | [chip-programs.md](docs/chip-programs.md) | programs of your own for the chip, direct use of the radio, Python |
 | [registers.md](docs/registers.md), [psm.md](docs/psm.md) | the hardware |
 | [80211n.md](docs/80211n.md) | how the chip sends and receives 802.11n, and what it is worth |
-| [compression.md](docs/compression.md) | packing the firmware, and gzip for HTTP |
+| [compression.md](docs/compression.md) | packing the firmware |
 | [tests.md](docs/tests.md) | all tests |
 
 ## Where it comes from

@@ -1,6 +1,6 @@
 """Checks the PSM: python tests/psm.py              only the assembler, no board
                   python tests/psm.py PORT         and cyw_psm.h on a board that runs tools/monitor
-The second one needs python tools/chip_build.py --out build --radio PICO_SDK_PATH --psm tests/sum.psm --psm tests/deaf.psm tests/psm.c"""
+The second one needs python tools/chip_build.py --out build --radio --psm tests/sum.psm --psm tests/deaf.psm tests/psm.c"""
 
 import os, random, struct, subprocess, sys, tempfile
 

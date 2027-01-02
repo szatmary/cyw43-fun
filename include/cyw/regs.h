@@ -249,6 +249,18 @@
 #define   PHY_TX_MANUAL_DAC_M          0x40u
 #define PHY_PLAYER               0x49cu
 #define   PHY_PLAYER_ON_M              0x1u
+#define PHY_TX_LOOP              0x4a4u
+#define   PHY_TX_LOOP_ON_M             0xe000u
+#define   PHY_TX_LOOP_ON_S             13
+#define PHY_TX_TARGET            0x4a7u
+#define   PHY_TX_TARGET_POWER_M        0xffu
+#define   PHY_TX_TARGET_POWER_S        0
+#define PHY_TX_DETECTED          0x4abu
+#define   PHY_TX_DETECTED_POWER_M      0x1ffu
+#define   PHY_TX_DETECTED_POWER_S      0
+#define PHY_TX_DETECT_AT         0x4dbu
+#define   PHY_TX_DETECT_AT_TIME_M      0xfffu
+#define   PHY_TX_DETECT_AT_TIME_S      0
 #define PHY_MANUAL_A             0x4b0u
 #define   PHY_MANUAL_A_SWITCH_M        0x1000u
 #define   PHY_MANUAL_A_TX_M            0x80u
@@ -403,6 +415,7 @@
 #define RADIO_TIA_2_7            0xd7u
 #define RADIO_TIA_R              0xddu
 #define RADIO_TIA_R_7            0xe4u
+#define PHY_TAB_POWER            0x7u
 #define PHY_TAB_GAIN             0xdu
 #define PHY_TAB_GAIN2            0x12u
 #define PHY_TAB_TONE             0x15u

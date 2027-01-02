@@ -16,7 +16,7 @@ static uint32_t root_bytes, now;
 static bool by_pin;
 static char told[400];
 
-void tls_pause(void) {}
+void side_pause(void) {}
 
 static uint32_t from_hex(const char *text, uint8_t *to, uint32_t size) {
     uint32_t n = 0;
@@ -32,7 +32,7 @@ static uint32_t find(const uint8_t name[32], uint32_t index, uint8_t key[TLS_KEY
     return root_bytes;
 }
 
-static bool decide(const uint8_t key_hash[32], int fault) {
+static bool decide(const uint8_t key_hash[32], hs_error_t fault) {
     size_t n = strlen(told);
     n += snprintf(told + n, sizeof told - n, " %d ", fault);
     for (int i = 0; i < 32; i++)

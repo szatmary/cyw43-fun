@@ -269,6 +269,10 @@ Accessible only on the chip with `phy_r()`, `phy_w()` and `phy_m()`. The host ne
 | 0x439 | `PHY_TX_DAC` | 10:7 | GAIN | DAC attenuator in bits 9:7: 7 = maximum, 0 = 4 dB more output; bit 10 has no effect | measured | Pico W; rom 0x873514 |
 | 0x43a | `PHY_TX_MANUAL` | 6 | DAC | use TX_DAC | code | rom 0x873514 |
 | 0x49c | `PHY_PLAYER` | 0 | ON | 1 during sample playback; the transmitter stays on until it is 0. A write takes effect only with the next PHY access | measured | PicoPad, Pico 2 W; rom 0x86ea6c, list 0x89dc12 |
+| 0x4a4 | `PHY_TX_LOOP` | 15:13 | ON | 7 = the chip holds the transmit power itself; 0 = by hand. The sensor of the temperature has the other sign with it | measured | Pico W; rom 0x87358c |
+| 0x4a7 | `PHY_TX_TARGET` | 7:0 | POWER | highest power the loop aims at in quarters of a dBm | measured | rom 0x87467c |
+| 0x4ab | `PHY_TX_DETECTED` | 8:0 | POWER | power of the last frame by the detector in eighths of a dBm; the curve ends at 58 | measured | Pico W; rom 0x870620 |
+| 0x4db | `PHY_TX_DETECT_AT` | 11:0 | TIME | when the detector looks within a frame; 200 with the vendor firmware and 0 after the start: then always the same value | measured | Pico W; rom 0x87144c |
 | 0x4b0 | `PHY_MANUAL_A` | 12 | SWITCH | use GAIN_FRONT SWITCH | measured | PicoPad; rom 0x872534 |
 | 0x4b0 | `PHY_MANUAL_A` | 7 | TX | use TX_GAIN_A and TX_GAIN_B | code | rom 0x873514 |
 | 0x4b0 | `PHY_MANUAL_A` | 10 | LNA2 | use GAIN_FRONT LNA2 | measured | PicoPad; rom 0x872534 |
@@ -497,6 +501,7 @@ Accessed through the ROM functions TABLE_READ and TABLE_WRITE.
 
 | address | name | bits | field | description | confidence | source |
 |---|---|---|---|---|---|---|
+| 0x7 | `PHY_TAB_POWER` |  |  | 32-bit entries, the loop that holds the transmit power: 0x000 = power for each reading of the detector; 0x0c0 and 0x240 = the 128 steps; 0x140 = their I/Q correction; 0x1c0 = their carrier correction; 0x340 = 22 rates, how far each stays below the target in quarters of a dBm | code | rom 0x870944 0x87467c |
 | 0xd | `PHY_TAB_GAIN` |  |  | 76 words: [21] switch, [20:17] LNA1, [16:14] LNA2, [13:7] index into TAB_GAIN2 | code | rom 0x8902b0 |
 | 0x12 | `PHY_TAB_GAIN2` |  |  | 96 words: [3:0] GM, [10:7] TIA, [22:19] digital | code | rom 0x8903e0 |
 | 0x15 | `PHY_TAB_TONE` |  |  | 256 words for the internal PHY player: I in bits 19:10, Q in 9:0 | measured | PicoPad; rom 0x86ea6c |
@@ -571,6 +576,12 @@ none with that transmitter off. At gain 30, events 3, 7, 9 and 19 also trigger o
 | 0x872534 | `ROM_GAIN_MANUAL` |  | manual gain on | code |
 | 0x874478 | `ROM_TX_ON` | (phy, 1 = on / 0 = off, the same) | transmitter | measured |
 | 0x873514 | `ROM_TX_GAIN` |  | transmit gain, all stages | code |
+| 0x870944 | `ROM_TX_GAIN_TABLE` | (phy, table) | loads 128 steps of 8 bytes into PHY_TAB_POWER | code |
+| 0x86ea54 | `ROM_TX_STEP` | (phy, step) | one of these steps by hand, 0 = strongest | code |
+| 0x874420 | `ROM_TX_IQ_CAL` | (phy) | measures and sets the I/Q and carrier correction of the transmitter, with a tone of its own; 4.4 ms | measured |
+| 0x8747d0 | `ROM_TX_POWER_START` | (phy) | zero of the power detector, its curve, and the loop that holds the power | measured |
+| 0x874bb8 | `ROM_TX_PREDISTORT` | (phy) | predistortion of the power amplifier, with a tone of its own. Ours made every frame of 24 Mb/s and more unreadable, so nobody calls it | measured |
+| 0x873310 | `ROM_TX_POWER_CURVE` | (phy, 0) | fills the table from detector to power | code |
 | 0x872e5c | `ROM_POWER_MEASURE` |  | sums of I*I, Q*Q, I*Q | code |
 | 0x807dfc | `ROM_CRC32` | (data, bytes, crc) | initial value ~0, invert the result; 13 cycles per byte | measured |
 | 0x80c2d8 | `ROM_MD5_INIT` | (context) | context: 104 bytes | measured |

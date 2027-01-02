@@ -3,14 +3,13 @@
 #include <string.h>
 #include "clock.h"
 #include "loop.h"
-#include "second_stack.h"
+#include "../base/side.h"
 
 CYW_SHARED(net_question_t, question);
 
 enum {
     HELLO_BYTES = 512 + 325,  // in a handshake BearSSL reads records in pieces. This is the least that it takes
     WORK_STACK = 4608,
-    UNUSED = 0x5354414b,
 };
 
 tls_shake_t work;
@@ -21,39 +20,25 @@ static struct {
     uint8_t *key;  // where the root goes
     uint32_t key_bytes;
     int refused;  // the errno of the program, 0 = it has allowed the server
-    uint32_t since;
-    uint32_t *stack, *main_stack;
 } inside;
+static side_work_t side;
 static uint32_t work_stack[WORK_STACK / 4] __attribute__((aligned(8)));
 static br_hmac_drbg_context chance;
 
 // ---- Its stack ----------------------------------------------------------------------------------
 
-static void leave(void) {
-    change_stack(&inside.stack, inside.main_stack);
-}
-
 static void work_loop(void) {
     for (;;) {
         work.run(&work.client.eng, work.bytes);
         work.run = NULL;
-        leave();
+        side_wait();
     }
 }
 
 bool work_round(void) {
-    if (work.run && !work.waits) {
-        inside.since = cyw_time_us();
-        change_stack(&inside.main_stack, inside.stack);
-        if (work_stack[0] != UNUSED)
-            __builtin_trap();  // WORK_STACK is too small
-    }
+    if (work.run && !work.waits)
+        side_go(&side);
     return work.run;
-}
-
-void tls_pause(void) {
-    if (cyw_time_us() - inside.since > TLS_SLICE_US)
-        leave();
 }
 
 // ---- Handshake ----------------------------------------------------------------------------------
@@ -77,8 +62,7 @@ static void ask(uint32_t kind, const uint8_t hash[32]) {
     publish();
     question.number++;
     while (work.waits)
-        leave();
-    inside.since = cyw_time_us();
+        side_wait();
 }
 
 static uint32_t find_root(const uint8_t name[32], uint32_t index, uint8_t key[TLS_KEY_BYTES]) {
@@ -88,9 +72,15 @@ static uint32_t find_root(const uint8_t name[32], uint32_t index, uint8_t key[TL
     return inside.key_bytes;
 }
 
-static bool decide(const uint8_t key_hash[32], int fault) {
+static int fault_for_pico(hs_error_t e) {
+    static const int8_t errors[] = {[HS_FINE] = NET_OK,     [HS_PROTOCOL] = NET_E_PROTOCOL, [HS_DAMAGED] = NET_E_DAMAGED, [HS_NAME] = NET_E_NAME,
+                                    [HS_DATE] = NET_E_DATE, [HS_TRUST] = NET_E_TRUST,       [HS_RANDOM] = NET_E_STATE};
+    return errors[e];
+}
+
+static bool decide(const uint8_t key_hash[32], hs_error_t fault) {
     question.socket = work.peer->socket;
-    question.fault = fault ? for_pico(fault) : NET_OK;
+    question.fault = fault_for_pico(fault);
     ask(NET_ASKS_DECISION, key_hash);
     return !inside.refused;
 }
@@ -100,16 +90,11 @@ static void begin(br_ssl_engine_context *engine, size_t unused) {
     inside.refused = 0;  // an old session: there is a full handshake instead
 }
 
-static void erase_stack(void) {
-    for (int k = 0; k < WORK_STACK / 4; k++)
-        work_stack[k] = UNUSED;
-}
-
 void work_begin(const void *owner, const tls_peer_t *peer, uint8_t *out, uint32_t out_bytes) {
     uint8_t seed[32];
     work.owner = owner;
     work.peer = peer;
-    inside.stack = new_stack(work_stack + WORK_STACK / 4, work_loop);
+    side_begin(&side, work_stack, sizeof work_stack, work_loop);
     tls_client_setup(&work.client, inside.in, sizeof inside.in, out, out_bytes);
     br_hmac_drbg_generate(&chance, seed, sizeof seed);
     br_ssl_engine_inject_entropy(&work.client.eng, seed, sizeof seed);
@@ -124,12 +109,10 @@ void work_run(void (*what)(br_ssl_engine_context *, size_t), size_t bytes) {
 }
 
 void work_end(void) {
-    uint32_t left = 0;
-    while (left < WORK_STACK / 4 && work_stack[left] == UNUSED)
-        left++;
-    if (left * 4 < health.tls_stack_left)
-        health.tls_stack_left = left * 4;
-    erase_stack();
+    uint32_t left = side_left(&side);
+    if (left < health.tls_stack_left)
+        health.tls_stack_left = left;
+    side_end(&side);
     memset(&work, 0, sizeof work);
     memset(&inside, 0, sizeof inside);
 }
@@ -153,8 +136,6 @@ int work_failed(void) {
 CYW_CALL(void, tls_seed, const uint8_t seed[NET_TLS_SEED_BYTES]) {
     br_hmac_drbg_init(&chance, &br_sha256_vtable, seed, NET_TLS_SEED_BYTES);
     health.tls_stack_left = WORK_STACK;
-    if (!work_seeded)
-        erase_stack();  // for the first handshake. work_end() does it for the next ones
     work_seeded = true;
 }
 

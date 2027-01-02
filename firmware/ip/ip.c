@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
-// Ethernet, ARP, IPv4, ICMP echo and UDP, see tcpip.h.
+// Ethernet, ARP, IPv4, ICMP echo both ways and UDP, see tcpip.h.
 #include <string.h>
 #include "tcpip.h"
 
 enum { ETHERNET_BYTES = 14, IP_BYTES = 20, UDP_BYTES = 8, ICMP_BYTES = 8 };
+enum { ECHO_ANSWER = 0, ECHO_ASK = 8, ECHO_DATA = 32 };
 enum { TYPE_IP = 0x0800, TYPE_ARP = 0x0806 };
 enum { NOT_FRAGMENTS = 0x4000, TTL = 64 };
 enum { ARP_ASK = 1, ARP_ANSWER = 2 };
@@ -232,13 +233,56 @@ uint8_t *tip_ip_new(uint32_t bytes) {
     return out ? out + ETHERNET_BYTES + IP_BYTES : NULL;
 }
 
-// The answer to a ping goes back in the frame of the question
+// ---- Pings ---------------------------------------------------------------------------------------
+
+void tip_echo_ask(uint32_t ip, uint32_t limit_ms) {
+    tip.echo = (tip_echo_t){.ip = ip, .token = net_random(), .until = tip.now + limit_ms, .state = TIP_ECHO_WAITS};
+}
+
+static void round_echo(void) {
+    tip_echo_t *p = &tip.echo;
+    if (p->state != TIP_ECHO_WAITS)
+        return;
+    if (after(tip.now, p->until) > 0) {
+        p->state = TIP_ECHO_NO_ANSWER;
+        return;
+    }
+    if (p->sent)
+        return;
+    tip_ends_t e = {.to_ip = p->ip, .net = tip_net_for(p->ip)};
+    e.ip = tip.nets[e.net].ip;
+    const uint8_t *mac;
+    tip_sent_t why = tip_mac(e.net, p->ip, &mac);
+    if (why == TIP_NO_HOST)
+        p->state = TIP_ECHO_NO_HOST;
+    icmp_t *h;
+    if (why != TIP_SENT || !(h = (icmp_t *)tip_ip_new(ICMP_BYTES + ECHO_DATA)))
+        return;
+    *h = (icmp_t){ECHO_ASK, .rest = p->token};
+    memset(h + 1, 0, ECHO_DATA);
+    h->sum = tip_sum_end(tip_sum(0, h, ICMP_BYTES + ECHO_DATA));
+    p->at = tip_us();
+    p->sent = tip_ip_send(&e, mac, IP_ICMP, ICMP_BYTES + ECHO_DATA, TTL);
+}
+
+static void echo_answered(uint32_t from, uint32_t token) {
+    tip_echo_t *p = &tip.echo;
+    if (p->state != TIP_ECHO_WAITS || !p->sent || from != p->ip || token != p->token)
+        return;
+    p->us = tip_us() - p->at;
+    p->state = TIP_ECHO_ANSWERED;
+}
+
+// The answer to a ping of somebody else goes back in the frame of the question
 static bool icmp_in(const tip_ends_t *e, const tip_in_t *in, icmp_t *h, uint32_t bytes) {  // true = it is kept
     ethernet_t *ethernet = (ethernet_t *)in->frame;
     ip_t *p = (ip_t *)(ethernet + 1);
     uint32_t header = (uint8_t *)h - (uint8_t *)p;
-    enum { ECHO_ASK = 8 };
-    if (bytes < ICMP_BYTES || h->type != ECHO_ASK || h->code || tip_sum_end(tip_sum(0, h, bytes)))
+    if (bytes < ICMP_BYTES || h->code || tip_sum_end(tip_sum(0, h, bytes)))
+        return false;
+    if (h->type == ECHO_ANSWER)
+        echo_answered(e->to_ip, h->rest);
+    if (h->type != ECHO_ASK)
         return false;
     memcpy(ethernet->to, ethernet->from, 6);
     memcpy(ethernet->from, tip.nets[e->net].mac, 6);
@@ -427,6 +471,7 @@ void tip_address(uint32_t net, uint32_t ip, uint32_t mask, uint32_t gateway) {
 void tip_round(void) {
     rounds_answers();
     rounds_arp();
+    round_echo();
     tcp_rounds();
     for (tip_socket_t *s = tip.sockets; s < tip.sockets + TIP_SOCKETS; s++)
         if (s->state >= TIP_CONNECTS && s->state <= TIP_OPEN)

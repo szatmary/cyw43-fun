@@ -33,6 +33,12 @@
 #define ROM_GAIN_MANUAL      0x872534u  // manual gain on
 #define ROM_TX_ON            0x874478u  // (phy, 1 = on / 0 = off, the same) transmitter
 #define ROM_TX_GAIN          0x873514u  // transmit gain, all stages
+#define ROM_TX_GAIN_TABLE    0x870944u  // (phy, table) loads 128 steps of 8 bytes into PHY_TAB_POWER
+#define ROM_TX_STEP          0x86ea54u  // (phy, step) one of these steps by hand, 0 = strongest
+#define ROM_TX_IQ_CAL        0x874420u  // (phy) measures and sets the I/Q and carrier correction of the transmitter, with a tone of its own; 4.4 ms
+#define ROM_TX_POWER_START   0x8747d0u  // (phy) zero of the power detector, its curve, and the loop that holds the power
+#define ROM_TX_PREDISTORT    0x874bb8u  // (phy) predistortion of the power amplifier, with a tone of its own. Ours made every frame of 24 Mb/s and more unreadable, so nobody calls it
+#define ROM_TX_POWER_CURVE   0x873310u  // (phy, 0) fills the table from detector to power
 #define ROM_POWER_MEASURE    0x872e5cu  // sums of I*I, Q*Q, I*Q
 #define ROM_CRC32            0x807dfcu  // (data, bytes, crc) initial value ~0, invert the result; 13 cycles per byte
 #define ROM_MD5_INIT         0x80c2d8u  // (context) context: 104 bytes

@@ -35,37 +35,47 @@ typedef struct {
     uint64_t first, end;  // see fresh()
 } order_t;
 
+// The keys of one access point. There are two sets, so that those of the old one stay as they are while we try another one
 static struct {
-    cipher_t cipher;
-    uint8_t key[TKIP_KEY], bytes;
-    uint8_t forged;  // frames with TKIP that somebody has changed
-    order_t came[ORDERS];
-    uint64_t sent;        // number of our last frame
-    uint8_t number;       // of this key in the MAC
-    bool on;
-} keys[PLACES];
-static uint8_t number;       // the last one
-static uint32_t used, seals;  // CCMP_PAIR or BEFORE: was tried last for a frame for us, and ccmp_seal() takes it
+    struct {
+        cipher_t cipher;
+        uint8_t key[TKIP_KEY], bytes;
+        uint8_t forged;  // frames with TKIP that somebody has changed
+        order_t came[ORDERS];
+        uint64_t last_managed;  // number of the last management frame: they may overtake data
+        uint64_t sent;          // number of our last frame
+        uint8_t number;         // of this key in the MAC
+        bool on;
+    } keys[PLACES];
+    uint32_t used, seals;  // CCMP_PAIR or BEFORE: was tried last for a frame for us, and ccmp_seal() takes it
+} sets[CCMP_SETS], *set = sets;
+static uint8_t number;  // the last one, of both sets: a frame that the MAC opened for one must not pass for the other
 uint32_t ccmp_wrong, ccmp_old, ccmp_new;
 
 static void tell_mac(uint32_t i) {
-    key(i == BEFORE ? KEY_BEFORE : KEY, keys[i].key, keys[i].number);
+    key(i == BEFORE ? KEY_BEFORE : KEY, set->keys[i].key, set->keys[i].number);
 }
 
 static void forget_before(void) {
-    wipe(&keys[BEFORE], sizeof keys[BEFORE]);
-    used = CCMP_PAIR;
+    wipe(&set->keys[BEFORE], sizeof set->keys[BEFORE]);
+    set->used = CCMP_PAIR;
     tell_mac(BEFORE);
 }
 
 void ccmp_forget(void) {
-    wipe(keys, sizeof keys);
+    wipe(set->keys, sizeof set->keys);
     tell_mac(CCMP_PAIR);
     forget_before();
 }
 
+void ccmp_select(uint32_t which) {
+    set = &sets[which];
+    tell_mac(CCMP_PAIR), tell_mac(BEFORE);
+    key_to_send(set->seals == BEFORE ? KEY_BEFORE : KEY);
+}
+
 static bool is_key(uint32_t i, const uint8_t *k, uint32_t bytes) {
-    return keys[i].on && keys[i].bytes == bytes && !memcmp(keys[i].key, k, bytes);
+    return set->keys[i].on && set->keys[i].bytes == bytes && !memcmp(set->keys[i].key, k, bytes);
 }
 
 void ccmp_key(uint32_t i, const uint8_t *k, uint32_t bytes, uint64_t last) {
@@ -74,19 +84,20 @@ void ccmp_key(uint32_t i, const uint8_t *k, uint32_t bytes, uint64_t last) {
     if (is_key(i, k, bytes) || (i == CCMP_PAIR && is_key(BEFORE, k, bytes)))  // the same once more must not start the numbers again
         return;
     ccmp_new++;
-    if (i == CCMP_PAIR && keys[i].on && !keys[BEFORE].on) {  // else the access point has not used the last one yet
-        keys[BEFORE] = keys[i];
-        used = BEFORE;
+    if (i == CCMP_PAIR && set->keys[i].on && !set->keys[BEFORE].on) {  // else the access point has not used the last one yet
+        set->keys[BEFORE] = set->keys[i];
+        set->used = BEFORE;
         tell_mac(BEFORE);
     }
     if (bytes == 16)
-        prepare(&keys[i].cipher, k);
-    memcpy(keys[i].key, k, bytes);
-    keys[i].bytes = bytes, keys[i].forged = 0, keys[i].sent = 0, keys[i].on = true;
+        prepare(&set->keys[i].cipher, k);
+    memcpy(set->keys[i].key, k, bytes);
+    set->keys[i].bytes = bytes, set->keys[i].forged = 0, set->keys[i].sent = 0, set->keys[i].on = true;
+    set->keys[i].last_managed = 0;
     for (int k = 0; k < ORDERS; k++)
-        keys[i].came[k] = (order_t){.last = last};
+        set->keys[i].came[k] = (order_t){.last = last};
     if (i == CCMP_PAIR) {
-        keys[i].number = number = number % 255 + 1;
+        set->keys[i].number = number = number % 255 + 1;
         tell_mac(i);
     }
 }
@@ -94,39 +105,45 @@ void ccmp_key(uint32_t i, const uint8_t *k, uint32_t bytes, uint64_t last) {
 static uint64_t newest(uint32_t i) {  // number of the last frame of any class
     uint64_t n = 0;
     for (int k = 0; k < ORDERS; k++)
-        n = keys[i].came[k].last > n ? keys[i].came[k].last : n;
+        n = set->keys[i].came[k].last > n ? set->keys[i].came[k].last : n;
     return n;
 }
 
 bool ccmp_heard(void) {
-    return newest(CCMP_PAIR) || keys[BEFORE].on;
+    return newest(CCMP_PAIR) || set->keys[BEFORE].on;
 }
 
 bool ccmp_before(void) {
-    return used == BEFORE;
+    return set->used == BEFORE;
 }
 
 bool ccmp_answer(bool before) {
-    if (before && !keys[BEFORE].on)
+    if (before && !set->keys[BEFORE].on)
         return false;
-    seals = before ? BEFORE : CCMP_PAIR;
+    set->seals = before ? BEFORE : CCMP_PAIR;
     key_to_send(before ? KEY_BEFORE : KEY);
     return true;
 }
 
+static bool managed(const uint8_t *f) {
+    return !(f[0] & 0x0c);
+}
+
 static uint32_t seal(uint32_t i, uint32_t place, uint8_t *f, uint32_t n) {
     uint8_t *h = f + HEAD;
-    uint64_t sent = ++keys[i].sent;
+    uint64_t sent = ++set->keys[i].sent;
     f[1] |= 0x40;
     h[0] = sent, h[1] = sent >> 8, h[2] = 0, h[3] = 0x20 | place << 6;
-    for (int i = 0; i < 4; i++)
-        h[4 + i] = sent >> (16 + 8 * i);
+    for (int k = 0; k < 4; k++)
+        h[4 + k] = sent >> (16 + 8 * k);
     memset(h + CCMP_HEAD + n, 0, CCMP_PROOF);
+    if (managed(f))
+        mac_ccm(&set->keys[i].cipher, f, n, true);
     return HEAD + CCMP_HEAD + n + CCMP_PROOF;
 }
 
 uint32_t ccmp_seal(uint8_t *f, uint32_t n) {
-    return seal(seals, 0, f, n);
+    return seal(set->seals, 0, f, n);
 }
 
 // Each number only once, and no way back, with one exception: an access point that changes its key while it sends may use the new
@@ -141,17 +158,17 @@ static bool fresh(const order_t *o, uint64_t number) {
 }
 
 static void has_come(uint32_t i, order_t *o, uint64_t number) {
-    uint64_t before = keys[BEFORE].came[o - keys[i].came].last;
-    if (i == CCMP_PAIR && !o->last && keys[BEFORE].on && number > before)
+    uint64_t before = set->keys[BEFORE].came[o - set->keys[i].came].last;
+    if (i == CCMP_PAIR && !o->last && set->keys[BEFORE].on && number > before)
         o->first = before + 1;
     if (number < o->last)
         o->end = o->last;
     o->last = number;
 }
 
-// Of a data frame, or -1: one of those that nobody uses (8 to 15), or a header that we do not take
+// Of a frame, or -1: one of those that nobody uses (8 to 15), or a header that we do not take
 static int class_of(const uint8_t *f) {
-    if (!(f[0] & WMAC_QOS))
+    if (!wmac_is_qos(f))
         return NO_CLASS;
     return f[1] & 0x80 || f[HEAD] & 8 ? -1 : f[HEAD] & 7;  // the first: 4 more bytes of header (HT control)
 }
@@ -159,47 +176,50 @@ static int class_of(const uint8_t *f) {
 static int open_with(uint32_t i, uint8_t *f, uint32_t bytes, bool opened) {
     uint32_t head = wmac_head(f);
     uint8_t *h = f + head;
-    bool tkip = keys[i].bytes == TKIP_KEY;
+    bool tkip = set->keys[i].bytes == TKIP_KEY;
     int n = bytes - head - CCMP_HEAD - (tkip ? TKIP_PROOF : CCMP_PROOF), class = class_of(f);
     uint64_t number = (tkip ? h[2] | h[0] << 8 : h[0] | h[1] << 8) | (uint64_t)(h[4] | h[5] << 8 | h[6] << 16 | (uint32_t)h[7] << 24) << 16;
-    if (!keys[i].on || n < 0 || class < 0 || (tkip && class != NO_CLASS))  // tkip.c knows no traffic classes
+    if (!set->keys[i].on || n < 0 || class < 0 || (tkip && class != NO_CLASS))  // tkip.c knows no traffic classes
         return -1;
-    order_t *o = &keys[i].came[class];
+    order_t *o = &set->keys[i].came[class];
     if (!tkip && (h[2] || h[3] & 0x1f))  // always 0, and the proof does not cover them
         return -1;
-    if (!fresh(o, number)) {
+    if (managed(f) ? tkip || number <= set->keys[i].last_managed : !fresh(o, number)) {
         ccmp_old++;
         return -1;
     }
     if (tkip) {
-        tkip_t t = tkip_open(keys[i].key, f, n);
+        tkip_t t = tkip_open(set->keys[i].key, f, n);
         // Nobody can make such a frame by chance, so somebody tries to find the key for it
-        if (t == TKIP_FORGED && ++keys[i].forged == FORGERIES)
-            keys[i].on = false;
+        if (t == TKIP_FORGED && ++set->keys[i].forged == FORGERIES)
+            set->keys[i].on = false;
         opened = t == TKIP_OK;
     }
-    if (!opened && (tkip || !open(&keys[i].cipher, f, n))) {
+    if (!opened && (tkip || !open(&set->keys[i].cipher, f, n))) {
         ccmp_wrong++;
         return -1;
     }
-    has_come(i, o, number);
+    if (managed(f))
+        set->keys[i].last_managed = number;
+    else
+        has_come(i, o, number);
     return n;
 }
 
 static int open_ours(uint8_t *f, uint32_t bytes, uint32_t opened) {
-    bool both = !opened && keys[BEFORE].on;  // the MAC has not opened it, so it is acknowledged already and will not come again
+    bool both = !opened && set->keys[BEFORE].on;  // the MAC has not opened it, so it is acknowledged already and will not come again
     uint32_t wrong = ccmp_wrong;
-    used = opened && opened == keys[BEFORE].number ? BEFORE : CCMP_PAIR;
+    set->used = opened && opened == set->keys[BEFORE].number ? BEFORE : CCMP_PAIR;
     if (f[wmac_head(f) + 3] >> 6)  // the key has no other place
         return -1;
-    if (opened && opened != keys[used].number)  // it waited while the key was changed
+    if (opened && opened != set->keys[set->used].number)  // it waited while the key was changed
         return -1;
-    int n = open_with(used, f, bytes, opened);
+    int n = open_with(set->used, f, bytes, opened);
     if (n < 0 && both) {
-        used = BEFORE, ccmp_wrong = wrong;
-        n = open_with(used, f, bytes, false);
+        set->used = BEFORE, ccmp_wrong = wrong;
+        n = open_with(set->used, f, bytes, false);
     }
-    if (n >= 0 && used == CCMP_PAIR && keys[BEFORE].on)
+    if (n >= 0 && set->used == CCMP_PAIR && set->keys[BEFORE].on)
         forget_before();
     return n;
 }
@@ -215,11 +235,11 @@ int ccmp_open(uint8_t *f, uint32_t bytes, uint32_t opened) {
 _Static_assert((int)RECEIVERS <= (int)PLACES, "a place for each of them");
 
 void ccmp_station_key(uint32_t who, const uint8_t k[16]) {
-    wipe(&keys[who], sizeof keys[who]);
-    prepare(&keys[who].cipher, k);
-    memcpy(keys[who].key, k, 16);
-    keys[who].bytes = 16, keys[who].on = true;
-    keys[who].number = number = number % 255 + 1;
+    wipe(&set->keys[who], sizeof set->keys[who]);
+    prepare(&set->keys[who].cipher, k);
+    memcpy(set->keys[who].key, k, 16);
+    set->keys[who].bytes = 16, set->keys[who].on = true;
+    set->keys[who].number = number = number % 255 + 1;
     key(who, k, number);
 }
 
@@ -229,12 +249,12 @@ uint32_t ccmp_seal_for(uint32_t who, uint8_t *f, uint32_t n) {
 
 int ccmp_open_from(uint32_t who, uint8_t *f, uint32_t bytes, uint32_t opened) {
     const uint8_t *h = f + HEAD;
-    if (bytes < HEAD + CCMP_HEAD || !(h[3] & 0x20) || h[3] >> 6 || (opened && opened != keys[who].number))
+    if (bytes < HEAD + CCMP_HEAD || !(h[3] & 0x20) || h[3] >> 6 || (opened && opened != set->keys[who].number))
         return -1;
     return open_with(who, f, bytes, opened);
 }
 
 uint64_t ccmp_sent(uint32_t who) {
-    return keys[who].sent;
+    return set->keys[who].sent;
 }
 #endif

@@ -45,7 +45,7 @@ package() {
 }
 
 tls_paths() {
-  [ -f "${BEARSSL_PATH:-}/inc/bearssl.h" ] && [ -f "${MICRO_ECC_PATH:-}/uECC.h" ]
+  [ -f "${BEARSSL_PATH:-}/inc/bearssl.h" ]
 }
 
 vectors() {  # they are for TLS, so nobody misses them without it
@@ -56,11 +56,12 @@ fuzz_clang() {
   ! wanted tls || [ -x "${FUZZ_CLANG:-}" ]
 }
 
+[ -f "${MICRO_ECC_PATH:-}/uECC.h" ] || { echo "tools/ci.sh: MICRO_ECC_PATH must be the folder of micro-ecc, for WPA3 and TLS" >&2; exit 1; }
 need aioesphomeapi "30 cases of tests/esphome_native.py" "needs aioesphomeapi" package aioesphomeapi
 need unicorn "tests/emulate.py, tests/hs_chip.py, tests/bt_pairing.py and tests/homekit_ble.py" "" package unicorn
 need bumble "tests/bt_pairing.py and tests/homekit_ble.py" "" package bumble
 need mosquitto "the cases of tests/mqtt_native.py against Mosquitto" "mosquitto is not in PATH" command -v mosquitto
-need tls "tests/tls_native.py, tests/tls_client_native.py, tests/hs_native.py, tests/wycheproof.py, tests/hs_fuzz.py and all builds with TLS, which want BEARSSL_PATH and MICRO_ECC_PATH," "" tls_paths
+need tls "tests/tls_native.py, tests/tls_client_native.py, tests/hs_native.py, tests/wycheproof.py, tests/hs_fuzz.py and all builds with TLS, which want BEARSSL_PATH," "" tls_paths
 need wycheproof "tests/wycheproof.py, which wants a copy of the vectors in WYCHEPROOF_PATH," "" vectors
 need fuzz "tests/hs_fuzz.py, which wants a clang with libFuzzer in FUZZ_CLANG," "" fuzz_clang
 for name in $without; do
@@ -83,11 +84,11 @@ emulated() {  # a test that runs a built chip program in an emulator against Bum
 }
 
 python3 "$root/tools/gen_regs.py" --check
+python3 "$root/tools/vendor_tables.py" --check "$PICO_SDK_PATH"
 python3 "$root/tests/psm.py"
 unit offline.py
 python3 "$root/tests/random_native.py"
 unit http_native.py
-python3 "$root/tests/deflate_native.py"
 unit mqtt_native.py
 unit ap_native.py
 unit mdns_native.py
@@ -97,6 +98,7 @@ unit homekit_native.py
 unit homekit_ble_native.py
 python3 "$root/tests/ccmp_native.py"
 python3 "$root/tests/wpa_native.py"
+unit sae_native.py
 unit virtual_native.py
 if [ "$(uname)" = Darwin ]; then
   board_of_pc=$(python3 "$root/tests/virtual/build.py" --out "$out/virtual")
@@ -147,12 +149,13 @@ if wanted tls; then
     cmake --build "$out/tight_$o" --target tls_test tls web_server
   done
 fi
-cmake -S "$root/examples" -B "$out/bare" -G Ninja -DPICO_BOARD=$board -DCYW_GUARD=1 -DCYW_NET_BARE=ON -DCYW_NET_HTTP=ON -DCYW_NET_MQTT=ON
+cmake -S "$root/examples" -B "$out/bare" -G Ninja -DPICO_BOARD=$board -DCYW_GUARD=1 -DCYW_NET_BARE=ON -DCYW_NET_HTTP=ON -DCYW_NET_MQTT=ON \
+  -DMICRO_ECC_PATH="$MICRO_ECC_PATH"
 cmake --build "$out/bare" --target net_test web_server
 cmake -S "$root/examples" -B "$out/bare_bt" -G Ninja -DPICO_BOARD=$board -DCYW_GUARD=1 -DCYW_NET_BARE=ON -DCYW_NET_TIGHT=ON -DCYW_NET_BLUETOOTH=ON
 cmake --build "$out/bare_bt" --target net_test  # for tests/bt_own.py
 n=0
-for o in "-DCYW_NET_AP=ON -DCYW_NET_REKEY=ON -DCYW_NET_HTTP=ON -DCYW_NET_HTTP_GZIP=ON -DCYW_NET_MDNS=ON -DCYW_FIRMWARE_COMPRESSED=ON" "-DCYW_NET_ESPHOME=ON" "-DCYW_NET_HOMEKIT=ON" \
+for o in "-DCYW_NET_AP=ON -DCYW_NET_REKEY=ON -DCYW_NET_HTTP=ON -DCYW_NET_MDNS=ON -DCYW_FIRMWARE_COMPRESSED=ON" "-DCYW_NET_ESPHOME=ON" "-DCYW_NET_HOMEKIT=ON" \
   "-DCYW_BT_HOMEKIT=ON -DCYW_BT_BONDING=OFF" "-DCYW_BT_HOMEKIT=ON -DCYW_BT_BONDING=OFF -DCYW_NET_BLUETOOTH=ON" \
   "-DCYW_NET_ESPNOW=ON -DCYW_NET_MQTT=ON"; do
   cmake -S "$root/examples" -B "$out/option$((++n))" -G Ninja -DPICO_BOARD=$board -DCYW_GUARD=1 $o
