@@ -56,6 +56,9 @@ set(CYW_PACK_FILES ${CYW_ROOT}/tools/pack.py ${CYW_ROOT}/firmware/base/unpack.h 
 
 # The same for the bus to our own programs and to the vendor firmware
 set(CYW_COMMON_SOURCE ${CYW_ROOT}/pico/bus/cyw_program.c ${CYW_ROOT}/pico/bus/cyw_idle.c ${CYW_ROOT}/pico/bus/cyw_log.c ${CYW_PACK_SOURCE})
+if(PICO_RP2040)
+  list(APPEND CYW_COMMON_SOURCE ${CYW_ROOT}/pico/bus/cyw_idle_clocks.c)  # cyw_idle_clocks(): the RP2350 has other clocks
+endif()
 
 add_library(cyw_host INTERFACE)
 target_sources(cyw_host INTERFACE ${CYW_ROOT}/pico/bus/cyw_host.c ${CYW_COMMON_SOURCE})

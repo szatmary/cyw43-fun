@@ -164,7 +164,7 @@ and ten times a second while HTTP or MQTT have connections, for their time limit
 99.6 % of a wait, with 15 wake-ups and 6 transfers a second (before: 98 %, 305 and 296), and for 99.7 % of joining (before: not
 at all); [tcpip.md](tcpip.md#sleeping) has the table.
 Programs that do not want to wait in a call get one with `cyw_net_on_ready()`, and sleep in their own loop with
-`cyw_idle_until()`, see [api.md](api.md#the-pico-sleeps-while-it-waits).
+`cyw_idle_until()`. [api.md](api.md#the-pico-sleeps-while-it-waits) has what more can be saved on the Pico.
 
 The other way there is no signal: the interrupt each 10 us wakes the chip, and it looks at the counters then.
 

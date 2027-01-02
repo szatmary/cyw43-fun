@@ -307,6 +307,14 @@ static void do_activity(char **a, int n) {
            (unsigned long)v.wakes, (unsigned long)v.transfers);
 }
 
+#if PICO_RP2040
+// Which clocks go on while the Pico sleeps. keep0 keep1
+static void do_idle_clocks(char **a, int n) {
+    cyw_idle_clocks(strtoul(a[0], NULL, 0), strtoul(a[1], NULL, 0));
+    ops_ok("");
+}
+#endif
+
 static volatile bool is_ready;
 
 static void ready(void *context) {
@@ -366,6 +374,9 @@ const command_t platform_commands[] = {
 #endif
     {"memory", 0, do_memory},
     {"activity", 0, do_activity},
+#if PICO_RP2040
+    {"idle_clocks", 2, do_idle_clocks},
+#endif
     {"on_ready", 3, do_on_ready},
     {"frames", 0, do_frames},
     {"loss", 1, do_loss},

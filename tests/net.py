@@ -284,6 +284,7 @@ class Board(Device):
         """Starts the stack and joins the network, if not done yet"""
         state = d.values("hello")
         note("board %(board)s, last reset by %(reset)s" % state)
+        d.kind = state["board"]
         if state["started"] == "0":
             d.do("start")
         if d.values("info")["up"] == "0":
@@ -1039,6 +1040,22 @@ def activity(d, name, seconds, work):
     us, asleep, wakes, transfers = ((int(after[k]) - int(before[k])) % (1 << 32) for k in ("us", "asleep", "wakes", "transfers"))
     ok(name, not seconds or seconds * 1e6 <= us <= (seconds + 0.5) * 1e6, "%.1f %% asleep, %.0f wake-ups/s, %.0f transfers/s in %.2f s"
        % (100 * asleep / us, wakes * 1e6 / us, transfers * 1e6 / us, us / 1e6))
+
+
+@case(board=True)
+def idle_clocks(d):
+    """Pico W only: the waits and a transfer work with cyw_idle_clocks(), which takes the clock from unused parts of the
+    RP2040 while it sleeps"""
+    if d.kind != "pico_w":
+        return note("not on the board " + d.kind)
+    d.do("idle_clocks 0 0")
+    try:
+        wake(d)
+        idle(d)
+        on_ready(d)
+        latency(d)
+    finally:
+        d.do("idle_clocks 0xffffffff 0xffffffff")
 
 
 @case(board=True)

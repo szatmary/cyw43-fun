@@ -126,6 +126,14 @@ typedef struct {
 } cyw_activity_t;
 cyw_activity_t cyw_activity(void);
 
+// Only on the RP2040 (Pico W), and only for a program that wants it: from now on the parts of the RP2040 that a wake-up does
+// not need lose their clock while both processors sleep and no transfer of the DMA runs. What always keeps it: memory, pins,
+// timer, watchdog and USB. What loses it unless its bit is given: flash and ROM, PIO, DMA, UART, SPI, I2C, PWM, ADC, RTC. So
+// a PWM output stands still and a UART takes no byte while the Pico sleeps. keep0 and keep1 are bits of the registers
+// SLEEP_EN0 and SLEEP_EN1 (CLOCKS_SLEEP_EN0_..._BITS in pico-sdk) for parts that have to go on.
+// cyw_idle_clocks(UINT32_MAX, UINT32_MAX) is the state after a reset: everything keeps its clock
+void cyw_idle_clocks(uint32_t keep0, uint32_t keep1);
+
 // ---- Only with cyw_wifi -------------------------------------------------------------------------
 
 uint32_t cyw_wifi_free(void);   // free firmware memory in bytes, initially about 240 KB
