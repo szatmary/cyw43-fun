@@ -134,6 +134,18 @@ void cyw_net_led(bool on) {
     cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, on);
 }
 
+// An access point does not hear that the firmware leaves when the connection has protected management frames, as with WPA3. It
+// then still takes the board for connected and holds up its next join for 7 s. It hears this, which has to come first
+static int say_goodbye(void) {
+    enum { GET_BSSID = 23 << 1, DEAUTHENTICATE = 201 << 1 | 1, LEAVING = 3, SEND_MS = 20 };  // the driver does not name them
+    struct { uint32_t reason; uint8_t bssid[6], unused[2]; } to = {LEAVING};
+    if (cyw43_ioctl(&cyw43_state, GET_BSSID, sizeof to.bssid, to.bssid, CYW43_ITF_STA) ||
+        cyw43_ioctl(&cyw43_state, DEAUTHENTICATE, sizeof to, (uint8_t *)&to, CYW43_ITF_STA))
+        return -1;
+    sleep_ms(SEND_MS);
+    return 0;
+}
+
 // The firmware is not done at once, up to 36 ms were seen. Until then it drops a request to join, without any event
 int net_wifi_leave(void) {
     bool there = associated;
@@ -144,7 +156,7 @@ int net_wifi_leave(void) {
     }
 #endif
     renews = cyw43_state.pend_rejoin = false;
-    if (cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA))
+    if ((there && say_goodbye()) || cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA))
         return net_fail(EIO);
     for (absolute_time_t late = make_timeout_time_ms(LEAVE_MS); there && associated;) {
         if (time_reached(late))
@@ -198,6 +210,7 @@ static int search_for(const char *name) {
     memcpy(o.ssid, name, o.ssid_len);
     memset(&search, 0, sizeof search);
     search.name = name;
+    search_cut = false;
     if (cyw43_wifi_scan(&cyw43_state, &o, NULL, on_network))
         return net_fail(EIO);
     for (absolute_time_t late = make_timeout_time_ms(SEARCH_MS); cyw43_wifi_scan_active(&cyw43_state);) {
@@ -210,7 +223,6 @@ static int search_for(const char *name) {
 
 // Networks that have proven with WPA3 that they know the password. From then on nothing less is taken from this name
 static char proven[PROVEN][33];
-    search_cut = false;
 
 static bool has_proven(const char *name) {
     for (int i = 0; i < PROVEN; i++)
@@ -227,6 +239,14 @@ static void remember(const char *name) {
     next = (next + 1) % PROVEN;
 }
 
+static int set_variable(const char *name, const void *value, size_t bytes) {
+    uint8_t data[32] = {0};
+    size_t head = strlen(name) + 1;
+    memcpy(data, name, head);
+    memcpy(data + head, value, bytes);
+    return cyw43_ioctl(&cyw43_state, CYW43_IOCTL_SET_VAR, head + bytes, data, CYW43_ITF_STA);
+}
+
 static int request(const char *ssid, const char *secret, bool with_wpa3, const found_t *to) {
     uint32_t auth = with_wpa3 ? CYW43_AUTH_WPA3_SAE_AES_PSK : open_network ? CYW43_AUTH_OPEN : CYW43_AUTH_WPA2_MIXED_PSK;
     // Without the first the firmware itself goes down to WPA2 where an access point has no WPA3. The second is no password,
@@ -241,14 +261,6 @@ static int request(const char *ssid, const char *secret, bool with_wpa3, const f
     return cyw43_wifi_join(&cyw43_state, strlen(ssid), (const uint8_t *)ssid, strlen(secret), (const uint8_t *)secret,
                            auth, to->bssid, to->channel);
 }
-static int set_variable(const char *name, const void *value, size_t bytes) {
-    uint8_t data[32] = {0};
-    size_t head = strlen(name) + 1;
-    memcpy(data, name, head);
-    memcpy(data + head, value, bytes);
-    return cyw43_ioctl(&cyw43_state, CYW43_IOCTL_SET_VAR, head + bytes, data, CYW43_ITF_STA);
-}
-
 
 static int join(const char *ssid, const char *password, char key[65], absolute_time_t end) {
     int secret = net_secret(ssid, password);
@@ -271,6 +283,9 @@ static int join(const char *ssid, const char *password, char key[65], absolute_t
             makes_key = false;
             if (e)
                 return -1;
+        }
+        if (ask && !(search_cut && cyw43_wifi_link_status(&cyw43_state, CYW43_ITF_STA) == CYW43_LINK_JOIN)) {
+            // otherwise the firmware has ended the search to join by itself, and another request would only disturb that
             only_wpa3 |= secret == SECRET_PASSWORD && search.wpa3.there;
             if (secret == SECRET_KEY && search.wpa3.there && !search.other.there)
                 return net_fail(EOPNOTSUPP);
@@ -293,9 +308,6 @@ static int join(const char *ssid, const char *password, char key[65], absolute_t
             return 0;
         if (associated || s == CYW43_LINK_BADAUTH || s == CYW43_LINK_FAIL)
             unseen = false;
-        }
-        if (ask && !(search_cut && cyw43_wifi_link_status(&cyw43_state, CYW43_ITF_STA) == CYW43_LINK_JOIN)) {
-            // otherwise the firmware has ended the search to join by itself, and another request would only disturb that
         if (time_reached(end))
             return net_fail(key_failed ? EACCES : unseen && search.other.there ? EOPNOTSUPP : unseen ? ENOENT : ETIMEDOUT);
         ask = unseen || s == CYW43_LINK_BADAUTH || s == CYW43_LINK_FAIL || s == CYW43_LINK_NONET;
