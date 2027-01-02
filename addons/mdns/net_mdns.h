@@ -10,11 +10,10 @@
 //
 // This may come before there is a network. All functions run in the main loop.
 //
-// It knows nothing of the TCP/IP around it: that gives it the time, the address and the packets, and sends for it. With lwIP
-// that is chip/mdns_lwip.c, with our own TCP/IP chip/mdns_tight.c.
+// It knows nothing of the TCP/IP around it: that gives it the time, the address and the packets, and sends for it:
+// chip/mdns_tight.c, with our own TCP/IP.
 //
-// The responder of lwIP does the same, but needs 20 KB in the chip and has no goodbye. What this one leaves out:
-// IPv6, and packets with more than one service.
+// What it leaves out: IPv6, and packets with more than one service.
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>

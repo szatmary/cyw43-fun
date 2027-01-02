@@ -35,7 +35,7 @@ to the build of `examples/`. Each Python file says at its top how to start it.
 | `tests/packed.py BUILD_FOLDER...` | every image that a build packed with `CYW_FIRMWARE_COMPRESSED`, unpacked on a PC by the code of the chip and of the Pico, whole, damaged and cut off. Needs a C compiler with sanitizers |
 | `tests/mqtt_native.py` | MQTT client of `pico/mqtt` against a broker on the PC, and with random input. Also against Mosquitto if it is in `PATH` |
 | `tests/ap_native.py` | DHCP and DNS server of the access point of `addons/ap` with clients of its own, and with random input. Needs a C compiler with sanitizers |
-| `tests/mdns_native.py` | multicast DNS of `addons/mdns` on a PC, each case with our own TCP/IP and with lwIP. Needs `PICO_SDK_PATH` |
+| `tests/mdns_native.py` | multicast DNS of `addons/mdns` on a PC, with our own TCP/IP under it |
 | `tests/tcpip_native.py` | our own TCP/IP ([tcpip.md](tcpip.md)) on a PC: against itself and lwIP through a simulated network, and with random input. Needs `PICO_SDK_PATH` |
 | `tests/esphome_native.py` | ESPHome native API of `addons/esphome` against aioesphomeapi on the PC, and with random input |
 | `tests/homekit_native.py` | HomeKit of `addons/homekit` on a PC, with a controller of its own, and with random input. Needs the Python package `cryptography` |

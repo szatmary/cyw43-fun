@@ -1,4 +1,4 @@
-// Multicast DNS of addons/mdns on a PC, with lwIP (lwip.c) or our own TCP/IP (tip.c). mdns_native.py sends commands to stdin;
+// Multicast DNS of addons/mdns on a PC, with our own TCP/IP under it (tip.c). mdns_native.py sends commands to stdin;
 // time stands still between them. Every frame that goes out is a line "frame <hex>", and every command ends with "ok <result>".
 #include <stdio.h>
 #include <stdlib.h>
