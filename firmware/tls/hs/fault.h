@@ -11,6 +11,7 @@ typedef enum {
     HS_DATE,      // ESTALE   it is too old, or not valid yet
     HS_TRUST,     // EPERM    no root that we have has signed it
     HS_RANDOM,    // EIO      there are no random numbers
+    HS_SILENT,    // ETIMEDOUT  DTLS: the server does not answer what we have sent again and again
 } hs_error_t;
 
 typedef struct {

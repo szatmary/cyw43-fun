@@ -46,7 +46,7 @@ them. It knows three levels: plain, handshake, application. So each carrier keep
 | keys from the secret | "key", "iv" | the same and "sn", labels begin with `dtls13` | "quic key", "quic iv", "quic hp" |
 | session ID for middleboxes | yes | no | not allowed |
 | ChangeCipherSpec, alerts | records | alerts | CONNECTION_CLOSE |
-| still to add to the handshake | | the prefix of the labels, the version number, and a cookie in the old place | its transport parameters as an extension, ALPN, no KeyUpdate |
+| still to add to the handshake | | nothing: done, see [dtls.md](dtls.md) | its transport parameters as an extension, ALPN, no KeyUpdate |
 
 A message of another level than the expected one is refused. That also covers a record that goes on after the message that ends its keys.
 

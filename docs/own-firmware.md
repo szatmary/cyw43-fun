@@ -430,6 +430,7 @@ firmware.
 | sockets | as with the vendor firmware | board: 7 cases of `tests/net.py` with the pool, more before it. PC: all of `tests/net.py` with a [virtual board](tests.md#virtual-boards), which has the real `wmac.c` on a model of the MAC |
 | TLS | client 1.2, up to three connections | board: all of `tests/tls.py`, and the program that decides about a server (`verify`). 1 MB at 250 to 530 KB/s each way with ChaCha20, 109 in one run, and 155 to 290 with AES-GCM, a handshake in 0.33 s, 0.07 s with an old session. A long record is decrypted one packet at a time, and after 5 ms others get a turn. For 1 MB the CPU works 1.7 to 2.1 s with ChaCha20, which we ask for first, and 3.7 to 3.9 s with AES-GCM (4.4 to 4.6 before GHASH had a table) |
 | | client 1.3 | PC: the handshake alone, [tls13.md](tls13.md) |
+| | DTLS 1.3 client | PC: handshake and records against OpenSSL, with lost, repeated, late and replayed datagrams, [dtls.md](dtls.md) |
 | HTTP | client, also over TLS, and server | board. Clients for whom there is no socket wait in line: 20 that keep their connections with 8 requests each, all answered in 18 of 18 runs, see [tcpip.md](tcpip.md#more-clients-than-sockets) |
 | | replies packed with gzip (`CYW_NET_HTTP_GZIP`) | PC: unpacker and client, compared with zlib. Not on a board yet |
 | MQTT | client, also over TLS; the pings come from the chip | board, with Mosquitto: all 13 cases of `tests/mqtt.py` with and without TLS, in one of them 3000 messages each way and none lost |
@@ -526,7 +527,7 @@ order in which they need each other:
 |---|---|---|
 | TLS 1.3, next to 1.2 | its handshake and key schedule. Ciphers, curves, hashes and RSA-PSS are there. PC: a handshake with OpenSSL, also with sessions | one round trip less, the certificate is not sent in the clear |
 | our own code instead of BearSSL | TLS 1.2 and 1.3 in one handshake of ours, and our own check of certificates | BearSSL has no 1.3. About 20 KB of it are in the program (code and constants), our records and the AES and SHA-256 of the ROM already replace parts |
-| DTLS | the same handshake over UDP, with repeats and a window against replays | CoAP and other protocols over UDP |
+| DTLS | the same handshake over UDP, with repeats and a window against replays. PC: DTLS 1.3 works against OpenSSL, [dtls.md](dtls.md); it also says what DTLS 1.2 and connection IDs would cost | CoAP and other protocols over UDP |
 | QUIC | TLS 1.3, and streams, repeats and congestion control of its own over UDP | each packet is decrypted alone and fits one block of the pool, so no record of 16 KB has to wait. A connection can survive a new address |
 | HTTP/3 | QUIC, and QPACK for the headers | |
 
