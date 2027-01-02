@@ -537,6 +537,43 @@ static void numbers_go_on(void) {  // the access point uses the new key with the
     MUST(!data_comes());
 }
 
+// What an attacker can do with frames of the new key who holds them back, mixes and repeats them. The access point counts from 1, as it
+// should. Each frame may count once at most, and none may come after more than OVERTAKES others that were sent later
+static void held_back(void) {
+    enum { OLD = 60, NEW = 200, OVERTAKES = 16 };
+    static uint8_t f[NEW + 1][WMAC_MOST];
+    uint32_t bytes = 0, most = 0;
+    for (int round = 0; round < 300; round++) {
+        uint8_t times[NEW + 1] = {0};
+        go_to(UP);
+        for (int i = 0; i < OLD; i++)
+            MUST(data_comes());
+        renew();
+        give_message_3();
+        memcpy(frame_key, ptk + 32, 16), number = 0;
+        for (int i = 1; i <= NEW; i++) {
+            head(f[i], 8, me);
+            bytes = make_data(f[i], llc, "hello", 5);
+        }
+        uint32_t at = 1 + dice(2 * OLD), until = dice(150);  // what is before it is held back, and so long
+        for (int k = 0; k < 400; k++) {
+            uint32_t i = k < until || dice(3) ? at : 1 + dice(dice(2) ? 5 : NEW);
+            at += i == at && at < NEW;
+            uint8_t copy[WMAC_MOST];
+            memcpy(copy, f[i], bytes);
+            if (!taken(copy, bytes))
+                continue;
+            MUST(!times[i]++);
+            uint32_t later = 0;
+            for (int n = i + 1; n <= NEW; n++)
+                later += times[n];
+            most = later > most ? later : most;
+        }
+    }
+    printf("a frame that was held back came after %u later ones\n", most);
+    MUST(most <= OVERTAKES);
+}
+
 static void keys_differ(void) {  // after a change that went wrong: that shows, as frames come that do not fit, and we join again
     for (int kind = 0; kind < 3; kind++) {
         go_to(UP);
@@ -942,6 +979,7 @@ int main(int n, char **a) {
     answer_lost();
     queue_full();
     numbers_go_on();
+    held_back();
     keys_differ();
     new_start();
     silence();
