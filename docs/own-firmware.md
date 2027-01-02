@@ -141,6 +141,27 @@ nothing is followed by sleep at once. `health.asleep` counts the cycles slept, a
 `awake_percent`. On the virtual board, joined and idle, in six windows of 20 s each: awake for 1 to 2 %, before 72 %; in the interrupt for
 below 1 %, before 9 %; 184 to 196 beacons heard in 20 s with both, and the receiver off for 94 to 98 % with both.
 
+On a board at home, both versions in turns in one job, joined and idle, four windows of 20 s each:
+
+| | before | now |
+|---|---|---|
+| CPU awake | 99 % | 10 to 12 %, 21 % in the first window after one join |
+| in the interrupt of the looks | 27 to 28 % | 4 to 6 %, 11 % in that window |
+| receiver off | 62 to 86 % | 76 to 89 % |
+| beacons heard in 20 s | 195, 195, 130, 127 | 183, 195, 184, 189 |
+| pings to the PC answered | 20 of 20, twice | 20 of 20, twice |
+| `socket()`, 200 times, median and longest | 63 and 75 us | 64 and 81 us |
+
+What is left awake is the time with the receiver on: there a look each 10 us still ends the sleep, and the way from sleep into the
+interrupt and back takes most of the 10 us. From the ring of the Pico to the end of the interrupt it takes 127 to 140 cycles, 1.4 us,
+and 80 cycles from the timer (measured with a program that does only that). `wake`, `on_ready`, `idle`, `latency`, `udp_echo`,
+`tcp_client` and `bulk` of `tests/net.py` pass with the new version in that job; the old one lost 3 datagrams in `latency` and
+`udp_echo` there, which the radio does now and then.
+
+**Only WFI so far.** The fast clock stays on while the CPU sleeps. Without `CC_CLOCK.REQ` the time of the CPU should stand still in
+WFI, but under the monitor program the cycle counter went on at 96 MHz and the timer still woke it (measured): something else
+asks for the fast clock, probably the bus of the Pico or the MAC. What deeper sleep saves and what waking from it costs is not measured.
+
 **Long calculations** do not run in the main loop itself but beside it (`firmware/base/side.h`): a handshake of TLS, and the curve for WPA3. Each has a
 stack of its own. `side_go()` changes to it, and the calculation calls `side_pause()` after each multiplication on the curve, which changes back
 once 5 ms are over. So it needs no steps and no state machine, and the main loop never waits for longer than that. The price is the RAM of
@@ -729,7 +750,7 @@ loop restless, up to a reading of 21.9 dBm. Why is not known, and without it our
 | time of day | SNTP in the chip for programs, the server at run time | board: 2 to 11 ms from the PC's clock, see [The time of day](#the-time-of-day). PC: `tests/tcpip/services.c`, and a virtual board with a second server that is 1000 s ahead |
 | waiting | signal to the Pico | board: `on_ready`, 300 of 300 signals came |
 | | the Pico sleeps while it waits | board: `idle` 99.6 % asleep, 15 wake-ups/s; `wake` 200 of 200 in time |
-| | chip sleeps while the receiver is off | virtual board: the CPU is awake for 1 to 2 % of the time when joined and idle, before 72 %. While the receiver is on it still wakes each 10 us, and the fast clock stays on in the sleep |
+| | chip sleeps while the receiver is off | virtual board: the CPU is awake for 1 to 2 % of the time when joined and idle, before 72 %; board: 10 to 12 %, before 99 %. While the receiver is on it still wakes each 10 us, and the fast clock stays on in the sleep |
 | | chip sleeps until the next timer of TCP/IP | planned. The main loop still makes a round each 10 ms |
 | Bluetooth | LE next to Wi-Fi, the antenna follows the Wi-Fi receiver | board, two of them: [the table](#bluetooth-next-to-wi-fi). Across a room, and a phone or computer as the other side: not tried |
 | access point | with `CYW_NET_AP`, 4 stations, WPA2 or open | board, ours and the vendor firmware as the station in turns, channel 6, beside other networks: all cases of `tests/ap.py` but `new_password`. TCP to and from a station with our firmware 492 to 866 and 617 to 859 KB/s, with the vendor firmware 470 to 498 and 360 to 550; from one station to another 214 to 272. Broadcasts and single frames for a station that sleeps: 30 of 30. 20 joins: 1.5 to 1.9 s (vendor) and 2.8 to 3.0 s (ours). One that vanishes is gone from the list after 66 s. Phones and computers as stations: not tried |
