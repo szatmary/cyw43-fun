@@ -470,7 +470,8 @@ firmware.
 | Bluetooth | LE next to Wi-Fi, the antenna follows the Wi-Fi receiver | board, two of them: [the table](#bluetooth-next-to-wi-fi). Across a room, and a phone or computer as the other side: not tried |
 | access point | with `CYW_NET_AP`, 4 stations, WPA2 or open | board, ours and the vendor firmware as the station in turns, channel 6, beside other networks: all cases of `tests/ap.py` but `new_password`. TCP to and from a station with our firmware 492 to 866 and 617 to 859 KB/s, with the vendor firmware 470 to 498 and 360 to 550; from one station to another 214 to 272. Broadcasts and single frames for a station that sleeps: 30 of 30. 20 joins: 1.5 to 1.9 s (vendor) and 2.8 to 3.0 s (ours). One that vanishes is gone from the list after 66 s. Phones and computers as stations: not tried |
 | | another password while stations are there | board: they are out at once, the old password is refused and the new one works. The vendor firmware as the station says for at least 36 s that it is still in the network, so `new_password` fails with it. With ours: PC (virtual boards) |
-| others | ESP-NOW, mDNS, HomeKit, ESPHome | only with the vendor firmware or lwIP |
+| mDNS | the name `x.local` and services, with `CYW_NET_MDNS` | board, the Mac as the other device, through the home router: all 13 checks of `tests/mdns.py` (announces, answers the group and a plain resolver, new texts, goodbye, a name that is taken). No IGMP was needed for it. Receiver off, 60 s each, two rounds in turns: 82 and 83 % without the option, 81 to 87 % with it and no questions; with one question each second that it answers 78 and 80 %, and 73 and 76 % before answers to the group stopped waking it |
+| others | ESP-NOW, HomeKit, ESPHome | only with the vendor firmware or lwIP |
 
 ## Next, from the bottom up
 

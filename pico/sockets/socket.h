@@ -103,6 +103,11 @@ int net_wifi_leave(void);
 void net_key_bytes(const char key[65], uint8_t bytes[32]);  // only with CYW_NET_BARE
 extern volatile uint32_t net_link_changes;  // it counts every change of net_joined()
 int net_follow_link(void);               // tells the chip of them
+#if CYW_NET_MDNS
+void net_mdns_leaving(void);             // ../../addons/mdns/mdns_pico.c: before the station leaves its network, says goodbye
+#else
+static inline void net_mdns_leaving(void) {}
+#endif
 
 // TLS, tls/tls.c
 #ifdef CYW_NET_TLS

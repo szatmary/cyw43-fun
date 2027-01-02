@@ -103,6 +103,7 @@ class Network:
         n.to_boards = Wire(loop, trouble, n.count, "to", through(send))
         n.from_boards = Wire(loop, trouble, n.count, "from", through(n.take))
         n.macs, n.waiting, n.leases, n.pings = {}, {}, {}, {}
+        n.groups = collections.deque(maxlen=1000)  # datagrams of boards to multicast groups, for the command "groups"
         n.identity = 0
         n.gateway = Gateway(n)
 
@@ -235,6 +236,8 @@ class Network:
             n.send_udp(ROUTER, 53, source, from_port, n.dns(data))
         elif to == ROUTER and port == 123:
             n.send_udp(ROUTER, 123, source, from_port, n.time(data))
+        elif 224 <= socket.inet_aton(to)[0] < 240:
+            n.groups.append((source, from_port, to, port, data.hex()))
         elif to == PC or group and to in (EVERYBODY, BROADCAST):
             n.gateway.udp(source, from_port, port, data, group)
         elif to == ROUTER:
@@ -251,6 +254,11 @@ class Network:
             n.log("a datagram of %d bytes to %s is dropped, packets are not cut here" % (len(data), to))
             return
         n.send_ip(source, to, UDP, n.datagram(source, from_port, to, port, data), mac)
+
+    def send_group(n, from_port, to, port, data):
+        """From the PC to a multicast group, as its Ethernet address says"""
+        mac = bytes([1, 0, 0x5e, socket.inet_aton(to)[1] & 0x7f]) + socket.inet_aton(to)[2:]
+        n.send_udp(PC, from_port, to, port, data, mac)
 
     def unreachable(n, source, to, to_port, port, data):
         """Nobody has this port of `source`. data: what was sent there"""

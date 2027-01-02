@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Multicast DNS for the Pico: the calls of ../mdns/cyw_mdns.h.
-#include "../../../firmware/lwip/net.h"
+#include <string.h>
+#include "../../../firmware/sockets/loop.h"
 #include "../net_mdns.h"
 
 static int result_of(int e) {

@@ -144,9 +144,14 @@ doze_wish_t radio_doze_wish(void) {
     return mac_doze_wish();
 }
 
+bool radio_asleep(void) {
+    return mac_asleep();
+}
+
 // ---- For net.c or tight.c -----------------------------------------------------------------------
 
 static uint8_t out[WMAC_MOST] __attribute__((aligned(4)));
+static bool calm;  // see link_calm()
 static uint8_t *const ethernet_out = out + HEAD + CCMP_HEAD + SNAP - ETHERNET;  // so the type and the data can stay there
 
 // It is changed, and needs room around it as there is in out[]
@@ -159,13 +164,17 @@ static bool send_ethernet(uint8_t *ethernet, uint32_t bytes) {
     if (!join_ready())
         return false;
     memcpy(to, ethernet, 6);  // the places overlap
-    join_head(f, to);
+    join_head(f, to, calm);
     memcpy(f + HEAD + CCMP_HEAD, snap, SNAP);
     return radio_send(f, ccmp_seal(f, SNAP + bytes - ETHERNET), FAST);
 }
 
 #ifdef CYW_NET_TIGHT
 static uint32_t out_bytes;
+
+void link_calm(bool on) {
+    calm = on;
+}
 
 static bool ready(void) {
 #if CYW_NET_AP

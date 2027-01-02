@@ -35,6 +35,7 @@ void cyw_net_led(bool on) {
 }
 
 int net_wifi_leave(void) {
+    net_mdns_leaving();
     return cyw_net_chip_radio_leave() ? net_fail(EIO) : 0;
 }
 

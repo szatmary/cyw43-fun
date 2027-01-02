@@ -18,7 +18,9 @@ bool join_up(void);    // the keys are there
 bool join_ready(void);  // and no answer about new ones waits, which has to go first
 // content: from the LLC header on. False = nobody acknowledged it
 bool join_send(const uint8_t to[6], const uint8_t *content, uint32_t bytes);
-void join_head(uint8_t *f, const uint8_t to[6]);  // only the 24 bytes before it, for who has the content in place
+// Only the 24 bytes before it, for who has the content in place. calm: nobody answers this packet. While we sleep between the
+// beacons it then says that we go on sleeping, and the access point goes on keeping what comes for us
+void join_head(uint8_t *f, const uint8_t to[6], bool calm);
 
 // The user of it has these two
 void join_link(bool up);  // the network is there, or lost

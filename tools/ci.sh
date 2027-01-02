@@ -112,6 +112,8 @@ if [ "$(uname)" = Darwin ]; then
   python3 "$root/tests/virtual/air.py" --boards 3 \
     --board "$(python3 "$root/tests/virtual/build.py" --sanitize --out "$out/virtual_ap" -DCYW_NET_AP=1 -DCYW_NET_HTTP=1)" -- \
     "$root/tests/ap.py" PORT PORT2 --third PORT3 join tcp udp http asleep between wrong_password leave vanishes
+  python3 "$root/tests/virtual/air.py" --board "$(python3 "$root/tests/virtual/build.py" --out "$out/virtual_mdns" -DCYW_NET_MDNS=1)" -- \
+    "$root/tests/mdns.py" PORT --seconds 3
   python3 "$root/tests/virtual/at_once.py" --board "$board_of_pc" --rounds 1 --end board
   python3 "$root/tests/virtual/last_words.py" --board "$board_of_pc"
 else

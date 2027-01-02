@@ -28,6 +28,7 @@ void mac_rest(bool on);
 void mac_doze(uint32_t number, uint32_t interval);  // see doze_begin(); join() and tune() end it
 void mac_doze_group(bool more);  // see doze_group()
 doze_wish_t mac_doze_wish(void);
+bool mac_asleep(void);  // the access point has heard that we sleep
 
 // As an access point, with CYW_NET_AP. It answers the frames of everybody that are for us, sends the beacon by itself, and keeps the
 // frames of stations that sleep, see queue.h. key() sets the key of a station then, 0 to STATIONS - 1, or of EVERYBODY, and mac_send()

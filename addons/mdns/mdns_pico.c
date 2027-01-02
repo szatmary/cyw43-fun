@@ -33,9 +33,9 @@ int mdns_host_name(char name[MDNS_NAME_MAX + 1]) {
     return *name ? 0 : net_fail(EAGAIN);
 }
 
-int mdns_add(const char *name, const char *type, uint16_t port, ...) {
+int mdns_add(const char *name, const char *type, unsigned port, ...) {
     mdns_service_t s = {.port = port};
-    if (!copy(s.name, name, sizeof s.name) || !copy(s.type, type, sizeof s.type))
+    if (port > 65535 || !copy(s.name, name, sizeof s.name) || !copy(s.type, type, sizeof s.type))
         return net_fail(EINVAL);
     va_list list;
     va_start(list, port);
@@ -61,4 +61,11 @@ int mdns_change(int service, ...) {
 
 int mdns_remove(int service) {
     return cyw_net_chip_mdns_remove(service) ? net_fail(EIO) : 0;
+}
+
+void net_mdns_leaving(void) {
+    for (int i = 0; net_joined() && i < 2; i++) {  // multicast frames are not acknowledged, one can get lost
+        cyw_net_chip_mdns_goodbye();
+        sleep_ms(50);
+    }
 }

@@ -143,6 +143,12 @@ class World:
             p.forge(**v)
         elif command == "ping":
             return w.ping(**v)
+        elif command == "group":
+            w.network.send_group(int(v["from_port"]), v["to"], int(v["port"]), bytes.fromhex(v["data"]))
+        elif command == "groups":
+            sent = list(w.network.groups)
+            w.network.groups.clear()
+            return {"datagrams": sent}
         elif command == "mac":
             return {"mac": mac.hex(":") if (mac := w.network.macs.get(v["to"])) else "no entry"}
         elif command == "proxy":

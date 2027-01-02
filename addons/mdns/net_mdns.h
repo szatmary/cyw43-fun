@@ -10,16 +10,27 @@
 //
 // This may come before there is a network. All functions run in the main loop.
 //
+// It knows nothing of the TCP/IP around it: that gives it the time, the address and the packets, and sends for it. With lwIP
+// that is chip/mdns_lwip.c, with our own TCP/IP chip/mdns_tight.c.
+//
 // The responder of lwIP does the same, but needs 20 KB in the chip and has no goodbye. What this one leaves out:
 // IPv6, and packets with more than one service.
 #pragma once
+#include <stdbool.h>
+#include <stdint.h>
 #include "mdns_types.h"
-#include "lwip/netif.h"
 
 enum { MDNS_E_MEMORY = -1, MDNS_E_FULL = -2, MDNS_E_ARGUMENT = -3, MDNS_E_NO_HOST = -4 };
+enum { MDNS_PORT = 5353, MDNS_HOP_LIMIT = 255 };
 
-void net_mdns_begin(struct netif *netif);  // after netif_add()
-void net_mdns_address(uint32_t ip);        // whenever it may have changed; 0 = no network
+// From the TCP/IP. Addresses are as they are in a packet
+void net_mdns_address(uint32_t ip, uint32_t mask);  // whenever it may have changed; ip 0 = no network
+void net_mdns_in(uint32_t from, uint32_t port, const uint8_t *data, uint32_t bytes);  // a datagram for port 5353
+void net_mdns_round(uint32_t ms);                   // in every round of the main loop, with the time
+
+// What the TCP/IP has for it: sends a datagram from port 5353 with MDNS_HOP_LIMIT; and a random number
+void mdns_send(const uint8_t *data, uint32_t bytes, uint32_t to, uint32_t port);
+uint32_t net_random(void);
 
 // Returns 0 or an error. If the network has the name already, the host becomes name-2, name-3 ...
 int net_mdns_host(const char *name);

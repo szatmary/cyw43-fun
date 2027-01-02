@@ -364,14 +364,26 @@ program in an emulator, `tests/homekit_board.py` and `tests/homekit_ble_board.py
 
 ## Multicast DNS
 
-- `addons/mdns/mdns.c` works on lwIP's UDP and IGMP. lwIP has a responder of its own; with it the program grows by 21.6 KB,
-  with this one by 10.6 KB, and lwIP's has no goodbye. This one sends a packet for the host and one for each service.
-- `cyw_resolve()` asks for names with `.local` with lwIP's DNS client. That works without the option.
-- The Wi-Fi firmware only passes on multicast frames whose address the driver has set. Measured with the filter set and
+- `addons/mdns/mdns.c` knows nothing of the TCP/IP under it. That gives it the time, its address and the datagrams for port 5353 and
+  sends for it: `chip/mdns_tight.c` for our own TCP/IP, `chip/mdns_lwip.c` for lwIP, which goes when ESPHome and HomeKit have moved.
+  lwIP has a responder of its own; with it the program grows by 21.6 KB, with this one by 10.6 KB, and lwIP's has no goodbye. This one
+  sends a packet for the host and one for each service.
+- **With our own TCP/IP it is in no group (no IGMP).** The group 224.0.0.251 is one of those that a switch must pass to everybody
+  without being asked (RFC 4541, 2.1.2), and the home router does: the questions of the Mac arrived (measured, `tests/mdns.py`). Our radio
+  takes all frames to groups anyway, as they come with the broadcasts after a beacon; `tight.c` drops those for other groups before IP.
+- **An answer for one asker goes to the hardware address its question came from.** So nobody has to be asked for that address first,
+  and the first answer is not lost meanwhile.
+- **What goes to the group does not wake the station.** Every other frame of ours tells the access point that we are awake, and we then
+  listen for at least one beacon interval. Nothing comes back for an announcement or an answer to everybody, so while we sleep between
+  the beacons such a frame says that we go on sleeping (`link_calm()`, `join_head()`). Measured with one question each second:
+  receiver off for 78 and 80 % of the time with it, 73 and 76 % without, 83 % for a board that does not answer at all.
+- `cyw_resolve()` asks for names with `.local` with the DNS client of the TCP/IP. That works without the option.
+- The vendor's Wi-Fi firmware only passes on multicast frames whose address the driver has set. Measured with the filter set and
   not set in turn, four times each: 192 of 200 multicast queries answered with it, none of 200 without.
 - Multicast frames are not acknowledged on the air, so everything that matters is sent two or three times.
 
-`tests/mdns_native.py` tests it with lwIP on the PC.
+`tests/mdns_native.py` tests it on the PC, each case with our own TCP/IP and with lwIP; `tests/mdns.py` on a board or a virtual
+board, with the PC as the other device.
 
 ## ESPHome native API
 

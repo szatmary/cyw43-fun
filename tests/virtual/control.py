@@ -10,7 +10,9 @@
     junk                            for all boards, a packet without encryption
     beacon times=1 early_ms=5 interval=100  forged ones before the next of the access point
     ping to=192.0.2.10              a board
-    mac to=192.0.2.10               its hardware address, or "no entry"""
+    mac to=192.0.2.10               its hardware address, or "no entry"
+    group to=224.0.0.251 port=5353 from_port=5353 data=HEX   a datagram of the PC to a multicast group
+    groups                          the datagrams that boards sent to groups since the last time"""
 import json, os, socket, sys
 
 

@@ -795,6 +795,10 @@ doze_wish_t mac_doze_wish(void) {
     return doze_called(now) ? DOZE_AWAKE : doze_can(now) ? DOZE_SLEEP : DOZE_NOTHING;
 }
 
+bool mac_asleep(void) {
+    return doze_asleep();
+}
+
 #if CYW_NET_AP
 void mac_serve(const uint8_t *f, uint32_t bytes, uint32_t tim) {
     static const uint8_t nobody[6];

@@ -119,6 +119,10 @@ doze_wish_t radio_doze_wish(void) {
     return DOZE_NOTHING;
 }
 
+bool radio_asleep(void) {
+    return false;
+}
+
 static void fly(const uint8_t *f, uint32_t bytes);
 
 static bool full;  // the queue of the radio

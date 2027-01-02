@@ -341,7 +341,7 @@ The numbers come from `cyw_activity()`, which counts the time in `cyw_idle_until
 | several interfaces | `TIP_NETS`. No forwarding between them, as today |
 | DHCP client with renewal | `firmware/ip/dhcp.c`, above `tip_datagram()`. States of RFC 2131 without DHCPINFORM; the address is checked by ARP |
 | DNS | `firmware/ip/dns.c`: A records, one question for each who asks, random ports and numbers |
-| IGMP | to be written: reports for the groups of mDNS and of `IP_ADD_MEMBERSHIP`. Version 2 only |
+| IGMP | not there. Multicast DNS works without it, as its group 224.0.0.251 is passed to everybody (measured, see [protocols.md](protocols.md#multicast-dns)). To be written for `IP_ADD_MEMBERSHIP` with other groups. Version 2 only |
 | SNTP | `firmware/ip/time.c`, for TLS |
 | IP fragments | dropped, as today. Nothing here sends datagrams above 1472 bytes |
 | ICMP errors, both ways | dropped. A connection that is refused by a router ends after 18 s and not at once |
@@ -502,5 +502,5 @@ tells neither tries nor rates, so there is no such number for it.
    a program, transfers take at most 7 to 9 KB, an open access point 6 to 9 KB. So perhaps 30 KB more could be used. That
    needs measurements with access point and stations, TLS, Bluetooth and long runs first.
 2. TLS records of 16 KB with the vendor firmware.
-3. IGMP, and multicast DNS above it.
+3. IGMP, for groups other than that of multicast DNS, which runs without it.
 4. Take the place of lwIP in the normal build, once it has run long enough on boards against many other sides.

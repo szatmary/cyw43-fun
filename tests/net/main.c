@@ -26,6 +26,9 @@
 #if CYW_NET_MQTT
 #include "mqtt_ops.h"
 #endif
+#if CYW_NET_MDNS
+#include "mdns_ops.h"
+#endif
 #if CYW_NET_BLUETOOTH
 #include "bt_ops.h"
 #endif
@@ -386,6 +389,9 @@ const command_t platform_commands[] = {
 #endif
 #if CYW_NET_MQTT
     {"mqtt", 1, mqtt_command},
+#endif
+#if CYW_NET_MDNS
+    {"mdns", 1, mdns_command},
 #endif
 #if CYW_NET_BLUETOOTH
     {"bt", 1, bt_command},

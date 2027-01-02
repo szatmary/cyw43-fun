@@ -20,6 +20,10 @@
 #include "tls_tight.h"
 #include "tls_work.h"
 #endif
+#if CYW_NET_MDNS
+#include "../../addons/mdns/net_mdns.h"
+#include "../../addons/mdns/chip/mdns_tight.h"
+#endif
 #if CYW_NET_BLUETOOTH
 #include "../../addons/bluetooth/chip/bt.h"
 CYW_HCI_BUFFER(bt_hci);  // no firmware of the vendor is there to have one
@@ -114,12 +118,17 @@ static bool unlucky(void) {  // not for secrets, and it must be fast
     return x >> 24 < loss;
 }
 
-static bool is_multicast(const uint8_t *frame) {
-    return frame[0] & 1 && frame[0] != 0xff;
+// A frame for a group that nobody here belongs to. The radio takes them all, as they come with the broadcasts
+static bool for_others(const uint8_t *frame) {
+    bool group = frame[0] & 1 && frame[0] != 0xff;
+#if CYW_NET_MDNS
+    group &= !mdns_group(frame);
+#endif
+    return group;
 }
 
 bool net_input(uint8_t *frame, uint32_t bytes, uint32_t room, void *packet) {
-    if (!started || is_multicast(frame) || unlucky())
+    if (!started || for_others(frame) || unlucky())
         return false;
     health.frames_in++;
     return tip_input(0, frame, bytes, room, packet);
@@ -167,6 +176,10 @@ bool tip_datagram(const tip_ends_t *e, const tip_in_t *in) {
     if (ap_net_in(e, in))
         return true;
 #endif
+#if CYW_NET_MDNS
+    if (mdns_net_in(e, in))
+        return true;
+#endif
 #ifdef CYW_NET_TLS
     if (tip_time_in(e, in->data, in->bytes))
         return true;
@@ -178,6 +191,9 @@ static void use_address(const tip_lease_t *l) {
     tip_address(0, l->ip, l->mask, l->gateway);
     tip_dns_servers(l->dns);
     address = (net_address_t){l->ip, l->mask, l->gateway, l->dns[0]};
+#if CYW_NET_MDNS
+    net_mdns_address(l->ip, l->mask);
+#endif
 #ifdef CYW_NET_TLS
     if (l->ip)
         tip_time_ask(CYW_NET_TIME_SERVER);
@@ -1032,6 +1048,9 @@ static void do_round(void) {
 #endif
 #ifdef CYW_NET_TLS
     tip_time_round();
+#endif
+#if CYW_NET_MDNS
+    net_mdns_round(tip.now);
 #endif
     tell_name();
     for (int i = 0; i < CYW_NET_SOCKETS; i++) {

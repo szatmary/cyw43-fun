@@ -1,4 +1,4 @@
-"""Tests multicast DNS of addons/mdns with lwIP on this PC, without a board: python tests/mdns_native.py.
+"""Tests multicast DNS of addons/mdns with lwIP and with our own TCP/IP on this PC, without a board: python tests/mdns_native.py.
 
 Needs a C compiler with AddressSanitizer, and PICO_SDK_PATH for lwIP."""
 
@@ -20,17 +20,21 @@ NO_HOST, ARGUMENT, FULL = -4, -3, -2
 
 
 def setUpModule():
-    global folder, program
+    global folder, programs
     folder = tempfile.TemporaryDirectory()
-    program = Path(folder.name) / "mdns_native"
+    programs = {stack: Path(folder.name) / f"mdns_{stack}" for stack in ("lwip", "tip")}
     lwip = [LWIP / f"core/{f}.c" for f in ("init", "def", "dns", "inet_chksum", "ip", "mem", "memp", "netif", "pbuf",
             "tcp", "tcp_in", "tcp_out", "timeouts", "udp", "ipv4/dhcp", "ipv4/etharp", "ipv4/icmp", "ipv4/igmp",
             "ipv4/ip4", "ipv4/ip4_addr")] + [LWIP / "netif/ethernet.c"]
-    subprocess.run(["cc", "-std=gnu11", "-g", "-O1", "-Wall", "-Wno-macro-redefined", "-Wno-address", "-fsanitize=address,undefined",
-                    "-fno-sanitize-recover=all", "-DCYW_NET_MDNS=1", f"-I{ROOT / 'tests/mdns'}",
-                    f"-I{ROOT / 'firmware/lwip'}", f"-I{ROOT / 'pico/sockets'}", f"-I{ROOT / 'addons/mdns'}",
-                    f"-I{LWIP / 'include'}", ROOT / "tests/mdns/main.c", ROOT / "addons/mdns/mdns.c", *lwip,
-                    "-o", program], check=True)
+    tip = [ROOT / f"firmware/ip/{f}.c" for f in ("dns", "ip", "pool", "tcp")]
+    common = ["cc", "-std=gnu11", "-g", "-O1", "-Wall", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+              "-DCYW_NET_MDNS=1", f"-I{ROOT / 'pico/sockets'}", f"-I{ROOT / 'addons/mdns'}", ROOT / "tests/mdns/main.c",
+              ROOT / "addons/mdns/mdns.c"]
+    subprocess.run([*common, "-Wno-macro-redefined", "-Wno-address", f"-I{ROOT / 'tests/mdns'}", f"-I{ROOT / 'firmware/lwip'}",
+                    f"-I{LWIP / 'include'}", ROOT / "tests/mdns/lwip.c", ROOT / "addons/mdns/chip/mdns_lwip.c", *lwip,
+                    "-o", programs["lwip"]], check=True)
+    subprocess.run([*common, "-Wno-unused-function", "-DTIP_ASKERS=2", f"-I{ROOT / 'firmware/ip'}", ROOT / "tests/mdns/tip.c",
+                    ROOT / "addons/mdns/chip/mdns_tight.c", *tip, "-o", programs["tip"]], check=True)
 
 
 def tearDownModule():
@@ -59,11 +63,11 @@ def decode(b, at):
     return ".".join(parts), end or at + 1
 
 
-def parse(frame):
-    """A frame with UDP, or None"""
-    if frame[12:14] != b"\x08\0" or frame[23] != 17:
-        return None
-    b = frame[42:14 + int.from_bytes(frame[16:18], "big")]
+Message = namedtuple("Message", "id flags questions answers authority additional")
+
+
+def message(b):
+    """The DNS message in a datagram"""
     id, flags, *counts = struct.unpack(">6H", b[:12])
     at, sections, questions = 12, [], []
     for _ in range(counts[0]):
@@ -93,8 +97,15 @@ def parse(frame):
             at += size
         sections.append(records)
     assert at == len(b), "bytes behind the last record"
-    return Packet(socket.inet_ntoa(frame[30:34]), int.from_bytes(frame[36:38], "big"), frame[22], id, flags, questions,
-                  *sections)
+    return Message(id, flags, questions, *sections)
+
+
+def parse(frame):
+    """A frame with UDP, or None"""
+    if frame[12:14] != b"\x08\0" or frame[23] != 17:
+        return None
+    m = message(frame[42:14 + int.from_bytes(frame[16:18], "big")])
+    return Packet(socket.inet_ntoa(frame[30:34]), int.from_bytes(frame[36:38], "big"), frame[22], *m)
 
 
 def checksum(b):
@@ -129,8 +140,8 @@ ARP = (b"\2\0\0\0\0\1\2\0\0\0\0\2\x08\x06\0\1\x08\0\6\4\0\2\2\0\0\0\0\2" + addre
 
 
 class Device:
-    def __init__(self):
-        self.p = subprocess.Popen([program], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    def __init__(self, stack):
+        self.p = subprocess.Popen([programs[stack]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                   text=True)
         self.frames, self.lines = [], []
 
@@ -171,9 +182,9 @@ class Device:
         self.p.stderr.close()
 
 
-class Mdns(unittest.TestCase):
+class Mdns:
     def setUp(self):
-        self.d = Device()
+        self.d = Device(self.stack)
 
     def tearDown(self):
         self.d.end()
@@ -214,13 +225,6 @@ class Mdns(unittest.TestCase):
             self.assertTrue(r["lamp.local", A].flush)
             self.assertFalse(r["_hap._tcp.local", PTR].flush)
         self.assertEqual(d.name(), "lamp")
-
-    def test_member_of_the_group(self):
-        self.d.do("host", "lamp")
-        self.d.do("address", ME)
-        self.d.do("wait", 5000)
-        reports = [f for f in self.d.frames if f[12:14] == b"\x08\0" and f[23] == 2]
-        self.assertIn(address(GROUP), [f[30:34] for f in reports])
 
     def test_questions(self):
         self.lamp()
@@ -433,7 +437,7 @@ class Mdns(unittest.TestCase):
 
     def test_race(self):  # both want the name in the same moment: the larger address gets it
         for other, lost in (("10.0.0.2", True), ("9.0.0.2", False)):
-            d = Device()
+            d = Device(self.stack)
             d.do("host", "lamp")
             d.do("address", ME)
             while not d.packets(20):
@@ -479,6 +483,21 @@ class Mdns(unittest.TestCase):
         self.d.do("host", "fine")
         self.d.packets(30000)
         self.assertEqual(self.d.name(), "fine")
+
+
+class WithLwip(Mdns, unittest.TestCase):
+    stack = "lwip"
+
+    def test_member_of_the_group(self):
+        self.d.do("host", "lamp")
+        self.d.do("address", ME)
+        self.d.do("wait", 5000)
+        reports = [f for f in self.d.frames if f[12:14] == b"\x08\0" and f[23] == 2]
+        self.assertIn(address(GROUP), [f[30:34] for f in reports])
+
+
+class WithOurs(Mdns, unittest.TestCase):  # it is in no group: what goes to 224.0.0.x needs none, RFC 4541 2.1.2
+    stack = "tip"
 
 
 if __name__ == "__main__":

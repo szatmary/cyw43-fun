@@ -110,13 +110,8 @@ void cyw_net_led(bool on) {
 
 // The firmware is not done at once, up to 36 ms were seen. Until then it drops a request to join, without any event
 int net_wifi_leave(void) {
+    net_mdns_leaving();
     bool there = associated;
-#if CYW_NET_MDNS
-    for (int i = 0; there && i < 2; i++) {  // multicast frames are not acknowledged, one can get lost
-        cyw_net_chip_mdns_goodbye();
-        sleep_ms(50);
-    }
-#endif
     renews = cyw43_state.pend_rejoin = false;
     if (cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA))
         return net_fail(EIO);

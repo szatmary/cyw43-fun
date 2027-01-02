@@ -56,15 +56,18 @@ static uint8_t *frame(uint8_t type) {  // to the access point
     return buffer;
 }
 
-void join_head(uint8_t *f, const uint8_t to[6]) {
-    traffic = radio_us();
+void join_head(uint8_t *f, const uint8_t to[6], bool calm) {
+    bool sleeps = calm && radio_asleep();
+    if (!sleeps)
+        traffic = radio_us();
     head(f, DATA, to);
+    f[1] |= sleeps ? SLEEPS : 0;
 }
 
 static bool send_data(const uint8_t to[6], const uint8_t *content, uint32_t n, bool encrypt,
                       bool fast) {
     uint8_t *f = buffer;
-    join_head(f, to);
+    join_head(f, to, false);
     memcpy(f + HEAD + (encrypt ? CCMP_HEAD : 0), content, n);
     return radio_send(f, encrypt ? ccmp_seal(f, n) : HEAD + n, fast);
 }

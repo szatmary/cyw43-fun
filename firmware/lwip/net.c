@@ -19,6 +19,7 @@
 #endif
 #if CYW_NET_MDNS
 #include "../../addons/mdns/net_mdns.h"
+#include "../../addons/mdns/chip/mdns_lwip.h"
 #endif
 #if CYW_NET_BLUETOOTH
 #include "../../addons/bluetooth/chip/bt.h"
@@ -205,7 +206,7 @@ static void tell_address(struct netif *n) {
     }
 #endif
 #if CYW_NET_MDNS
-    net_mdns_address(address.ip);
+    net_mdns_address(address.ip, address.mask);
 #endif
 }
 
@@ -645,7 +646,7 @@ CYW_CALL(void, begin, const net_setup_t *setup) {
     netif_set_default(&nif);
     netif_set_up(&nif);
 #if CYW_NET_MDNS
-    net_mdns_begin(&nif);
+    mdns_lwip_begin(&nif);
 #endif
     started = true;
 }
@@ -965,6 +966,9 @@ void cyw_loop(void) {
     }
     if (started)
         sys_check_timeouts();
+#if CYW_NET_MDNS
+        net_mdns_round(sys_now());
+#endif
     busy = key_round();
     for (int i = 0; i < CYW_NET_SOCKETS; i++) {
         if (!pico[i].spare)

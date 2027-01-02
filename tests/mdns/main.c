@@ -1,93 +1,27 @@
-// Multicast DNS of addons/mdns with lwIP on a PC. mdns_native.py sends commands to stdin; time stands still between
-// them. Every frame that goes out is a line "frame <hex>", and every command ends with "ok <result>".
+// Multicast DNS of addons/mdns on a PC, with lwIP (lwip.c) or our own TCP/IP (tip.c). mdns_native.py sends commands to stdin;
+// time stands still between them. Every frame that goes out is a line "frame <hex>", and every command ends with "ok <result>".
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "lwip/dns.h"
-#include "lwip/etharp.h"
-#include "lwip/init.h"
-#include "lwip/timeouts.h"
-#include "netif/ethernet.h"
 #include "net_mdns.h"
+#include "stack.h"
 
-static struct netif nif;
-static uint32_t now = 1000, seed = 1;
-
-void net_assert(void) {
-    fprintf(stderr, "a check of lwIP failed\n");  // the sanitizer shows where
-    __builtin_trap();
-}
-
-uint32_t net_random(void) {
-    return seed = seed * 1664525 + 1013904223;
-}
-
-uint32_t net_isn(uint32_t from, uint32_t from_port, uint32_t to, uint32_t to_port) {
-    return from ^ from_port ^ to ^ to_port;
-}
-
-uint32_t sys_now(void) {
-    return now;
-}
-
-sys_prot_t sys_arch_protect(void) {
-    return 0;
-}
-
-void sys_arch_unprotect(sys_prot_t was) {
-    (void)was;
-}
-
-static err_t out(struct netif *n, struct pbuf *p) {
-    (void)n;
-    uint8_t b[1600];
-    uint16_t bytes = pbuf_copy_partial(p, b, sizeof b, 0);
+void frame_out(const uint8_t *b, uint32_t bytes) {
     printf("frame ");
-    for (int i = 0; i < bytes; i++)
+    for (uint32_t i = 0; i < bytes; i++)
         printf("%02x", b[i]);
     printf("\n");
-    return ERR_OK;
-}
-
-static err_t start(struct netif *n) {
-    n->hostname = "test";
-    n->mtu = 1500;
-    n->flags = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP | NETIF_FLAG_ETHERNET | NETIF_FLAG_IGMP;
-    n->output = etharp_output;
-    n->linkoutput = out;
-    memcpy(n->hwaddr, "\2\0\0\0\0\1", 6);
-    n->hwaddr_len = 6;
-    return ERR_OK;
-}
-
-static void tell_address(struct netif *n) {
-    net_mdns_address(netif_ip4_addr(n)->addr);
-}
-
-static void wait_ms(uint32_t ms) {
-    for (uint32_t end = now + ms; now != end;) {
-        now++;
-        sys_check_timeouts();
-    }
 }
 
 static void frame_in(const char *hex) {
+    static uint8_t b[1600];
     uint32_t bytes = strlen(hex) / 2;
-    struct pbuf *p = pbuf_alloc(PBUF_RAW, bytes, PBUF_POOL);
-    if (!p)
-        return;
     for (uint32_t i = 0; i < bytes; i++) {
         unsigned v;
         sscanf(hex + 2 * i, "%2x", &v);
-        ((uint8_t *)p->payload)[i] = v;
+        b[i] = v;
     }
-    if (nif.input(p, &nif) != ERR_OK)
-        pbuf_free(p);
-}
-
-static void found(const char *name, const ip_addr_t *ip, void *arg) {
-    (void)arg;
-    printf("found %s %s\n", name, ip ? ipaddr_ntoa(ip) : "-");
+    stack_frame(b, bytes);
 }
 
 static char line[8192], *at;
@@ -105,26 +39,16 @@ static void texts(mdns_txt_t *t) {
 }
 
 int main(void) {
-    lwip_init();
-    netif_add(&nif, NULL, NULL, NULL, NULL, start, ethernet_input);
-    netif_set_default(&nif);
-    netif_set_up(&nif);
-    netif_set_link_up(&nif);
-    net_mdns_begin(&nif);
-    netif_set_status_callback(&nif, tell_address);
+    stack_begin();
     while (fgets(line, sizeof line, stdin)) {
         line[strcspn(line, "\n")] = 0;
         at = line;
         char *c = word();
         int r = 0;
-        if (!strcmp(c, "address")) {
-            ip4_addr_t ip, mask, gateway;
-            ip4addr_aton(word(), &ip);
-            IP4_ADDR(&mask, 255, 255, 255, 0);
-            IP4_ADDR(&gateway, 10, 0, 0, 254);
-            netif_set_addr(&nif, &ip, &mask, &gateway);
-        } else if (!strcmp(c, "wait"))
-            wait_ms(atoi(word()));
+        if (!strcmp(c, "address"))
+            stack_address(word());  // in 10.0.0.0/24
+        else if (!strcmp(c, "wait"))
+            stack_wait(atoi(word()));
         else if (!strcmp(c, "frame"))
             frame_in(word());
         else if (!strcmp(c, "host"))
@@ -151,10 +75,8 @@ int main(void) {
             net_mdns_goodbye();
         else if (!strcmp(c, "name"))
             printf("name %s\n", net_mdns_ready() ? net_mdns_name() : "");
-        else if (!strcmp(c, "resolve")) {
-            ip_addr_t ip;
-            r = dns_gethostbyname(word(), &ip, found, NULL);
-        }
+        else if (!strcmp(c, "resolve"))
+            stack_resolve(word());  // prints "found <name> <address or ->" when it knows
         printf("ok %d\n", r);
         fflush(stdout);
     }

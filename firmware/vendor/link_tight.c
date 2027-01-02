@@ -75,6 +75,8 @@ bool link_send(void) {
     return !e;
 }
 
+void link_calm(bool on) {}
+
 bool link_back(uint8_t *frame, uint32_t bytes) {
     uint8_t *to = link_frame(bytes);
     if (!to)
