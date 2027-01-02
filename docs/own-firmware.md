@@ -282,13 +282,17 @@ firmware.
    CPU share in quiet falls from 10 or 11 to 7 or 8 %. While 1 MB goes through nothing changes (29 to 35 %), nor do speed and repeats
    (three rounds in turns). So it is not built in.
 2. Calibration with the temperature.
-3. Slow transfers to the board. Measured with 7523eab:
-   - the time is lost at the access point on channel 11. A datagram there and back takes 9 to 10 ms to the PC, which has another channel, and 22 to
-     24 ms between two boards (medians of 300);
+3. Slow transfers to the board. They are slow because the access point sends to others, and other networks take the channel. Nothing of ours waits:
    - in between nothing comes for 60 to 200 ms, while our window is open, all blocks are free and our ACK is out. It is not power saving: in
-     338 of them no frame of ours said that we sleep, and no beacon that something waits for us;
-   - a window of 16 packets and not 6 does not help: median 130 KB/s and not 190, in 12 transfers each in turns. The vendor firmware had
-     255 in the same hour. 802.11n, with several packets each time the channel is free, would have to explain that; it is not proved.
+     338 of these gaps no frame of ours said that we sleep, and no beacon that something waits for us;
+   - in 100 ms without a frame for us the access point sends to other devices for 28 % of the time, and other networks for 28 %. In 100 ms
+     with 40 and more frames for us it is 4 and 12 %. The speed follows that (31 transfers, correlation -0.77 with the first of them);
+   - nearly all data comes at 24 Mb/s, also in the slow ones, and an answer in time to each RTS does not help: 6 % repeated and not 14, but
+     310 KB/s and not 324 (medians of 16 each, in turns);
+   - the PC's own Wi-Fi is not the reason. A datagram there and back takes 9 to 10 ms to the PC, which has another channel, and 22 to 24 ms
+     between two boards (medians of 300);
+   - a window of 16 packets and not 6 does not help: 130 KB/s and not 190 (medians of 12, in turns). The vendor firmware had 255 in the same
+     hour. 802.11n, with several packets each time the access point sends to us, would have to explain that; it is not proved.
 4. Later: 802.11n, an interrupt for each frame and not each 10 us, then sleep of the chip between frames.
 
 The reasons are in [stock-gaps.md](stock-gaps.md).
