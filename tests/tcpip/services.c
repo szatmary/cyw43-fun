@@ -143,6 +143,21 @@ static void dhcp(void) {
     SAME(leased.ip, 0);
     SAME(option(53), 1);
 
+    get_lease(60);  // so short that the time since the first request is below the shortest wait for an answer
+    forget_sent();
+    step(29000);
+    SAME(datagrams(), 0);
+    step(2000);  // half of the time is over, but the address of the server must be asked for first
+    SAME(datagrams(), 0);
+    send_arp_answer(SERVER, their_mac);
+    step(10);
+    SAME(datagrams(), 1);
+    SAME(sent_to(), SERVER);
+    SAME(option(53), 3);
+    answer(5, 60);
+    step(20000);
+    SAME(leases, 1);  // it was never without its address
+
     begin_dhcp();
     answer(2, 100);
     answer(6, 0);
