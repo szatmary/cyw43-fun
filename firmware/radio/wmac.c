@@ -9,6 +9,7 @@
 enum {
     BUFFER = 0x100,  // in the shared memory, in 16-bit words
     ROOM = 512,      // bytes there, the MAC puts no more. The rest of a long frame needs the DMA
+    WHOLE = ROOM - 4,  // measured: of a frame that ends within the last word the MAC does not write that word. It is never there
     ASK = 6,         // words, then it is known who gets it
     HEAD = 8,        // 2 bytes nobody needs and the PLCP header
     ACK_AT = 0,      // in the sample memory, in bytes
@@ -165,7 +166,7 @@ static void load_answer(const uint8_t *in) {
 }
 
 // What to do with a frame. Encrypted ones for us are opened by the MAC and come by the DMA, so it is known at their end if they
-// are good, in time for the answer. Of the others the CPU reads and checks up to ROOM word by word, and longer ones for everybody
+// are good, in time for the answer. Of the others the CPU reads and checks up to WHOLE word by word, and longer ones for everybody
 // come by the DMA and are checked later
 enum { READ, OPEN, CHECK };
 enum { OPEN_FROM = 80 };  // bytes, no packet of IP or ARP is shorter. The MAC has to be told at byte 54
@@ -175,7 +176,7 @@ static int way_of(const uint8_t *b, uint32_t bytes, bool ours) {
         return READ;
     if (ours)
         return keys[KEY].number && f[1] & HIDDEN && bytes >= OPEN_FROM ? OPEN : READ;
-    return bytes > ROOM && f[4] & 1 && have_place() ? CHECK : READ;
+    return bytes > WHOLE && f[4] & 1 && have_place() ? CHECK : READ;
 }
 
 enum { NOTHING, HEARD, ACK, PART };  // PART: the rest of it is still on air
@@ -230,6 +231,7 @@ enum { STAY = 20, LONGEST_US = 25000, MHZ = 96 };
 // So many bytes MAC_RX_BYTES is behind. Measured with OFDM: up to 27 at 6 to 24 Mb/s. With 6 of them the end was expected 28 us
 // too late at 6 Mb/s, so no look was there for it, and nearly no frame was answered
 enum { LAG = 6, LAG_OFDM = 24 };
+enum { HEADER_US = 250 };  // it is there at most 192 us after the beginning on air, at 1 Mb/s
 enum { REST_US = 20 };  // after the signal the last bytes still come, with OFDM for about 10 us
 static struct {
     enum { QUIET, SKIPPED, COMES } is;
@@ -270,10 +272,15 @@ static int hear(void) {  // one look
         if (!(s & SIGNAL))
             return NOTHING;
         in = (typeof(in)){.since = cyw_time_us(), .way = READ, .c = ~0u};
-        while ((s & (SIGNAL | HEADER)) == SIGNAL)
+        while ((s & (SIGNAL | HEADER)) == SIGNAL && cyw_time_us() - in.since < HEADER_US)
             s = REG16(MAC_RX_STATUS);
         if (!(s & SIGNAL))
             return HEARD;
+        if (!(s & HEADER)) {
+            in.is = SKIPPED;
+            count.broken++;
+            return HEARD;
+        }
         REG16(MAC_RX_TO) = BUFFER;
         REG16(MAC_RX_MOST) = ROOM;
         REG16(MAC_RX_QUEUE) = 0x40;
@@ -301,8 +308,10 @@ static int hear(void) {  // one look
             end = end > ROOM / 4 ? ROOM / 4 : end;
             if (!in.asked && end > ASK)
                 end = ASK;
-            if (words == end && all && in.asked)
+            if (words >= end && all && in.asked) {
+                count.broken += words > end;  // and its checksum is wrong
                 break;
+            }
             for (; words < end; words++) {
                 uint32_t k = bytes - 4 * words;
                 w[words] = REG32(MAC_MEM_DATA);

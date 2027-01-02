@@ -184,6 +184,7 @@ typedef struct {
     uint32_t rcv_nxt, rcv_adv;  // rcv_adv: end of the window we told them
     uint32_t end_at;
     uint32_t heard_at, data_at, ack_at, challenge_at;  // data_at: also what came again
+    bool unused;             // from a client, and no data in either direction yet
     uint16_t unacked;        // bytes since our last ACK
     tip_piece_t *rx;         // to read
     tip_piece_t *later;      // segments after a gap
@@ -202,9 +203,11 @@ typedef struct {  // a request for a connection, until it gets a socket
     uint8_t tries;
     bool complete;        // we have their answer to ours: it only waits for a socket
     bool closed;          // it was told a closed window, and has to hear when it gets a socket
+    bool quiet;           // it had a socket and sent nothing. Until it does it waits for none, see tip_line_up()
     uint16_t mss, window;  // theirs
     uint32_t iss, irs;
     uint32_t at;          // our last answer, or since when it is complete
+    tip_piece_t *request; // what a quiet one sent when no socket was free. NULL = nothing
 } tip_half_t;
 
 typedef struct {  // what is left of a connection that is over: FIN-WAIT-2 after tip_close(), and TIME-WAIT
@@ -272,6 +275,9 @@ void tip_listen(tip_socket_t *s);
 bool tip_connect(tip_socket_t *s, uint32_t ip, uint16_t port);  // false = no such address
 void tip_end(tip_socket_t *s);     // no more data to send
 void tip_close(tip_socket_t *s);   // the same, and nobody reads. What is to be sent still goes out
+// Takes the socket from a client that has not sent anything. It keeps its connection, and gets another one when it sends. False =
+// that is not possible, and nothing has changed
+bool tip_line_up(tip_socket_t *s);
 void tip_abort(tip_socket_t *s);   // resets the connection, and frees the socket
 void tip_break(tip_socket_t *s);   // resets it, and what was received can still be read: TIP_OVER with TIP_RESET
 // The data is in s->rx, with s->rx->bytes at tip_piece_data(). Gives `bytes` of it back
@@ -418,6 +424,8 @@ void tip_forget(tip_socket_t *s);   // frees its memory and the socket
 
 // pool.c
 tip_piece_t *tip_keep(tip_socket_t *s, tip_in_t *in);  // the packet in work. Asks tip_may_hold() before
+tip_piece_t *tip_keep_request(tip_in_t *in);       // the same for a client without a socket. Asks tip_may_wait() before
+void tip_drop_request(tip_piece_t *p);
 tip_piece_t *tip_keep_small(tip_socket_t *s, const tip_in_t *in);  // copied into the last packet. NULL = no room there
 void tip_join(tip_socket_t *s, tip_piece_t *p);    // to what can be read. rcv_nxt is its first byte
 tip_piece_t *tip_last(const tip_socket_t *s);      // of that

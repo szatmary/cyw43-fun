@@ -170,6 +170,8 @@ static int32_t to_receive(const tip_socket_t *me, bool promises) {
         bool counts = promises && (s == me || after(tip.now, s->data_at) < STALE_MS);
         all += most(counts ? promised(s) : own_held(s), s->state == TIP_LISTENS ? 0 : TIP_SHARE_PACKETS);
     }
+    for (const tip_half_t *p = tip.half; p < tip.half + TIP_HALF_OPEN; p++)
+        all += p->request != NULL;
     return all;
 }
 
@@ -205,7 +207,7 @@ bool tip_may_hold(const tip_socket_t *s, uint32_t seq) {
     return own_held(s) < TIP_SHARE_PACKETS || ((seq == s->rcv_nxt || own_held(s) < TIP_WINDOW) && spare_packets(s, false) > 0);
 }
 
-tip_piece_t *tip_keep(tip_socket_t *s, tip_in_t *in) {
+tip_piece_t *tip_keep_request(tip_in_t *in) {
 #if TIP_LENT
     // Where the memory of a lent packet ends is not known, so the next segments could not fill up a short one
     tip_block_t *b = in->bytes < TIP_MSS && tip.copies < TIP_WINDOW && to_share() > 0 ? tip_block_take() : NULL;
@@ -214,7 +216,6 @@ tip_piece_t *tip_keep(tip_socket_t *s, tip_in_t *in) {
         *p = (tip_piece_t){.packet = b, .start = sizeof *p, .bytes = in->bytes, .room = TIP_BLOCK_BYTES - sizeof *p - in->bytes};
         memcpy(p + 1, in->data, in->bytes);
         tip.copies++;
-        s->held++;
         tip.held++;
         return p;
     }
@@ -224,9 +225,20 @@ tip_piece_t *tip_keep(tip_socket_t *s, tip_in_t *in) {
     tip_piece_t *p = (tip_piece_t *)at;
     *p = (tip_piece_t){.packet = in->packet, .start = in->data - (uint8_t *)at, .bytes = in->bytes, .room = in->room};
     in->kept = true;
-    s->held++;
     tip.held++;
     return p;
+}
+
+tip_piece_t *tip_keep(tip_socket_t *s, tip_in_t *in) {
+    s->held++;
+    return tip_keep_request(in);
+}
+
+void tip_drop_request(tip_piece_t *p) {
+    if (!p)
+        return;
+    tip.held--;
+    tip_give_back(p->packet);
 }
 
 tip_piece_t *tip_last(const tip_socket_t *s) {
