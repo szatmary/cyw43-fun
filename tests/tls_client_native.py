@@ -23,13 +23,12 @@ def setUpModule():
     folder = tempfile.TemporaryDirectory()
     at, bear, ecc, tls = Path(folder.name), Path(os.environ["BEARSSL_PATH"]), os.environ["MICRO_ECC_PATH"], ROOT / "firmware/tls"
     program = at / "tls_client"
-    flags = ["-g", "-O1", "-DBR_USE_UNIX_TIME=0", "-DBR_USE_URANDOM=0", f"-I{bear}/inc", f"-I{bear}/src", f"-I{ecc}", f"-I{tls}",
-             "-DuECC_SUPPORTS_secp384r1=1", "-DuECC_SUPPORTS_x25519=1"]
+    flags = ["-g", "-O1", "-DBR_USE_UNIX_TIME=0", "-DBR_USE_URANDOM=0", f"-I{bear}/inc", f"-I{bear}/src", f"-I{ecc}", f"-I{tls}"]
     ours = ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-Wno-sign-compare",
             "-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
     # What the ROM of the chip does is BearSSL's here
     jobs = [(f, []) for f in (bear / "src").rglob("*.c") if f.name != "sysrng.c"]
-    jobs += [(tls / "ecc.c", []), *((tls / f, ours) for f in ("tls_client.c", "certificates.c", "ec.c", "rsa.c"))]
+    jobs += [(ROOT / "firmware/crypto/ecc.c", []), *((tls / f, ours) for f in ("tls_client.c", "certificates.c", "ec.c", "rsa.c"))]
     jobs += [(ROOT / "tests/tls_client.c", [*ours, "-o", at / "main.o"])]
 
     def compile(job):

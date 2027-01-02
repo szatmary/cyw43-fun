@@ -15,7 +15,7 @@ any difference is within the scatter.
 
 - **Gained:** about 285 KB of free memory in the chip instead of 17, and 195 KB of flash (93 KB if both are packed). No
   vendor code runs on the Wi-Fi CPU, and we decide when a frame is sent and where a received one is put.
-- **Lost:** much of what makes a normal Wi-Fi device: sleep with the clocks off, 802.11n with its aggregation, WPA3 and PMF,
+- **Lost:** much of what makes a normal Wi-Fi device: sleep with the clocks off, 802.11n with its aggregation,
   the access point, Bluetooth next to it, and somebody who keeps the radio within the law.
 - **For efficiency the vendor firmware is the better one today**, see [Pipeline](#pipeline): it can switch its clocks off between beacons, and
   it can send more data in less time on air. What we could do better is memory and copies.
@@ -187,9 +187,9 @@ offered for normal use.
 | mixed mode of WPA and WPA2 | **done**: `tkip.c` reads the frames to everybody. TKIP is never used for sending, nor accepted for frames to us alone | | TKIP is weak: somebody near can forge single broadcasts. After two forgeries its key is off | |
 | reconnecting | **done**: searches again after 5 s without a beacon or after a goodbye, in the chip | | | |
 | roaming | none: stays until the signal is lost | 3 | medium: looking at other channels while connected | later |
-| PMF | refused if required | 4 | medium: AES-CMAC, SHA-256 keys, SA Query. Software only | later; WPA3 needs it |
+| PMF | with WPA3 | 4 | medium: AES-CMAC, SHA-256 keys, SA Query. Software only | done, see [own-firmware.md](own-firmware.md#wpa3) |
 | open networks | refused | 0.5 | low | later |
-| WPA3 | none | 8 | high: SAE with P-256 in constant time, in slices | later. Networks with only WPA3 stay out |
+| WPA3 | yes | 8 | high: SAE with P-256, the same work for each password, in slices | done, see [own-firmware.md](own-firmware.md#wpa3) |
 | 802.11n | none: no MCS, no aggregation, no QoS | 20 or more | high: how the PHY sends HT frames is not known here | later. Routers set to "n only" or newer refuse the client |
 | rate control | starts each frame at 24 Mb/s, after 4 tries 6, then 1 | 2 | low. Tried, no gain near the access point; at the edge of the range not tried | **forbids**: a weak link loses 4 tries of each frame |
 | power saving | the receiver is off between beacons, the clocks stay on | 8 | the clocks: high | later |
@@ -308,7 +308,7 @@ Each can be tested alone, and the work can stop after each.
 3. **Done:** a queue for sending, and the DMA writes each long frame where TCP/IP reads it.
 4. **Done:** joining and keys in the chip.
 5. **Done:** the calibrations repeated with the temperature. Not tested yet: days, at the edge of the range, warm and cold.
-6. PMF, then WPA3.
+6. Done: PMF, then WPA3.
 7. Only if somebody needs it: power saving, 802.11n, access point.
 
 The acknowledgements can go to the PSM at any time after 3, see [psm.md](psm.md); it would take the radio's 10 us

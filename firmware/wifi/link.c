@@ -266,11 +266,12 @@ void link_round(void) {
     keep_calibrated();
     if (join_channel)  // after a try that failed it is searched again, and was found all the same
         joined.channel = join_channel, joined.dbm = join_dbm;
+    joined.unfit |= join_unfit;
     joined.up = join_up();
 }
 
 bool link_idle(void) {
-    return queue_in == queue_out;
+    return queue_in == queue_out && !join_busy();
 }
 
 uint32_t link_told(void) {
@@ -314,8 +315,7 @@ CYW_CALL(int, radio_enter, const link_network_t *n) {
     if (can) {
         radio_leave();
         mac_rest(false);
-        wpa_pmk(n->key);
-        join_network(n->name);
+        join_network(n->name, n->password);
     }
     wipe((void *)n, sizeof *n);  // the arguments stay until the next call that has some
     return can ? NET_OK : NET_E_STATE;
@@ -323,7 +323,7 @@ CYW_CALL(int, radio_enter, const link_network_t *n) {
 
 #if CYW_NET_AP
 // NET_E_STATE = we are in a network, or search one, or are an access point already. secret: with the key in n, else open to all
-CYW_CALL(int, radio_open, const link_network_t *n, uint32_t channel, bool secret) {
+CYW_CALL(int, radio_open, const link_open_t *n, uint32_t channel, bool secret) {
     bool can = !join_wanted() && !ap_on();
     int e = !can ? NET_E_STATE : ap_open(me, n->name, secret ? n->key : NULL, channel) ? NET_OK : NET_E_ARGUMENT;
     wipe((void *)n, sizeof *n);

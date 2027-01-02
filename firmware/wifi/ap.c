@@ -163,7 +163,7 @@ static uint32_t let_in(const uint8_t address[6], const uint8_t *p, const uint8_t
     uint32_t i = find(address);
     if (!is_name(part(p, end, NAME)))
         return NOT_THIS_NAME;
-    if (secret && (!rsn || rsn[1] < 6 || rsn[2 + 5] != AES || !rsn_fits(rsn + 2, rsn[1])))
+    if (secret && (!rsn || rsn[1] < 6 || rsn[2 + 5] != AES || !(rsn_offers(rsn + 2, rsn[1]) & OFFERS_WPA2)))
         return NOT_THIS_RSN;
     for (uint32_t k = 0; i == STATIONS && k < STATIONS; k++)
         if (stations[k].state == GONE)

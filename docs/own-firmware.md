@@ -30,15 +30,46 @@ It is one program for one chip, not a set of layers for reuse: what makes it sma
 ## Overview
 
 ```
- program on the Pico      cyw_recv(), cyw_send(), cyw_poll()          HTTP and MQTT run here too
- ------------------------ bus: the Pico reads and writes the RAM of the chip ------------------------
- main loop of the chip    status of the sockets | TLS | TCP, UDP, DHCP, DNS | joining, keys
-                                                |
-                          one pool of blocks:  received packets and data to send
-                                                |
- interrupt, each 10 us    look at the radio, acknowledge, send what waits
- ------------------------ hardware ------------------------------------------------------------------
-                          DMA into the blocks | AES on the way | checksum of frames | radio
+ PICO (RP2040)                                                                                flash: the chip's program
++---------------------------------------------------------------------------------------------+  (packed), settings, roots
+|  your program                                                                               |
+|      |  socket(), connect(), send(), recv(), poll()  - POSIX-like                           |
+|  +---------------------+  +-----------+  +-----------+                                      |
+|  | sockets             |  | HTTP      |  | MQTT      |   small buffers for headers only     |
+|  | (bookkeeping only,  |  | client,   |  | client    |                                      |
+|  |  no packet memory)  |  | server    |  |           |                                      |
+|  +---------------------+  +-----------+  +-----------+                                      |
+|  bus driver: reads and writes the RAM of the chip                                           |
++---------------------------------------------------------------------------------------------+
+        |  ^                     3 wires: clock, data, select                       ^
+        |  |  data: straight out of and into the pool blocks                        | "look, something changed":
+        |  |  control: lists of block addresses, counters with one writer each      | the data wire, while the bus
+        v  |                                                                        | rests, wakes the Pico
++---------------------------------------------------------------------------------------------+
+| WI-FI CHIP (CYW43439), Cortex-M3, about 505 KB of RAM, our program only                     |
+|                                                                                             |
+|  main loop                                                                                  |
+|  +----------------+ +-------------------------+ +-------------------+ +------------------+  |
+|  | sockets' state | | TLS: handshake, keys,   | | TCP, UDP, ARP,    | | Wi-Fi: search,   |  |
+|  | for the Pico,  | | records, certificates   | | DHCP, DNS, ping   | | join, keys,      |  |
+|  | keepalive      | |                         | | answered here     | | access point     |  |
+|  +----------------+ +-------------------------+ +-------------------+ +------------------+  |
+|  +----------------+                                                                         |
+|  | Bluetooth LE   |              ONE POOL of blocks with 1600 bytes                         |
+|  | host, pairing  |        received packets and data to send, for everybody                 |
+|  +----------------+                                                                         |
+|        |                                                                                    |
+|        |          interrupt, each 10 us: take frames, acknowledge, send, sleep (doze)       |
+|        |          ------------------------------------------------------------------------  |
+|        |          hardware: DMA into the blocks | AES on the way | checksums | radio        |
+|        |          ROM of the chip: radio functions, AES, SHA-1                              |
++--------|------------------------------------------------------------------------------------+
+         | rings in the chip's RAM                                     | one antenna: Wi-Fi has it
+         v                                                             | while its receiver is on,
++--------------------------------+                                     | Bluetooth the rest of the time
+| Bluetooth processor, same chip |-------------------------------------+
+| (the vendor's controller)      |
++--------------------------------+
 ```
 
 | part | where | files |
@@ -47,6 +78,7 @@ It is one program for one chip, not a set of layers for reuse: what makes it sma
 | frames: receive, acknowledge, send, repeat | chip, interrupt | `firmware/radio/wmac.c`, `firmware/radio` |
 | DMA for received frames, AES of the MAC | chip | `firmware/radio/cyw_rx.c`, `firmware/radio/cyw_ccmp.c` |
 | search, join, come back, keys | chip, main loop | `firmware/wifi/join.c`, `wpa.c`, `ccmp.c`, `tkip.c` |
+| WPA3: proof of the password, protected management frames | chip, main loop, the curve beside it | `firmware/wifi/sae_join.c`, `sae.c`, `protect.c`, `query.c` |
 | our own access point, with `CYW_NET_AP` | chip, main loop | `firmware/wifi/ap.c`, `wpa_ap.c`; `firmware/radio/queue.c` for stations that sleep; its DHCP and DNS servers in `addons/ap` |
 | between frames and TCP/IP | chip | `firmware/wifi/link.c` |
 | ARP, IP, ping, UDP, TCP, DHCP, DNS, the pool | chip, main loop | `firmware/ip` |
@@ -63,8 +95,8 @@ ROM of the chip, whose functions for radio, AES and SHA-1 we call, and the vendo
 
 1. The Pico switches the chip on, writes the program over the bus into its RAM and starts the CPU (`pico/bus/cyw_host.c`).
 2. `radio_start()` starts radio, DMA and the interrupt. The address is made of the board's ID.
-3. The Pico passes the name and the key of the network. From here on the chip is alone: it searches channels 1 to 13 by listening
-   only, joins the strongest access point of that name, makes the keys, asks DHCP for an address, and comes back into the
+3. The Pico passes the name and the password of the network. From here on the chip is alone: it searches channels 1 to 13 by listening
+   only, joins the strongest access point of that name, one with WPA3 before all others, makes the keys, asks DHCP for an address, and comes back into the
    network after a loss. The Pico only reads what became of it.
 
 ## Two levels
@@ -92,6 +124,11 @@ do not look whether others have reserved the channel (the standard asks for that
 [net-without-firmware.md](net-without-firmware.md#reservations-of-others-are-not-why-our-frames-get-lost).
 
 They exchange only addresses of blocks in a queue, and counters with one writer each.
+
+**Long calculations** do not run in the main loop itself but beside it (`firmware/base/side.h`): a handshake of TLS, and the curve for WPA3. Each has a
+stack of its own. `side_go()` changes to it, and the calculation calls `side_pause()` after each multiplication on the curve, which changes back
+once 5 ms are over. So it needs no steps and no state machine, and the main loop never waits for longer than that. The price is the RAM of
+the stack. `side_go()` stops the chip if a calculation has used all of its stack, and `side_end()` erases it, as secrets were on it.
 
 ## Receiving
 
@@ -154,6 +191,18 @@ The access point may change the key for our frames at any time, with the same fo
   access point's random number itself: if it is another one, the keys are made from it, and they count only if its proof is right.
 - **Keys that do not fit.** If frames for us come for 5 s and none opens with the newest key, we join again. Beacons do not show this.
   A stranger in range can force it with two forged short frames 5 s apart. That gives him nothing new: one forged goodbye of the access point does it at once.
+
+## Another access point
+
+A network can have several access points with one name. Moving from one to another is not built yet, only what it stands on:
+
+- **One way to an access point.** `approach()` in `join.c` takes what a beacon said about one (`point_t`: address, channel, rates, interval,
+  clock, its offer of ciphers), tunes to it and authenticates, and `ask_to_join()` goes on when it has answered. The first join and every
+  later one go this way.
+- **Two sets of keys.** Everything that we have with one access point is in a set: in `wpa.c` the key of the network, the keys of the four
+  messages and their counters, in `ccmp.c` the keys of the frames with their numbers. There are two sets and one is in use
+  (`wpa_select()`, which also tells the MAC its keys). So another access point can be tried with the second set, and if it does not prove
+  the password, the first is as it was. The number that the MAC gives a key counts on over both sets.
 
 ## Sleep between beacons
 
@@ -353,25 +402,109 @@ The other way there is no signal: the interrupt each 10 us wakes the chip, and i
 | Wi-Fi, all that is sent, and received frames for us | MAC | no time of the CPU |
 | Wi-Fi, frames to everybody | CPU, AES of the ROM | 171 us for 88 bytes: 124 for ten blocks of AES, 18 for the bytes, and about 29 for the looks in between (measured) |
 | Wi-Fi, frames to everybody in mixed WPA/WPA2 networks | CPU, TKIP | only for reading |
-| keys of the network | CPU, SHA-1 and AES of the ROM | joining, and new group keys |
+| keys of the network | CPU, SHA-1, SHA-256 and AES of the ROM | joining, and new group keys |
+| Wi-Fi, management frames with WPA3 | CPU, AES of the ROM | the MAC knows only the nonce of data |
 | TLS | CPU | the AES of the MAC only works on frames |
 
 Received text of TLS is given to the program only when its tag was right.
 
+## WPA3
+
+WPA2 makes the key of the network from its name and password. Whoever records a join can try passwords at home, as fast as the computers allow. With
+WPA3 both sides first prove to each other that they know the password (SAE), and only then there is a key, a new one for each join. Who listens learns
+nothing that helps to try passwords, and who tries one needs the access point or the board for each try.
+
+| | where |
+|---|---|
+| which access point, and what comes when | `firmware/wifi/join.c` |
+| the frames of the handshake: tokens, repeats, no answer | `firmware/wifi/sae_join.c` |
+| its calculations beside the main loop, one at a time | `firmware/wifi/sae_work.c` |
+| the handshake: commit, confirm, the keys | `firmware/wifi/sae.c`. It knows no frames and no time, and serves both sides |
+| the password as a point of the curve, points and numbers | `firmware/wifi/sae_curve.c` |
+| the curve P-256 (group 19), the only one that every access point must have | micro-ecc, the same as for TLS: `firmware/crypto/ecc.c` |
+| the four messages about keys, as in WPA2, but with SHA-256 and AES-CMAC | `firmware/wifi/wpa.c`, `kdf.c`, `cmac.c` |
+| protected management frames to everybody, and the question whether a goodbye is true | `firmware/wifi/protect.c`, `query.c` |
+| SHA-256, AES | ROM |
+
+**Joining:** commit to the access point, commit back, confirm, confirm back, then the request to join and the four messages as with WPA2. An access point
+with much to do may ask for a token: the same commit goes out again with it. Without an answer for 1 s the message is repeated, three times at most.
+
+**What the access point of the vendor firmware does** (seen on a board), and what we do about it:
+
+| it | we |
+|---|---|
+| sends its confirm right behind its commit, and not again before we repeat ours | keep a confirm that comes while we calculate, and check it after ours went out |
+| refuses a station that can protect management frames but does not insist on it (status 45) | insist on it, when we join with WPA3 |
+| with WPA2 and WPA3 together does not take our encrypted goodbye. To the next commit it answers as if it was a join without SAE | give up this try at once, say goodbye without encryption, and search again. The join then takes 2 s more |
+| sends a new key for everybody with the version 3 in its message, where the standard says 0 for WPA3. Both mean AES-CMAC and the same key wrap | take both there, and answer with the same |
+
+**Which way:** if any access point of that name offers WPA3 in the search, only those are candidates, also if one with WPA2 is stronger. A network with both
+("transition mode") is joined with WPA3. Once we have been in a network with WPA3, no access point of that name is joined with WPA2
+until the chip starts again: else anybody could open one and record a proof to try passwords on at home. What stays open is the very first join
+when the real access point is not heard. The user can want WPA2: 64 hexadecimal digits in place of the password are its finished key and can be
+nothing else. We take WPA3 only with protected management frames and AES for everything, as the standard demands it. When a network is there
+but not in a way that we take, `cyw_net_join()` ends with `EOPNOTSUPP`.
+
+**Where the password is:** in `password` of `firmware/wifi/join.c`, in the RAM of the chip, as long as the board is in the network or wants to be: each new
+join needs it, and the chip comes back without the Pico. A copy for the calculation is in `sae_work.c`, with the point made of name and password. All of it
+is erased when the board leaves or joins another network, with the stack of the calculation after each join. The Pico keeps nothing, and the argument of the call is erased at once.
+Before, the chip had only the finished key of WPA2. That opens the network as well, but not others with the same password. For WPA2 the chip makes that
+key itself now, once, after the search (2.2 s in slices of 3 ms).
+
+**Protected management frames** (802.11w, always with WPA3): after the keys are there, a goodbye without protection is not believed.
+
+| | what we do |
+|---|---|
+| a goodbye without protection, for us | we ask the access point, encrypted, whether it still knows us (SA Query), each 0.2 s. An answer: all stays. None for 1 s: it is true, we search |
+| a beacon that says that the access point has just started, or frames that do not open for 5 s | the same question: anybody can send those, too |
+| a frame to everybody | its proof (BIP, AES-CMAC) has to fit, and its number has to be higher than all before. Else nothing happens |
+| encrypted, for us | opened in software, with a count of its own, as it may overtake data |
+| the access point asks us | we answer |
+| we leave | the goodbye is encrypted |
+| the access point says at a join "come back later" (status 30), as it believes that we are still there | we ask again after the time that it gives |
+
+**Two ways from the password to a point.** The access point says which it can, and the newer one is used if it can both:
+
+| | per password and network | per join |
+|---|---:|---:|
+| hash-to-element | 1192 multiplications modulo p | 2836 |
+| hunting-and-pecking | | 12011 |
+
+After that both are the same: three times a point by a number, 2836 multiplications each. Measured on a board by hash: 130 to 147 ms
+of the CPU before our commit and 101 to 107 ms before our confirm, in 20 to 28 slices of which the longest had 7 ms. Of the 3072 bytes of the second stack
+at least 1368 stayed free. By hunting it should be about 0.33 s in all. That is an estimate, not measured on a board yet.
+
+**What the time tells others.** With hunting-and-pecking the password decides which of its candidates is the first good one, and in
+early WPA3 devices the time showed it ("Dragonblood", 2019). Here:
+
+- All 40 candidates are always calculated, and the good one is chosen without a branch. Both candidates of hash-to-element, too. `tests/sae_native.py`
+  counts: the number of multiplications is the same for 200 passwords.
+- The square that is tested gets a random factor first, an inversion too, and the points for a multiplication begin with a random scale.
+- It is not free of all traces: the multiplier of a Cortex-M3 takes 3 to 5 cycles, depending on the numbers, and so do corrections after an addition. This is
+  well below 1 us in calculations of 50 ms and more, which are interrupted each 10 us by the radio and stop each 5 ms. We know of no way to
+  see it from outside, but have not proved that there is none. Somebody with a probe on the board is another matter, and could read the RAM as well.
+
+**What is refused:** numbers outside of 2 to the order, points that are not on the curve, a sum without a point, another group, a list of
+refused groups with ours in it (somebody has changed our commit), and a confirm that does not fit. A commit that is not allowed is ignored like our
+own one sent back to us: anybody can send it, and the right one may still come.
+
 ## Memory
 
 RAM of the chip for our program: about 505 KB, with a stack of 4 KB at the end. `tests/net` with 8 sockets,
-builds of 2027-01-01:
+builds of 2027-01-01, and of 2027-01-02 with our own firmware:
 
 | | program | free |
 |---|---:|---:|
 | vendor firmware, lwIP | 172 KB | about 20 KB |
 | vendor firmware, our TCP/IP | 47 KB | about 145 KB |
-| own firmware, lwIP | 217 KB | about 288 KB |
-| **own firmware, our TCP/IP** | **114 KB** | **about 391 KB** |
+| own firmware, lwIP | 246 KB | about 259 KB |
+| **own firmware, our TCP/IP** | **147 KB** | **about 358 KB** |
 
-The pool has 50 KB of the 114, and code and constants 38 KB. With TLS it is 218 KB (`tests/tls`): 88 KB for the pool of 56 blocks, 87 KB of
+The pool has 50 KB of the 147, and code and constants 61 KB. With TLS it is 246 KB (`tests/tls`): 88 KB for the pool of 56 blocks, 104 KB of
 code and constants.
+
+WPA3 is in every build of our firmware, and costs 15.3 KB of code and constants and 7.5 KB of variables (3 KB of them are the stack for the curve). With TLS,
+which has the curve and SHA-256 already, it is 9.1 KB and 7.5 KB. Both by the program of 2027-01-02 with and without it.
 
 AES-GCM has one key ready for use, in 508 bytes of RAM (`ready` in `firmware/tls/tls_record.c`): 256 for the table of GHASH and the rest for AES. They
 are there once for all connections, for the direction used last. The table is made from the key, so it cannot be in flash. Each change of the key
@@ -450,8 +583,9 @@ MCS 6 and 7 stay poor: 37 and 23 from a, 0 and 13 from b. Why none of the 50 arr
 TCP on board c, old and new firmware in turns, 1 MB: the first run with the old one had 597 to 857 KB/s, all later ones 325 to 465 (new) and
 340 to 413 (old). So the channel changed, and no difference between the two shows.
 
-The same settings differ by 20 from run to run, so this says "as good as", not "better". From a to b, set to 14 and 10 dBm, ours arrives within 2 dB of the
-vendor's as well, and the chip's own reading is within 1 dB of what it was told. Nobody has measured the power in dBm with an instrument.
+The same settings differ by 20 from run to run, so this says "as good as", not "better". The strength from a to b, at 24 to 54 Mb/s: within 1 dB of the vendor's at full power,
+within 2 at 14 and 10 dBm but for one row with 4 (36 Mb/s at 10 dBm). At 1 Mb/s ours was 4 to 6 dB stronger there, and from c to a only 1 dB; why is not known.
+From c to a the others differ by up to 4 dB in both directions. Here the chip's own reading is within 1 dB of what it was told. Nobody has measured the power in dBm with an instrument.
 
 **Left out: the predistortion of the amplifier**, which the vendor firmware uses. With ours it made frames of 24 Mb/s and more unreadable and the
 loop restless, up to a reading of 21.9 dBm. Why is not known, and without it ours is as good.
@@ -492,9 +626,9 @@ loop restless, up to a reading of 21.9 dBm. Why is not known, and without it our
 | | choice of the rate | tried, no gain, not built in: 24 Mb/s stays, see [the numbers](net-without-firmware.md#a-choice-of-the-rate-that-was-not-worth-it) |
 | | 802.11n | studied, [80211n.md](80211n.md). Board: single frames go both ways, MCS 0 to 4 with few losses, MCS 5 to 7 with many. Aggregates: the MAC makes them and finds the parts, but only the first part arrives right; the Block Ack is in time |
 | | sleep between beacons | board, two of them, in turns with the same program that never sleeps: receiver off for 76 to 89 % of the time at home without traffic, for 69 to 77 % with one ping each second. All pings came back, after 87 to 99 ms on average and not 11 to 17. Broadcasts heard: 57 to 60 of 60, and 56 to 58 without sleep (4 runs each). What it saves in mW is not measured yet |
-| | transmit power, I/Q correction | two boards, `firmware/radio/cyw_power.c`: as strong and as clean as the vendor firmware, see [above](#transmit-power-and-calibration) |
+| | transmit power, I/Q correction | three boards, `firmware/radio/cyw_power.c`: as strong and as clean as the vendor firmware, see [above](#transmit-power-and-calibration) |
 | | calibration with the temperature | board: made to do it each second instead of at 20 degrees, 27 times in transfers of 7 MB, without an error. A real change of 20 degrees was not tried; the transfers went from 30 to 42 degrees |
-| joining | WPA2, mixed WPA/WPA2, in the chip, coming back | board: after 2 and 12 s without the access point, and the Pico did nothing |
+| joining | WPA2, WPA3, mixed WPA/WPA2, in the chip, coming back | board: after 2 and 12 s without the access point, and the Pico did nothing |
 | | new keys for the frames to everybody, and for ours | board: 44 and 27 new keys, one each second, all answered |
 | | the last of the four messages got lost | PC (`tests/virtual_native.py`): the access point has no keys then, and repeats the third without encryption. We answer it the same way, and install nothing again. Only until the first frame with the new key |
 | | an access point that starts again | PC (there, too): its clock goes back, also if the last beacon was the one of the search |
@@ -502,7 +636,8 @@ loop restless, up to a reading of 21.9 dBm. Why is not known, and without it our
 | | new keys for ours while we send at full speed | board: in 10 of 10 runs of `pair` in `tests/rekey.py`, 526 new keys, the data went on and we never had to join again. Before, 6 of 6 failed. In the 2 that recorded the numbers the access point had begun with the old ones, and 2 more runs showed this for 4 of 108 keys. An answer that waits for the queue, and joining again when the keys do not fit: PC (`tests/join_native.py`, `tests/virtual_native.py`) |
 | | a network that is silent | PC (there, too): we leave after 5 s without a beacon and without a good packet. Before, beacons alone counted: if they did not come, all stood still for 4 to 8 s, and up to 10 s for TCP |
 | main loop | a round should be short | board: at most 2 to 6 ms in all runs without TLS, up to 190 ms before. The CPU had waited in the interrupt for each frame. With TLS only measured without this change: up to 270 ms in 12 transfers and handshakes. The two over 100 ms, 205 and 270 ms, were spent in `link_round()`, which goes on until no received frame is left, and not in TLS. A handshake alone makes rounds of up to 71 ms |
-| | WPA3, open networks, roaming | missing |
+| | WPA3, both ways to the point, tokens, lost frames, protected management frames, no step down to WPA2 | PC: against an access point in Python that shares no code with ours (`tests/virtual_native.py`), on a [virtual board](tests.md#virtual-boards), and 300,000 random frames with a sanitizer (`tests/join_native.py`). Board, against the access point of the vendor firmware: WPA3 only 4 of 4 joins in 2.4 to 2.9 s, WPA2 and WPA3 4 of 4 in 2.5 to 4.5 s, each time with WPA3 and with TCP after it; a wrong password and a finished key are refused. 10 new keys for everybody and 10 for the two of us, none without an answer, 8 transfers of 1 MB at 343 to 570 KB/s, and back 2 to 3 s after the access point started again. By hunting only on a PC, and no other access point than that one was tried |
+| | open networks, roaming | missing |
 | pool | received packets and data to send | board: all blocks came back. Never without a free one |
 | | TLS records of 16 KB | PC: random tests. Board: one connection, and two at once with 300 KB each way. Three or more at once: PC only |
 | TCP/IP | TCP, UDP, DHCP, DNS, ping | board: all with the pool, DNS before it. 1 MB at 240 to 590 KB/s from the board and 57 to 904 to it, in 36 transfers with three boards; most of those to it above 400. Open: the slow ones to it, 5 of the 18 took below 300, see [Next](#next-from-the-bottom-up). Before the receiver took all frames it was 195 to 410 each way, and 190 to 290 with lwIP in one run. PC ([virtual board](tests.md#virtual-boards)): a DHCP lease of 60 s is renewed at half of its time, 100 s of transfers. Before, each lease below 120 s ran out and was asked for again from the start |
@@ -596,6 +731,12 @@ it. Wanted:
   an interval that keeps the chip's clock within a stated error, and not more often: each question wakes the radio.
 - **The clock between answers.** The chip's own, which goes on while the radio sleeps. Measure its drift, and say how good the time is.
 
+### To do: sending a ping
+
+The chip answers pings by itself. A program cannot send one. Wanted: a call that pings a host and gives the time until the answer,
+or says that none came. The chip has the parts: it builds and reads these packets already. All in the chip, with the time measured
+there, so that the bus and the Pico's wake-up are not in the number.
+
 ### Goals for later: TLS 1.3 and what builds on it
 
 Only after the steps above. Of TLS 1.3 there is a study and a handshake on the PC, [tls13.md](tls13.md), in no program for the chip yet. In the
@@ -617,11 +758,18 @@ OpenSSL, and random damaged input before it is used.
 
 | | why |
 |---|---|
+| WPA3 is in every build, so each needs micro-ecc | a network with only WPA3 would else be a surprise in the field. The curve is the same one as for TLS |
+| the chip gets the password, not a finished key | the proof of WPA3 is made of the password for each join, and the chip comes back into the network alone |
+| management frames are encrypted by the CPU | they are rare, and their nonce is not the one that the MAC makes for data |
 | own TCP/IP, not lwIP | windows that come from one pool, no list of segments, less than half of the code |
 | one pool, not one for each direction | what is free helps whoever needs it. Shares prevent that one blocks the other |
 | blocks of 1600 bytes | one frame each. 2048 would only waste room, 4096 more than half |
 | the chip keeps data until it is acknowledged | it cannot read the RAM of the Pico, and a busy program must not stop repeats |
 | TLS in the chip, HTTP and MQTT on the Pico | keys and checks belong where the data is. The place of HTTP and MQTT is to be compared once this is stable |
+| certificates are checked on the Pico, the handshake and the keys stay in the chip (decided 2027-01-02, being built) | a program must be able to decide about a server itself: its own certificates, a self-signed server, a pin, a list of refused keys. So the question has to go to the Pico anyway, and a second check in the chip would be the same work twice. Certificates are public, so nothing secret leaves the chip. The roots then lie in the Pico's flash, where they can be changed without new firmware. The program sets a callback; without one, a default of ours does what the chip did, with the same roots |
+| one TLS of our own, without BearSSL (decided 2027-01-02, being built) | TLS 1.3 needs a handshake of our own, as BearSSL has none. Two implementations next to each other would do the same things twice: records, key derivation, hashes, the check of certificates. So one handshake speaks 1.3 and 1.2, with one record layer and one set of hashes, and DTLS uses the same. The maths of ciphers and curves stays published constant-time code; the protocol is ours |
+| the vendor firmware is a yardstick only (2027-01-02) | the goal is our own firmware. Work on builds with the vendor firmware brought nothing for it. It is compared against, and it is the other side in tests |
+| the radio does what the vendor firmware does: its power for each rate, channel and country, probe requests when it searches (2027-01-02) | limits of our own below that had no reason, and cost 8 to 11 dB of signal and slow searches. The vendor's tables are lists of facts and are checked in as a header |
 | a look each 10 us, no microcode of our own | works, and was quick to build. It costs CPU time and sleep, see "Later" |
 | the MAC gets what needs microseconds or is the same for each frame, the CPU keeps what is a decision | the MAC encrypts all frames and decrypts those for us. Planned as an experiment: a program of a few instructions in the PSM that wakes the CPU for a frame. Retries, ping and TCP stay with the CPU. See [stock-gaps.md](stock-gaps.md) |
 | the standard headers stay | `stdint.h`, `stdbool.h` and `stddef.h` contain no code. Of the C library about 1 KB is in the program (measured: `strcmp()`, `memmove()`, `memcmp()` and smaller ones), and `memcpy()`, `memset()`, `printf()` and the division of 64 bits (`firmware/base/div64.c`) are our own |

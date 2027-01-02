@@ -18,7 +18,7 @@ brcmsmac, **names** = only strings in the firmware, which prove little, **guess*
 | 5a | [48 and 54 Mb/s without losses](#5-80211n-with-aggregation) | **the sender is done** | it lacked the I/Q correction (measured). What is left is to use these rates. Half the time on air of 24 Mb/s, for old and new rates alike, so it comes before aggregation |
 | 5b | [802.11n with aggregation](#5-80211n-with-aggregation) | after 5a | another fifth to a quarter less time on air for bulk (calculated), much more for small packets |
 | 6 | Sleep with the clocks off | after 2 | saves more, but only 2 shows if it is worth it |
-| 7 | [Protected management frames, open networks, WPA3](#7-security-of-joining) | later | needed for networks with only WPA3, saves nothing |
+| 7 | [Protected management frames, WPA3](#7-security-of-joining) | **done** | open networks are still missing |
 | 8 | [Choice of the rate](#8-choice-of-the-rate) | later, at the edge of the range | tried near the access point, no gain (measured) |
 | 9 | [Roaming](#9-roaming) | later | only for devices that move, and it wants 2 first |
 | 10 | [Bluetooth next to Wi-Fi](#10-bluetooth-next-to-wi-fi) | **done** the easy way: Bluetooth has the antenna while Wi-Fi sleeps | giving way during transfers needs the signals between the radios |
@@ -242,14 +242,11 @@ On chip-sockets-11n; only the relation to the rest here.
 
 ## 7. Security of joining
 
-- **Stock** joins open networks, WPA2 and WPA3, with protected management frames (PMF). Read in its code only: on chip-sockets-wpa3 the joining with WPA3 is
-  written for the vendor firmware, but has not run on a board yet.
-- **We** (`fits()` in `join.c`): only WPA2 with a password and AES, and refuse networks that insist on PMF.
-- **Cost**: networks with only WPA3 stay closed. And anybody near can throw us out with a forged goodbye. No cost in air time.
-- **Takes**: PMF: AES-CMAC and keys by SHA-256 (the ROM has SHA-256 and AES), SA Query. WPA3: on top SAE on P-256 in constant time and in slices. `micro-ecc` and the slices of `firmware/crypto` are there for
-  TLS; whether they fit is open. Open networks: no keys, but frames without encryption must then be let in, and only there.
-- **Recommendation**: later, in the order PMF, WPA3. Open networks last or never: each exception from "never without encryption" is a risk.
-- **Experiment**: PMF on a PC in `tests/wpa_native.py`, then one access point of ours with PMF required.
+- **Stock** joins open networks, WPA2 and WPA3, with protected management frames (PMF). Read in its code.
+- **We** join WPA2 and WPA3, the latter always with PMF: see [own-firmware.md](own-firmware.md#wpa3). With WPA2 there is no PMF: a network that insists on it
+  there stays closed, and anybody near can throw us out of one with a forged goodbye.
+- **Open networks** are missing. No keys, but frames without encryption must then be let in, and only there.
+- **Recommendation**: open networks last or never: each exception from "never without encryption" is a risk.
 
 ## 8. Choice of the rate
 
