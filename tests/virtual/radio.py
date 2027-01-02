@@ -7,6 +7,7 @@ HEADER = struct.Struct("<IBBbBQIHBB6s")  # air_t
 BUFFER, MOST = 1 << 20, 1552
 FAULTS = {"cut": 1, "damaged": 2, "no_dma": 3, "shifted": 4, "headless": 5, "shrinks": 6}  # of air_t
 AGAIN, HIDDEN, TRIES, DBM, MBIT, MBIT_SLOW = 8, 0x40, 7, -40, 24, 6
+RTS, CTS, STRANGER = 0xb4, 0xc4, bytes.fromhex("020000000099")
 NUMBER_END = 32  # of the packet number in a frame
 
 
@@ -169,6 +170,10 @@ class Air:
         ours = a.access_point.on and b.channel == a.access_point.channel and (group or to == a.access_point.address)
         a.count["from boards"] += 1
         a.count["from boards again"] += bool(frame[1] & AGAIN)
+        if frame[0] == CTS:
+            a.count["CTS"] += 1
+            a.count["CTS, longest us"] = max(a.count["CTS, longest us"], frame[2] | frame[3] << 8)
+            return
         taken = ours and not a.trouble.hits("lost_from", b.address)
         if not group:
             a.put(b, ANSWER, number=number, acknowledged=taken and not a.trouble.hits("unheard_from", b.address))
@@ -189,6 +194,18 @@ class Air:
             if b.channel == a.access_point.channel and not a.trouble.hits("lost_to", b.address):
                 a.number += 1
                 a.put(b, FRAME, frame, a.number)
+
+    def ask(a, b, us, more=0, hidden=0, stranger=0):
+        """RTS, also such as no access point sends: with more bytes, as if it were encrypted, from somebody else"""
+        a.number += 1
+        sender = STRANGER if stranger else a.access_point.address
+        a.put(b, FRAME, struct.pack("<BBH", RTS, HIDDEN * hidden, us) + b.address + sender + bytes(more), a.number)
+
+    def junk(a, b):
+        """A packet for a board without encryption, so it is from nobody it knows"""
+        a.number += 1
+        sender = a.access_point.address
+        a.put(b, FRAME, bytes([8, 2, 44, 0]) + b.address + sender + sender + struct.pack("<H", a.number % 4096 << 4) + bytes(40), a.number)
 
     def next(a, b):
         while b.waits is None and b.frames:

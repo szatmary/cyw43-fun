@@ -5,8 +5,8 @@
 #include "wpa.h"
 
 enum { HEAD = 24, SNAP = 6, CHANNELS = 13 };
-enum { BEACON = 0x80, AUTH = 0xb0, ASK = 0x00, ASKED = 0x10, BYE = 0xa0, OUT = 0xc0, DATA = 0x08 };
-enum { TO_NET = 1, FROM_NET = 2, MORE = 4, HIDDEN = 0x40 };  // in the second byte of a frame
+enum { BEACON = 0x80, AUTH = 0xb0, ASK = 0x00, ASKED = 0x10, BYE = 0xa0, OUT = 0xc0, DATA = 0x08, EMPTY = 0x48 };
+enum { TO_NET = 1, FROM_NET = 2, MORE = 4, FOLLOWS = 0x20, HIDDEN = 0x40 };  // in the second byte of a frame
 enum { NAME = 0, RATES = 1, CHANNEL = 3, RSN = 48, MORE_RATES = 50 };  // parts of a beacon
 
 static const uint8_t none[6], snap[SNAP] = {0xaa, 0xaa, 3};
@@ -30,6 +30,10 @@ static char name[33];
 static uint8_t me[6], home[6];  // home: the address of the access point
 static bool told;               // that the network is there, but not for us
 static uint32_t looked;         // when the last channel was set, us
+enum { QUIET_US = 100000 };     // without a packet for so long, then we sleep between the beacons
+static uint32_t traffic;        // the last packet to or from us, or when we told that we sleep or are awake, us
+static uint32_t number;         // ours at the access point
+static uint32_t interval;       // of its beacons, in 1024 us
 
 static struct {  // to a message about keys. It waits until the queue has a place for it
     uint8_t content[SNAP + 2 + 256];
@@ -58,6 +62,7 @@ static uint8_t *frame(uint8_t type) {  // to the access point
 }
 
 void join_head(uint8_t *f, const uint8_t to[6]) {
+    traffic = radio_us();
     head(f, DATA, to);
 }
 
@@ -112,8 +117,9 @@ static void send_answer(void) {
     wpa_install();
     if (state == WAIT_KEYS) {
         go(UP);
-        last_packet = radio_us();
+        last_packet = traffic = radio_us();
         join_times++;
+        radio_doze(number, interval);
         printf("joined on channel %d, %d dBm\n", join_channel, join_dbm);
         join_link(true);
     }
@@ -194,8 +200,20 @@ static void beacon(const wmac_frame_t *m) {
         told = true;
     } else if (m->dbm > join_dbm) {
         join_dbm = m->dbm, join_channel = channel, basic = rates, last_clock = clock;
+        interval = m->data[HEAD + 8] | m->data[HEAD + 9] << 8;
         memcpy(home, m->data + 10, 6), memcpy(offer, security, 2 + security[1]);
     }
+}
+
+// The access point keeps what comes for us while we sleep, and its beacons say so. Each other frame of ours tells it that we are awake
+static void doze(void) {
+    doze_wish_t wish = radio_doze_wish();
+    if (wish == DOZE_NOTHING || (wish == DOZE_SLEEP && radio_us() - traffic < QUIET_US))
+        return;
+    uint8_t *f = frame(EMPTY);
+    f[1] = TO_NET | (wish == DOZE_SLEEP ? SLEEPS : 0);
+    radio_send(f, HEAD, true);
+    traffic = radio_us();
 }
 
 void join_step(void) {
@@ -225,7 +243,8 @@ void join_step(void) {
         printf("the network is gone: last beacon %u ms ago, last packet %u ms ago\n", (unsigned)(radio_us() - last_beacon) / 1000,
                (unsigned)(radio_us() - last_packet) / 1000);
         search();
-    }
+    } else if (state == UP)
+        doze();
 }
 
 // ---- receiving ---------------------------------------------------------------------------------
@@ -245,15 +264,20 @@ static void look_at_keys(bool fits_now) {
 
 static bool got_data(wmac_frame_t *m) {
     uint8_t *f = m->data, *p = f + HEAD;
-    bool hidden = f[1] & HIDDEN;
+    bool hidden = f[1] & HIDDEN, to_all = f[4] & 1;
     int n = m->bytes - HEAD;
     if ((f[1] & 3) != FROM_NET || f[1] & MORE || f[22] & 15)  // pieces of a frame are not put together
         return false;
     if (hidden)
         n = ccmp_open(f, m->bytes, m->opened), p += CCMP_HEAD;
-    if (hidden && n >= 0)
+    if (hidden && n >= 0) {  // only now it is known who sent it
         last_packet = radio_us();
-    bool to_all = f[4] & 1, content = n >= SNAP + 2 && !memcmp(p, snap, SNAP);
+        if (to_all)
+            radio_doze_group(f[1] & FOLLOWS);
+        else
+            traffic = last_packet;
+    }
+    bool content = n >= SNAP + 2 && !memcmp(p, snap, SNAP);
     if (content && p[6] == 0x88 && p[7] == 0x8e) {
         if (!to_all)
             about_keys(p + SNAP + 2, n - SNAP - 2, hidden);
@@ -277,7 +301,7 @@ bool join_frame(wmac_frame_t *m) {
             ask_to_join();
     } else if (f[0] == ASKED && state == WAIT_JOIN && m->bytes >= HEAD + 6) {
         if (!p[2] && !p[3])
-            go(WAIT_KEYS);
+            number = (p[4] | p[5] << 8) & 0x3fff, go(WAIT_KEYS);
         else
             printf("refused, status %d\n", p[2] | p[3] << 8);
     } else if ((f[0] == OUT || f[0] == BYE) && state > SEARCH && m->bytes >= HEAD + 2) {

@@ -2,7 +2,7 @@
 python tests/rates.py SENDER RECEIVER     both with tools/monitor. Needs the Python package cryptography, and these programs:
 
     python tools/chip_build.py --out build --radio PICO_SDK_PATH --include firmware/radio --header tests/ht_frames.h tests/ht.c
-    python tools/chip_build.py --out build --radio PICO_SDK_PATH --include firmware/radio --header firmware/radio/frame.h tests/rates.c firmware/radio/wmac.c
+    python tools/chip_build.py --out build --radio PICO_SDK_PATH --include firmware/radio --header firmware/radio/frame.h tests/rates.c firmware/radio/wmac.c firmware/radio/doze.c
 
 It uses the channel of our own access point, see tests/ht.py. Two things must hold: nothing with a wrong proof is given on, its
 checksum may be right or wrong, and of the good frames not more than MOST_LOST percent are thrown away. Each length up to 400 bytes

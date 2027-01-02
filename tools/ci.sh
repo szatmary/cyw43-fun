@@ -107,13 +107,15 @@ if [ "$(uname)" = Darwin ]; then
     --trouble cut=20 -- "$root/tests/net.py" PORT bulk
   python3 "$root/tests/virtual/air.py" --board "$board_of_pc" --trouble slow=100 -- "$root/tests/net.py" PORT bulk  # all at 6 Mb/s
   python3 "$root/tests/virtual/air.py" --board "$board_of_pc" -- "$root/tests/virtual/full_queue.py" PORT
+  python3 "$root/tests/virtual/air.py" --board "$board_of_pc" -- "$root/tests/virtual/stranger.py" PORT
   python3 "$root/tests/virtual/air.py" --board "$board_of_pc" -- "$root/tests/virtual/new_keys.py" PORT
   python3 "$root/tests/virtual/at_once.py" --board "$board_of_pc" --rounds 1 --end board
   python3 "$root/tests/virtual/last_words.py" --board "$board_of_pc"
 else
-  left_out "tests/net.py, tests/virtual/full_queue.py and new_keys.py with a virtual board" "tests/virtual/build.py needs a Mac"
+  left_out "tests/net.py, tests/virtual/full_queue.py, stranger.py and new_keys.py with a virtual board" "tests/virtual/build.py needs a Mac"
 fi
 python3 "$root/tests/join_native.py"
+python3 "$root/tests/doze_native.py"
 cmake -S "$root/examples" -B "$out/examples" -G Ninja -DPICO_BOARD=$board -DCYW_GUARD=1
 cmake --build "$out/examples" --target all bt_echo
 if wanted unicorn; then

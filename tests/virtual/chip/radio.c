@@ -13,6 +13,10 @@ int cyw_radio_tune(uint32_t mhz) {
     return CYW_OK;
 }
 
+void cyw_radio_receive(bool on) {
+    vb_mac_receive(on);
+}
+
 void cyw_radio_power(int dbm) {
     power = dbm;
 }

@@ -127,6 +127,18 @@ bool radio_send(uint8_t *f, uint32_t bytes, bool fast) {  // false = the queue i
     return mac_send(f, bytes, fast);
 }
 
+void radio_doze(uint32_t number, uint32_t interval) {
+    mac_doze(number, interval);
+}
+
+void radio_doze_group(bool more) {
+    mac_doze_group(more);
+}
+
+doze_wish_t radio_doze_wish(void) {
+    return mac_doze_wish();
+}
+
 // ---- For net.c or tight.c -----------------------------------------------------------------------
 
 static uint8_t out[WMAC_MOST] __attribute__((aligned(4)));

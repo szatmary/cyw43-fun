@@ -119,6 +119,7 @@ class AccessPoint:
         p.on, p.began, p.beacons = True, time.monotonic(), 0
         p.stations.clear()
         p.slot, p.group_key, p.group_number, p.old_group = 1, p.new_group_key(), 0, None
+        p.forged = iter(())  # beacons of somebody else, see forge()
         p.kept = []  # packets to everybody, while one sleeps: they go out behind a beacon
         p.beacon()
 
@@ -146,9 +147,9 @@ class AccessPoint:
         """Late, if the trouble says so"""
         p.loop.call_later(p.air.trouble.late_ms / 1000, p.manage, kind, to, body)
 
-    def about(p):
+    def about(p, interval=INTERVAL):
         """What beacons and answers to a probe have"""
-        return struct.pack("<QHH", p.clock(), INTERVAL, 0x0411) + element(NAME, p.name) \
+        return struct.pack("<QHH", p.clock(), interval, 0x0411) + element(NAME, p.name) \
             + element(RATES, bytes([0x82, 0x84, 0x8b, 0x96, 12, 18, 24, 36])) + element(CHANNEL, bytes([p.channel]))
 
     def more(p):
@@ -157,12 +158,19 @@ class AccessPoint:
     def beacon(p):
         p.beacons += 1
         p.beacon_timer = p.loop.call_later(max(0, p.began + p.beacons * INTERVAL * TU - time.monotonic()), p.beacon)
+        for early, make in p.forged:
+            p.loop.call_at(p.beacon_timer.when() - early, lambda: p.air.send_all(make()))
+            break
         if p.air.trouble.hits("no_beacon"):
             return
         p.air.send_all(p.head(BEACON, ALL) + p.about() + p.waiting() + p.more())
         kept, p.kept = p.kept, []
         for packet in kept:
             p.to_all_now(*packet)
+
+    def forge(p, times, early_ms, interval=INTERVAL):
+        """So long before each of the next beacons comes one of somebody else, for whom nothing ever waits"""
+        p.forged = iter([(early_ms / 1000, lambda: p.head(BEACON, ALL) + p.about(interval) + element(WAITING, bytes(4)) + p.more())] * times)
 
     def waiting(p):
         """For which sleeping stations it has something (9.4.2.5)"""

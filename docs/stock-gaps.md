@@ -12,7 +12,7 @@ brcmsmac, **names** = only strings in the firmware, which prove little, **guess*
 | | what | now? | why there |
 |---|---|---|---|
 | 1 | [Rules of the air](#1-rules-of-the-air): the time we reserve, the time others reserve, the rate of our answers | **now** | 16 to 30 % of our data frames go out again (measured), we ignore reservations, and it is a few lines |
-| 2 | [Sleep between beacons](#2-sleep-between-beacons), first with the clocks on | **now** | the largest saving of all, and it needs no PSM program |
+| 2 | [Sleep between beacons](#2-sleep-between-beacons), first with the clocks on | **done**, with the clocks on | the largest saving of all, and it needs no PSM program |
 | 3 | [Calibration with the temperature](#3-calibration-with-the-temperature) | **now** | small, and without it nobody knows what happens after hours |
 | 4 | [PSM wakes the CPU for a frame](#4-acknowledgement-in-the-psm), then the acknowledgement in the PSM | experiment now, the rest after 2 | helps only while data flows. The experiment is small and answers an open question |
 | 5a | [48 and 54 Mb/s without losses](#5-80211n-with-aggregation) | **in work** | our sender loses more of them than the vendor's, our receiver is good (measured). Half the time on air of 24 Mb/s, for old and new rates alike, so it comes before aggregation |
@@ -96,8 +96,12 @@ not count, but `hear()` leaves the frames of others before their checksum. The P
 - It wakes 300 us before the time, or 2400 us, chosen by a value of the chip (code, 0x84D3C8). Which one holds here is not known.
 - Price: about 1 of 10 broadcasts got lost (measured, [api.md](api.md)).
 
-**We.** Never sleep. `look()` runs each 10 us, the receiver is always on, `join.c` does not read the list of waiting packets (TIM) in the beacon. The CPU
-stops in `cyw_loop()` until the next look, so for less than 10 us.
+**We.** The first of the two steps below is done: the receiver sleeps between beacons, see [own-firmware.md](own-firmware.md). The clocks stay on, and `look()` runs
+each 10 us. What follows was written before.
+
+Measured for it, 300 beacons each, the receiver on so long before the time at which they usually come: with 0.1 ms 215 were heard, with 0.3 ms 299, with
+1 ms 297, always on 295 and 291. Switching it on takes 73 cycles, and no calibration was needed. This access point announces broadcasts after 30 to 44 % of its
+beacons, and each is a DTIM beacon. Staying on for them doubles the time awake, from 4 to 10 %: likely one reason why the vendor firmware is awake so much.
 
 **Cost.** Measured 2027-01-01 with a USB meter that somebody read by eye, a whole Pico W with `tests/net`, joined at home and idle, our TCP/IP
 in each:

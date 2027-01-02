@@ -107,6 +107,18 @@ static void check_number(const uint8_t *f) {
     used[i].last = n;
 }
 
+void radio_doze(uint32_t number, uint32_t interval) {
+    (void)number, (void)interval;
+}
+
+void radio_doze_group(bool more) {
+    (void)more;
+}
+
+doze_wish_t radio_doze_wish(void) {
+    return DOZE_NOTHING;
+}
+
 static void fly(const uint8_t *f, uint32_t bytes);
 
 static bool full;  // the queue of the radio
