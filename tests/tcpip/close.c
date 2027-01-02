@@ -37,6 +37,11 @@ bool tls_goodbye(net_tls_t *l, tip_socket_t *s) { return tip_insert(s, (uint8_t[
 bool clock_set(uint32_t now) { return true; }
 bool key_round(void) { return false; }
 uint32_t cyw_stack_left(void) { return 0; }
+void *cyw_rest(uint32_t *bytes) {
+    static tip_block_t rest[32];
+    *bytes = sizeof rest;
+    return rest;
+}
 
 // ---- The link ------------------------------------------------------------------------------------
 

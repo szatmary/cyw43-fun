@@ -3,7 +3,7 @@
 #include "cyw_chip.h"
 #include "div64.h"
 
-extern uint32_t _sbss[], _ebss[], _etext[];
+extern uint32_t _sbss[], _ebss[], _etext[], _rest[];
 #ifdef CYW_WIFI
 #include "../vendor/firmware.h"
 #ifndef CYW_STACK
@@ -380,6 +380,12 @@ static void main_loop(void) {
 }
 
 #ifndef CYW_WIFI
+static void watch_stack(uint32_t bottom) {
+    DWT_WATCH(1)[0] = (bottom + 511) & ~255u;  // a write to the last bytes of the stack
+    DWT_WATCH(1)[1] = 8;
+    DWT_WATCH(1)[2] = 6;
+}
+
 __attribute__((noreturn)) static void start(void) {
 #ifdef CYW_BT
     // Interrupts stay on, though none is enabled: with "cpsid i" the bus stops answering others.
@@ -402,9 +408,7 @@ __attribute__((noreturn)) static void start(void) {
     DWT_WATCH(0)[0] = 0;  // any access to 0 to 0x7f
     DWT_WATCH(0)[1] = 7;
     DWT_WATCH(0)[2] = 7;
-    DWT_WATCH(1)[0] = (STACK_BOTTOM + 511) & ~255u;  // a write to the last bytes of the stack
-    DWT_WATCH(1)[1] = 8;
-    DWT_WATCH(1)[2] = 6;
+    watch_stack(STACK_BOTTOM);
     __asm volatile("cpsie i");
     times[0].ticks = TICKS();
     cyw_setup();
@@ -420,11 +424,19 @@ __attribute__((noreturn)) static void start(void) {
 #if !defined CYW_WIFI && !defined CYW_BT
 #define SURE (CYW_RAM_TOP - 4096)  // as in chip.ld
 
+void *cyw_rest(uint32_t *bytes) {
+    *bytes = SURE - (uint32_t)_rest;
+    watch_stack(SURE);
+    return _rest;
+}
+
 void cyw_stack_mark(void) {
     uint32_t sp;
     __asm volatile("mov %0, sp" : "=r"(sp));
+    DWT_WATCH(1)[2] = 0;  // these writes are not the stack
     for (volatile uint32_t *p = (uint32_t *)SURE; (uint32_t)p < sp - 256; p++)
         *p = UNUSED;
+    DWT_WATCH(1)[2] = 6;
 }
 
 uint32_t cyw_stack_left(void) {

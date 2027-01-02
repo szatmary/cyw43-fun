@@ -289,6 +289,10 @@ bool cyw_wifi_send_packet(const void *frame, uint32_t bytes);
 uint32_t cyw_stack_left(void);
 #ifndef CYW_WIFI
 void cyw_stack_mark(void);
+// All memory between the variables and these 4 KB, for a program that can use any amount: not zeroed, and the stack gets no more than
+// the 4 KB then. A variable with CYW_REST is at its start: if there is no room for that one, the program cannot be linked
+#define CYW_REST __attribute__((used, section(".rest")))
+void *cyw_rest(uint32_t *bytes);
 #endif
 #endif
 

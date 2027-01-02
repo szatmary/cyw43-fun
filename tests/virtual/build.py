@@ -101,8 +101,6 @@ def build(out, options, tests_tls, sanitize):
     tls, mqtt = ("CYW_NET_" + n in known for n in ("TLS", "MQTT"))
     define = ["-D%s=%s" % x for x in known.items()]
     define_chip = [*define, "-DTIP_SOCKETS=" + known["CYW_NET_SOCKETS"], "-DCYW_PRINTF_NO_FLOAT"]
-    if "CYW_NET_BLOCKS" in known:
-        define_chip.append("-DTIP_BLOCKS=" + known["CYW_NET_BLOCKS"])
     include = ["-I" + str(ROOT / d) for d in ("include", "pico/sockets", "firmware/wifi")]
     library = []
 

@@ -651,9 +651,31 @@ static bool used(uint32_t i) {
     return i < CYW_NET_SOCKETS && sides[i].owned;
 }
 
+#if TIP_LENT
+#ifndef CYW_NET_BLOCKS
+#define CYW_NET_BLOCKS 14
+#endif
+static void start_pool(void) {
+    static tip_block_t blocks[CYW_NET_BLOCKS];
+    tip_start(blocks, CYW_NET_BLOCKS);
+}
+#else
+#ifndef CYW_NET_BLOCKS
+#define CYW_NET_BLOCKS UINT32_MAX
+#endif
+// All memory that the program leaves, and CYW_NET_BLOCKS at most
+static void start_pool(void) {
+    static CYW_REST tip_block_t fewest[TIP_BLOCKS_LEAST];
+    uint32_t bytes;
+    tip_block_t *blocks = cyw_rest(&bytes);
+    tip_start(blocks, least(bytes / sizeof *blocks, CYW_NET_BLOCKS));
+}
+#endif
+_Static_assert(CYW_NET_BLOCKS >= TIP_BLOCKS_LEAST, "CYW_NET_BLOCKS: each socket needs its share, and there must be one more");
+
 CYW_CALL(void, begin, const net_setup_t *setup) {
     memcpy(secret, setup->seed, sizeof secret);
-    tip_start();
+    start_pool();
     memcpy(tip.nets[0].mac, setup->mac, 6);
     started = true;
 }
@@ -1028,6 +1050,9 @@ static void do_round(void) {
     health.tcp_timeouts = tip.timeouts;
     health.tcp_fast = tip.fast;
     health.no_room = tip.no_room;
+    health.blocks = tip.count;
+    health.blocks_free = tip.free;
+    health.blocks_least = tip.free_least;
     health.refused = tip.refused;
     health.no_send = no_send + tip.answers_lost;
 }

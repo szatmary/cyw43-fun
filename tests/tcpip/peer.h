@@ -102,7 +102,7 @@ static void begin_test(void) {
         tip_drop_request(p->request);
     MUST(!tip.held && !tip.out);
     uint32_t now = tip.now;
-    tip_start();
+    tip_start(pool, TIP_BLOCKS);
     tip.now = now + 1000;
     memcpy(tip.nets[0].mac, our_mac, 6);
     tip_address(0, US, MASK, GATEWAY);

@@ -10,10 +10,10 @@
 #include "tcpip.h"
 
 enum { STALE_MS = 1000, NO_BYTE_MS = 5000, RECORD_MS = 20000 };
-enum { ALL = (1 << TIP_PARTS) - 1, CUT = 1 << TIP_PARTS };  // in tip.used_parts
+enum { ALL = (1 << TIP_PARTS) - 1, PARTS_BYTES = TIP_PARTS * TIP_PART_BYTES };
 
-tip_block_t tip_blocks[TIP_BLOCKS];
-_Static_assert(sizeof(tip_block_t) == TIP_BLOCK_BYTES && sizeof(tip_out_t) <= TIP_PART_BYTES - TIP_PART, "");
+_Static_assert(sizeof(tip_block_t) == TIP_BLOCK_BYTES && PARTS_BYTES + sizeof(tip_cut_t) <= TIP_BLOCK_BYTES &&
+               sizeof(tip_out_t) <= TIP_PART_BYTES - TIP_PART, "");
 
 // How many more somebody with `have` may take, when `spare` are neither in use nor a part of a share
 static uint32_t more(int32_t have, int32_t share, int32_t spare) {
@@ -35,6 +35,7 @@ void *tip_block_take(void) {
     if (b) {
         tip.free_list = b->next;
         tip.free--;
+        tip.free_least = least(tip.free_least, tip.free);
         TIP_UNUSED(b, sizeof *b, false);
     }
     tip_unlock(was);
@@ -54,7 +55,7 @@ void tip_block_give(void *block) {
 
 void tip_give_back(void *packet) {
 #if TIP_LENT
-    if ((tip_block_t *)packet < tip_blocks || (tip_block_t *)packet >= tip_blocks + TIP_BLOCKS) {
+    if ((tip_block_t *)packet < tip.blocks || (tip_block_t *)packet >= tip.blocks + tip.count) {
         tip_packet_free(packet);
         return;
     }
@@ -140,7 +141,7 @@ static int32_t missing_parts(void) {
 
 // What is there without the radio's, those in use to send, and what is kept for records
 static int32_t there(void) {
-    return TIP_BLOCKS - TIP_RADIO - (int32_t)tip.out - for_records() - (TIP_LENT ? tip.copies : tip.answers_waiting);
+    return tip.count - TIP_RADIO - (int32_t)tip.out - for_records() - (TIP_LENT ? tip.copies : tip.answers_waiting);
 }
 
 // And without what these shares need
@@ -461,39 +462,47 @@ static tip_out_t *new_block(void) {
 }
 
 static tip_out_t *new_part(void) {
-    uint32_t i = 0, k = 0;
-    if (!tip.free_parts) {
-        tip_out_t *b = new_block();
+    if (!tip.cut) {
+        uint8_t *b = (uint8_t *)new_block();
         if (!b)
             return NULL;
+        tip.cut = (tip_cut_t *)(b + PARTS_BYTES);
+        *tip.cut = (tip_cut_t){0};
         tip.free_parts = TIP_PARTS;
-        i = (tip_block_t *)b - tip_blocks;
-        tip.used_parts[i] = CUT;
-        TIP_UNUSED(b, sizeof(tip_block_t), true);
-    } else
-        while (!(tip.used_parts[i] & CUT) || tip.used_parts[i] == (CUT | ALL))
-            i++;
-    while (tip.used_parts[i] >> k & 1)
+        TIP_UNUSED(b, PARTS_BYTES, true);
+    }
+    tip_cut_t *c = tip.cut;
+    uint32_t k = 0;
+    while (c->used >> k & 1)
         k++;
-    tip.used_parts[i] |= 1 << k;
+    c->used |= 1 << k;
     tip.free_parts--;
-    TIP_UNUSED(tip_blocks[i].bytes + k * TIP_PART_BYTES, TIP_PART_BYTES, false);
-    return (tip_out_t *)(tip_blocks[i].bytes + k * TIP_PART_BYTES);
+    if (c->used == ALL)
+        tip.cut = c->next;
+    uint8_t *part = (uint8_t *)c - PARTS_BYTES + k * TIP_PART_BYTES;
+    TIP_UNUSED(part, TIP_PART_BYTES, false);
+    return (tip_out_t *)part;
 }
 
 static void free_out(tip_out_t *b) {
-    uint32_t at = (uint8_t *)b - tip_blocks[0].bytes, i = at / TIP_BLOCK_BYTES;
+    uint32_t at = (uint8_t *)b - tip.blocks[0].bytes;
+    tip_block_t *block = &tip.blocks[at / TIP_BLOCK_BYTES];
     if (b->size == TIP_PART) {
-        tip.used_parts[i] &= ~(1 << at % TIP_BLOCK_BYTES / TIP_PART_BYTES);
+        tip_cut_t *c = (tip_cut_t *)(block->bytes + PARTS_BYTES), **in = &tip.cut;
+        if (c->used == ALL)
+            c->next = tip.cut, tip.cut = c;
+        c->used &= ~(1 << at % TIP_BLOCK_BYTES / TIP_PART_BYTES);
         TIP_UNUSED(b, TIP_PART_BYTES, true);
         tip.free_parts++;
-        if (tip.used_parts[i] & ALL)
+        if (c->used)
             return;
-        tip.used_parts[i] = 0;
+        while (*in != c)
+            in = &(*in)->next;
+        *in = c->next;
         tip.free_parts -= TIP_PARTS;
     }
     tip.out--;
-    tip_block_give(&tip_blocks[i]);
+    tip_block_give(block);
 }
 
 static uint32_t room_in(const tip_out_t *b) {
@@ -632,8 +641,10 @@ void tip_forget(tip_socket_t *s) {
     memset(s, 0, sizeof *s);
 }
 
-void tip_start(void) {
+void tip_start(tip_block_t *blocks, uint32_t count) {
     memset(&tip, 0, sizeof tip);
-    for (tip_block_t *b = tip_blocks; b < tip_blocks + TIP_BLOCKS; b++)
-        tip_block_give(b);
+    tip.blocks = blocks;
+    tip.count = tip.free_least = count;
+    while (count)  // the first ones are used first
+        tip_block_give(&blocks[--count]);
 }

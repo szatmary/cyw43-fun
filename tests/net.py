@@ -1395,7 +1395,11 @@ def unused(d, before):
 
 def memory(d, before=None):
     now = {k: int(v) for k, v in d.values("memory").items()}
+    r = d.call("pool")
+    now |= {"pool_" + k: int(v) for k, v in (w.split("=") for w in r.words)} if r.ok else {}
     if before:
+        if r.ok:
+            ok("all blocks are back", now["pool_free"] >= before["pool_free"] - 2, r.words)  # a frame may be there now
         lost = now["files"] - before["files"] if d.native else before["chip"] - now["chip"]
         ok("no memory is lost", lost <= (0 if d.native else 4000), lost, *("%s=%d" % i for i in now.items()))
         if not d.native:

@@ -23,6 +23,7 @@ LWIP = Path(os.environ.get("PICO_SDK_PATH", "")) / "lib/lwip/src"
 WORKERS = 3
 BIG = ["-DTIP_SOCKETS=16", "-DTIP_LENT=128", "-DTIP_WINDOW=44", "-DTIP_BLOCKS=170", "-DTIP_SENDING=128"]
 LENT = "-DTIP_LENT=16"  # as with the vendor firmware
+LEAST, ALL = "-DTIP_BLOCKS=TIP_BLOCKS_LEAST", "-DTIP_BLOCKS=276"  # the fewest blocks, and about as many as a board has
 
 
 def parallel(f, jobs):
@@ -56,6 +57,10 @@ def setUpModule():
         ("fuzz_lent", *ours, LENT, *sources, HERE / "fuzz.c"),
         ("pool", *ours, *sources, HERE / "pool.c"), ("pool_lent", *ours, LENT, *sources, HERE / "pool.c"),
         ("pool_records", *ours, "-DTIP_RECORD=13", *sources, HERE / "pool.c"),
+        ("states_all", *ours, ALL, "-DTIP_NETS=2", *sources, HERE / "states.c"),  # with the fewest its windows are too small
+        *((f"{name}_{end}", *ours, blocks, *more, *sources, HERE / f"{name.split('_')[0]}.c")
+          for end, blocks in (("least", LEAST), ("all", ALL))
+          for name, *more in (("fuzz",), ("pool",), ("pool_records", "-DTIP_RECORD=13"))),
         ("lent", *ours, LENT, *library, *sources, HERE / "tip_endpoint.c"),
         ("sim", *ours, HERE / "sim.c"), ("small", *ours, *library, *sources, HERE / "tip_endpoint.c"),
         ("big", *ours, *library, *BIG, *sources, HERE / "tip_endpoint.c"),
@@ -101,7 +106,7 @@ class TcpIp(unittest.TestCase):
             self.fail("%d of %d failed\n%s" % (len(bad), len(results), "\n".join(bad[:5])))
 
     def test_single_segments(self):
-        self.all_good([run("states"), run("states_lent")])
+        self.all_good([run(p) for p in ("states", "states_lent", "states_all")])
 
     def test_services(self):
         """DHCP and DNS"""
@@ -111,11 +116,12 @@ class TcpIp(unittest.TestCase):
         self.all_good([run("close")])
 
     def test_random_packets(self):
-        self.all_good(parallel(lambda seed: run("fuzz_lent" if seed % 2 else "fuzz", 1000000, seed), range(1, 7)))
+        self.all_good(parallel(lambda seed: run(("fuzz", "fuzz_lent", "fuzz_least", "fuzz_all")[seed % 4], 1000000, seed), range(1, 9)))
 
     def test_shared_memory(self):
         self.all_good(parallel(lambda c: run(c[0], 500000, c[1]),
-                               [(p, s) for p in ("pool", "pool_lent", "pool_records") for s in range(1, 21)]))
+                               [(p + end, s) for p, end in (("pool", ""), ("pool_lent", ""), ("pool_records", ""), ("pool", "_least"), ("pool", "_all"),
+                                                            ("pool_records", "_least"), ("pool_records", "_all")) for s in range(1, 13)]))
 
     def test_random_connections(self):
         r = random.Random(1)

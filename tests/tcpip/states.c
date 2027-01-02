@@ -1293,7 +1293,7 @@ static void blocks(void) {  // whole ones and parts, and a full datagram when ot
         while (tip_grant(&tip.sockets[i], i % 2 ? TIP_WHOLE : 1, &n))
             invariants();
     }
-    for (uint32_t i = 0; i < TIP_TO_RECEIVE; i++)
+    for (uint32_t i = 0; i < TO_RECEIVE; i++)
         send_segment(in(one->rcv_nxt, isn + 1, A, least(one->rcv_adv - one->rcv_nxt, 1460)));
     tip_socket_t *u = &tip.sockets[TIP_SOCKETS - 1];
     tip_forget(u);
@@ -1366,7 +1366,7 @@ static void udp(void) {
     SAME(one->rx->next->bytes, 1472);
     for (uint32_t i = 0; i < 100; i++)
         receive(f, datagram(f, NULL, THEM, US, 9, 700, 100));
-    SAME(one->held <= TIP_TO_RECEIVE, true);
+    SAME((uint32_t)one->held <= TO_RECEIVE, true);
     SAME(tip.no_room > 0, true);
 
     forget_sent();
@@ -1470,7 +1470,7 @@ static void small_datagrams(void) {  // share packets, and do not take those tha
     for (uint32_t k = 1; k < TIP_SOCKETS - 1; k++) {  // all others are full of large ones
         if (k > 1)
             tip_reserve(&tip.sockets[k], 0, 699 + k, true, false);
-        for (uint32_t i = 0; i < TIP_TO_RECEIVE; i++)
+        for (uint32_t i = 0; i < TO_RECEIVE; i++)
             receive(f, datagram(f, NULL, THEM, US, 9, 699 + k, 1472));
         SAME(tip.sockets[k].held >= TIP_SHARE_PACKETS, true);
     }

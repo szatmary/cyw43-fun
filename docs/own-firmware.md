@@ -193,8 +193,27 @@ block can be cut into three parts with 512 bytes for data.
 | always for the radio | 4 |
 | a share for each socket to receive, 2 each | 16 |
 | a share for each socket to send, one part each | 3 |
-| for everybody | 9 |
-| **all**, 50 KB (`CYW_NET_BLOCKS`) | **32** |
+| for everybody: all others | 253 |
+| **all**, 431 KB (`tests/net` with HTTP) | **276** |
+
+**The pool takes all RAM that the program leaves.** `cyw_rest()` gives the chip program everything between the end of its variables and the 4 KB of the stack, and
+`tip_start()` makes blocks of it. The number is counted at start and not chosen: 276 with sockets and HTTP, 233 with TLS
+(`tests/tls`). Whoever compiles in more gets fewer, without a setting to change. What follows from it:
+
+- Nothing else may have a size for a certain number of blocks. Received frames that wait for the main loop are a chain through the blocks themselves,
+  not a list of 64 places, and a block that is cut into parts has the bits for them in the 16 bytes at its end.
+- No block is zeroed at start, each only gets its link to the next. The image for the chip grew by about 100 bytes.
+- **The floor:** the shares, and 4 blocks with which one socket gets room for 4 KB or a whole datagram to send while the others take nothing. That is 27 blocks
+  with 8 sockets, and 43 with TLS; 46 and 64 with 16 sockets. If there is no room for them, the linker stops: "The chip has too little memory left for the
+  blocks of received and sent data. Switch something off." With one spare block and not 4, a datagram of 1291 bytes waited for ever
+  (virtual board), as it needs three parts while the last one is still open.
+- With a pool at the floor everything works, but slowly: on a board 94 to 178 KB/s from it, and 423 to 568 with all blocks. `CYW_NET_BLOCKS` sets
+  an upper limit, for tests of exactly that.
+- The stack has its 4 KB and no more now, as there is no free memory below it. The watchpoint that stops a program whose stack is full lies at the end of these 4 KB.
+- How much a socket may hold did not grow with it: its window is still at most 6 segments.
+
+The Pico can read how many blocks there are, how many are free, and the fewest that were free since the start: `blocks`, `blocks_free` and `blocks_least`
+in `net_health_t`. All of `tests/net.py` that we ran on a board left at least 209 of the 276 free.
 
 The shares are what makes one pool safe: acknowledgements always find a block, and no connection can stop another one, however slow
 its program reads. Of the rest, one socket may take three times what stays free. A promised TCP window is never taken back,
@@ -219,7 +238,7 @@ A ping is answered in the frame it came in, and takes neither a socket nor the P
 for up to 200 ms.
 
 **For TLS:** a received record of up to 16 KB waits in its packets until its tag has proved it. Its 13 blocks are
-reserved together or not at all, as two halves would wait for each other for ever. The default is then 56 blocks.
+reserved together or not at all, as two halves would wait for each other for ever.
 
 ## Between chip and Pico
 
@@ -282,7 +301,7 @@ Received text of TLS is given to the program only when its tag was right.
 ## Memory
 
 RAM of the chip for our program: about 505 KB, with a stack of 4 KB at the end. `tests/net` with 8 sockets,
-builds of 2027-01-01:
+builds of 2027-01-01, before the pool took all that is free:
 
 | | program | free |
 |---|---:|---:|
@@ -291,8 +310,8 @@ builds of 2027-01-01:
 | own firmware, lwIP | 217 KB | about 288 KB |
 | **own firmware, our TCP/IP** | **114 KB** | **about 391 KB** |
 
-The pool has 50 KB of the 114, and code and constants 38 KB. With TLS it is 218 KB (`tests/tls`): 88 KB for the pool of 56 blocks, 87 KB of
-code and constants.
+The pool had 50 KB of the 114, and code and constants 38 KB. With TLS it was 218 KB (`tests/tls`): 88 KB for a pool of 56 blocks, 87 KB of
+code and constants. Since 2027-01-02 [the pool](#the-pool) has what is free, too: 431 KB, or 364 KB with TLS.
 
 AES-GCM has one key ready for use, in 508 bytes of RAM (`ready` in `firmware/tls/tls_record.c`): 256 for the table of GHASH and the rest for AES. They
 are there once for all connections, for the direction used last. The table is made from the key, so it cannot be in flash. Each change of the key
@@ -383,8 +402,8 @@ firmware.
    - the vendor firmware with the same TCP is not clearly faster: 214, 367 and 147 KB/s on three boards, ours 246, 336 and 393 (medians of 16
      each, in turns), better in 7 of 12 rounds. On the third one the vendor firmware had 255 and ours 190
      about five hours earlier, so one board at one time proves nothing here;
-   - a window of 16 packets and not 6 helps: 291, 395 and 474 KB/s in the same runs, better in 11 of 12 rounds. Not built in, as 16 packets are
-     more than a third of the pool for one connection: first TLS and many clients have to be measured with it.
+   - a window of 16 packets and not 6 helps: 291, 395 and 474 KB/s in the same runs, better in 11 of 12 rounds. Not built in yet: that was with a pool of 32
+     blocks, and TLS and many clients have to be measured with it.
 5. Frames to us over 500 bytes that are not encrypted: the CPU cannot read them, and the MAC decrypts nothing there. We say "no answer" if the
    answer to our request to join is so long. At home it has 87 bytes, and the messages about keys 135 and 239 (7 times each). Those cannot be
    longer than about 390, as we take at most 256 bytes of keys. Our own access point (`addons/ap`, 5 times): 64, 135 and 229. Others

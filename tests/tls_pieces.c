@@ -318,7 +318,7 @@ static void complete_without_memory(void) {
 
 int main(int n, char **a) {
     state = strtoul(a[2], NULL, 0) * 2654435761u | 1;
-    tip_start();
+    tip_start(pool, TIP_BLOCKS);
 #if TIP_RECORD
     server_stops();
     program_closes();

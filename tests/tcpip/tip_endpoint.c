@@ -77,7 +77,7 @@ void tip_time_is(uint32_t seconds) {
 static void start(const host_t *h) {
     host = *h;
     random_state = h->seed;
-    tip_start();
+    tip_start(pool, TIP_BLOCKS);
     memcpy(tip.nets[0].mac, h->mac, 6);
     tip_address(0, h->ip, h->mask, h->gateway);
 }

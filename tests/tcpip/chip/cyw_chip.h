@@ -28,4 +28,6 @@ static inline uint32_t cyw_lock(void) { return 0; }
 static inline void cyw_unlock(uint32_t was) {}
 static inline void cyw_sleep(void) {}
 uint32_t cyw_stack_left(void);
+#define CYW_REST __attribute__((used))
+void *cyw_rest(uint32_t *bytes);
 static inline void cyw_timer(uint32_t us, void (*handler)(void)) {}

@@ -54,7 +54,8 @@ def setUpModule():
     both = [record, *objects[len(sealed):]]
     received = [*flags, *tight, ROOT / "tests/tls_pieces.c", firmware / "ip/pool.c"]
     for to, more in ((program, [main]), (words, objects[:len(sealed)]), (pieces / "short", received),
-                     (pieces / "long", ["-DTIP_RECORD=13", "-DTIP_BLOCKS=48", *received])):
+                     (pieces / "long", ["-DTIP_RECORD=13", "-DTIP_BLOCKS=48", *received]),
+                     (pieces / "least", ["-DTIP_RECORD=13", "-DTIP_BLOCKS=TIP_BLOCKS_LEAST", *received])):
         subprocess.run(["cc", "-fsanitize=address,undefined", *both, *more, "-o", to], check=True)
 
 
@@ -133,7 +134,7 @@ class Together(unittest.TestCase):
 
     def test_records_in_packets(self):
         """With CYW_NET_TIGHT: two connections, segments of any size, and records that somebody has changed"""
-        for name in "short", "long":  # up to 4096 bytes, and with memory for 16 KB
+        for name in "short", "long", "least":  # up to 4096 bytes, and with memory for 16 KB
             for seed in range(1, 9):
                 p = subprocess.run([pieces / name, "300", str(seed)], capture_output=True, text=True, timeout=60)
                 self.assertEqual(p.returncode, 0, "%s, seed %d: %s" % (name, seed, p.stderr))

@@ -13,6 +13,7 @@
 enum { FD = 0, TOTAL = 200000, PLACES = 0x70000 };  // PLACES: where the list is in the chip
 
 tip_t tip;
+static tip_block_t pool[TIP_BLOCKS_LEAST];
 net_fd_t net_fds[CYW_NET_SOCKETS];
 uint32_t cyw_net_chip_places = PLACES;
 tls_shake_t work;
@@ -62,7 +63,7 @@ static tls_reader_t peer;
 static uint32_t arrived;
 
 static void list(const uint8_t *from, uint32_t bytes) {
-    places.tx[listed++ % NET_TX_PLACES] = (uint32_t)(from - (uint8_t *)tip_blocks) | bytes << 19;
+    places.tx[listed++ % NET_TX_PLACES] = (uint32_t)(from - (uint8_t *)tip.blocks) | bytes << 19;
     tx_out += bytes;
 }
 
@@ -102,7 +103,7 @@ static void connected(bool gcm, uint32_t used) {  // used: bytes of the first bl
     }
     memset(&peer, 0, sizeof peer);
     tls_record_keys(&peer, &chip.writer, &e);
-    tip_start();
+    tip_start(pool, sizeof pool / sizeof *pool);
     s->state = TIP_OPEN;
     s->lent = true;
     memset(&places, 0, sizeof places);  // nobody has used this socket before
@@ -123,7 +124,7 @@ void cyw_read(uint32_t address, void *to, size_t bytes) {
 }
 
 void cyw_write(uint32_t address, const void *from, size_t bytes) {
-    uint8_t *to = (uint8_t *)tip_blocks + address;
+    uint8_t *to = (uint8_t *)tip.blocks + address;
     for (uint32_t n; bytes; to += n, from = (const uint8_t *)from + n, bytes -= n) {
         uint32_t skip = (uintptr_t)to & 3;
         uint8_t word[4];

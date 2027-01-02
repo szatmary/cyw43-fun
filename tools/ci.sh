@@ -101,6 +101,9 @@ unit virtual_native.py
 if [ "$(uname)" = Darwin ]; then
   board_of_pc=$(python3 "$root/tests/virtual/build.py" --out "$out/virtual")
   python3 "$root/tests/virtual/air.py" --board "$board_of_pc" -- "$root/tests/net.py" PORT tcp_client tcp_server bulk lengths many udp_ring poll dns
+  # the pool has as few blocks as it may have
+  python3 "$root/tests/virtual/air.py" --board "$(python3 "$root/tests/virtual/build.py" -DCYW_NET_BLOCKS=27 --out "$out/virtual_least")" \
+    -- "$root/tests/net.py" PORT pieces tcp_server bulk lengths many udp_ring cycles
   python3 "$root/tests/virtual/air.py" --board "$board_of_pc" --trouble ahead=5 -- "$root/tests/net.py" PORT bulk
   # frames that break off, and the board stops if the DMA writes where it must not
   python3 "$root/tests/virtual/air.py" --board "$(python3 "$root/tests/virtual/build.py" --sanitize --out "$out/virtual_sanitize")" \

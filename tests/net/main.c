@@ -276,6 +276,20 @@ static void do_memory(char **a, int n) {
                h.lwip_assert);
 }
 
+static void do_pool(char **a, int n) {  // its blocks, and how many were free when there were the fewest
+#ifdef CYW_NET_TIGHT
+    net_health_t h;
+    int e = cyw_net_chip_read_health(&h);
+    if (e)
+        chip_result(e);
+    else
+        ops_ok("blocks=%lu free=%lu least=%lu", h.blocks, h.blocks_free, h.blocks_least);
+#else
+    errno = EOPNOTSUPP;
+    ops_errno("");
+#endif
+}
+
 static void do_frames(char **a, int n) {  // since the start
     net_health_t h;
     int e = cyw_net_chip_read_health(&h);
@@ -396,6 +410,7 @@ const command_t platform_commands[] = {
     {"on_ready", 3, do_on_ready},
     {"frames", 0, do_frames},
     {"refused", 0, do_refused},
+    {"pool", 0, do_pool},
     {"loss", 1, do_loss},
     {"tell", 0, do_tell},
     {"restart", 0, do_restart},
