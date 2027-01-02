@@ -1188,7 +1188,7 @@ def unused(d, before):
     end = time.time() + 25
     while (now := d.room()[0]) < before and time.time() < end:
         time.sleep(0.5)
-    ok("all sockets are back", now == before, now, "of", before)
+    ok("all sockets are back", now >= before, now, "of", before)  # one of the case before may have been closing then
 
 
 def memory(d, before=None):
