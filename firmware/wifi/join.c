@@ -85,13 +85,13 @@ static void ask_to_join(void) {
     radio_send(f, p - f, false);
 }
 
-static void about_keys(const uint8_t *in, uint32_t bytes) {
+static void about_keys(const uint8_t *in, uint32_t bytes, bool hidden) {
     static uint8_t out[SNAP + 2 + 256] = {0xaa, 0xaa, 3, 0, 0, 0, 0x88, 0x8e};
     bool new_keys;
-    int n = wpa_message(in, bytes, out + SNAP + 2, &new_keys);
+    int n = wpa_message(in, bytes, hidden, out + SNAP + 2, &new_keys);
     if (!n)
         return;
-    send_data(home, out, SNAP + 2 + n, wpa_ready, false);
+    send_data(home, out, SNAP + 2 + n, hidden, false);  // as it asked: without encryption it may have no keys yet
     if (new_keys)
         wpa_install();
     if (new_keys && state == WAIT_KEYS) {
@@ -209,8 +209,8 @@ static bool got_data(wmac_frame_t *m) {
     if (n < SNAP + 2 || memcmp(p, snap, SNAP))
         return false;
     if (p[6] == 0x88 && p[7] == 0x8e) {
-        if (!(f[4] & 1) && (hidden || !wpa_ready))
-            about_keys(p + SNAP + 2, n - SNAP - 2);
+        if (!(f[4] & 1))
+            about_keys(p + SNAP + 2, n - SNAP - 2, hidden);
         return false;
     }
     return state == UP && hidden && join_packet(m, p, n);

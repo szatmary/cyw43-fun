@@ -118,12 +118,21 @@ static bool group_key(const uint8_t *in, uint32_t n, bool first) {
     return good;
 }
 
-int wpa_message(const uint8_t *in, uint32_t bytes, uint8_t *out, bool *new_keys) {
+// Message 3 once more, and without encryption: the access point did not get our answer, so it has no keys. After the first
+// frame with the new key it has them
+static bool answer_lost(uint32_t info) {
+    const uint32_t third = MIC | PAIR | INSTALL;
+    return (info & third) == third && !ccmp_heard() && same(wanted, ptk + 32, sizeof wanted);
+}
+
+int wpa_message(const uint8_t *in, uint32_t bytes, bool hidden, uint8_t *out, bool *new_keys) {
     *new_keys = false;
     if (bytes < DATA || in[1] != 3 || in[4] != 2)
         return 0;
     uint32_t info = in[INFO] << 8 | in[INFO + 1], n = in[LENGTH] << 8 | in[LENGTH + 1], all = 4 + (in[2] << 8 | in[3]);
     if ((info & 7) != 2 || !(info & ACK) || DATA + n > all || all > bytes || all > 512)
+        return 0;
+    if (wpa_ready && !hidden && !answer_lost(info))
         return 0;
     if (counted && memcmp(in + COUNTER, counter, 8) <= 0)  // an old one
         return 0;

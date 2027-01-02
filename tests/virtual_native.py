@@ -151,10 +151,9 @@ class Joining(Tests):
 class Faults(Tests):
     """Known ones of firmware/wifi. Who mends one takes its mark away"""
 
-    @unittest.expectedFailure
     async def test_message_4_lost(t):
-        """The access point did not get the last message about keys, and repeats message 3, not encrypted as the first time. The station
-        has its keys already and ignores it, so it is thrown out after 4 s"""
+        """The access point did not get the last message about keys, and repeats message 3, not encrypted as the first time: it has no
+        keys yet"""
         async with world(wait=False) as w:
             take, lost = w.point.keys_message, []
 
@@ -166,6 +165,7 @@ class Faults(Tests):
             w.point.keys_message = lose_one
             await w.stations[0].until(lambda: w.point.count["pair keys"], 20)
             t.assertEqual(w.stations[0].joins, 1)
+            await t.exchange(w, w.stations[0], 20000)
 
     @unittest.expectedFailure
     async def test_new_start_before_a_beacon(t):

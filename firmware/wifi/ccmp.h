@@ -1,6 +1,7 @@
 // The encryption of the frames of WPA2: the keys, the numbers of the frames, and what the MAC does not do: it opens
 // only long ones. Frames to everybody may come with TKIP instead, see tkip.h.
 #pragma once
+#include <stdbool.h>
 #include <stdint.h>
 
 enum { CCMP_HEAD = 8, CCMP_PROOF = 8 };      // bytes a frame gets before and after its content
@@ -16,3 +17,4 @@ uint32_t ccmp_seal(uint8_t *f, uint32_t n);
 // opened: the MAC did it with the key of this number, and the number of the frame is left to look at; 0 = it did not.
 // Returns the bytes of the content, which begins at f + 24 + CCMP_HEAD, or -1
 int ccmp_open(uint8_t *f, uint32_t bytes, uint32_t opened);
+bool ccmp_heard(void);  // a good frame with the key of CCMP_PAIR has come
