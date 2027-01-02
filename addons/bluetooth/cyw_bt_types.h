@@ -75,6 +75,8 @@ typedef struct {
     uint32_t rx_out, tx_in;
 } bt_control_t;
 
+enum { BT_NAME_MAX = 29 };  // what an advertisement has room for
+
 typedef struct {
     char name[32];
     uint32_t class_of_device;

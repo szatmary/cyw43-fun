@@ -63,7 +63,7 @@ typedef struct {
     bool worked;         // the result is there
 } esphome_device_t;
 
-void esphome_device_open(esphome_device_t *d, const esphome_setup_t *setup, uint8_t *ring, uint32_t ring_size,
+bool esphome_device_open(esphome_device_t *d, const esphome_setup_t *setup, uint8_t *ring, uint32_t ring_size,
                          uint32_t ring_at);
 // Returns its number, or -1: no room, or -2: a text is not allowed, or an entity of this type has the same name
 int esphome_device_add(esphome_device_t *d, const esphome_entity_setup_t *e);
