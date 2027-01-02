@@ -8,7 +8,7 @@
 | `BEARSSL_PATH` | TLS: its tests and builds (`tls`) |
 | `MICRO_ECC_PATH` | TLS as well, and WPA3, which is in every build with `CYW_NET_BARE` and in every virtual board |
 | `WYCHEPROOF_PATH`, a copy of [Wycheproof](https://github.com/C2SP/wycheproof) | `tests/wycheproof.py` (`wycheproof`) |
-| `FUZZ_CLANG`, a clang with libFuzzer, which that of Apple is not | `tests/hs_fuzz.py` (`fuzz`) |
+| `FUZZ_CLANG`, a clang with libFuzzer, which that of Apple is not | `tests/hs_fuzz.py` and `tests/dtls_fuzz.py` (`fuzz`) |
 | Python package `cryptography` | HomeKit, TLS, CCMP, WPA and the virtual boards |
 | Python package `pyserial` | `tests/net.py` with a virtual board, on a Mac |
 | Python package `aioesphomeapi` | 30 cases of `tests/esphome_native.py` |
@@ -48,6 +48,7 @@ to the build of `examples/`. Each Python file says at its top how to start it.
 | `tests/dtls_native.py` | on the PC: the DTLS 1.3 client ([dtls.md](dtls.md)) against `openssl s_server -dtls1_3` through a relay that loses, repeats, delays, replays and changes datagrams. Needs an `openssl` with DTLS 1.3 (4.1 has it, 3.6 has not; `dtls`) and what `hs_native.py` needs |
 | `tests/wycheproof.py` | on the PC: X25519, P-256, ECDSA and RSA of the chip against the vectors of [Wycheproof](https://github.com/C2SP/wycheproof), a copy of which is at `WYCHEPROOF_PATH`. Needs `BEARSSL_PATH` and `MICRO_ECC_PATH` too |
 | `tests/hs_fuzz.py` | on the PC: random messages for the handshake of TLS 1.3, led by the coverage (libFuzzer). `FUZZ_CLANG` is a clang that has it, which that of Apple is not. Needs what `hs_native.py` needs |
+| `tests/dtls_fuzz.py` | the same for the DTLS 1.3 client: random datagrams, records with the right keys, messages in pieces, and a clock |
 | `tests/hs_chip.py` | size of that handshake on the chip, and its instructions in an emulator: it must end without an alert and within its stack. Needs `unicorn` too |
 | `tests/bt_pairing.py` | chip program of `addons/bluetooth` in an emulator, pairing with Bumble. Needs `unicorn` and `bumble` |
 | `tests/doze_native.py` | when our own Wi-Fi client switches its receiver off between beacons, on a PC: late and missing beacons, a wrong clock, waiting packets, broadcasts. Needs a C compiler with sanitizers |

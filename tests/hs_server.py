@@ -31,11 +31,14 @@ def extensions(items):
 class Hello:
     """A ClientHello in its parts"""
 
-    def __init__(h, data):
+    def __init__(h, data, datagrams=False):
         assert data[0] == 1 and int.from_bytes(data[1:4], "big") == len(data) - 4
         h.version, h.random = data[4:6], data[6:38]
         at = 39 + data[38]
         h.session = data[39:at]
+        if datagrams:  # the place of the cookie of DTLS 1.2
+            assert data[at] == 0
+            at += 1
         n = int.from_bytes(data[at:at + 2], "big")
         h.suites = struct.unpack(">%dH" % (n // 2), data[at + 2:at + 2 + n])
         at += 2 + n
@@ -55,9 +58,10 @@ class Hello:
 
 
 class Server:
-    def __init__(s, hello, key, chain, suite=0x1301, psk=None):
-        """key: a private key. chain: certificates in DER. psk: to go on with an old session, see resumption()"""
-        s.hello, s.key, s.chain, s.suite = Hello(hello), key, chain, suite
+    def __init__(s, hello, key, chain, suite=0x1301, psk=None, datagrams=False):
+        """key: a private key. chain: certificates in DER. psk: to go on with an old session, see resumption(). datagrams: DTLS"""
+        s.datagrams, s.old, s.new = datagrams, 0xFEFD if datagrams else 0x0303, 0xFEFC if datagrams else 0x0304
+        s.hello, s.key, s.chain, s.suite = Hello(hello, datagrams), key, chain, suite
         s.hash = hashlib.sha384 if suite == 0x1302 else hashlib.sha256
         s.size = s.hash().digest_size
         s.psk = psk
@@ -71,7 +75,7 @@ class Server:
 
     def expand(s, secret, label, context, n=None):
         n = s.size if n is None else n
-        info = number(n, 2) + vector(b"tls13 " + label, 1) + vector(context, 1) + b"\1"
+        info = number(n, 2) + vector((b"dtls13" if s.datagrams else b"tls13 ") + label, 1) + vector(context, 1) + b"\1"
         return hmac.digest(secret, info, s.hash)[:n]
 
     def derive(s, secret, label, messages=None):
@@ -100,12 +104,12 @@ class Server:
 
     # ---- Messages. Each one is part of the transcript
 
-    def server_hello(s, version=0x0303, random=None, session=None, suite=None, compression=0, items=None, more=(), group=None,
+    def server_hello(s, version=None, random=None, session=None, suite=None, compression=0, items=None, more=(), group=None,
                      public=None):
         shared = s.shared()
         if items is None:
-            items = [(43, number(0x0304, 2)), (51, number(group or s.hello.group, 2) + vector(s.public if public is None else public, 2))]
-        m = s.add(message(2, number(version, 2) + (random or os.urandom(32)) + vector(s.hello.session if session is None else session, 1) +
+            items = [(43, number(s.new, 2)), (51, number(group or s.hello.group, 2) + vector(s.public if public is None else public, 2))]
+        m = s.add(message(2, number(version or s.old, 2) + (random or os.urandom(32)) + vector(s.hello.session if session is None else session, 1) +
                           number(suite or s.suite, 2) + number(compression, 1) + extensions([*items, *more])))
         early = s.extract(bytes(s.size), s.psk or bytes(s.size))
         handshake = s.extract(s.derive(early, b"derived", b""), shared)
@@ -115,11 +119,11 @@ class Server:
 
     def retry(s, items, random=RETRY, **more):
         s.sent = message(254, s.hash(s.sent).digest())
-        return s.add(message(2, number(0x0303, 2) + random + vector(s.hello.session, 1) + number(more.get("suite", s.suite), 2) + b"\0" +
+        return s.add(message(2, number(s.old, 2) + random + vector(s.hello.session, 1) + number(more.get("suite", s.suite), 2) + b"\0" +
                              extensions(items)))
 
     def again(s, hello):  # the second ClientHello
-        s.hello = Hello(s.add(hello))
+        s.hello = Hello(s.add(hello), s.datagrams)
 
     def encrypted_extensions(s, items=()):
         return s.add(message(8, extensions(items)))

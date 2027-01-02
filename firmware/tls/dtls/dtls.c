@@ -391,7 +391,9 @@ void dtls_take(dtls_t *d, uint8_t *datagram, uint32_t bytes, uint32_t ms, uint8_
         case DTLS_ALERT: take_alert(d, r.text, r.bytes); break;
         case DTLS_ACK: take_ack(d, r.text, r.bytes); break;
         case DTLS_DATA:
-            if (*text)
+            if (k->epoch < 3)  // with the keys of the handshake, whose server has proved nothing yet
+                fail(d, UNEXPECTED_MESSAGE, HS_PROTOCOL);
+            else if (*text)
                 d->dropped++;
             else
                 *text = r.text, *text_bytes = r.bytes;

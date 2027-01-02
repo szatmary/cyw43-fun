@@ -4,53 +4,11 @@
 //   1 = LAX: the check of the server and its signature run, but are taken as good. Else there is no root, so nobody may get
 //       to the end
 //   2 = pieces of 7 bytes
-#include <sanitizer/asan_interface.h>
-#include <stdlib.h>
-#include <string.h>
-
-// Included, as their variables have to be as new for each input
-#include "../firmware/tls/hs/later.c"
-#include "../firmware/tls/hs/session.c"
-#define chain_end real_chain_end
-#define chain_signature real_chain_signature
-#include "../firmware/tls/certificates.c"
-#include "../firmware/tls/hs/chain.c"
-#undef chain_end
-#undef chain_signature
-#include "hs.h"
-#include "hs_numbers.h"
+#include "hs_lax.h"
 
 enum { LAX = 1, PIECES = 2 };
 enum { TAKE, GOOD_FINISHED, LATER, START, ROOT, KINDS };  // steps. GOOD_FINISHED: a right one, in place of the bytes
 enum { NOW = 1767225600 };
-
-static hs_t h;
-static later_t later;
-static uint8_t root_name[32], root_key[TLS_KEY_BYTES];
-static uint32_t root_bytes;
-static bool lax, proven;  // proven: a chain and a signature were good
-
-static void need(bool good) {
-    if (!good)
-        abort();
-}
-
-void side_pause(void) {}
-
-hs_fault_t chain_end(void) {
-    hs_fault_t fault = real_chain_end();
-    return lax ? (hs_fault_t){0, HS_FINE} : fault;
-}
-
-hs_fault_t chain_signature(uint16_t scheme, const transcript_t *t, const uint8_t *signature, uint32_t n) {
-    hs_fault_t fault = {0, HS_FINE};
-    if (!lax || chain_verdict()->known)  // without a key there is nothing to check with
-        fault = real_chain_signature(scheme, t, signature, n);
-    if (lax)
-        fault = (hs_fault_t){0, HS_FINE};
-    proven |= !fault.alert;
-    return fault;
-}
 
 static volatile uint32_t sum;  // so that the sanitizer sees all that is given out
 
@@ -65,17 +23,6 @@ static void secret(void *to, hs_level_t level, bool ours, uint16_t suite, const 
     need(!h.fault.alert && (level != HS_APPLICATION || h.resumed || proven));
     traffic_keys(suite, from, key, iv);
     sum += key[0] + iv[0];
-}
-
-static uint32_t find_root(const uint8_t name[32], uint32_t index, uint8_t key[TLS_KEY_BYTES]) {
-    if (index || memcmp(name, root_name, sizeof root_name))
-        return 0;
-    memcpy(key, root_key, root_bytes);
-    return root_bytes;
-}
-
-static bool decide(const uint8_t key_hash[32], hs_error_t fault) {
-    return true;
 }
 
 static void start(void) {
@@ -135,11 +82,8 @@ static void step(uint32_t kind, const uint8_t *data, uint32_t n) {
         take_later(data, n);
     else if (kind == START)
         start();
-    else if (kind == ROOT && lax && n > 32 && n <= 32 + sizeof root_key) {
-        memcpy(root_name, data, 32);
-        root_bytes = n - 32;
-        memcpy(root_key, data + 32, root_bytes);
-    }
+    else if (kind == ROOT)
+        take_root(data, n);
     need(!h.fault.alert == !h.fault.error && !later.fault.alert == !later.fault.error);
     need(!h.done || (!h.fault.alert && (h.resumed || proven)));
     need(lax || !h.done);
@@ -151,9 +95,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t n) {
     const uint8_t *end = data + n;
     if (!n)
         return 0;
-    memset(sessions, 0, sizeof sessions);
-    last_number = next_place = root_bytes = 0;
-    memset(&pieces, 0, sizeof pieces);
+    forget_all();
     lax = *data & LAX;
     uint32_t most = *data++ & PIECES ? 7 : 65536;
     start();

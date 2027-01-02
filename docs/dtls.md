@@ -35,7 +35,7 @@ no curve. Without those two a DTLS 1.2 of ours reaches servers, and few devices.
 | lost, repeated, late and replayed datagrams | work, see [Tests](#tests) |
 | connection IDs | missing, see [below](#connection-ids) |
 | a certificate of our own | as TLS 1.3: answered with "none" |
-| in the chip | missing |
+| in the chip | missing. Compiled for its processor (`-Os`, Cortex-M3) the two files are 4.4 KB of code (`dtls.c` 3324 bytes, `dtls_record.c` 1072), and a connection is 920 bytes (`dtls_t`), 416 of them its four sets of keys. The handshake is the one of TLS (`hs_t`, 4320 bytes, there once) |
 
 ## Parts
 
@@ -133,7 +133,7 @@ It is worth having once a board sleeps between messages. It should come with a s
 - In the chip, and on a board.
 - Messages kept when they come out of order (above).
 - A limit for records with one key (2^24.5 for AES-GCM with full tags): a connection would have to send 24 GB first.
-- Other peers than OpenSSL.
+- Other peers than OpenSSL. The nonce of a record (its number without the epoch) is therefore checked against one program only.
 - DTLS 1.2, connection IDs, a certificate of our own, a server.
 
 ## Tests
@@ -155,3 +155,16 @@ It is worth having once a board sleeps between messages. It should come with a s
 
 A handshake on this PC, measured, in bytes of UDP: 2260 in 14 datagrams with a certificate with P-256 (ours: 189, 299, 66 and the ACK
 of 88), 1871 in 10 with a session. OpenSSL cuts what it sends into datagrams of 228 bytes unless it is told otherwise.
+
+`tests/dtls_fuzz.py`: libFuzzer as the server and the network (`tests/dtls_fuzz.c`). No fuzzer can make the tag of a record, so its
+input is a list of steps, and the harness seals what a step asks for with the keys the client reads with: a message of the
+handshake (with the number the client waits for, whole or in pieces of 7 bytes), a record of any type with any text and a number
+that is new, old or far ahead, with the keys of now or those before, a right Finished, a right ACK, a datagram as it is, text of
+the program, and the clock going on. It starts from three good handshakes with a cookie, a request for a certificate, a ticket, new
+keys, and a second handshake with the session; the server for them is that of `tests/hs_native.py`, which speaks DTLS with one
+argument. The signature of the server is dealt with as in `tests/hs_fuzz.py`, and what the two share is `tests/hs_lax.h`.
+
+Besides the sanitizers it checks that the program gets the text of a record exactly once, and only after the handshake and with
+the keys of the application; that nothing else becomes text; that only a right Finished after a chain and a signature, or an old
+session, ends a handshake; that no step makes the client send more than 6 datagrams; and that nobody reads the memory of the
+handshake after its end, which the sanitizer then guards.
