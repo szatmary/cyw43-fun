@@ -137,7 +137,8 @@ memory of the radio, with the vendor firmware into a packet to send. If there is
 Nobody may read a TLS record of up to 16 KB before its tag at the end was right. So all of it waits in blocks, and two
 connections that each hold a half would wait for each other for ever. `tip_expect()` in `pool.c` prevents that, with
 `CYW_NET_BARE` only. `tls_tight.c` asks for the rest of a record when its header is there and the Pico has read everything before
-it. This is tested on the PC (`tests/tcpip/pool.c`, `tests/tls_pieces.c`) and has not run on a board yet.
+it. On a board one connection at a time has received such records. Two that compete for the blocks, and what follows from it below,
+are only tested on the PC (`tests/tcpip/pool.c`, `tests/tls_pieces.c`).
 
 - **`TIP_RECORD` blocks are always kept for one record**: 13, as a record in full segments needs 12, and the first may have only
   a byte of it. They are not lent for a window in the meantime, because a window is never taken back. More records at

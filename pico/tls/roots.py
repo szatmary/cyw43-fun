@@ -9,7 +9,8 @@ from cryptography.x509.oid import NameOID
 WANTED = ["ISRG Root X1", "ISRG Root X2", "GTS Root R1", "GTS Root R4", "DigiCert Global Root G2",
           "DigiCert Global Root CA", "Sectigo Public Server Authentication Root R46",
           "Sectigo Public Server Authentication Root E46", "USERTrust RSA Certification Authority",
-          "USERTrust ECC Certification Authority"]
+          "USERTrust ECC Certification Authority",
+          "Amazon Root CA 1", "Amazon Root CA 3"]
 
 
 def numbers(data):

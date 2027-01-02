@@ -26,4 +26,6 @@ typedef enum {
     CYW_E_RESET = -22,        // the chip was reset by cyw_watchdog(); cyw_run() restarts it
     CYW_E_DAMAGED = -23,      // the packed program or Wi-Fi firmware in flash is damaged
     CYW_E_NO_MEMORY = -24,    // the heap of the Pico has no 13 KB to unpack the program
+    CYW_E_RANDOM = -25,       // the oscillator of the Pico gives no random numbers
+    CYW_E_STUCK = -26,        // a transfer on the bus did not end, a fault of the Pico's DMA or PIO; only cyw_up() clears it
 } cyw_err_t;

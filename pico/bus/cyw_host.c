@@ -156,15 +156,29 @@ bool cyw_bus_busy(void) {
     return pio && (dma_channel_is_busy(ch_tx) || dma_channel_is_busy(ch_rx));
 }
 
+// The Pico makes the clock, so the chip cannot delay a transfer. The longest take 1 ms: one that takes longer never ends
+enum { TRANSFER_US = 100000 };
+
+static bool stuck(uint32_t began) {
+    if (time_us_32() - began < TRANSFER_US)
+        return false;
+    cyw_bus_stuck = true;
+    bus_free();
+    return true;
+}
+
 static __noinline void bus_wait(void) {
     if (!pio)
         return;
+    uint32_t began = time_us_32();
     while (cyw_bus_busy())
-        tight_loop_contents();
+        if (stuck(began))
+            return;
     uint32_t stall = 1u << (PIO_FDEBUG_TXSTALL_LSB + sm);  // the program waits for more: CS is high
     pio->fdebug = stall;
     while (!(pio->fdebug & stall))
-        tight_loop_contents();
+        if (stuck(began))
+            return;
     if (listens)
         hear_pin(true);
 }
@@ -213,7 +227,7 @@ static uint32_t command(bool write, uint32_t fn, uint32_t addr, uint32_t len) {
 }
 
 static uint32_t get(uint32_t command, uint32_t pad_bytes) {
-    uint32_t v;
+    uint32_t v = 0;
     add_read(command, 1, pad_bytes);
     go(&v, 1);
     bus_wait();
@@ -397,6 +411,7 @@ void cyw_down(void) {
 
 static int bring_up(void) {
     cyw_down();
+    cyw_bus_stuck = false;
     uint32_t div = 960 / clock_mhz;
     gpio_init(CYW_PIN_DATA);
     gpio_set_dir(CYW_PIN_DATA, true);

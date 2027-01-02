@@ -26,6 +26,9 @@
 #include "mqtt_ops.h"
 #endif
 #include "ops.h"
+#if CYW_NET_BARE
+#include "../radio_line.h"
+#endif
 
 enum { WATCHDOG_MS = 3000, FEED_MS = 250, IDLE_LIMIT = 10 };
 
@@ -179,19 +182,12 @@ static void do_stations(char **a, int n) {
 #endif
 
 #if CYW_NET_BARE
-static void do_radio(char **a, int n) {  // since the last time
-    static uint32_t before;
-    static const link_count_t none;
-    link_count_t c;
-    wmac_count_t w;
-    uint32_t now = time_us_32(), us = now - before;
-    if (cyw_net_chip_read_radio(&c) || cyw_net_chip_write_radio(&none) || cyw_net_chip_radio_count(&w)) {
+static void do_radio(char **a, int n) {
+    char text[400];
+    if (radio_line(text, sizeof text))
+        ops_ok("%s", text);
+    else
         ops_fail("CHIP", "");
-        return;
-    }
-    before = now;
-    ops_ok("ms=%lu irq_percent=%lu deaf_us=%lu full=%lu good=%lu bad=%lu answered=%lu "
-           "again=%lu missing=%lu sent=%lu lost=%lu", us / 1000, (uint32_t)(c.cycles / 96ull * 100 / us), c.deaf / 96, c.full, w.good, w.bad, w.acknowledged, w.again, w.missing, w.sent, w.lost);
 }
 #endif
 

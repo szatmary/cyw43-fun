@@ -77,6 +77,7 @@ Hold BOOTSEL while plugging the board in, then copy `build/web_server/web_server
 | **`pico/`** | **runs on the Pico** |
 | `pico/bus` | the bus to the chip, loading programs |
 | `pico/sockets`, `pico/tls` | the calls of POSIX |
+| `pico/random` | random numbers for keys |
 | `pico/http`, `pico/mqtt` | HTTP and MQTT on top of the sockets |
 | **`addons/`** | access point, mDNS, HomeKit, ESPHome, ESP-NOW, Bluetooth. What is in a folder `chip/` there runs only in the chip |
 | `include/cyw` | headers for both sides |
@@ -95,6 +96,7 @@ Hold BOOTSEL while plugging the board in, then copy `build/web_server/web_server
 | [vendor-firmware.md](docs/vendor-firmware.md) | how the vendor firmware works, Wi-Fi and Bluetooth, and what we can learn from it |
 | [chip-programs.md](docs/chip-programs.md) | programs of your own for the chip, direct use of the radio, Python |
 | [registers.md](docs/registers.md), [psm.md](docs/psm.md) | the hardware |
+| [80211n.md](docs/80211n.md) | how the chip sends and receives 802.11n, and what it is worth |
 | [compression.md](docs/compression.md) | packing the vendor firmware |
 | [tests.md](docs/tests.md) | all tests |
 

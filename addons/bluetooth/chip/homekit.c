@@ -168,7 +168,7 @@ CYW_CALL(int, bt_homekit_part, uint32_t at, uint32_t bytes, const homekit_part_t
 }
 
 // Returns the slot
-CYW_CALL(int, bt_homekit_begin, const homekit_part_t *random) {
+CYW_CALL(int, bt_homekit_begin, const uint8_t random[HOMEKIT_RANDOM]) {
     static uint32_t ring[4];
     const start_t *start = (const start_t *)&h.session;
     bt_finish();
@@ -176,7 +176,7 @@ CYW_CALL(int, bt_homekit_begin, const homekit_part_t *random) {
         return -EBUSY;
     if (hci_get_state() != HCI_STATE_WORKING)
         return -ENETDOWN;
-    bool good = hk_start(&h.hk, &start->table, &start->store, random->data, sizeof random->data);
+    bool good = hk_start(&h.hk, &start->table, &start->store, random, HOMEKIT_RANDOM);
     crypto_wipe(&h.session, BEHIND);
     if (!good)
         return -EINVAL;

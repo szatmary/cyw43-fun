@@ -279,6 +279,7 @@ int mqtt_open(const char *host, uint16_t port, const mqtt_options_t *options) {
     // A small message would wait for the acknowledgement of the last one without TCP_NODELAY
     if ((options && options->tls_name &&
          cyw_setsockopt(fd, SOL_TLS, TLS_HOSTNAME, options->tls_name, strlen(options->tls_name))) ||
+        (options && options->tls_verify && net_tls_verify(fd, options->tls_verify, options->tls_arg)) ||
         cyw_setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on) ||
         net_outcome(cyw_net_chip_connect(fd, b->ip, port, &r), r) < 0)
         return close_with(fd, errno);

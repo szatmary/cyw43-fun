@@ -371,11 +371,16 @@ static void add_text(conn_t *c, const char *text, uint32_t bytes) {
 }
 
 int http_open(const char *method, const char *url, const char *headers, int32_t length) {
+    return http_open_verify(method, url, headers, length, NULL, NULL);
+}
+
+int http_open_verify(const char *method, const char *url, const char *headers, int32_t length, cyw_tls_verify_t verify,
+                     void *arg) {
     http_url_t u;
     char name[CYW_NET_NAME];
     uint32_t header_bytes = headers ? strlen(headers) : 0, ip;
     int e = http_url_parse(url, &u);
-    if (e || !http_lines_valid(headers))
+    if (e || !http_lines_valid(headers) || (verify && !u.tls))
         return net_fail(e ? e : EINVAL);
     if (u.tls && !NET_HAS_TLS)
         return net_fail(EPROTONOSUPPORT);
@@ -393,6 +398,7 @@ int http_open(const char *method, const char *url, const char *headers, int32_t 
     if (fd < 0)
         return -1;
     if ((u.tls && cyw_setsockopt(fd, SOL_TLS, TLS_HOSTNAME, name, u.name_bytes)) ||
+        (verify && net_tls_verify(fd, verify, arg)) ||
         cyw_setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on))
         return close_with(fd, errno);
     conn_t *c = &conns[fd];

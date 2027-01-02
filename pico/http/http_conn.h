@@ -59,6 +59,7 @@ typedef struct {
     bool peer_ended, broken, lingers;
     bool started;       // a request has begun
     bool progress;      // since the last poll
+    bool in_body;       // of a request, at the last poll
     bool refused;       // TCP did not take all of the last piece
     uint8_t stage, piece;
     uint8_t own_left;
@@ -66,6 +67,8 @@ typedef struct {
     int32_t length;     // of our body, -1 = not known
     uint32_t left;      // of our body or chunk
     uint32_t since;     // start of the current time limit
+    uint32_t polled;    // time of the last poll
+    uint32_t body_ms, body_bytes;  // of the current HTTP_RATE_MS, and what came of the body in it
     const char *own;
     char buffer[HTTP_OWN_MAX];
 } http_conn_t;

@@ -2,6 +2,7 @@
 // The access point on the Pico: switches the radio with the driver of pico-sdk; the rest is in chip/ap.c.
 #include <string.h>
 #include "pico/cyw43_arch.h"
+#include "../../firmware/crypto/monocypher.h"
 #include "../../pico/sockets/socket.h"
 #include "cyw_ap.h"
 
@@ -85,13 +86,10 @@ int cyw_net_ap_stop(void) {
     return e || is_open() ? net_fail(EIO) : 0;
 }
 
-int cyw_net_ap(const char *ssid, const char *password, int channel) {
+static int start_ap(const char *ssid, const char *key, int channel) {
     cyw_net_info_t info;
     uint8_t mac[8] = {0};
-    char key[65];  // with the password the firmware would make the key again for everybody who joins, see wpa_key.h
-    if (channel < 0 || channel > LAST_CHANNEL)
-        return net_fail(EINVAL);
-    if (cyw_net_info(&info) || net_key(ssid, password, key) || cyw_net_ap_stop())
+    if (cyw_net_info(&info) || cyw_net_ap_stop())
         return -1;
     uint32_t on = channel ? channel : DEFAULT_CHANNEL;
     if (net_joined() && station_channel(&on))
@@ -112,6 +110,16 @@ int cyw_net_ap(const char *ssid, const char *password, int channel) {
         return 0;
     cyw_net_ap_stop();
     return net_fail(EIO);
+}
+
+int cyw_net_ap(const char *ssid, const char *password, int channel) {
+    char key[65];  // with the password the firmware would make the key again for everybody who joins, see wpa_key.h
+    cyw_net_info_t info;
+    if (channel < 0 || channel > LAST_CHANNEL)
+        return net_fail(EINVAL);
+    int r = cyw_net_info(&info) || net_key(ssid, password, key) ? -1 : start_ap(ssid, key, channel);
+    crypto_wipe(key, sizeof key);
+    return r;
 }
 
 int cyw_net_ap_stations(cyw_net_station_t *list, int most) {

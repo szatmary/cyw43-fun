@@ -15,3 +15,4 @@ extern bool wpa_ready;  // the keys are there
 // returns its length, 0 = none. new_keys: call wpa_install() after the answer is sent
 int wpa_message(const uint8_t *in, uint32_t bytes, uint8_t *out, bool *new_keys);
 void wpa_install(void);
+void wpa_forget(void);  // the key of the network and those of the frames

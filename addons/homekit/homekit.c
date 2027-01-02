@@ -2,6 +2,7 @@
 // HomeKit on the Pico: hands the description and the pairings to the chip, and gets its events, see
 // chip/homekit.c.
 #include <string.h>
+#include "../../pico/random/cyw_random.h"
 #include "../../pico/sockets/socket.h"
 #include "homekit_pico.h"
 
@@ -35,7 +36,9 @@ static int give_all(int fd, const homekit_accessory_t *accessory) {
     memset(&shared, 0, sizeof shared);
     if (storage->load(&shared.store, sizeof shared.store) < 0 || put(fd, &shared.store, sizeof shared.store, false))
         return -1;
-    return homekit_random(shared.random) || put(fd, shared.random, sizeof shared.random, false) ? -1 : 0;
+    if (!cyw_random(shared.random))
+        return net_fail(EIO);
+    return put(fd, shared.random, sizeof shared.random, false);
 }
 
 static int start(int fd, const homekit_accessory_t *accessory) {

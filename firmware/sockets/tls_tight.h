@@ -8,6 +8,7 @@
 typedef struct net_tls net_tls_t;
 
 net_tls_t *tls_open(const char *name, uint32_t trust);  // NULL = all are in use
+void tls_asks(net_tls_t *l, uint32_t socket, bool on);  // the program decides about the server
 void tls_close(net_tls_t *l);                           // no keys stay
 void tls_again(net_tls_t *l);                           // for a new connection to the same name
 
@@ -18,7 +19,7 @@ uint32_t tls_head(const net_tls_t *l);  // net_status_t.head_bytes
 
 typedef enum {
     TLS_NOTHING,  // all that came is looked at, see tls_error() and tls_peer_goodbye()
-    TLS_RECORD,   // one more record is read: call it again
+    TLS_PACKET,   // one more packet is read, which can take 4 ms: call it again
     TLS_PLACE,    // here is text for the Pico, and its record is genuine. This place has the number `place`
 } tls_took_t;
 tls_took_t tls_take(net_tls_t *l, tip_socket_t *s, uint32_t place, uint8_t **text, uint32_t *bytes);

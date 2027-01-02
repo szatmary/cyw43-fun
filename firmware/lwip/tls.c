@@ -390,4 +390,13 @@ CYW_CALL(int, tls_name, uint32_t i, const char name[CYW_NET_NAME], uint32_t trus
     return NET_OK;
 }
 
+// After tls_name(): the program decides about the server, or no longer
+CYW_CALL(int, tls_verify, uint32_t i, bool on) {
+    if (!net_used(i) || status[i].state != NET_OPEN || !sockets[i].tls)
+        return NET_E_STATE;
+    link_of(i)->peer.socket = i;
+    link_of(i)->peer.decides = on;
+    return NET_OK;
+}
+
 _Static_assert(sizeof links[0].peer.name >= CYW_NET_NAME, "");

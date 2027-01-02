@@ -27,6 +27,7 @@ void cyw_bt_air_reset(void);
 void cyw_ring(void);  // wakes a program or the loader that sleeps next to the firmware
 // Failed accesses. The chip keeps a flag; library functions look at it when they begin and end.
 bool cyw_bus_failed(void);  // since the last call of it
+extern bool cyw_bus_stuck;  // a transfer did not end. Until cyw_up() reads give 0 and all results are CYW_E_STUCK
 bool cyw_chip_reset(void);  // it started again by itself and the bus must be set up
 
 int cyw_bt_run(const cyw_program_t *program);

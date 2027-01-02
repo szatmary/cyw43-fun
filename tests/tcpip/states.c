@@ -1338,6 +1338,17 @@ static void arp(void) {
     f[41] = 77;
     receive(f, sizeof f);
     SAME(sents, 1);
+    begin_test();  // an address far away may end like the one for everybody here
+    SAME(tip_mac(0, OUTSIDE | 0xff000000, &mac), TIP_LATER);
+    send_arp_answer(GATEWAY, their_mac);
+    SAME(tip_mac(0, OUTSIDE | 0xff000000, &mac), TIP_SENT);
+    SAME(memcmp(mac, their_mac, 6), 0);
+    SAME(tip_mac(0, US | 0xff000000, &mac), TIP_SENT);
+    SAME(mac[0], 0xff);
+    tip_address(0, 0, 0, 0);  // before DHCP
+    SAME(tip_mac(0, 0xffffffff, &mac), TIP_SENT);
+    SAME(mac[0], 0xff);
+    SAME(tip_mac(0, OUTSIDE | 0xff000000, &mac), TIP_NO_HOST);
     begin_test();
     tip_mac(0, THEM, &mac);
     send_arp_answer(THEM, their_mac);
