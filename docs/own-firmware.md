@@ -42,9 +42,9 @@ It is one program for one chip, not a set of layers for reuse: what makes it sma
 |  bus driver: reads and writes the RAM of the chip                                           |
 +---------------------------------------------------------------------------------------------+
         |  ^                     3 wires: clock, data, select                       ^
-        |  |  data: straight out of and into the pool blocks                        | one line: "look, something
-        |  |  control: lists of block addresses, counters with one writer each      | changed" wakes the Pico
-        v  |                                                                        |
+        |  |  data: straight out of and into the pool blocks                        | "look, something changed":
+        |  |  control: lists of block addresses, counters with one writer each      | the data wire, while the bus
+        v  |                                                                        | rests, wakes the Pico
 +---------------------------------------------------------------------------------------------+
 | WI-FI CHIP (CYW43439), Cortex-M3, about 505 KB of RAM, our program only                     |
 |                                                                                             |
