@@ -280,5 +280,5 @@ bool verdict_holds(const verdict_t *v, tls_decide_t decide, uint32_t now) {
 }
 
 bool same_peer(const tls_peer_t *a, const tls_peer_t *b) {
-    return a->port == b->port && a->trust == b->trust && !strcmp(a->name, b->name);
+    return a->port == b->port && a->datagrams == b->datagrams && a->trust == b->trust && !strcmp(a->name, b->name);
 }

@@ -113,16 +113,16 @@ static void schedule(const job_t *j, const uint8_t *data) {
     if (j->b)
         transcript_retry(&t);
     transcript_add(&t, messages + j->b, j->c - j->b);
-    schedule_start(&s, hash, NULL);
+    schedule_start(&s, hash, false, NULL);
     memcpy(out[0], s.secret, size);
     schedule_next(&s, data, 32);
     memcpy(out[1], s.secret, size);
     schedule_derive(&s, "c hs traffic", &t, out[2]);
     schedule_derive(&s, "s hs traffic", &t, out[3]);
     transcript_add(&t, messages + j->c, j->d - j->c);
-    finished_mac(hash, out[3], &t, out[4]);
+    finished_mac(hash, false, out[3], &t, out[4]);
     transcript_add(&t, messages + j->d, finished - j->d);
-    finished_mac(hash, out[2], &t, out[5]);
+    finished_mac(hash, false, out[2], &t, out[5]);
     schedule_next(&s, NULL, 0);
     memcpy(out[6], s.secret, size);
     schedule_derive(&s, "c ap traffic", &t, out[7]);

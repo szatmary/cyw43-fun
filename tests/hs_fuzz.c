@@ -92,7 +92,7 @@ static void finished(void) {
         return;
     const br_hash_class *hash = suite_hash(h.suite);
     message[3] = hash_bytes(hash);
-    finished_mac(hash, h.theirs, &h.transcript, message + 4);
+    finished_mac(hash, false, h.theirs, &h.transcript, message + 4);
     hs_take(&h, &later, HS_HANDSHAKE, message, 4 + message[3]);
 }
 

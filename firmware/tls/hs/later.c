@@ -12,14 +12,14 @@ uint32_t suite_key_bytes(uint16_t suite) {
 }
 
 void traffic_keys(uint16_t suite, const uint8_t *secret, uint8_t key[32], uint8_t iv[12]) {
-    expand_label(suite_hash(suite), secret, "key", NULL, 0, key, suite_key_bytes(suite));
-    expand_label(suite_hash(suite), secret, "iv", NULL, 0, iv, 12);
+    expand_label(suite_hash(suite), false, secret, "key", NULL, 0, key, suite_key_bytes(suite));
+    expand_label(suite_hash(suite), false, secret, "iv", NULL, 0, iv, 12);
 }
 
 static void update(later_t *l, bool ours) {
     const br_hash_class *hash = suite_hash(l->suite);
     uint8_t *secret = ours ? l->ours : l->theirs;
-    expand_label(hash, secret, "traffic upd", NULL, 0, secret, hash_bytes(hash));
+    expand_label(hash, l->datagrams, secret, "traffic upd", NULL, 0, secret, hash_bytes(hash));
     l->carrier->secret(l->to, HS_APPLICATION, ours, l->suite, secret);
 }
 

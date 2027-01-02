@@ -15,6 +15,7 @@ enum {
 typedef struct {
     char name[128];
     uint16_t port;
+    bool datagrams;  // DTLS. Its sessions are not those of TLS
     uint32_t trust;  // which set of roots
     bool decides;    // the program does, see tls_decide_t. Here only kept for the caller, as the next one
     uint8_t socket;

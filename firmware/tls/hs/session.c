@@ -62,7 +62,8 @@ int session_ticket(uint32_t number, uint32_t now, const uint8_t *body, uint32_t 
         t->add = add;
         t->made = now;
         t->until = now + (seconds < TLS_SESSION_S ? seconds : TLS_SESSION_S);
-        expand_label(hash, sessions[k].resumption, "resumption", nonce.at, nonce_bytes, t->psk, hash_bytes(hash));
+        expand_label(hash, sessions[k].peer.datagrams, sessions[k].resumption, "resumption", nonce.at, nonce_bytes, t->psk,
+                     hash_bytes(hash));
         memcpy(t->data, data.at, n);
     }
     return 0;

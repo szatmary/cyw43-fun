@@ -8,7 +8,8 @@
 typedef enum { HS_PLAIN, HS_HANDSHAKE, HS_APPLICATION } hs_level_t;  // which keys protect a message
 
 typedef struct {
-    // A whole message. It has to be copied
+    // A whole message. It has to be copied, but for a ClientHello: that one stays where it is until the handshake makes
+    // the next one or is wiped, so who has to send it again need not keep 1900 bytes twice
     void (*send)(void *to, hs_level_t level, const uint8_t *message, uint32_t bytes);
     // From now on everything of this direction and level has this secret: traffic_keys() makes the keys of it
     void (*secret)(void *to, hs_level_t level, bool ours, uint16_t suite, const uint8_t *secret);
@@ -26,6 +27,7 @@ typedef struct {
     void *to;
     hs_fault_t fault;
     uint16_t suite;
+    bool datagrams;                            // DTLS
     uint8_t ours[HASH_MAX], theirs[HASH_MAX];  // traffic secrets
     uint32_t session;                          // see session.h
     uint8_t head[5];                           // of the message in work, and the one byte of KeyUpdate

@@ -20,19 +20,21 @@ void transcript_retry(transcript_t *t);  // HelloRetryRequest: only the hash of 
 
 typedef struct {
     const br_hash_class *hash;
+    bool datagrams;  // DTLS, which has labels of its own (RFC 9147, 5.9)
     uint8_t secret[HASH_MAX];
 } schedule_t;
 
 uint32_t hash_bytes(const br_hash_class *hash);
 
 // Each one mixes one more input into the secret: first the PSK, then that of the curve, then nothing. NULL = zeros
-void schedule_start(schedule_t *s, const br_hash_class *hash, const uint8_t *psk);
+void schedule_start(schedule_t *s, const br_hash_class *hash, bool datagrams, const uint8_t *psk);
 void schedule_next(schedule_t *s, const uint8_t *input, uint32_t n);
 // A secret from the present one, a label and the messages so far
 void schedule_derive(const schedule_t *s, const char *label, const transcript_t *t, uint8_t to[HASH_MAX]);
 
 // HKDF-Expand-Label for at most one hash. to may be secret
-void expand_label(const br_hash_class *hash, const uint8_t *secret, const char *label, const uint8_t *context,
+void expand_label(const br_hash_class *hash, bool datagrams, const uint8_t *secret, const char *label, const uint8_t *context,
                   uint32_t context_bytes, uint8_t *to, uint32_t n);
 // What a Finished has to contain. secret: the traffic secret of its sender
-void finished_mac(const br_hash_class *hash, const uint8_t *secret, const transcript_t *t, uint8_t mac[HASH_MAX]);
+void finished_mac(const br_hash_class *hash, bool datagrams, const uint8_t *secret, const transcript_t *t,
+                  uint8_t mac[HASH_MAX]);

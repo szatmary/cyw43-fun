@@ -30,7 +30,21 @@ enum {  // extensions
 
 enum { WANTS_HELLO, WANTS_EXTENSIONS, WANTS_REQUEST_OR_CERTIFICATE, WANTS_CERTIFICATE, WANTS_VERIFY, WANTS_FINISHED };  // state
 
-enum { TLS_1_2 = 0x0303, TLS_1_3 = 0x0304 };
+enum { TLS_1_2 = 0x0303, TLS_1_3 = 0x0304, DTLS_1_2 = 0xfefd, DTLS_1_3 = 0xfefc };
+
+// DTLS 1.3 is this handshake with other numbers for the versions, other labels for the secrets, and a place for the cookie
+// of older versions that stays empty (RFC 9147, 5). What else it needs is the carrier's
+static bool datagrams(const hs_t *h) {
+    return h->setup.peer->datagrams;
+}
+
+static uint32_t old_version(const hs_t *h) {  // in the place where TLS 1.2 had it
+    return datagrams(h) ? DTLS_1_2 : TLS_1_2;
+}
+
+static uint32_t this_version(const hs_t *h) {
+    return datagrams(h) ? DTLS_1_3 : TLS_1_3;
+}
 
 static const uint16_t suites[] = {CHACHA20_POLY1305, AES_128_GCM, AES_256_GCM};
 static const uint16_t groups[] = {X25519, P256};
@@ -90,7 +104,7 @@ static void put_extensions(const hs_t *h, writer_t *w, const uint8_t *public, co
 
     e = extension(w, SUPPORTED_VERSIONS);
     put_number(w, 2, 1);
-    put_number(w, TLS_1_3, 2);
+    put_number(w, this_version(h), 2);
     put_end(w, e, 2);
 
     e = extension(w, KEY_SHARE);
@@ -140,12 +154,12 @@ static void sign_hello(hs_t *h, uint32_t n) {
     schedule_t s;
     transcript_start(&t);  // of nothing
     transcript_choose(&t, hash);
-    schedule_start(&s, hash, h->ticket.psk);
+    schedule_start(&s, hash, datagrams(h), h->ticket.psk);
     schedule_derive(&s, "res binder", &t, key);
     t = h->transcript;
     transcript_add(&t, h->hello, n - size - 3);
     transcript_choose(&t, hash);
-    finished_mac(hash, key, &t, mac);
+    finished_mac(hash, datagrams(h), key, &t, mac);
     memcpy(h->hello + n - size, mac, size);
     crypto_wipe(&s, sizeof s);
     crypto_wipe(key, sizeof key);
@@ -155,10 +169,12 @@ static void send_hello(hs_t *h, const uint8_t *public, const uint8_t *cookie, ui
     writer_t w = {h->hello, h->hello + sizeof h->hello, false};
     put_number(&w, CLIENT_HELLO, 1);
     uint8_t *message = put_begin(&w, 3);
-    put_number(&w, TLS_1_2, 2);
+    put_number(&w, old_version(h), 2);
     put_bytes(&w, h->random, sizeof h->random);
     put_number(&w, h->setup.session_id ? sizeof h->session : 0, 1);
     put_bytes(&w, h->session, h->setup.session_id ? sizeof h->session : 0);
+    if (datagrams(h))
+        put_number(&w, 0, 1);  // no cookie here
     put_numbers(&w, suites, COUNT(suites));
     put_number(&w, 0x0100, 2);  // no compression
     uint8_t *extensions = put_begin(&w, 2);
@@ -240,17 +256,17 @@ static void check_version(hs_t *h, reader_t extensions, const uint8_t *random) {
     if (found) {
         if (!read_all(&version))
             fail(h, DECODE_ERROR, HS_PROTOCOL);
-        else if (chosen != TLS_1_3)
+        else if (chosen != this_version(h))
             fail(h, ILLEGAL_PARAMETER, HS_PROTOCOL);
         return;
     }
-    // TLS 1.2 or less, which we do not speak. If the server could do better, somebody has changed our message
+    // 1.2 or less, which we do not speak. If the server could do better, somebody has changed our message
     bool forged = !memcmp(random + 24, "DOWNGRD", 7) && random[31] < 2;
     fail(h, forged ? ILLEGAL_PARAMETER : PROTOCOL_VERSION, HS_PROTOCOL);
 }
 
 static void use_secrets(hs_t *h, const uint8_t *shared) {
-    schedule_start(&h->schedule, suite_hash(h->suite), h->resumed ? h->ticket.psk : NULL);
+    schedule_start(&h->schedule, suite_hash(h->suite), datagrams(h), h->resumed ? h->ticket.psk : NULL);
     schedule_next(&h->schedule, shared, 32);
     schedule_derive(&h->schedule, "c hs traffic", &h->transcript, h->ours);
     schedule_derive(&h->schedule, "s hs traffic", &h->transcript, h->theirs);
@@ -327,7 +343,7 @@ static void take_share(hs_t *h, reader_t extensions) {
 static void take_hello(hs_t *h, reader_t r) {
     static const uint8_t retry[32] = {0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11, 0xbe, 0x1d, 0x8c, 0x02, 0x1e, 0x65, 0xb8, 0x91,
                                       0xc2, 0xa2, 0x11, 0x16, 0x7a, 0xbb, 0x8c, 0x5e, 0x07, 0x9e, 0x09, 0xe2, 0xc8, 0xa8, 0x33, 0x9c};
-    uint32_t version = read_number(&r, 2);
+    uint32_t old = read_number(&r, 2);
     const uint8_t *random = read_bytes(&r, 32);
     reader_t session = read_list(&r, 1);
     uint32_t suite = read_number(&r, 2), compression = read_number(&r, 1);
@@ -340,7 +356,7 @@ static void take_hello(hs_t *h, reader_t r) {
     check_version(h, extensions, random);
     bool again = !memcmp(random, retry, sizeof retry);
     uint32_t sent = h->setup.session_id ? sizeof h->session : 0;
-    if (version != TLS_1_2 || compression || read_left(&session) != sent || (sent && memcmp(session.at, h->session, sent)) ||
+    if (old != old_version(h) || compression || read_left(&session) != sent || (sent && memcmp(session.at, h->session, sent)) ||
         !knows(suites, COUNT(suites), suite) || (h->retried && suite != h->suite))
         fail(h, ILLEGAL_PARAMETER, HS_PROTOCOL);
     if (again && h->retried)
@@ -392,7 +408,7 @@ static void take_verify(hs_t *h, reader_t r) {
 
 static void finish(hs_t *h, later_t *l) {
     const br_hash_class *hash = suite_hash(h->suite);
-    *l = (later_t){.carrier = h->setup.carrier, .to = h->setup.to, .suite = h->suite};
+    *l = (later_t){.carrier = h->setup.carrier, .to = h->setup.to, .suite = h->suite, .datagrams = datagrams(h)};
     schedule_next(&h->schedule, NULL, 0);
     schedule_derive(&h->schedule, "c ap traffic", &h->transcript, l->ours);
     schedule_derive(&h->schedule, "s ap traffic", &h->transcript, l->theirs);
@@ -401,7 +417,7 @@ static void finish(hs_t *h, later_t *l) {
         send(h, HS_HANDSHAKE, none, sizeof none);
     }
     uint8_t finished[4 + HASH_MAX] = {FINISHED, 0, 0, hash_bytes(hash)};
-    finished_mac(hash, h->ours, &h->transcript, finished + 4);
+    finished_mac(hash, datagrams(h), h->ours, &h->transcript, finished + 4);
     send(h, HS_HANDSHAKE, finished, 4 + hash_bytes(hash));
     uint8_t resumption[HASH_MAX];
     schedule_derive(&h->schedule, "res master", &h->transcript, resumption);
@@ -419,7 +435,7 @@ static void take_finished(hs_t *h, reader_t r, later_t *l) {
     const uint8_t *theirs = read_bytes(&r, n);
     if (!read_all(&r))
         return fail(h, DECODE_ERROR, HS_PROTOCOL);
-    finished_mac(suite_hash(h->suite), h->theirs, &h->transcript, mac);
+    finished_mac(suite_hash(h->suite), datagrams(h), h->theirs, &h->transcript, mac);
     for (uint32_t i = 0; i < n; i++)  // the time must not tell where
         different |= mac[i] ^ theirs[i];
     if (different)
