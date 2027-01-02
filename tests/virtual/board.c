@@ -63,6 +63,7 @@ void vb_fail(const char *format, ...) {
     va_list v;
     void *callers[40];
     va_start(v, format);
+    signal(SIGTERM, SIG_IGN);  // air.py may send it now, and this has to be said to its end
     fprintf(stderr, "virtual board %u, %s, at %.6f s: ", number, now == CHIP ? "chip" : "Pico", self->at_ns / 1e9);
     vfprintf(stderr, format, v);
     fprintf(stderr, "\n");
@@ -455,6 +456,10 @@ const uint8_t *vb_address(void) {
 }
 
 // ---- Start ---------------------------------------------------------------------------------------
+
+void __asan_on_error(void) {  // before its report, as in vb_fail()
+    signal(SIGTERM, SIG_IGN);
+}
 
 const char *__asan_default_options(void) {  // the halves change stacks, which it cannot follow with copies of them
     return "detect_stack_use_after_return=0";

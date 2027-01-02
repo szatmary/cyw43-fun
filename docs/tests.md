@@ -105,6 +105,9 @@ Many runs can go on at the same moment. The port of a board is a `/dev/ttys...` 
 get the same name. So a run ends when one of its boards ends, and the board and the command end with their `air.py`, even if that is killed. Our
 tests open a port only for themselves: a second one gets "Could not exclusively lock port". `tests/virtual/at_once.py` tests this.
 
+A run that fails shows at its end what its boards said, and a run fails if a board ends by itself, even if the command does not notice it.
+`tests/virtual/last_words.py` tests this. A run that passes shows nothing of it, `air.py --verbose` shows it at once.
+
 - **The access point** (`access_point.py`, `cipher.py`): WPA2, and with `--mixed` WPA/WPA2 with TKIP for the frames to everybody. Written from
   the standard, not from our code.
 - **The network** (`network.py`): 192.0.2.0/24 with a router (.1: DHCP, DNS, time), the PC (.2) and the boards (from .10). Nothing leaves the PC:
@@ -175,7 +178,7 @@ to `air.py --board`. Needs clang on a Mac. The broker of `tests/mqtt.py` is a re
 - **Memory that nobody has:** a block of the pool that is given back, and a part of one that is not in use, are filled with `a8 54` here, so
   whoever reads them afterwards gets nonsense. With `build.py --sanitize` (AddressSanitizer, also in BearSSL) the board ends at the first
   access to such memory, and at one between two variables or behind a variable on the stack, by the chip, the Pico over the bus or the
-  DMA. `air.py --verbose` shows what it says. It does not see a write that lands inside another variable, nor one from a field of a
+  DMA. Its report comes at the end of the run. It does not see a write that lands inside another variable, nor one from a field of a
   structure into the next field. The time of the board is the same with and without it.
 
 **64 bits:** the chip's code keeps pointers in variables of its own only, so they may be larger. Where the Pico reads an address from the chip's
