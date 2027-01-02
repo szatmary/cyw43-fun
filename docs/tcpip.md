@@ -208,7 +208,11 @@ without an answer while 101 that came after it got theirs (measured). So now
 - when its handshake is complete it stands in line (`tip_half_t.complete`, no socket, no packets), at most for 60 s;
 - a free socket goes to the **first in line**. The open window in the next ACK tells the client to begin. Nobody
   acknowledges that, so it is told again after 200 ms, 400 ms and so on, 7 times at most, until the client sends its data;
-- with 32 clients in line the next one gets no answer, and asks again later and later: that one can still be forgotten;
+- **32 clients** have a place. The next one gets a reset at once, so its `connect()` fails and the program over there can decide. The same
+  happens to one that has not answered yet when a client with a SYN cookie needs its place. `refused` in the status of the chip counts all
+  resets of this kind, also those after 60 s;
+- `accept()` takes connections in the order they got their sockets, not by the number of the socket. Else a client in a high one could wait while
+  others came and went in the low ones;
 - the Pico reads in the status of the listener how many wait (`lost`), and a server can let others go earlier, as HTTP does.
 
 A connection that the program marked with `spare` goes for the next client 200 ms after its last data, or after 1.5 s if it has not sent
@@ -315,7 +319,7 @@ It follows RFC 9293 with 5681 and 6582 (congestion), 3042 and 5827 (few segments
 | One answer in 500 ms to segments that could be forged | RFC 5961 leaves the number open |
 | TIME-WAIT is 60 s, in a table of 12 places with 32 bytes. When it is full, the oldest goes | it holds no socket and no buffer. An old segment for such a connection is then answered with a reset |
 | The same table has connections after `close()` whose other side has not ended. Data for them gets a reset | nobody would read it |
-| 32 requests for connections are remembered, 40 bytes each. The next ones get SYN cookies (RFC 4987), valid for 16 to 32 s, if there is a socket for them, else no answer | a flood takes no memory. If our answer or the last ACK gets lost there is no second answer: a client that waits for the server to speak first can then believe that it is connected |
+| 32 requests for connections are remembered, 40 bytes each. The next ones get SYN cookies (RFC 4987), valid for 16 to 32 s, if there is a socket for them, else a reset | a flood takes no memory. If our answer or the last ACK gets lost there is no second answer: a client that waits for the server to speak first can then believe that it is connected |
 | For 32 s after the last cookie, unknown ACKs to a listening port get no reset, only those with a cookie that is too old | the first data segment can be lost, and the next one must not end the connection |
 | No path MTU discovery | segments have at most 1460 bytes, and routers may cut them: DF is not set |
 | The connections stay when the address goes away for a while, and end when another one comes | a short loss of Wi-Fi or DHCP should not end them |

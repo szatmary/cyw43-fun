@@ -205,6 +205,9 @@ typedef struct {
     uint32_t longest_us;  // round of the main loop. The Pico may set it to 0
     uint32_t tcp_timeouts, tcp_fast;  // segments sent again: nobody acknowledged them in time, or later ones arrived
     uint32_t tcp_rto_ms;  // the longest of these times. The Pico may set it to 0
+#ifdef CYW_NET_TIGHT
+    uint32_t refused;  // clients that got a reset, as too many waited for a socket, or for too long
+#endif
 #ifdef CYW_NET_TLS
     uint32_t tls_stack_left;
     uint32_t tls_error;  // the last one, its number in BearSSL; 0 = none

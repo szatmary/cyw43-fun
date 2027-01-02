@@ -998,6 +998,7 @@ static void do_round(void) {
     health.tcp_timeouts = tip.timeouts;
     health.tcp_fast = tip.fast;
     health.no_room = tip.no_room;
+    health.refused = tip.refused;
     health.no_send = no_send + tip.answers_lost;
 }
 

@@ -423,8 +423,9 @@ static void line(void) {
     }
     SAME(tip_waiting(l), TIP_HALF_OPEN);
     forget_sent();
-    line_step(6000, S, 0, 0);  // the line is full
-    GIVES_NOTHING();
+    line_step(6000, S, 0, 0);  // the line is full, and he is told at once
+    GIVES(R | A, 0, HIS + 1, 0);
+    SAME(tip.refused, 1);
     line_step(5001, A, iss[1] + 1, 1);  // he asks if the window is open
     SAME(segment(-1).window, 0);
     line_step(5000, R, 0, 0);  // and the first one gives up
@@ -457,9 +458,42 @@ static void line(void) {
     for (uint32_t i = 0; i < segments(); i++)
         resets += !!(segment(i).flags & R);
     SAME(resets, TIP_HALF_OPEN - 4);
+    SAME(tip.refused, 1 + resets);
     SAME(tip_waiting(l), 0);
     line_step(5005, A, iss[5] + 1, 10);
     SAME(segment(-1).flags & R, R);
+}
+
+// A client without a place among the requests, but with a cookie: it is real, so another one has to go, and that one is told
+static void line_of_requests(void) {
+    tip_socket_t *l = listen_();
+    for (uint32_t i = 0; i < TIP_HALF_OPEN; i++) {
+        line_step(5000 + i, S, 0, 0);
+        pass(1);
+    }
+    uint32_t first = tip.half[TIP_HALF_OPEN - 1].ends.to_port == 5000 ? tip.half[TIP_HALF_OPEN - 1].iss : tip.half[0].iss;
+    uint32_t iss[2];
+    for (uint32_t i = 0; i < 2; i++) {
+        line_step(6000 + i, S, 0, 0);
+        SAME(segment(-1).flags, S | A);
+        iss[i] = segment(-1).seq;
+    }
+    forget_sent();
+    accept_limit = 0;
+    line_step(6000, A, iss[0] + 1, 0);
+    SAME(segment(0).to_port, 5000);
+    SAME(segment(0).flags, R | A);
+    SAME(segment(0).seq, first + 1);
+    SAME(tip.refused, 1);
+    SAME(tip_waiting(l), 1);
+    for (tip_half_t *p = tip.half; p < tip.half + TIP_HALF_OPEN; p++)
+        p->complete = true;
+    line_step(6001, A, iss[1] + 1, 10);
+    SAME(segment(-1).to_port, 6001);
+    SAME(segment(-1).flags, R);
+    SAME(segment(-1).seq, iss[1] + 1);
+    SAME(tip.refused, 2);
+    SAME(tip_waiting(l), TIP_HALF_OPEN);
 }
 
 static void flood(void) {  // requests from everywhere, and one that is real
@@ -1538,7 +1572,7 @@ static const struct {
     void (*run)(void);
 } tests[] = {{"handshakes", handshakes}, {"requests", requests}, {"both_at_once", both_at_once}, {"ends", ends},
              {"all_segments", all_segments}, {"no_connection", no_connection}, {"half_open", half_open}, {"line", line}, {"flood", flood},
-             {"waits", waits}, {"aborts", aborts}, {"round_trip", round_trip}, {"order", order}, {"small_ones", small_ones}, {"gap_makes_room", gap_makes_room},
+             {"line_of_requests", line_of_requests}, {"waits", waits}, {"aborts", aborts}, {"round_trip", round_trip}, {"order", order}, {"small_ones", small_ones}, {"gap_makes_room", gap_makes_room},
              {"acks", acks}, {"old_numbers", old_numbers}, {"blind", blind}, {"urgent", urgent}, {"window", window}, {"their_window", their_window_},
              {"nagle", nagle}, {"lost", lost}, {"keepalive", keepalive}, {"no_memory", no_memory}, {"share", share}, {"fair", fair}, {"lent_blocks", lent_blocks},
              {"last_block", last_block}, {"small_datagrams", small_datagrams},

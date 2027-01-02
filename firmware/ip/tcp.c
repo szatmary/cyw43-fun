@@ -647,6 +647,14 @@ static void answer_half(tip_half_t *p) {
     }
 }
 
+// It may believe that it is connected. Without a reset it would try again later and later
+static void refuse(tip_half_t *p) {
+    segment_t g = {p->iss + 1, p->irs + 1, RST | ACK};
+    transmit(&p->ends, p->mac, &g);
+    p->ends.to_port = 0;
+    tip.refused++;
+}
+
 // RFC 6528
 static uint32_t first_number(const tip_ends_t *e) {
     return net_hash((uint32_t[4]){e->ip, e->to_ip, (uint32_t)e->port << 16 | e->to_port}) + tip.now * 250;
@@ -691,8 +699,12 @@ static void request_in(const tip_ends_t *e, const tcp_t *h, uint32_t header_byte
         if (same_ends(&k->ends, e) || (!p && !k->ends.to_port))
             p = k;
     if (!p) {
-        if (tip_wants(listener) > tip_waiting(listener))  // else it asks again: we could not remember that it waits
+        if (tip_wants(listener) > tip_waiting(listener)) {
             answer_cookie(e, mac, irs, mss);
+        } else {  // we could not remember that it waits
+            answer_reset(e, mac, h, length);
+            tip.refused++;
+        }
         return;
     }
     if (!p->ends.to_port || p->irs != irs) {  // else our answer got lost
@@ -731,7 +743,7 @@ static tip_half_t *first_waiting(const tip_socket_t *listener) {
     return first;
 }
 
-// For a client that is real, as it has answered: a free place, or the oldest one of a client that has not
+// For a client that is real, as it has answered: a free place, or the oldest one of a client that has not. NULL = all are real
 static tip_half_t *place_to_wait(void) {
     tip_half_t *oldest = NULL;
     for (tip_half_t *p = tip.half; p < tip.half + TIP_HALF_OPEN; p++) {
@@ -740,6 +752,8 @@ static tip_half_t *place_to_wait(void) {
         if (!p->complete && (!oldest || after(oldest->at, p->at) > 0))
             oldest = p;
     }
+    if (oldest)
+        refuse(oldest);
     return oldest;
 }
 
@@ -783,8 +797,11 @@ static tip_socket_t *half_in(const tip_ends_t *e, const tcp_t *h, uint32_t lengt
         uint32_t age = h->flags & (RST | SYN) ? COOKIE_KNOWN : cookie_age(e, seq - 1, iss);
         if (age < 2) {
             tip_half_t *p = place_to_wait();
-            if (!p)
-                return NULL;  // it sends its data again
+            if (!p) {
+                answer_reset(e, mac, h, length);
+                tip.refused++;
+                return NULL;
+            }
             *p = (tip_half_t){.ends = *e, .mss = cookie_mss[iss & 3], .irs = seq - 1, .iss = iss};
             memcpy(p->mac, mac, 6);
             return completes(p, h, length);
@@ -965,11 +982,8 @@ void tcp_rounds(void) {
     if (after(tip.now, tip.cookie_at) > 2 * COOKIE_MS)
         tip.cookies = false;
     for (tip_half_t *p = tip.half; p < tip.half + TIP_HALF_OPEN; p++) {
-        if (p->ends.to_port && p->complete && (!listener_of(&p->ends) || after(tip.now, p->at) > PATIENCE_MS)) {
-            segment_t g = {p->iss + 1, p->irs + 1, RST | ACK};
-            transmit(&p->ends, p->mac, &g);
-            p->ends.to_port = 0;
-        }
+        if (p->ends.to_port && p->complete && (!listener_of(&p->ends) || after(tip.now, p->at) > PATIENCE_MS))
+            refuse(p);
         if (!p->ends.to_port || p->complete || after(tip.now, p->at) < RTO_FIRST_MS << p->tries >> 1)
             continue;
         if (p->tries == HALF_TRIES)
