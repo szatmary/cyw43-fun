@@ -142,9 +142,11 @@ The access point may change the key for our frames at any time, with the same fo
   this for each frame that they see (`tests/join/join.c`).
 - **An access point may begin with the old numbers.** The vendor firmware does, if it changes the key while it sends: the first frame has the
   new key and, for example, number 291, the next ones 1, 2, 3. By the rule of the standard, only higher numbers, all of them were old
-  for us, for good. So we allow it to start from the beginning once for each key, if its first number goes on where the old key stopped,
-  and only with numbers that were not there with this key. Each number still counts only once. This is less strict than the standard:
-  somebody who holds back one of those frames can bring it later, but not twice.
+  for us, for good. So we allow it to start from the beginning once for each key. Its first number must be above the last one of the old key,
+  the numbers from there on must span 16 at most, and the one that starts again must be 16 or less and not have been there with this
+  key. Each number still counts only once. This is less strict than the standard: somebody who holds back the first frames of a new key
+  can make a correct access point look like that, and bring such a frame behind 16 others at most, but not twice. If the vendor firmware ever sends
+  more than 16 frames with the old numbers, the rule below joins again.
 - **Keys that do not fit.** If frames for us come for 5 s and none opens with the newest key, we join again. Beacons do not show this.
 
 ## Sleep between beacons

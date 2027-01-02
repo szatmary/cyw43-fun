@@ -108,10 +108,12 @@ uint32_t ccmp_seal(uint8_t *f, uint32_t n) {
 
 // Each number only once, and no way back, with one exception: an access point that changes its key while it sends may use the new
 // one for some frames with the count of the key before, and start at 1 only then. The vendor firmware does so. Those numbers, `first`
-// to `end`, are over then, and the ones below `first` have not been there with this key
+// to `end`, are over then, and the ones below `first` have not been there with this key. RESTART: who holds back frames of the new key
+// can make it look the same, and then bring them behind so many others at most
+enum { RESTART = 16 };  // so many frames with the old count, and the first one after them has no higher number
 static bool fresh(uint32_t i, uint64_t number) {
     if (number <= keys[i].last)
-        return !keys[i].end && number < keys[i].first;
+        return !keys[i].end && number < keys[i].first && number <= RESTART && keys[i].last - keys[i].first < RESTART;
     return number < keys[i].first || number > keys[i].end;
 }
 
