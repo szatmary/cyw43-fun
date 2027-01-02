@@ -44,10 +44,6 @@ static const char *const pieces[] = {"\r\n",
                                      "ffffffff\r\n",
                                      "Content-Length: 3\r\n",
                                      "Transfer-Encoding: chunked\r\n",
-                                     "Content-Encoding: gzip\r\n",
-                                     "Content-Encoding:deflate \r\n",
-                                     "x-gzip",
-                                     "identity",
                                      "99999999999",
                                      "HTTP/1.1",
                                      "HEAD ",
@@ -119,7 +115,6 @@ static void receiving(void) {
     feed(&one, text, bytes, bytes, a, &a_size);
     feed(&other, text, bytes, below(3) ? 1 : 20, b, &b_size);
     assert(one.phase == other.phase && one.status == other.status && one.length == other.length);
-    assert(one.coding == other.coding && one.coding <= HTTP_CODING_OTHER);
     assert(a_size == b_size && !memcmp(a, b, a_size));
     if (one.phase == HTTP_IN_BODY || one.phase == HTTP_IN_DONE)
         check_list(&one, a);

@@ -188,52 +188,33 @@ The sizes and times in this table are from before the search for the best settin
 
 It needs 13,240 bytes of heap in one piece. `tests/firmware.py` tests both sides of the limit, damage and too little heap.
 
-## gzip for HTTP
+## gzip for HTTP: built, then taken out
 
-DEFLATE is the method of gzip, which nearly all web servers can send. `pico/inflate` unpacks it on the Pico: DEFLATE alone or in
-the wrappers of gzip and zlib, whose checksums and lengths it compares. Our own code, no heap, no recursion, input and output in
-pieces of any size. The HTTP client uses it with the CMake option `CYW_NET_HTTP_GZIP`, see `http_unpack_window()` in
-[cyw_http.h](../pico/http/cyw_http.h). Not run on a board yet.
+The HTTP client could unpack replies that came with gzip (`CYW_NET_HTTP_GZIP`, with an unpacker for DEFLATE of our own in
+`pico/inflate`). It was taken out on 2027-01-02, before it ran on a board. **Why:** an unpacker in the flash of the Pico is
+worth its room if it does two jobs, replies of HTTP and the packed program for the chip. The program for the chip stays
+with LZMA (next section), so DEFLATE would be a second unpacker for HTTP alone. The code is in the history, last in the
+commit before the one that removed it: `pico/inflate`, `pico/http/http_unpack.c`, `tests/deflate_native.py`.
+
+What it cost, counted on a PC and in an emulator of the Cortex-M0+:
 
 | | |
 |---|---:|
 | code, Cortex-M0+, `-Os`, the unpacker alone | 3,125 bytes |
-| flash that the option adds to `web_server`, built as the project builds (`-O3`), with the part in HTTP | 10,400 bytes |
+| flash that the option added to `web_server`, built as the project builds (`-O3`), with the part in HTTP | 10,400 bytes |
 | RAM of the Pico, always: state and tables | 2,244 bytes |
-| RAM while a reply is unpacked: the window, from the program | 32,768 bytes |
+| RAM while a reply is unpacked: the window, which a server fills to 32 KB and cannot be asked to keep smaller | 32,768 bytes |
 | instructions for each byte that comes out: text (these documents), C source, JSON, a chip program | 78, 68, 57, 107 |
-| time for 1 MB that comes out, calculated: text, JSON | 1.25 s, 0.9 s |
 
-The instructions were counted in an emulator of the Cortex-M0+, with input in pieces of 1460 bytes and output in pieces of 1024.
-The time takes 16 ns for each instruction at 125 MHz. That is what the LZMA unpacker of the Pico needs: 30.6 million instructions
-for 91 KB counted in the same way, and 0.52 s measured on a board for 97 KB. So text comes out at about 800 KB/s, which is
-280 KB/s on the air. Our TCP carries 195 to 410 KB/s: with gzip a long text is not faster, but the radio works for a third of the
-bytes.
+Text would have come out at about 800 KB/s, which is 280 KB/s on the air, where our TCP carries 195 to 410 KB/s: a long text
+would not have been faster, but the radio would have worked for a third of the bytes.
 
-**The window.** A server may copy from up to 32 KB back, and a client cannot ask for less. The unpacker takes any size. A copy
-from farther back than the window ends the body with `EMSGSIZE` at that place, and all bytes before were right; never does a wrong
-byte come out because of it. What `zlib` packs for a smaller window (`wbits`) fits in that window, and a body that is only stored
-needs one byte. In practice a server uses all 32 KB for every body longer than that.
-
-**Damage.** A body is given to the program while it comes, and the checksum stands at its end. So `cyw_recv()` returns 0 only
-after a right checksum and length, and `EPROTO` otherwise, and the bytes before an `EPROTO` may be wrong. Bytes after the end of
-the packed body, and a second packed body after the first, are `EPROTO` too, as in curl.
-
-**Time.** A packed body can be megabytes that unpack to nothing (empty blocks), and each of its bytes costs far more time
-than a byte that is only copied. So `cyw_recv()` looks at the clock after every 256 packed bytes: when the time limit of the
-call (`SO_RCVTIMEO`) is over and no byte has come out, it returns `EAGAIN`, as it does when nothing comes from the network, and
-the next call goes on where this one stopped. A call that does not wait (`O_NONBLOCK`, `MSG_DONTWAIT`) unpacks at most 256
-packed bytes that give nothing. Without a time limit the call works until a byte comes out or the body ends.
-
-Short codes are found with a table of 512 entries, longer ones bit by bit. Without the table the state is 1.1 KB and the code
-0.5 KB smaller, and a chip program took 255 instead of 174 instructions for each byte (both with `-Os`).
-
-Tests: `tests/deflate_native.py` compares with zlib; 8 minutes of libFuzzer against zlib (3.2 million inputs, every size of
-window) found nothing. `tests/http_native.py` has the client.
+**Now** no request asks for a packed reply. If a server packs one all the same, the program gets the body as it came, and the
+header `Content-Encoding` of the reply says so.
 
 ## DEFLATE for our own firmware: measured, LZMA stays
 
-The same unpacker could unpack the program for the chip while the Pico loads it, as `pico/bus/cyw_unpack.c` does with LZMA. It
+The unpacker for DEFLATE that was made for HTTP (section above) could unpack the program for the chip while the Pico loads it, as `pico/bus/cyw_unpack.c` does with LZMA. It
 was tried with a copy of that file. Our firmware with TCP/IP and TLS (`tests/tls`, 91,396 bytes), all after the filter for code:
 
 | | packed | instructions of the Pico | RAM of the Pico | start, calculated as above |
@@ -247,8 +228,7 @@ was tried with a copy of that file. Our firmware with TCP/IP and TLS (`tests/tls
 Not packed it starts in 0.08 s. `zopfli` cannot be told to copy from less than 32 KB.
 
 **LZMA stays.** DEFLATE is 5.3 KB or 9 % larger, 7.1 KB with a window of 4 KB, and takes heap of the Pico where the chip now
-unpacks in its own memory. Its unpacker is not smaller either: 3.1 KB against 1.8 KB in the chip, and it is shared with HTTP only
-in builds that have `CYW_NET_HTTP_GZIP`. What it gains is about 0.1 s of the start, and both are far below the limit of 1 s.
+unpacks in its own memory. Its unpacker is not smaller either: 3.1 KB against 1.8 KB in the chip. What it gains is about 0.1 s of the start, and both are far below the limit of 1 s.
 For the vendor firmware DEFLATE would cost 14 KB (128,376 against 114,483). Our server can send pages that were packed when the
 program was built, which needs no unpacker.
 

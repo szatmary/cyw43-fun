@@ -51,7 +51,7 @@ static void tell_message(void *to, hs_level_t level, const uint8_t *message, uin
 static void tell_secret(void *to, hs_level_t level, bool ours, uint16_t suite, const uint8_t *secret) {
     uint8_t all[HASH_MAX + 32 + 12] = {0};
     need(to == &h);
-    memcpy(all, secret, hash_bytes(suite_hash(suite)));
+    memcpy(all, secret, suite_hash(suite));
     traffic_keys(suite, secret, all + HASH_MAX, all + HASH_MAX + 32);
     tell((event_t){SECRET, sizeof all, level, ours, suite, 0}, all);
 }
@@ -67,7 +67,7 @@ static uint32_t find_root(const uint8_t wanted[32], uint32_t index, uint8_t key[
     return 0;
 }
 
-static bool decide(const uint8_t key_hash[32], int fault) {
+static bool decide(const uint8_t key_hash[32], hs_error_t fault) {
     tell((event_t){DECISION, 32, fault, 0, 0, 0}, key_hash);
     return !memcmp(key_hash, pin, 32);
 }
@@ -100,9 +100,9 @@ static void take(const job_t *j, const uint8_t *data) {
 // For the examples of RFC 8448. data: the shared secret, and all messages to the Finished of the client. So many bytes of
 // them come before a HelloRetryRequest (b), with the ServerHello (c), and before the Finished of the server (d)
 static void schedule(const job_t *j, const uint8_t *data) {
-    const br_hash_class *hash = suite_hash(j->a);
+    hash_t hash = suite_hash(j->a);
     const uint8_t *messages = data + 32;
-    uint32_t size = hash_bytes(hash), finished = j->d + 4 + size;
+    uint32_t size = hash, finished = j->d + 4 + size;
     uint8_t out[12][HASH_MAX] = {0};
     transcript_t t;
     schedule_t s;
@@ -157,7 +157,7 @@ int main(void) {
         }
         hs_fault_t f = h.fault.alert ? h.fault : later.fault;
         uint32_t state[3] = {h.suite, h.record_max, h.resumed};
-        tell((event_t){STATE, sizeof state, f.alert, f.error, h.done, h.have || h.stream.left || later_inside(&later)}, state);
+        tell((event_t){STATE, sizeof state, f.alert, f.error, h.done, h.frame.have || h.stream.left || later_inside(&later)}, state);
         fflush(stdout);
         free(data);
     }

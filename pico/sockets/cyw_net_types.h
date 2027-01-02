@@ -231,6 +231,15 @@ typedef struct {  // how a connection is doing and the memory of all, for tests.
 
 enum { NET_REUSE, NET_KEEPALIVE, NET_BROADCAST, NET_NODELAY };  // options
 
+#ifndef CYW_NET_TIME_GOOD_MS
+#define CYW_NET_TIME_GOOD_MS 100  // the chip asks a time server so often that its clock is wrong by less
+#endif
+typedef struct {  // the time of day
+    uint32_t seconds, nanoseconds;  // since 1970
+    uint32_t wrong_ms;              // by this at most, if the server was right
+    uint32_t answers;               // of time servers so far
+} net_clock_t;
+
 enum { NET_TLS_SEED_BYTES = 32, NET_KEY_BYTES = 552 };
 enum { NET_ASKS_ROOT, NET_ASKS_DECISION };
 typedef struct {  // of a handshake of TLS to the Pico

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "certificates.h"
 #include <string.h>
-#include "ec.h"
+#include "hs/chain.h"
+#include "inner.h"
 #include "rsa.h"
 
 const br_hash_class *const certificate_hashes[3] = {&br_sha256_vtable, &br_sha384_vtable, &br_sha512_vtable};
@@ -133,13 +134,6 @@ static struct {
     br_x509_pkey key;
 } server;
 
-static void hash(const void *data, uint32_t n, uint8_t to[32]) {
-    br_sha256_context h;
-    br_sha256_init(&h);
-    br_sha256_update(&h, data, n);
-    br_sha256_out(&h, to);
-}
-
 static void look_up(void) {  // as soon as the issuer is in look.head[]
     const uint8_t *p = look.head, *limit = p + look.n, *end;
     if (!der(&p, limit, 0x30, &end) || !der(&p, limit, 0x30, &end))
@@ -162,7 +156,7 @@ static void look_up(void) {  // as soon as the issuer is in look.head[]
     if (n > sizeof look.names[0])
         return;
     uint8_t sum[32];
-    hash(name, n, sum);
+    hash_of(HASH_SHA256, name, n, sum);
     for (uint32_t index = 0; look.roots < TLS_ROOTS; index++) {
         uint32_t r = look.roots, len = look.find(sum, index, look.keys[r]);
         if (!len || len > TLS_KEY_BYTES)
@@ -196,7 +190,7 @@ static void x_append(const br_x509_class **c, const unsigned char *b, size_t len
     }
     if (look.certificates == 1 && server.finder.place != FOUND && find_key(&server.finder, b, len)) {
         verdict.known = public_key(&server.key, server.finder.data, server.finder.bytes);
-        hash(server.finder.data, server.finder.bytes, verdict.key_hash);
+        hash_of(HASH_SHA256, server.finder.data, server.finder.bytes, verdict.key_hash);
     }
     checker.vtable->append(&checker.vtable, b, len);
 }
@@ -205,16 +199,30 @@ static void x_end_cert(const br_x509_class **c) {
     checker.vtable->end_cert(&checker.vtable);
 }
 
+static hs_fault_t fault_of(unsigned error) {
+    switch (error) {
+    case 0: return (hs_fault_t){0, HS_FINE};
+    case BR_ERR_X509_EXPIRED: return (hs_fault_t){CERTIFICATE_EXPIRED, HS_DATE};
+    case BR_ERR_X509_NOT_TRUSTED: return (hs_fault_t){UNKNOWN_CA, HS_TRUST};
+    case BR_ERR_X509_BAD_SERVER_NAME: return (hs_fault_t){BAD_CERTIFICATE, HS_NAME};
+    case BR_ERR_X509_UNSUPPORTED:
+    case BR_ERR_X509_CRITICAL_EXTENSION: return (hs_fault_t){UNSUPPORTED_CERTIFICATE, HS_DAMAGED};
+    default: return (hs_fault_t){BAD_CERTIFICATE, HS_DAMAGED};
+    }
+}
+
 static unsigned x_end_chain(const br_x509_class **c) {
-    int fault = checker.vtable->end_chain(&checker.vtable);
-    verdict.fault = fault ? fault : dates.wrong ? BR_ERR_X509_EXPIRED : 0;
-    if (!look.decide || (!verdict.known && verdict.fault))
-        return verdict.fault;
+    unsigned fault = checker.vtable->end_chain(&checker.vtable);
+    if (!fault && dates.wrong)
+        fault = BR_ERR_X509_EXPIRED;
+    verdict.fault = fault_of(fault).error;
+    if (!look.decide || (!verdict.known && fault))
+        return fault;
     if (!verdict.known)
         return BR_ERR_BAD_SIGNATURE;  // a kind of key that we cannot use. Without decide() that comes out later
     if (look.decide(verdict.key_hash, verdict.fault))
         return 0;
-    return verdict.fault ? verdict.fault : BR_ERR_X509_NOT_TRUSTED;
+    return fault ? fault : BR_ERR_X509_NOT_TRUSTED;
 }
 
 static const br_x509_pkey *x_get_pkey(const br_x509_class *const *c, unsigned *usages) {
@@ -228,6 +236,62 @@ static const br_x509_pkey *x_get_pkey(const br_x509_class *const *c, unsigned *u
 
 static const br_x509_class with_look_up = {sizeof look, x_start_chain, x_start_cert, x_append,
                                            x_end_cert,  x_end_chain,   x_get_pkey};
+
+// ---- Signatures in certificates, as BearSSL asks for them ---------------------------------------
+
+uint32_t certificates_rsa(const unsigned char *x, size_t xl, const unsigned char *oid, size_t hash_len, const br_rsa_public_key *k,
+                          unsigned char *hash) {
+    rsa_t s;
+    uint8_t *out = (uint8_t *)s.t;  // not needed any more by then
+    size_t n = rsa_public(&s, out, x, xl, k->n, k->nlen, k->e, k->elen);
+    return n && br_rsa_pkcs1_sig_unpad(out, n, oid, hash_len, hash);
+}
+
+static tls_key_t curve_key(const br_ec_public_key *k) {
+    key_kind_t kind = k->curve == BR_EC_secp256r1 ? KEY_P256 : k->curve == BR_EC_secp384r1 ? KEY_P384 : KEY_NONE;
+    return (tls_key_t){.kind = kind, .n = k->q, .n_bytes = k->qlen};
+}
+
+uint32_t certificates_ecdsa(const br_ec_impl *unused, const void *hash, size_t hash_len, const br_ec_public_key *k, const void *signature,
+                            size_t n) {
+    tls_key_t key = curve_key(k);
+    return key_signed_ecdsa(&key, hash, hash_len, signature, n);
+}
+
+// ---- For our handshake --------------------------------------------------------------------------
+
+void chain_begin(const char *name, tls_find_root_t find, tls_decide_t decide, uint32_t now) {
+    x_start_chain(certificates_begin(find, decide, now), name);
+}
+
+void chain_certificate(uint32_t bytes) {
+    x_start_cert(NULL, bytes);
+}
+
+void chain_bytes(const uint8_t *data, uint32_t n) {
+    x_append(NULL, data, n);
+}
+
+void chain_certificate_end(void) {
+    x_end_cert(NULL);
+}
+
+hs_fault_t chain_end(void) {
+    return fault_of(x_end_chain(NULL));
+}
+
+tls_key_t chain_key(void) {
+    unsigned usages;
+    const br_x509_pkey *k = x_get_pkey(NULL, &usages);
+    tls_key_t key = k->key_type == BR_KEYTYPE_EC ? curve_key(&k->key.ec)
+                                                 : (tls_key_t){KEY_RSA, false, k->key.rsa.n, k->key.rsa.e, k->key.rsa.nlen, k->key.rsa.elen};
+    key.signs = usages & BR_KEYTYPE_SIGN;
+    return key;
+}
+
+const verdict_t *chain_verdict(void) {
+    return &verdict;
+}
 
 // ---- Dates --------------------------------------------------------------------------------------
 
@@ -255,8 +319,8 @@ const br_x509_class **certificates_begin(tls_find_root_t find, tls_decide_t deci
     dates.wrong = false;
     br_x509_minimal_set_time_callback(&checker, NULL, check_dates);
     br_x509_minimal_set_minrsa(&checker, 256);
-    br_x509_minimal_set_rsa(&checker, rsa_verify);
-    br_x509_minimal_set_ecdsa(&checker, &ec_impl, ec_verify);
+    br_x509_minimal_set_rsa(&checker, certificates_rsa);
+    br_x509_minimal_set_ecdsa(&checker, NULL, certificates_ecdsa);
     for (int k = 0; k < 3; k++)
         br_x509_minimal_set_hash(&checker, br_sha256_ID + k, certificate_hashes[k]);
     look.vtable = &with_look_up;
@@ -270,7 +334,7 @@ const br_x509_class **certificates_begin(tls_find_root_t find, tls_decide_t deci
 }
 
 const verdict_t *certificates_verdict(void) {
-    return &verdict;
+    return chain_verdict();
 }
 
 bool verdict_holds(const verdict_t *v, tls_decide_t decide, uint32_t now) {

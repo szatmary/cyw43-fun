@@ -16,10 +16,13 @@
 #include "../wifi/ap.h"
 #include "../../addons/ap/chip/ap_tight.h"
 #endif
-#ifdef CYW_NET_TLS
 #include "clock.h"
+#ifdef CYW_NET_TLS
 #include "tls_tight.h"
 #include "tls_work.h"
+enum { TIME_ALWAYS = true };  // certificates need it
+#else
+enum { TIME_ALWAYS = false };
 #endif
 #if CYW_NET_BLUETOOTH
 #include "../../addons/bluetooth/chip/bt.h"
@@ -168,28 +171,37 @@ bool tip_datagram(const tip_ends_t *e, const tip_in_t *in) {
     if (ap_net_in(e, in))
         return true;
 #endif
-#ifdef CYW_NET_TLS
-    if (tip_time_in(e, in->data, in->bytes))
-        return true;
-#endif
-    return tip_dhcp_in(e, in->data, in->bytes) || tip_dns_in(e, in->data, in->bytes);
+    return tip_time_in(e, in->data, in->bytes) || tip_dhcp_in(e, in->data, in->bytes) || tip_dns_in(e, in->data, in->bytes);
+}
+
+// ---- The time of day -----------------------------------------------------------------------------
+
+static struct {
+    bool wanted;              // by TLS, or by a program that has asked for the time or named a server
+    bool first_of_network;    // the server that DHCP names comes first
+    uint32_t ip, of_network;  // of a server to ask first, 0 = none
+    char name[CYW_NET_NAME];  // "" = CYW_NET_TIME_SERVER
+} time_from = {.wanted = TIME_ALWAYS};
+
+static void ask_time(void) {
+    uint32_t ip = time_from.first_of_network && time_from.of_network ? time_from.of_network : time_from.ip;
+    if (time_from.wanted && address.ip)
+        tip_time_ask(*time_from.name ? time_from.name : CYW_NET_TIME_SERVER, ip);
+    else
+        tip_time_stop();
+}
+
+uint32_t tip_time_is(uint32_t seconds, uint32_t ms, uint32_t way_ms) {
+    return clock_set_exact(seconds, ms, (way_ms + 1) / 2);
 }
 
 static void use_address(const tip_lease_t *l) {
     tip_address(0, l->ip, l->mask, l->gateway);
     tip_dns_servers(l->dns);
     address = (net_address_t){l->ip, l->mask, l->gateway, l->dns[0]};
-#ifdef CYW_NET_TLS
-    if (l->ip)
-        tip_time_ask(CYW_NET_TIME_SERVER);
-#endif
+    time_from.of_network = l->time;
+    ask_time();
 }
-
-#ifdef CYW_NET_TLS
-void tip_time_is(uint32_t seconds) {
-    clock_set(seconds);
-}
-#endif
 
 void tip_leased(const tip_lease_t *lease) {
     use_address(lease);
@@ -965,6 +977,30 @@ CYW_CALL(int, resolve, const char text[CYW_NET_NAME]) {
     return NET_OK;
 }
 
+// Whom the chip asks for the time. name "" = CYW_NET_TIME_SERVER. ip: asked first, and the name if it does not answer.
+// first_of_network: before both the server that DHCP names, if it names one
+CYW_CALL(int, time_server, const char name[CYW_NET_NAME], uint32_t ip, bool first_of_network) {
+    if (*name && !valid_name(name))
+        return NET_E_ARGUMENT;
+    memcpy(time_from.name, name, sizeof time_from.name);
+    time_from.ip = ip;
+    time_from.first_of_network = first_of_network;
+    time_from.wanted = true;
+    tip.now = cyw_time_ms();
+    ask_time();
+    return NET_OK;
+}
+
+// The first call makes the chip ask a server, if it does not do that already
+CYW_CALL(int, time_read, net_clock_t *c) {
+    if (!time_from.wanted) {
+        time_from.wanted = true;
+        tip.now = cyw_time_ms();
+        ask_time();
+    }
+    return clock_read(c) ? NET_OK : NET_E_TIME;  // c->answers also then
+}
+
 // ---- Main loop -----------------------------------------------------------------------------------
 
 static void wake(void) {}  // the timer only ends cyw_sleep()
@@ -1031,9 +1067,7 @@ static void do_round(void) {
 #if CYW_NET_AP
     ap_net_round();
 #endif
-#ifdef CYW_NET_TLS
     tip_time_round();
-#endif
     tell_name();
     for (int i = 0; i < CYW_NET_SOCKETS; i++) {
         if (!pico[i].spare)

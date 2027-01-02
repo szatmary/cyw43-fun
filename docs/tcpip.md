@@ -342,7 +342,7 @@ The numbers come from `cyw_activity()`, which counts the time in `cyw_idle_until
 | DHCP client with renewal | `firmware/ip/dhcp.c`, above `tip_datagram()`. States of RFC 2131 without DHCPINFORM; the address is checked by ARP |
 | DNS | `firmware/ip/dns.c`: A records, one question for each who asks, random ports and numbers |
 | IGMP | to be written: reports for the groups of mDNS and of `IP_ADD_MEMBERSHIP`. Version 2 only |
-| SNTP | `firmware/ip/time.c`, for TLS |
+| SNTP | `firmware/ip/time.c`, for TLS and for programs, see [the time of day](own-firmware.md#the-time-of-day) |
 | IP fragments | dropped, as today. Nothing here sends datagrams above 1472 bytes |
 | ICMP errors, both ways | dropped. A connection that is refused by a router ends after 18 s and not at once |
 | IP options | skipped when received, never sent |
