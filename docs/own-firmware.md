@@ -335,6 +335,53 @@ there too, and already has (`examples/ble_bare`, `examples/classic_bare` in the 
 controller). Whether to take over that CPU, what it buys (one program that knows both radios' schedules could share the antenna far
 better than the rule above), what it costs, and a first experiment are in [own-bluetooth-controller.md](own-bluetooth-controller.md).
 
+
+## Our own Bluetooth controller (in work, PC only so far)
+
+`firmware/bt` is a link layer of our own for Bluetooth LE, to run on the Bluetooth CPU in place of the vendor's patch
+([own-bluetooth-controller.md](own-bluetooth-controller.md), option (c)). **State: it runs on a PC between two simulated
+controllers (`tests/blectl_native.py`). It has not run on a chip; `radio.c` with the registers is not written. The vendor's
+controller stays the one that is loaded.**
+
+| file | what |
+|---|---|
+| `radio.h` | what the link layer wants from the baseband: two send slots, a receiver that answers a good packet after 150 us by itself, one AES block, random numbers |
+| `ll.c` | advertising, scanning, starting a connection, the events of one connection as peripheral or central, its control procedures, when it is encrypted |
+| `pdu.c` | what a packet from the air may say before it is believed, and channel selection 1 and 2 |
+| `ccm.c` | AES-CCM of a connection with the packet counters of both directions |
+| `hci.c` | HCI commands, events and data in the two rings of the vendor's controller, so that BTstack stays as it is |
+
+**How a packet goes out.** The hardware repeats a packet until the other side has it and answers within 150 us, so a packet
+must be in its slot before it is due. It passes three places: `staged` (ready and encrypted, with its counter), the slot
+that is not on its turn, and that slot on its turn. During an event the program only moves `staged` into a free slot and
+stores what was heard; decryption and the control procedures run after the event. A slot that was acknowledged is
+overwritten at once, before the hardware could send the old packet again under a number that the other side takes as new.
+
+**Encryption.** The session key is AES of the long-term key over the two halves of the diversifier; each packet with data
+has a counter of 39 bits per direction that starts at 0 with a key and is never used twice (at its end the connection
+ends). A wrong check ends the connection with the reason 0x3d at once. While encryption starts or pauses, only the next
+step of that procedure is accepted, and data or another control packet ends the connection: nothing is believed between
+the keys. Checked against the sample data of the Bluetooth Core Specification (volume 6, part C): session key and four
+packets, and against AES-CCM of the Python package `cryptography`.
+
+**What it has:** advertising (all kinds but quick directed ones), scan responses, passive scanning, starting a connection,
+one connection in either role, both ways to choose channels, connection update and channel map (central), features in both
+directions, version, longer packets up to 247 bytes (251 on the air, which the hardware is known to do), ping and the time
+limit for authenticated packets, termination, the time limit of the connection, skipped events of the peripheral, the list
+of 8 allowed devices, flow control towards the host.
+
+**What it does not have, and what the peer then gets:** the 2 Mb/s and coded modes, the request for new connection
+parameters by the peripheral (a peripheral asks through L2CAP, as BTstack does), private addresses resolved in the
+controller, extended advertising, periodic advertising: `LL_UNKNOWN_RSP`, and none of them is among our features. Active
+scanning: the scan hears advertisements but does not ask for scan responses. Classic Bluetooth: not at all.
+
+**One connection,** because the hardware has one pair of send slots and keeps the acknowledgement of the last good packet
+itself; how to set that for a second connection is not known.
+
+**Open, to be found on a board:** whether the baseband answers on advertising channels as `radio.h` assumes (scan response,
+request to connect), how a central's numbering is reset for a new connection, how early the receiver must start
+(`RADIO_LEAD`, 1 ms taken over from the earlier experiment), our clock's accuracy (50 ppm assumed).
+
 ## The pool
 
 All that waits for something is in **one pool of blocks with 1600 bytes**: received packets and data to send, TCP and UDP.

@@ -40,6 +40,7 @@ to the build of `examples/`. Each Python file says at its top how to start it.
 | `tests/esphome_native.py` | ESPHome native API of `addons/esphome` against aioesphomeapi on the PC, and with random input |
 | `tests/homekit_native.py` | HomeKit of `addons/homekit` on a PC, with a controller of its own, and with random input. Needs the Python package `cryptography` |
 | `tests/homekit_ble_native.py` | the same over Bluetooth LE |
+| `tests/blectl_native.py` | our own link layer of Bluetooth LE (`firmware/bt`) on a PC: two controllers on a simulated air (`tests/blectl/sim.py`) with their hosts over HCI. Encryption and channels against the sample data of the Bluetooth Core Specification, then advertising, scanning, connections in both roles, the control procedures, lost packets, the list of allowed devices. Needs a C compiler and the Python package `cryptography` |
 | `tests/homekit_ble.py` | HomeKit over Bluetooth LE: the chip program in the emulator, against Bumble. Needs `unicorn`, `bumble` and `cryptography` |
 | `tests/emulate.py` | clock and radio of built chip programs in an emulator, after building examples with `-DCYW_GUARD=1`. Needs `unicorn` |
 | `tests/tls_native.py` | on the PC: the TLS records, cut everywhere, forged and in the wrong order. Needs `BEARSSL_PATH` and the Python package cryptography |
