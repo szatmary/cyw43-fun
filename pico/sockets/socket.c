@@ -2,10 +2,11 @@
 // The Pico side of the sockets: moves bytes to and from the rings in the chip, and waits.
 #include <ctype.h>
 #include <string.h>
-#include "pico/rand.h"
 #include "pico/stdlib.h"
 #include "cyw/program.h"
 #include "cyw/regs.h"
+#include "../../firmware/crypto/monocypher.h"
+#include "../random/cyw_random.h"
 #include "socket.h"
 #if CYW_NET_BLUETOOTH  // descriptors from CYW_BT_FD on are not ours
 #include "../../addons/bluetooth/cyw_bt.h"
@@ -30,6 +31,8 @@ int net_fail(int e) {
 }
 
 int net_errno(int net_error) {
+    if (net_error <= NET_E_ERRNO)
+        return NET_E_ERRNO - net_error;
     switch (net_error) {
     case NET_E_SOCKETS: return ENFILE;
     case NET_E_IN_USE: return EADDRINUSE;
@@ -83,9 +86,10 @@ int cyw_net_start(void) {
         return e;
     net_setup_t setup;
     memcpy(setup.mac, mac, sizeof mac);
-    for (int i = 0; i < 4; i++)
-        ((uint64_t *)setup.seed)[i] = get_rand_64();
+    if (!cyw_random((uint8_t *)setup.seed))
+        return CYW_E_RANDOM;
     e = cyw_net_chip_begin(&setup);
+    crypto_wipe(&setup, sizeof setup);
     if (!e)
         net_signals_begin();
     started = !e;
@@ -96,7 +100,9 @@ int net_key_begin(const char *name, const char *password) {
     net_key_t k = {strlen(name), strlen(password)};
     memcpy(k.name, name, k.name_bytes);
     memcpy(k.text, password, k.text_bytes);
-    return cyw_net_chip_write_wpa(&k) || cyw_net_chip_key_make() ? net_fail(EIO) : 0;
+    int e = cyw_net_chip_write_wpa(&k);
+    crypto_wipe(&k, sizeof k);
+    return e || cyw_net_chip_key_make() ? net_fail(EIO) : 0;
 }
 
 int net_key_end(char key[65]) {
@@ -108,11 +114,10 @@ int net_key_end(char key[65]) {
             break;
         sleep_ms(5);
     }
-    if (cyw_net_chip_key_wipe())
-        return net_fail(EIO);
     memcpy(key, k.text, sizeof k.text);
     key[sizeof k.text] = 0;
-    return 0;
+    crypto_wipe(&k, sizeof k);
+    return cyw_net_chip_key_wipe() ? net_fail(EIO) : 0;
 }
 
 int net_secret(const char *name, const char *password) {

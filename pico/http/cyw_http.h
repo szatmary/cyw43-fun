@@ -7,7 +7,7 @@
 //   EPROTO      the other side does not follow HTTP/1.1
 //   EMSGSIZE    headers over HTTP_HEAD_MAX, our own ones too, a body of 2 GB, or a buffer is too small. Some websites send more than
 //               the 2048 bytes of headers that are the default; the CMake option -DHTTP_HEAD_MAX=3072 makes room
-//   ETIMEDOUT   the other side was silent for HTTP_STALL_MS
+//   ETIMEDOUT   the other side was silent for HTTP_STALL_MS, or a client slower than HTTP_RATE_BYTES says
 //   ECONNRESET  the connection ended too early
 //
 // HTTP itself runs on the Pico, inside of the calls of this file and of cyw_net.h. Any call that looks at a socket, or
@@ -22,6 +22,7 @@
 //   cyw_closesocket(fd);
 #pragma once
 #include "cyw_net.h"
+#include "../tls/tls_verify.h"
 #include "http_config.h"
 #ifdef __cplusplus
 extern "C" {
@@ -47,6 +48,9 @@ typedef struct {
 //            cyw_shutdown(fd, SHUT_WR) ends it
 // EINVAL = malformed method, URL or headers
 int http_open(const char *method, const char *url, const char *headers, int32_t length);
+// The same, and the program decides about the server, see cyw_tls_on_verify(). EINVAL = the URL is not https
+int http_open_verify(const char *method, const char *url, const char *headers, int32_t length, cyw_tls_verify_t verify,
+                     void *arg);
 
 // Waits for the reply and returns its status, for example 200. head may be NULL. After this cyw_recv() gives
 // the body, 0 = its end. With cyw_nonblock() -1 and EAGAIN until POLLIN. Redirects are not followed

@@ -42,6 +42,8 @@ ERR = [
     "the chip was reset by its watchdog; up() starts it again",
     "the packed program or Wi-Fi firmware in flash is damaged",
     "the heap of the Pico has no 13 KB to unpack the program",
+    "the oscillator of the Pico gives no random numbers",
+    "a transfer on the bus to the chip did not end, call cyw_up()",
 ]
 BASE = {
     "CORE": 0x18000000,

@@ -528,6 +528,7 @@ static void on_question(in_t *p, const struct dns_hdr *head, const ip_addr_t *fr
     }
     if (delay && !was_due) {
         asker = from->addr;
+        sys_untimeout(answer_due, NULL);  // it may still run for an answer that its asker knew already
         sys_timeout(delay, answer_due, NULL);
     } else if (was_due && !same_asker)
         asker = 0;

@@ -20,6 +20,7 @@ typedef struct {
     bool head;                    // the method is HEAD
     bool mute;                    // takes everything, but there is no result
     bool chunked;
+    bool empty;                   // an empty line came before the request
     uint8_t seen;          // headers that may come only once
     uint8_t match, index;  // of the known names or words, and the place in them
     uint8_t name;          // of the current header

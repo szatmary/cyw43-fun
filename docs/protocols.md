@@ -218,16 +218,24 @@ with the ring of 4096, did not help enough to be an option.
   of 16 KB came from some of these. So that way is needed in any case, and then it is the only one.
 - After the handshake a server can send alerts and ask for a new handshake, which is declined. `tls_record.c` takes alerts
   that are complete in one record; BearSSL would also take one that is cut into two.
-- **Roots** are in the Pico's flash. The chip puts the hash of a name into `root`, and every call on the Pico that
+- **Roots** are in the Pico's flash. The chip puts the hash of a name into `question`, and every call on the Pico that
   looks at a socket answers with `tls_root()`.
+- **The program can decide about a server** with `cyw_tls_on_verify()`, for one connection. The question goes the same way, with the
+  first fault of our own check and the SHA-256 of the server's key, and the answer is `tls_decide()`. What makes it safe:
+  - BearSSL stops at the first fault and then gives no key. So `tls_client.c` reads the key from the certificate itself, and both the
+    hash and the check of the signature in the handshake use these bytes. A server that shows the certificate of another one fails.
+  - A wrong date does not end the check, so `ESTALE` comes only if all else was right. Any other fault can hide more.
+  - A session keeps the hash and the fault. The program is asked before the chip offers it to the server; if it refuses, there is a
+    full handshake and it is asked again. A session that was allowed against our check is never used for a connection without
+    the program's decision.
 - **Time** comes from SNTP in the chip (`firmware/sockets/clock.c`) or from `cyw_tls_time()`. SNTP is not authenticated: who can forge
   its answers can make an old certificate look valid, but not one of another name or root.
 - **Sessions** of the last two servers stay in the chip, to go on with them. The certificate is not checked again then, so
   a session is used for 24 hours at most, the limit that RFC 5246 suggests, and not after the first end of a certificate
   in the chain. Going on with it does not extend that.
-- **Random numbers** start from 1536 bits of the Pico's ring oscillator, at the first use of TLS, in an HMAC-DRBG.
-  `pico_rand` is not used for this: on the RP2040 it has one reading of 64 bits of the oscillator, and a generator
-  that can be calculated backwards.
+- **Random numbers**, for TLS and for all the other protocols, start from `cyw_random()` (`pico/random`): BLAKE2b of 1536 bits of the
+  Pico's ring oscillator. TLS puts them in an HMAC-DRBG at its first use. `pico_rand` is not used for this: on the RP2040 it has
+  one reading of 64 bits of the oscillator, and a generator that can be calculated backwards.
 - A connection without a goodbye of the server ends with `ECONNRESET`, never as a normal end.
 
 Measured on a Pico W with a PC as the server, 3 sockets, rings of 4 KB and one TLS connection, the defaults with TLS:

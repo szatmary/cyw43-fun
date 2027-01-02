@@ -15,6 +15,12 @@
 #ifndef HTTP_STALL_MS
 #define HTTP_STALL_MS 15000  // the other side neither sends nor takes a byte, and it should
 #endif
+#ifndef HTTP_RATE_MS
+#define HTTP_RATE_MS 20000  // in each such period a client has to send HTTP_RATE_BYTES of the body of its request, or its rest.
+#endif                      // Only time in which there is room for it counts
+#ifndef HTTP_RATE_BYTES
+#define HTTP_RATE_BYTES 2000
+#endif
 #ifndef HTTP_LINGER_MS
 #define HTTP_LINGER_MS 1000  // for the client to close after the last reply, so that it can read it
 #endif

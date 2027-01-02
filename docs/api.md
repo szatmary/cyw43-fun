@@ -134,6 +134,18 @@ int status = http_get("http://example.com/", page, sizeof page);
 printf("%d: %s\n", status, status < 0 ? strerror(errno) : page);
 ```
 
+Talk only to a server with a known key, whoever has signed its certificate; [cyw_tls.h](../pico/tls/cyw_tls.h) says how to
+get the hash. It also works for sockets with `cyw_tls_on_verify()` and for MQTT with the option `tls_verify`:
+
+```c
+static int only_my_server(void *arg, int first_fault, const uint8_t key_hash[32]) {
+    return memcmp(key_hash, arg, 32) ? EPERM : 0;
+}
+int fd = http_open_verify("GET", "https://device.local/", NULL, 0, only_my_server, (void *)its_key_hash);
+```
+
+Never return 0 because of the kind of the fault: each one except `ESTALE` may hide that nobody trusted has signed.
+
 A web server:
 
 ```c

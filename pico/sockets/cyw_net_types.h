@@ -71,6 +71,7 @@ enum {  // errors, mapped to errno in socket.c
     NET_E_NAME = -16,       // it is for another name
     NET_E_TRUST = -17,      // no root that we have has signed it
     NET_E_DAMAGED = -18,    // a signature or a record is wrong
+    NET_E_ERRNO = -10000,   // minus an errno: what the program has said, see cyw_tls_on_verify()
 };
 
 // Byte counts run freely; the place in the ring is count % size. Each word has one writer.
@@ -208,9 +209,13 @@ typedef struct {
 
 enum { NET_REUSE, NET_KEEPALIVE, NET_BROADCAST, NET_NODELAY };  // options
 
-enum { NET_TLS_SEED_BYTES = 192, NET_KEY_BYTES = 552 };
-typedef struct {  // TLS: the chip wants a root. The Pico answers with tls_root()
-    uint32_t number;    // another one for each question, written last
-    uint32_t index;     // 0 = the first root with this name, 1 = the next one ...
-    uint8_t name[32];   // SHA-256 of its DER name
-} net_root_t;
+enum { NET_TLS_SEED_BYTES = 32, NET_KEY_BYTES = 552 };
+enum { NET_ASKS_ROOT, NET_ASKS_DECISION };
+typedef struct {  // of a handshake of TLS to the Pico
+    uint32_t number;   // another one for each question, written last
+    uint32_t kind;     // NET_ASKS_ROOT: the answer is tls_root(), NET_ASKS_DECISION: tls_decide()
+    uint32_t index;    // of the root: 0 = the first one with this name, 1 = the next one ...
+    uint32_t socket;   // for the decision, and the next one
+    int32_t fault;     // the first one that our own check has found, NET_E_... or 0
+    uint8_t hash[32];  // SHA-256 of the root's DER name, or of the server's key
+} net_question_t;

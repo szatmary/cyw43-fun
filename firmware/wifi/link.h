@@ -25,3 +25,10 @@ typedef struct {        // for measurements. The Pico may set all of it to 0
     uint32_t deaf;      // longest time between two looks at the radio, cycles
     uint32_t full;      // frames that were not acknowledged because there was no room for them
 } link_count_t;
+
+typedef struct {
+    wmac_count_t mac;
+    uint32_t old, wrong;  // answered, but thrown away: its number was there already, or its proof is wrong
+    uint32_t waiting;     // not sent yet
+    uint32_t beacon_ms, ours_ms;  // since the last beacon of our access point, and the last good frame for us
+} link_frames_t;

@@ -5,6 +5,7 @@
 #include "pico/cyw43_arch.h"
 #include "pico/stdlib.h"
 #include "cyw/program.h"
+#include "../../firmware/crypto/monocypher.h"
 #include "offer.h"
 #include "socket.h"
 
@@ -221,13 +222,12 @@ static int request(const char *ssid, const char *secret, bool with_wpa3, const f
                            auth, to->bssid, to->channel);
 }
 
-int net_wifi_join(const char *ssid, const char *password, absolute_time_t end) {
+static int join(const char *ssid, const char *password, char key[65], absolute_time_t end) {
     int secret = net_secret(ssid, password);
     if (secret < 0 || net_wifi_leave())  // otherwise an old address looks like a success, and a wrong password stays in use
         return -1;
     bool only_wpa3 = secret == SECRET_PASSWORD && has_proven(ssid);
     bool unseen = false;  // the last search found no such network, and there was no link since
-    char key[65] = "";
     if (secret == SECRET_KEY)
         strcpy(key, password);
     bool makes_key = secret == SECRET_PASSWORD && !only_wpa3;  // while the firmware searches
@@ -270,4 +270,11 @@ int net_wifi_join(const char *ssid, const char *password, absolute_time_t end) {
         ask = unseen || s == CYW43_LINK_BADAUTH || s == CYW43_LINK_FAIL || s == CYW43_LINK_NONET;
         sleep_ms(10);
     }
+}
+
+int net_wifi_join(const char *ssid, const char *password, absolute_time_t end) {
+    char key[65] = "";
+    int r = join(ssid, password, key, end);
+    crypto_wipe(key, sizeof key);
+    return r;
 }
