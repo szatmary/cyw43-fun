@@ -175,11 +175,7 @@ if(CYW_NET_TLS)
     endif()
   endforeach()
   include(${firmware}/tls/tls.cmake)
-<<<<<<< HEAD
-  list(APPEND chip ${firmware}/sockets/tls_work.c ${CYW_TLS_SOURCES})
-=======
-  list(APPEND chip ${firmware}/base/side.c ${firmware}/sockets/tls_work.c ${firmware}/sockets/clock.c ${CYW_TLS_SOURCES})
->>>>>>> chip-sockets
+  list(APPEND chip ${firmware}/base/side.c ${firmware}/sockets/tls_work.c ${CYW_TLS_SOURCES})
   if(CYW_NET_TIGHT)
     list(APPEND chip ${firmware}/sockets/tls_tight.c)
     list(APPEND options -DTIP_SHARE_PARTS=2)
