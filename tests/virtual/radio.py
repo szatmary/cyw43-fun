@@ -7,7 +7,7 @@ HEADER = struct.Struct("<IBBbBQIHBB6s")  # air_t
 BUFFER, MOST = 1 << 20, 1552
 FAULTS = {"cut": 1, "damaged": 2, "no_dma": 3, "shifted": 4, "headless": 5, "shrinks": 6}  # of air_t
 AGAIN, HIDDEN, TRIES, DBM, MBIT, MBIT_SLOW = 8, 0x40, 7, -40, 24, 6
-RTS, CTS, STRANGER = 0xb4, 0xc4, bytes.fromhex("020000000099")
+RTS, CTS, PROBE, STRANGER = 0xb4, 0xc4, 0x40, bytes.fromhex("020000000099")
 NUMBER_END = 32  # of the packet number in a frame
 
 
@@ -75,11 +75,18 @@ class Board:
         b.behind = None                 # the frame that the next one overtakes
 
 
+@dataclass
+class Stranger:
+    """Somebody who sends with the address of an access point"""
+    address: bytes
+    dbm: int
+
+
 class Waiting:
     """A frame for one board"""
 
-    def __init__(f, make):
-        f.make, f.tries, f.frame, f.forged = make, 0, None, None
+    def __init__(f, point, make):
+        f.point, f.make, f.tries, f.frame, f.forged = point, make, 0, None, None
 
     def prepare(f, forged=None):
         """False = there is no such frame any more. forged: the trouble that makes a copy of it"""
@@ -90,11 +97,13 @@ class Waiting:
 
 
 class Air:
-    """Gives the frames of boards to the access point, which sets `access_point`"""
+    """Gives the frames of boards to the access points, which put themselves into `points`. Each has an address, a channel, and a
+    strength `dbm` with which the boards hear it"""
 
     def __init__(a, loop, path, trouble, log):
         a.loop, a.path, a.trouble, a.log = loop, path, trouble, log
-        a.boards, a.number, a.access_point = {}, 0, None
+        a.boards, a.number, a.points = {}, 0, []
+        a.passed = {}  # number of a frame from one board to another: (sender, its number, receiver, will the sender hear the answer)
         a.count = collections.Counter()
         a.s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
         for option in socket.SO_RCVBUF, socket.SO_SNDBUF:
@@ -110,10 +119,11 @@ class Air:
 
     # ---- messages
 
-    def put(a, b, kind, data=b"", number=0, acknowledged=0, fault=0, mbit=MBIT):
+    def put(a, b, kind, data=b"", number=0, acknowledged=0, fault=0, mbit=MBIT, point=None):
+        """point: who sends the frame, None = somebody of whom only the frame tells"""
         us = time.clock_gettime_ns(time.CLOCK_MONOTONIC) // 1000
-        b.messages.append(HEADER.pack(MAGIC, kind, b.channel, DBM, mbit, us, number, len(data), acknowledged, fault,
-                                      a.access_point.address) + data)
+        b.messages.append(HEADER.pack(MAGIC, kind, b.channel, point.dbm if point else DBM, mbit, us, number, len(data), acknowledged, fault,
+                                      point.address if point else STRANGER) + data)
         if len(b.messages) == 1:
             a.flush(b)
 
@@ -142,7 +152,7 @@ class Air:
                 message, path = a.s.recvfrom(4096)
             except BlockingIOError:
                 return
-            magic, kind, channel, _, _, _, number, size, acknowledged, _, address = HEADER.unpack_from(message)
+            magic, kind, channel, _, mbit, _, number, size, acknowledged, _, address = HEADER.unpack_from(message)
             data = message[HEADER.size:]
             if magic != MAGIC or size != len(data):
                 raise ValueError("a message that is not as in air.h, from %s" % path)
@@ -150,11 +160,15 @@ class Air:
                 a.tuned(path, address, channel)
             elif b := a.boards.get(path):
                 if kind == FRAME:
-                    a.heard(b, number, data)
+                    a.heard(b, number, data, mbit)
+                elif kind == ANSWER and number in a.passed:
+                    a.answer_passed(number, acknowledged)
                 elif kind == ANSWER and number == b.waits:
                     a.answered(b, acknowledged and not b.unheard)
 
     def tuned(a, path, address, channel):
+        for number in [n for n, (_, _, to, _) in a.passed.items() if to.path == path]:
+            a.answer_passed(number, False)
         if not channel:
             a.boards.pop(path, None)
             return
@@ -164,48 +178,74 @@ class Air:
 
     # ---- frames
 
-    def heard(a, b, number, frame):
+    def pass_on(a, b, to, number, frame, mbit):
+        """From one board to another. False = it does not hear it"""
+        if not frame[4] & 1 and any(waiting is b for _, _, waiting, _ in a.passed.values()):
+            a.count["at the same time"] += 1  # both would wait for each other's answer. On air neither hears the other
+            return False
+        if to.channel != b.channel or a.trouble.hits("lost_from", b.address) or a.trouble.hits("lost_to", to.address):
+            return False
+        a.number += 1
+        if not frame[4] & 1:
+            a.passed[a.number] = b, number, to, not a.trouble.hits("unheard_from", b.address)
+        a.put(to, FRAME, frame, a.number, mbit=mbit, point=Stranger(b.address, DBM))
+        a.count["between boards"] += 1
+        return True
+
+    def answer_passed(a, number, acknowledged):
+        b, theirs, _, heard = a.passed.pop(number)
+        a.put(b, ANSWER, number=theirs, acknowledged=acknowledged and heard)
+
+    def heard(a, b, number, frame, mbit):
         to = frame[4:10]
         group = to[0] & 1
-        ours = a.access_point.on and b.channel == a.access_point.channel and (group or to == a.access_point.address)
+        for other in list(a.boards.values()):
+            if other is not b and (group or to == other.address) and a.pass_on(b, other, number, frame, mbit) and not group:
+                return  # it answers
+        points = [p for p in a.points if p.on and p.channel == b.channel and (frame[0] == PROBE if group else to == p.address)]
         a.count["from boards"] += 1
         a.count["from boards again"] += bool(frame[1] & AGAIN)
         if frame[0] == CTS:
             a.count["CTS"] += 1
             a.count["CTS, longest us"] = max(a.count["CTS, longest us"], frame[2] | frame[3] << 8)
             return
-        taken = ours and not a.trouble.hits("lost_from", b.address)
+        taken = bool(points) and not a.trouble.hits("lost_from", b.address)
         if not group:
             a.put(b, ANSWER, number=number, acknowledged=taken and not a.trouble.hits("unheard_from", b.address))
         if taken:
-            a.access_point.receive(frame)
+            for p in points:
+                p.receive(frame)
 
-    def send(a, to, make):
+    def send(a, point, to, make):
         """make() gives the frame when its turn comes"""
         for b in a.boards.values():
-            if b.address == to and b.channel == a.access_point.channel:
-                b.frames.append(Waiting(make))
+            if b.address == to and b.channel == point.channel:
+                b.frames.append(Waiting(point, make))
                 a.next(b)
                 return
         a.count["for nobody"] += 1
 
-    def send_all(a, frame):
+    def send_all(a, point, frame, dbm=None):
+        """dbm: as strong as that, if somebody else sends it in the name of the access point"""
         for b in list(a.boards.values()):
-            if b.channel == a.access_point.channel and not a.trouble.hits("lost_to", b.address):
+            if b.channel == point.channel and not a.trouble.hits("lost_to", b.address):
                 a.number += 1
-                a.put(b, FRAME, frame, a.number)
+                a.put(b, FRAME, frame, a.number, point=point if dbm is None else Stranger(point.address, dbm))
 
     def ask(a, b, us, more=0, hidden=0, stranger=0):
         """RTS, also such as no access point sends: with more bytes, as if it were encrypted, from somebody else"""
         a.number += 1
-        sender = STRANGER if stranger else a.access_point.address
-        a.put(b, FRAME, struct.pack("<BBH", RTS, HIDDEN * hidden, us) + b.address + sender + bytes(more), a.number)
+        point = a.points[0]
+        sender = STRANGER if stranger else point.address
+        a.put(b, FRAME, struct.pack("<BBH", RTS, HIDDEN * hidden, us) + b.address + sender + bytes(more), a.number, point=point)
 
     def junk(a, b):
         """A packet for a board without encryption, so it is from nobody it knows"""
         a.number += 1
-        sender = a.access_point.address
-        a.put(b, FRAME, bytes([8, 2, 44, 0]) + b.address + sender + sender + struct.pack("<H", a.number % 4096 << 4) + bytes(40), a.number)
+        point = a.points[0]
+        sender = point.address
+        a.put(b, FRAME, bytes([8, 2, 44, 0]) + b.address + sender + sender + struct.pack("<H", a.number % 4096 << 4) + bytes(40), a.number,
+              point=point)
 
     def next(a, b):
         while b.waits is None and b.frames:
@@ -239,7 +279,7 @@ class Air:
             a.number += 1
             b.waits, b.unheard = a.number, not f.tries or a.trouble.hits("unheard_to", b.address)
             a.put(b, FRAME, frame, a.number, fault=next((n for kind, n in FAULTS.items() if a.trouble.hits(kind, b.address)), 0),
-                      mbit=MBIT_SLOW if a.trouble.hits("slow", b.address) else MBIT)
+                  mbit=MBIT_SLOW if a.trouble.hits("slow", b.address) else MBIT, point=f.point)
 
     def catch_up(a, b, f):
         if b.behind is f:

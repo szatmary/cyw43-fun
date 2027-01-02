@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "tls_tight.h"
 #include <string.h>
+#include "../base/side.h"
 #include "../tls/tls_record.h"
 #include "clock.h"
 #include "loop.h"
@@ -111,7 +112,7 @@ static bool shake_take(tip_socket_t *s) {
 static bool shake(net_tls_t *l, tip_socket_t *s) {  // true = done
     uint32_t start = cyw_time_us();
     for (;;) {
-        l->more = cyw_time_us() - start > TLS_SLICE_US;
+        l->more = cyw_time_us() - start > SIDE_SLICE_US;
         if (l->more || work_round())
             return false;
         if (br_ssl_engine_current_state(&work.client.eng) & BR_SSL_SENDAPP)

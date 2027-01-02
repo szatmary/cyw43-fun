@@ -34,7 +34,8 @@ bool tls_peer_goodbye(const net_tls_t *l) { return false; }
 uint32_t tls_written(net_tls_t *l, tip_socket_t *s, uint32_t bytes) { return 0; }
 bool tls_goodbye(net_tls_t *l, tip_socket_t *s) { return tip_insert(s, (uint8_t[GOODBYE]){21}, GOODBYE); }
 
-bool clock_set(uint32_t now) { return true; }
+uint32_t clock_set_exact(uint32_t seconds, uint32_t ms, uint32_t wrong_ms) { return 3600000; }
+bool clock_read(net_clock_t *c) { return false; }
 bool key_round(void) { return false; }
 uint32_t cyw_stack_left(void) { return 0; }
 void *cyw_rest(uint32_t *bytes) {

@@ -5,6 +5,7 @@
 #include "pico/cyw43_arch.h"
 #include "pico/stdlib.h"
 #include "cyw/program.h"
+#include "../../firmware/crypto/monocypher.h"
 #include "socket.h"
 
 enum { LEAVE_MS = 1000 };
@@ -129,7 +130,7 @@ int net_wifi_leave(void) {
     return net_follow_link();
 }
 
-int net_wifi_join(const char *ssid, const char *key, absolute_time_t end) {
+static int join(const char *ssid, const char *key, absolute_time_t end) {
     if (net_wifi_leave())  // otherwise an old address looks like a success, and a wrong password stays in use
         return -1;
     key_failed = false;
@@ -161,4 +162,11 @@ int net_wifi_join(const char *ssid, const char *key, absolute_time_t end) {
         ask |= s == CYW43_LINK_NONET;  // one scan can miss it
         sleep_ms(10);
     }
+}
+
+int net_wifi_join(const char *ssid, const char *password, absolute_time_t end) {
+    char key[65];  // the vendor firmware would stand still while it makes it, see wpa_key.h
+    int r = net_key(ssid, password, key) ? -1 : join(ssid, key, end);
+    crypto_wipe(key, sizeof key);
+    return r;
 }

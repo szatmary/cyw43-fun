@@ -1,13 +1,16 @@
 // A station for tests/virtual_native.py: firmware/wifi as in the chip, with the radio, AES and SHA-1 of Python, and the TCP/IP
 // endpoint of tests/tcpip above it.
 #include <stdio.h>
+#include <setjmp.h>
 #include "ccmp.h"
 #include "join.h"
 #include "mac.h"
 #include "mac_ccm.h"
 #include "radio.h"
+#include "../../firmware/base/side.h"
 #include "wpa.h"
 #include "wpa_crypto.h"
+#include "wpa_parts.h"
 
 typedef struct {
     uint32_t (*us)(void);
@@ -88,6 +91,26 @@ void mac_aes(const mac_aes_t *k, uint8_t *block) {
     python.aes((const uint8_t *)k->schedule, block, false);
 }
 
+// A calculation runs to its end here, on the same stack, and then jumps back
+static void (*calculation)(void);
+static jmp_buf back_to_main;
+
+void side_begin(side_work_t *s, uint32_t *memory, uint32_t bytes, void (*work)(void)) {
+    calculation = work;
+}
+
+void side_go(side_work_t *s) {
+    if (!setjmp(back_to_main))
+        calculation();
+}
+
+void side_wait(void) {
+    longjmp(back_to_main, 1);
+}
+
+void side_end(side_work_t *s) {}
+void side_pause(void) {}
+
 void join_link(bool up) {
     python.link(up);
 }
@@ -100,13 +123,16 @@ bool join_packet(wmac_frame_t *m, uint8_t *content, uint32_t bytes) {
     return false;
 }
 
-void station_start(const python_t *p, const uint8_t address[6], const uint8_t seed[32], const uint8_t pmk[32], const char *name) {
+void station_join(const char *name, const char *password) {
+    join_leave();  // as radio_enter() in link.c: it also begins the search anew
+    join_network(name, password);
+}
+
+void station_start(const python_t *p, const uint8_t address[6], const uint8_t seed[32], const char *name, const char *password) {
     python = *p;
     join_begin(address);
     wpa_seed(seed);
-    join_leave();  // as radio_enter() in link.c: it also begins the search anew
-    wpa_pmk(pmk);
-    join_network(name);
+    station_join(name, password);
 }
 
 void station_frame(const uint8_t *frame, uint32_t bytes, uint32_t opened) {

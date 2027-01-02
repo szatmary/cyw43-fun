@@ -26,6 +26,9 @@
 #if CYW_NET_MQTT
 #include "mqtt_ops.h"
 #endif
+#if CYW_NET_BLUETOOTH
+#include "bt_ops.h"
+#endif
 #include "ops.h"
 #include "../limit.h"
 #if CYW_NET_BARE
@@ -195,7 +198,7 @@ static void do_tell(char **a, int n) {
 
 #if CYW_NET_BARE
 static void do_radio(char **a, int n) {
-    char text[600];
+    char text[700];
     if (radio_line(text, sizeof text))
         ops_ok("%s", text);
     else
@@ -218,10 +221,18 @@ static void do_hold(char **a, int n) {  // ms
 }
 
 #if CYW_NET_HTTP
-static void do_http_serve(char **a, int n) {  // port requests: answers each with its path
+static void do_http_listen(char **a, int n) {  // port
+    int server = http_listen(atoi(a[0]));
+    if (server < 0)
+        ops_errno("");
+    else
+        ops_ok("%d", server);
+}
+
+static void do_http_serve(char **a, int n) {  // server requests: answers each with its path, then closes the server
     static http_head_t head;
-    int server = http_listen(atoi(a[0])), fd;
-    bool good = server >= 0;
+    int server = atoi(a[0]), fd;
+    bool good = true;
     for (int i = 0; good && i < atoi(a[1]); i++) {
         fd = http_accept(server, &head);
         good = fd >= 0 && !http_reply_text(fd, 200, "text/plain", head.path);
@@ -229,8 +240,7 @@ static void do_http_serve(char **a, int n) {  // port requests: answers each wit
             good &= !cyw_closesocket(fd);
     }
     int e = errno;
-    if (server >= 0)
-        cyw_closesocket(server);
+    cyw_closesocket(server);
     errno = e;
     if (good)
         ops_ok("");
@@ -289,6 +299,28 @@ static void do_pool(char **a, int n) {  // its blocks, and how many were free wh
     ops_errno("");
 #endif
 }
+
+#ifdef CYW_NET_TIGHT
+// The time as the program gets it, and how many answers of servers the chip has had
+static void do_clock(char **a, int n) {
+    struct timespec now = {0};
+    uint32_t wrong = 0;
+    net_clock_t c = {0};
+    int r, e = cyw_net_time(&now, &wrong) ? errno : 0;
+    if (cyw_net_chip_time_read(&c, &r) || (e && e != ETIME))
+        ops_errno("");
+    else
+        ops_ok("known=%d seconds=%lu ns=%lu wrong_ms=%lu answers=%lu", !e, (unsigned long)now.tv_sec, (unsigned long)now.tv_nsec,
+               (unsigned long)wrong, (unsigned long)c.answers);
+}
+
+static void do_time_server(char **a, int n) {  // name or address, "-" = the one of the build; 1 = first the one of the network
+    if (cyw_net_time_server(strcmp(a[0], "-") ? a[0] : NULL, atoi(a[1])))
+        ops_errno("");
+    else
+        ops_ok("");
+}
+#endif
 
 static void do_frames(char **a, int n) {  // since the start
     net_health_t h;
@@ -391,12 +423,16 @@ const command_t platform_commands[] = {
     {"events", 0, do_events},
 #endif
 #if CYW_NET_HTTP
+    {"http_listen", 1, do_http_listen},
     {"http_serve", 2, do_http_serve},
     {"http_get", 1, do_http_get},
     {"http_form", 2, do_http_form},
 #endif
 #if CYW_NET_MQTT
     {"mqtt", 1, mqtt_command},
+#endif
+#if CYW_NET_BLUETOOTH
+    {"bt", 1, bt_command},
 #endif
 #if CYW_NET_BARE
     {"radio", 0, do_radio},
@@ -408,6 +444,10 @@ const command_t platform_commands[] = {
     {"idle_clocks", 2, do_idle_clocks},
 #endif
     {"on_ready", 3, do_on_ready},
+#ifdef CYW_NET_TIGHT
+    {"clock", 0, do_clock},
+    {"time_server", 2, do_time_server},
+#endif
     {"frames", 0, do_frames},
     {"refused", 0, do_refused},
     {"pool", 0, do_pool},

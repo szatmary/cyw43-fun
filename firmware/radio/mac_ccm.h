@@ -33,14 +33,15 @@ static inline void mac_aes(const mac_aes_t *k, uint8_t *block) {
 // Encrypting writes the proof
 static inline bool mac_ccm(const mac_aes_t *k, uint8_t *f, uint32_t n, bool encrypt) {
     uint8_t mac[16] __attribute__((aligned(4))), a[32] __attribute__((aligned(4))) = {0, 22};
-    uint8_t nonce[13] = {0}, stream[16] __attribute__((aligned(4))), *p = f + MAC_HEAD + MAC_NUMBER;
+    bool data = f[0] & 0x08;  // else it is a management frame
+    uint8_t nonce[13] = {data ? 0 : 0x10}, stream[16] __attribute__((aligned(4))), *p = f + MAC_HEAD + MAC_NUMBER;
     memcpy(nonce + 1, f + 10, 6);
     static const uint8_t order[6] = {7, 6, 5, 4, 1, 0};
     for (int i = 0; i < 6; i++)
         nonce[7 + i] = f[MAC_HEAD + order[i]];
     mac[0] = 0x59, mac[14] = n >> 8, mac[15] = n;
     memcpy(mac + 1, nonce, 13);
-    a[2] = f[0] & 0x8f, a[3] = f[1] & 0xc7;  // what must not change on the way
+    a[2] = data ? f[0] & 0x8f : f[0], a[3] = f[1] & 0xc7;  // what must not change on the way
     memcpy(a + 4, f + 4, 18);
     a[22] = f[22] & 0x0f;
     mac_aes(k, mac);

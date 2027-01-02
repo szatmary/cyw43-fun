@@ -1,10 +1,12 @@
 """Encryption of Wi-Fi frames for the access point of virtual boards, written from IEEE 802.11 and not from firmware/wifi:
-CCMP (12.5.3) and TKIP (12.5.2). head: the 24 bytes of a data frame without QoS. number: of the frame, from 1."""
+CCMP (12.5.3), TKIP (12.5.2) and BIP (12.5.4). head: the 24 bytes of a data frame without QoS or of a management frame. number: of
+the frame, from 1."""
 import struct, zlib
 from functools import lru_cache
 from cryptography.exceptions import InvalidTag
-from cryptography.hazmat.primitives.ciphers import Cipher
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms
 from cryptography.hazmat.primitives.ciphers.aead import AESCCM
+from cryptography.hazmat.primitives.cmac import CMAC
 try:
     from cryptography.hazmat.decrepit.ciphers.algorithms import ARC4
 except ImportError:  # before version 43
@@ -22,8 +24,9 @@ class Wrong(Exception):
 
 def about(head, number):
     """Nonce, and what is proved but not hidden: without the bits that may change on the way"""
-    proved = bytes([head[0] & 0x8f, head[1] & 0xc7]) + head[4:22] + bytes([head[22] & 15, 0])
-    return b"\0" + head[10:16] + number.to_bytes(6, "big"), proved
+    managed = not head[0] & 0x0c
+    proved = bytes([head[0] if managed else head[0] & 0x8f, head[1] & 0xc7]) + head[4:22] + bytes([head[22] & 15, 0])
+    return bytes([0x10 * managed]) + head[10:16] + number.to_bytes(6, "big"), proved
 
 
 def ccmp_seal(key, head, number, content, slot=0):
@@ -47,6 +50,19 @@ def ccmp_open(key, frame):
         return ccm(key).decrypt(nonce, frame[HEAD + NUMBER:], proved)
     except InvalidTag:
         raise Wrong("wrong proof") from None
+
+
+# ---- BIP, for management frames to everybody ----------------------------------------------------------------------
+
+def cmac(key, data):
+    c = CMAC(algorithms.AES(key))
+    c.update(data)
+    return c.finalize()
+
+
+def bip_seal(key, head, number, content, slot):
+    content += struct.pack("<BBH", 76, 16, slot) + number.to_bytes(6, "little")
+    return head + content + cmac(key, head[:1] + bytes([head[1] & 0xc7]) + head[4:22] + content + bytes(8))[:8]
 
 
 # ---- TKIP -------------------------------------------------------------------------------------------------------

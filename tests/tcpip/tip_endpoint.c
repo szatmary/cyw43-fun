@@ -61,8 +61,8 @@ tip_socket_t *tip_accepts(tip_socket_t *listener) {
     return &tip.sockets[i];
 }
 
-bool tip_datagram(const tip_ends_t *e, const uint8_t *data, uint32_t bytes) {
-    (void)e, (void)data, (void)bytes;
+bool tip_datagram(const tip_ends_t *e, const tip_in_t *in) {
+    (void)e, (void)in;
     return false;
 }
 
@@ -70,8 +70,9 @@ void tip_leased(const tip_lease_t *lease) {
     (void)lease;
 }
 
-void tip_time_is(uint32_t seconds) {
-    (void)seconds;
+uint32_t tip_time_is(uint32_t seconds, uint32_t ms, uint32_t way_ms) {
+    (void)seconds, (void)ms, (void)way_ms;
+    return 3600000;
 }
 
 static void start(const host_t *h) {

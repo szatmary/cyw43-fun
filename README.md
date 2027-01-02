@@ -22,7 +22,7 @@ There are two ways, with the same calls for your program:
 | | Wi-Fi | TCP/IP | state |
 |---|---|---|---|
 | **with the vendor firmware** (default) | the firmware from your pico-sdk | lwIP, or our own with `CYW_NET_TIGHT` | the one to use today |
-| **our own firmware**: `CYW_NET_BARE` and `CYW_NET_TIGHT` | ours, WPA2 | ours | an experiment, and where the work goes on |
+| **our own firmware**: `CYW_NET_BARE` and `CYW_NET_TIGHT` | ours, WPA2 and WPA3 | ours | an experiment, and where the work goes on |
 
 With our own firmware we decide about each packet, from the air to the program: one pool of memory for all, no needless copies, little on the
 air. **[docs/own-firmware.md](docs/own-firmware.md) is its design, with a table of what works.** It is not for products: only the vendor
@@ -62,7 +62,7 @@ Hold BOOTSEL while plugging the board in, then copy `build/web_server/web_server
 | [`espnow`](examples/espnow) | ESP-NOW with the vendor firmware, also while connected to a network | nothing of this library |
 
 `web_server` and `tls` also build with our own firmware (`-DCYW_NET_BARE=ON`, and `-DCYW_NET_TIGHT=ON` for our TCP/IP). `wifi_setup` needs the
-vendor firmware for its access point, and the build says so. `espnow` is a program for the vendor firmware in any case.
+vendor firmware, as it looks for networks while it has one of its own, and is left out. `espnow` is a program for the vendor firmware in any case.
 
 ## Where things are
 

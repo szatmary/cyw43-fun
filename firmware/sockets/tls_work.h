@@ -9,7 +9,6 @@
 enum {
     TLS_TIME_MS = 5000,        // for the time server, after TCP has connected
     TLS_HANDSHAKE_MS = 15000,  // without the wait for the handshake of another connection
-    TLS_SLICE_US = 5000,       // then others get a turn
 };
 
 typedef struct {

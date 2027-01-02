@@ -7,14 +7,29 @@
 #include "link.h"
 #include "ping.h"
 #include "rom.h"
+#include "../base/side.h"
 #include "../ip/tcpip.h"
 #if CYW_NET_BARE
 #include "../wifi/join.h"
 #endif
-#ifdef CYW_NET_TLS
+#if CYW_NET_AP
+#include "../wifi/ap.h"
+#include "../../addons/ap/chip/ap_tight.h"
+#endif
 #include "clock.h"
+#ifdef CYW_NET_TLS
 #include "tls_tight.h"
 #include "tls_work.h"
+enum { TIME_ALWAYS = true };  // certificates need it
+#else
+enum { TIME_ALWAYS = false };
+#endif
+#if CYW_NET_BLUETOOTH
+#include "../../addons/bluetooth/chip/bt.h"
+CYW_HCI_BUFFER(bt_hci);  // no firmware of the vendor is there to have one
+#else  // as if it never had anything to do
+static void bt_loop(void) {}
+static bool bt_idle(void) { return true; }
 #endif
 
 _Static_assert(TIP_SOCKETS == CYW_NET_SOCKETS && TIP_SENDING <= NET_TX_PLACES, "");
@@ -151,29 +166,42 @@ bool tip_frame_back(uint32_t net, uint8_t *frame, uint32_t bytes) {
     return sent;
 }
 
-bool tip_datagram(const tip_ends_t *e, const uint8_t *data, uint32_t bytes) {
-#ifdef CYW_NET_TLS
-    if (tip_time_in(e, data, bytes))
+bool tip_datagram(const tip_ends_t *e, const tip_in_t *in) {
+#if CYW_NET_AP
+    if (ap_net_in(e, in))
         return true;
 #endif
-    return tip_dhcp_in(e, data, bytes) || tip_dns_in(e, data, bytes);
+    return tip_time_in(e, in->data, in->bytes) || tip_dhcp_in(e, in->data, in->bytes) || tip_dns_in(e, in->data, in->bytes);
+}
+
+// ---- The time of day -----------------------------------------------------------------------------
+
+static struct {
+    bool wanted;              // by TLS, or by a program that has asked for the time or named a server
+    bool first_of_network;    // the server that DHCP names comes first
+    uint32_t ip, of_network;  // of a server to ask first, 0 = none
+    char name[CYW_NET_NAME];  // "" = CYW_NET_TIME_SERVER
+} time_from = {.wanted = TIME_ALWAYS};
+
+static void ask_time(void) {
+    uint32_t ip = time_from.first_of_network && time_from.of_network ? time_from.of_network : time_from.ip;
+    if (time_from.wanted && address.ip)
+        tip_time_ask(*time_from.name ? time_from.name : CYW_NET_TIME_SERVER, ip);
+    else
+        tip_time_stop();
+}
+
+uint32_t tip_time_is(uint32_t seconds, uint32_t ms, uint32_t way_ms) {
+    return clock_set_exact(seconds, ms, (way_ms + 1) / 2);
 }
 
 static void use_address(const tip_lease_t *l) {
     tip_address(0, l->ip, l->mask, l->gateway);
     tip_dns_servers(l->dns);
     address = (net_address_t){l->ip, l->mask, l->gateway, l->dns[0]};
-#ifdef CYW_NET_TLS
-    if (l->ip)
-        tip_time_ask(CYW_NET_TIME_SERVER);
-#endif
+    time_from.of_network = l->time;
+    ask_time();
 }
-
-#ifdef CYW_NET_TLS
-void tip_time_is(uint32_t seconds) {
-    clock_set(seconds);
-}
-#endif
 
 void tip_leased(const tip_lease_t *lease) {
     use_address(lease);
@@ -316,7 +344,7 @@ static bool list_text(int i) {  // as list_received()
         uint32_t n;
         if (sides[i].rx_next - sides[i].rx_first == NET_RX_PLACES)
             return false;
-        if (cyw_time_us() - start > TLS_SLICE_US) {
+        if (cyw_time_us() - start > SIDE_SLICE_US) {
             more = true;
             return false;
         }
@@ -682,6 +710,13 @@ CYW_CALL(void, begin, const net_setup_t *setup) {
 
 static net_address_t fixed;  // ip 0 = ask DHCP
 
+#if CYW_NET_AP
+void net_serve(uint32_t ip, uint32_t mask) {
+    tip_dhcp_stop();
+    use_address(&(tip_lease_t){ip, mask});
+}
+#endif
+
 int net_link(bool up) {
     tip.now = cyw_time_ms();
     tip_dhcp_stop();
@@ -696,6 +731,10 @@ int net_link(bool up) {
 // The Pico has joined a network or lost it, or changes the fixed address. address->ip 0 = ask DHCP
 CYW_CALL(int, link, bool up, const net_address_t *address) {
     fixed = *address;
+#if CYW_NET_AP
+    if (ap_on())
+        return NET_OK;  // that address is for the networks of others
+#endif
 #if CYW_NET_BARE
     up = join_up();  // the chip knows it first
 #endif
@@ -968,6 +1007,30 @@ CYW_CALL(int, resolve, const char text[CYW_NET_NAME]) {
     return NET_OK;
 }
 
+// Whom the chip asks for the time. name "" = CYW_NET_TIME_SERVER. ip: asked first, and the name if it does not answer.
+// first_of_network: before both the server that DHCP names, if it names one
+CYW_CALL(int, time_server, const char name[CYW_NET_NAME], uint32_t ip, bool first_of_network) {
+    if (*name && !valid_name(name))
+        return NET_E_ARGUMENT;
+    memcpy(time_from.name, name, sizeof time_from.name);
+    time_from.ip = ip;
+    time_from.first_of_network = first_of_network;
+    time_from.wanted = true;
+    tip.now = cyw_time_ms();
+    ask_time();
+    return NET_OK;
+}
+
+// The first call makes the chip ask a server, if it does not do that already
+CYW_CALL(int, time_read, net_clock_t *c) {
+    if (!time_from.wanted) {
+        time_from.wanted = true;
+        tip.now = cyw_time_ms();
+        ask_time();
+    }
+    return clock_read(c) ? NET_OK : NET_E_TIME;  // c->answers also then
+}
+
 // ---- Main loop -----------------------------------------------------------------------------------
 
 static void wake(void) {}  // the timer only ends cyw_sleep()
@@ -1017,7 +1080,7 @@ static void tell_change(void) {}
 #endif
 
 static bool idle(void) {
-    if (busy || !link_idle() || CYW_BOX->seq != CYW_BOX->done)
+    if (busy || !link_idle() || CYW_BOX->seq != CYW_BOX->done || !bt_idle())
         return false;
     for (int i = 0; i < CYW_NET_SOCKETS; i++)
         if (status[i].state != NET_FREE && (pico[i].rx_out != seen[i].rx_out || pico[i].tx_in != seen[i].tx_in ||
@@ -1031,9 +1094,10 @@ static void do_round(void) {
     link_round();
     tip_dhcp_round();
     tip_dns_round();
-#ifdef CYW_NET_TLS
-    tip_time_round();
+#if CYW_NET_AP
+    ap_net_round();
 #endif
+    tip_time_round();
     tell_name();
     for (int i = 0; i < CYW_NET_SOCKETS; i++) {
         if (!pico[i].spare)
@@ -1064,6 +1128,7 @@ void cyw_loop(void) {
         do_round();
     tell_change();
     busy = key_round() || more;
+    bt_loop();
     health.stack_left = cyw_stack_left();
     health.longest_us = most(health.longest_us, cyw_time_us() - start);
     uint32_t was = cyw_lock();  // an interrupt from here on ends the sleep at once

@@ -898,7 +898,8 @@ def http_crowd(d):
             except OSError as e:
                 bad.append(type(e).__name__)
             waits.append(time.time() - begin)
-    d.start("http_serve 80 %d" % (count * each), 120)
+    server = d.do("http_listen 80").words[0]  # before the first client comes
+    d.start("http_serve %s %d" % (server, count * each), 120)
     for c in [go(client, i) for i in range(count)]:
         c.result()
     waits.sort()
@@ -1640,6 +1641,55 @@ def dns_server(d, server):
             d.do("static 0.0.0.0 0.0.0.0 0.0.0.0 0.0.0.0")
             d.join()
             d.ip = d.values("info")["ip"]
+
+
+def clock_of(d, answers=0, limit=15):
+    """The time of the board once it has had more than so many answers of servers, how far that is from the PC's, and its count"""
+    end = time.time() + limit
+    while True:
+        before = time.time()
+        v = {k: int(x) for k, x in d.values("clock").items()}
+        pc = (before + time.time()) / 2
+        if v["known"] and v["answers"] > answers:
+            return v, v["seconds"] + v["ns"] / 1e9 - pc
+        if time.time() > end:
+            raise Failed("no answer of a time server: %s" % v)
+        time.sleep(0.2)
+
+
+@case(board=True)
+def clock(d):
+    """The time of day for programs, and which server the chip asks. Needs a program with CYW_NET_TIGHT"""
+    virtual = d.ip.startswith("192.0.2.")
+    slack = 0.3 if virtual else 0.05  # the clock of this PC, and the way of the command. A virtual board runs in steps
+
+    def asks(name, server, first_of_network, ahead=0):
+        before = clock_of(d)[0]["answers"]
+        d.do("time_server %s %d" % (server, first_of_network))
+        v, off = clock_of(d, before)
+        ok(name, abs(off - ahead) <= v["wrong_ms"] / 1000 + slack, "%+.0f ms, wrong by %d at most" % ((off - ahead) * 1000, v["wrong_ms"]))
+
+    v, off = clock_of(d)
+    ok("the time of day", abs(off) <= v["wrong_ms"] / 1000 + slack, "%+.0f ms from the PC, wrong by %d at most" % (off * 1000, v["wrong_ms"]))
+    ok("it is as good as promised", v["wrong_ms"] <= 100, v["wrong_ms"])
+    if virtual:  # its network has a server that is 1000 s ahead, and DHCP names that one
+        asks("a server by its name", "ahead.test", 0, 1000)
+        asks("the one of the build again", "-", 0)
+        asks("a server by its address", "192.0.2.3", 0, 1000)
+        asks("the one of the build, but first the one that the network names", "-", 1, 1000)
+        asks("and without it", "-", 0)
+    else:
+        asks("a server by its name", "time.cloudflare.com", 0)
+        asks("a server by its address", socket.gethostbyname("time.apple.com"), 0)
+        asks("the one that the network names, or the one of the build", "-", 1)
+        asks("the one of the build", "-", 0)
+    d.fails("time_server %s.test 0" % ("x" * 64), "EINVAL")
+    before = clock_of(d)[0]["answers"]
+    d.do("time_server nobody.invalid 0")
+    time.sleep(3)
+    v, off = clock_of(d)
+    ok("a server that is not there: the clock goes on", v["answers"] == before and abs(off) <= v["wrong_ms"] / 1000 + slack, "%+.0f ms" % (off * 1000))
+    d.do("time_server - 0")
 
 
 @case(board=True)

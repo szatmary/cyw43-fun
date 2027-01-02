@@ -239,7 +239,7 @@ with the ring of 4096, did not help enough to be an option.
   - A session keeps the hash and the fault. The program is asked before the chip offers it to the server; if it refuses, there is a
     full handshake and it is asked again. A session that was allowed against our check is never used for a connection without
     the program's decision.
-- **Time** comes from SNTP in the chip (`firmware/sockets/clock.c`) or from `cyw_tls_time()`. SNTP is not authenticated: who can forge
+- **Time** comes from SNTP in the chip (`firmware/sockets/clock.c`, with `CYW_NET_TIGHT` see [the time of day](own-firmware.md#the-time-of-day)) or from `cyw_tls_time()`. SNTP is not authenticated: who can forge
   its answers can make an old certificate look valid, but not one of another name or root.
 - **Sessions** of the last two servers stay in the chip, to go on with them. The certificate is not checked again then, so
   a session is used for 24 hours at most, the limit that RFC 5246 suggests, and not after the first end of a certificate
@@ -279,7 +279,7 @@ chip together with Bluetooth, ESPHome or HomeKit; CMake refuses that.
   the board, and broadcasts.
 - The driver of pico-sdk takes events of the access point for its own connection, for example a device that leaves.
   `wifi_vendor.c` keeps them from it.
-- `addons/ap/ap.c` gives the access point a MAC of its own, that of the station with other bits in the first byte. The driver of
+- `addons/ap/ap_vendor.c` gives the access point a MAC of its own, that of the station with other bits in the first byte. The driver of
   pico-sdk leaves both the same one. That works until the board joins a network; from then on the chip reports no more
   when a device of the access point falls asleep or wakes up (the register with these reports, 0x18001140, does not
   change any more), and the firmware keeps what it knew last. A device that was asleep gets nothing: its packets wait in

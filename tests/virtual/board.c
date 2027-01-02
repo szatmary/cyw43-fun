@@ -21,7 +21,7 @@
 // Each half has a clock of its own, which goes on with what it does, as if it were the real one. The PC's only says how far they
 // may go: AHEAD of it, so that it is asked no more often than that. If the PC cannot follow for longer than BEHIND, that time
 // does not count
-enum { STACK = 1 << 20, QUANTUM_BITS = 12, STEP = 20, AHEAD = 500000, BEHIND = 50000000, IDLE_US = 1000 };  // in ns
+enum { STACKS = 3, STACK = 1 << 20, QUANTUM_BITS = 12, STEP = 20, AHEAD = 500000, BEHIND = 50000000, IDLE_US = 1000 };  // in ns
 enum { CHIP, PICO };
 
 static struct side {
@@ -136,11 +136,12 @@ __attribute__((naked, noinline)) void vb_switch_stack(void **from, void *to, voi
 static void start(int side) {
     struct side *s = &sides[side];
     if (!s->stack) {
-        s->stack = mmap(NULL, 2 * STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        s->stack = mmap(NULL, STACKS * STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
         mprotect(s->stack, getpagesize(), PROT_NONE);
-        mprotect(s->stack + STACK, getpagesize(), PROT_NONE);
+        for (int k = 1; k < STACKS; k++)
+            mprotect(s->stack + k * STACK, getpagesize(), PROT_NONE);
     }
-    ASAN_UNPOISON_MEMORY_REGION(s->stack, 2 * STACK);  // what it was doing there is given up
+    ASAN_UNPOISON_MEMORY_REGION(s->stack, STACKS * STACK);  // what it was doing there is given up
     *s = (struct side){.stack = s->stack, .runs = true, .at_ns = self->at_ns};
     vb_image_reset(side == CHIP ? &vb_chip : &vb_pico);
 }
@@ -159,6 +160,7 @@ static void chip_interrupt(void) {
     chip.tick += chip.every;
     if (chip.tick < self->at_ns)
         chip.tick = self->at_ns;  // only one can wait
+    vb_mac_pass();
     chip.handler();
 }
 
@@ -349,8 +351,8 @@ void vb_chip_start(void) {
     limit = 0;
 }
 
-uint8_t *vb_chip_second_stack(void) {
-    return sides[CHIP].stack + 2 * STACK;
+uint8_t *vb_chip_side_stack(int number) {
+    return sides[CHIP].stack + (2 + number) * STACK;
 }
 
 void vb_chip_signal(void) {

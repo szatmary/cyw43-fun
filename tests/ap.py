@@ -3,6 +3,8 @@
 Two boards with the program tests/net, built with CYW_NET_AP and CYW_NET_HTTP. A opens a network with a random name and
 password, B joins it. Both stop at the end. The PC only sends commands over USB, except in the case `both`: there A also
 joins the network of ~/.cyw43-test-wifi (name and password in two lines), and the PC has to be in it.
+With our own firmware in A, in B, or in both (CYW_NET_BARE, CYW_NET_TIGHT), what it cannot do is left out: `both` and `moves` for A,
+`without_password` for B. --third PORT_C: another board that joins, for the case `between`.
 The case `leases` needs a build with a short CYW_NET_AP_LEASE_S, see --lease, and only runs when asked for."""
 
 import argparse, hashlib, secrets, signal, socket, sys, time
@@ -29,6 +31,22 @@ class Board(Device):
         note("%s: board %s" % (name, state["board"]))
         if state["started"] == "0":
             d.do("start")
+        d.bare = d.call("radio").ok  # our own firmware
+
+    def restart(d):
+        d.start("restart")
+        d.s.close()
+        d.fds.clear()
+        end = time.time() + 60
+        while True:
+            time.sleep(1)
+            try:
+                d.open_port(d.s.port)
+                break
+            except (OSError, Lost):
+                if time.time() > end:
+                    raise
+        d.do("start")
 
     def with_secret(d, command, name, password, limit=60):
         d.start(command, limit, name.encode() + b"\n" + password.encode() + b"\n")
@@ -40,8 +58,8 @@ class Board(Device):
 
 
 class Pair:
-    def __init__(p, a, b):
-        p.a, p.b = a, b
+    def __init__(p, a, b, c=None):
+        p.a, p.b, p.c = a, b, c
         p.name, p.password = "cyw-test-" + secrets.token_hex(3), secrets.token_hex(12)
 
     def open(p, channel=0, portal=0, password=None):
@@ -50,8 +68,8 @@ class Pair:
             raise Failed("ap: " + " ".join(r.words))
         return r
 
-    def join(p, password=None, ms=30000):
-        return p.b.with_secret("join %d" % ms, p.name, p.password if password is None else password, ms // 1000 + 35)
+    def join(p, password=None, ms=30000, who=None):
+        return (who or p.b).with_secret("join %d" % ms, p.name, p.password if password is None else password, ms // 1000 + 35)
 
     def together(p):
         """B is in the network of A"""
@@ -82,6 +100,7 @@ def join(p):
 def tcp(p):
     "TCP in both directions, 1 MB each"
     p.together()
+    joins = p.b.bare and p.b.values("radio")["joins"]
     for server, client, to in (p.a, p.b, ME), (p.b, p.a, p.b.values("info")["ip"]):
         listener, port = server.listener()
         fd = client.open()
@@ -95,6 +114,8 @@ def tcp(p):
             ok("%s to %s" % (sender.name, receiver.name), r.ok and s.ok, speed(1048576, r.us), *r.words)
         for d in client, server:
             d.clean()
+    if p.b.bare:  # TCP would hide that it was thrown out
+        ok("B stayed in the network", p.b.values("radio")["joins"] == joins)
 
 
 @case
@@ -126,7 +147,7 @@ def udp(p, alone=True):
 def http(p):
     "A is a web server for B"
     p.together()
-    p.a.start("http_serve 80 20", 60)
+    p.a.start("http_serve %s 20" % p.a.do("http_listen 80").words[0], 60)
     good = 0
     for i in range(20):
         r = p.b.call("http_get http://%s/page%d" % (ME, i))
@@ -290,6 +311,74 @@ def alone(p):
     p.open()
 
 
+@case
+def asleep(p):
+    "B is silent and sleeps, and what A sends to it, or to everybody, waits for it"
+    p.together()
+    a, _ = p.a.bound("udp")
+    b, port = p.b.bound("udp")
+    p.a.do("option %d broadcast 1" % a)
+    p.b.do("timeout %d r 1500" % b)
+    for to in p.b.values("info")["ip"], HERE + "255":
+        good = 0
+        for i in range(10):
+            time.sleep(0.5)
+            for part in range(3):  # they follow each other, and all of them come after one beacon
+                p.a.do("sendto %d %s %d 200 %d" % (a, to, port, i))
+            good += sum(p.b.call("recvfrom %d 1472" % b).ok for part in range(3))
+        ok("to " + to, good >= (27 if to.endswith("255") else 30), "%d of 30" % good)
+
+
+@case
+def vanishes(p):
+    "B restarts without a goodbye. A goes on, notices it within 75 s, and lets B in again"
+    p.together()
+    p.b.restart()
+    start = time.time()
+    ok("A does not know it yet", len(p.a.stations()) == 1)
+    ok("A notices", p.wait_stations(0, 75) == {}, "%.0f s" % (time.time() - start))
+    p.together()
+    p.b.restart()
+    r = p.join()
+    ok("B is back before A has noticed", r.ok and answers(p), *r.words)
+
+
+@case
+def between(p):
+    "B and C, both in the network of A, talk to each other"
+    p.together()
+    r = p.join(who=p.c)
+    ok("C joined", r.ok and len(p.wait_stations(2)) == 2, *r.words)
+    for server, client in (p.b, p.c), (p.c, p.b):
+        listener, port = server.listener()
+        fd = client.open()
+        client.do("connect %d %s %d" % (fd, server.values("info")["ip"], port))
+        other, _ = server.accept(listener)
+        server.start("pull %d 262144 7 4096" % other, 60)
+        client.start("push %d 262144 7 4096" % fd, 60)
+        r = server.finish()
+        s = client.finish()
+        ok("%s to %s" % (client.name, server.name), r.ok and s.ok, speed(262144, r.us), *r.words)
+    c, port = p.c.bound("udp")
+    b, _ = p.b.bound("udp")
+    p.c.do("timeout %d r 1000" % c)
+    p.b.do("option %d broadcast 1" % b)
+    good = 0
+    for i in range(10):
+        p.b.do("sendto %d %s %d 200 %d" % (b, HERE + "255", port, i))
+        good += p.c.call("recvfrom %d 1472" % c).ok
+    ok("B to everybody, C hears", good >= 8, "%d of 10" % good)
+    p.c.do("leave")
+    ok("C is gone", len(p.wait_stations(1)) == 1)
+
+
+def left_out(p):
+    """Names of cases that these boards cannot run"""
+    out = {"both", "moves"} if p.a.bare else set()
+    out |= {"without_password"} if p.b.bare else set()
+    return out | (set() if p.c else {"between"})
+
+
 def join_home(p):
     a = p.a
     a.start("join", 100, credentials(a.wifi))
@@ -414,32 +503,39 @@ def main():
     parser.add_argument("port_a")
     parser.add_argument("port_b")
     parser.add_argument("cases", nargs="*")
+    parser.add_argument("--third", metavar="PORT_C")
     parser.add_argument("--lease", type=int, default=120, help="CYW_NET_AP_LEASE_S of the build, default 120")
     a = parser.parse_args()
     if unknown := set(a.cases) - set(cases) - {"leases"}:
         parser.error("unknown cases: " + " ".join(sorted(unknown)))
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))  # so that `finally` closes the network
-    p = Pair(Board("A", a.port_a), Board("B", a.port_b))
+    p = Pair(Board("A", a.port_a), Board("B", a.port_b), a.third and Board("C", a.third))
+    out = left_out(p)
+    if wrong := out & set(a.cases):
+        parser.error("not with these boards: " + " ".join(sorted(wrong)))
+    if out and not a.cases:
+        note("left out:", *sorted(out))
+    boards = [d for d in (p.a, p.b, p.c) if d]
     try:
         r = p.open()
         ok("open", True, "%.1f s" % (r.us / 1e6))
-        for name in a.cases or cases:
+        for name in a.cases or [c for c in cases if c not in out]:
             print("--", name, flush=True)
             try:
                 leases(p, a.lease) if name == "leases" else cases[name](p)
             except Failed as e:
                 ok(name, False, e)
-            for d in p.a, p.b:
+            for d in boards:
                 d.clean()
-        for d in p.a, p.b:
+        for d in boards:
             memory(d)
     except Lost as e:
         ok("still there", False, e)
     finally:
-        for d, command in (p.b, "leave"), (p.a, "ap_stop"):
+        for d in reversed(boards):
             if d.command:
                 d.finish()
-            d.do(command)
+            d.do("leave" if d is not p.a else "ap_stop")
     print("ALL OK" if not net.bad else "%d FAILED" % net.bad)
     sys.exit(net.bad > 0)
 

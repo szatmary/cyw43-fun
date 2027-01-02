@@ -128,7 +128,7 @@ fewer than what is guaranteed and 4 more. 8 sockets:
 
 | | radio | to receive | to send | rest | all | KB |
 |---|---:|---:|---:|---:|---:|---:|
-| `CYW_NET_BARE` with HTTP | 4 | 16 | 3 | 253 | 276 | 431 |
+| `CYW_NET_BARE` with HTTP | 4 | 16 | 3 | 237 | 260 | 406 |
 | the fewest | 4 | 16 | 3 | 4 | 27 | 42.2 |
 | vendor firmware | | its packets | 3 | 11 | 14 | 21.9 |
 
@@ -150,7 +150,7 @@ are only tested on the PC (`tests/tcpip/pool.c`, `tests/tls_pieces.c`).
 
 - **`TIP_RECORD` blocks are always kept for one record**: 13, as a record in full segments needs 12, and the first may have only
   a byte of it. They are not lent for a window in the meantime, because a window is never taken back. More records at
-  once take from the rest: with the 233 blocks of `tests/tls` there is room for all connections.
+  once take from the rest: with the 221 blocks of `tests/tls` there is room for all connections.
 - **All or nothing, first come first served.** `tip_expect()` is asked in each round until it is true. Only then the window grows
   to the end of the record. It may only be asked when everything before the record was read: to save
   blocks it moves what is there, and the Pico may still have addresses of text that it was given.
@@ -343,7 +343,7 @@ The numbers come from `cyw_activity()`, which counts the time in `cyw_idle_until
 | DHCP client with renewal | `firmware/ip/dhcp.c`, above `tip_datagram()`. States of RFC 2131 without DHCPINFORM; the address is checked by ARP |
 | DNS | `firmware/ip/dns.c`: A records, one question for each who asks, random ports and numbers |
 | IGMP | to be written: reports for the groups of mDNS and of `IP_ADD_MEMBERSHIP`. Version 2 only |
-| SNTP | `firmware/ip/time.c`, for TLS |
+| SNTP | `firmware/ip/time.c`, for TLS and for programs, see [the time of day](own-firmware.md#the-time-of-day) |
 | IP fragments | dropped, as today. Nothing here sends datagrams above 1472 bytes |
 | ICMP errors, both ways | dropped. A connection that is refused by a router ends after 18 s and not at once |
 | IP options | skipped when received, never sent |
