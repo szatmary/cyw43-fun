@@ -105,7 +105,7 @@ Not every combination fits into the chip; the build prints what the program need
 
 ## Memory for sockets
 
-Four CMake settings decide how much memory the sockets take in the chip, for example `cmake -DCYW_NET_SOCKETS=4 -DCYW_NET_RX_BYTES=4096 ...`. They apply to all sockets alike. HomeKit and ESPHome have smaller defaults, in brackets; with HomeKit over Bluetooth it is 3 sockets and 4 packets. With TLS the defaults are 3 sockets, 4096 bytes to receive and 8 packets.
+Four CMake settings decide how much memory the sockets take in the chip, for example `cmake -DCYW_NET_SOCKETS=4 -DCYW_NET_RX_BYTES=4096 ...`. They apply to all sockets alike. HomeKit and ESPHome have smaller defaults, in brackets; with HomeKit over Bluetooth it is 3 sockets and 4 packets. With TLS the defaults are 3 sockets, 4096 bytes to receive and 8 packets; with `CYW_NET_TIGHT` it stays 8 sockets.
 
 | Setting | Default | Allowed | |
 |---|---:|---|---|

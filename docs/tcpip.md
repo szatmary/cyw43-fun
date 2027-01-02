@@ -194,9 +194,9 @@ and one part of a block to send, two with TLS. Of the rest a socket may have thr
 
 ## Sleeping
 
-Efficiency goes before the highest speed: fewer wake-ups, frames and bus transfers for the same data. None of this is
-built or measured yet. It comes in this order: the Pico without the vendor firmware, the timer of the chip, and the Pico with
-the vendor firmware.
+Efficiency goes before the highest speed: fewer wake-ups, frames and bus transfers for the same data. It comes in
+this order: the Pico without the vendor firmware, which is built and measured, then the timer of the chip and the Pico with
+the vendor firmware, which are plans.
 
 **The chip** sleeps (`cyw_sleep()`, WFI) until there is a reason. Two exist today:
 
