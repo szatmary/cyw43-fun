@@ -262,6 +262,27 @@ def no_step_down(p):
 
 
 @case
+def new_password(p):
+    "A opens the same network with another password. The old one no longer lets anybody in"
+    for how in "while the network is open", "after a stop":
+        p.together()
+        old, p.password = p.password, secrets.token_hex(12)
+        if how == "after a stop":
+            p.a.do("ap_stop")
+        p.open()
+        # B was in the network. It may not have noticed, and tries to come back with the old one when it has
+        ok("another password " + how + ": B is out", p.a.stations() == {} and not answers(p))
+        p.a.clean()
+        p.b.clean()
+        time.sleep(30)
+        ok("B does not come back", p.b.values("info")["up"] == "0" and p.a.stations() == {})
+        r = p.join(old, 15000)
+        ok("old password", not r.ok and r.words[0] == "EACCES", *r.words, "%.1f s" % (r.us / 1e6))
+        r = p.join()
+        ok("new password", r.ok and answers(p), *r.words, "%.1f s" % (r.us / 1e6))
+
+
+@case
 def finished_key(p):
     "64 hexadecimal digits instead of the password, on either side"
     key = hashlib.pbkdf2_hmac("sha1", p.password.encode(), p.name.encode(), 4096, 32).hex()
