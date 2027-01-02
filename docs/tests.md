@@ -63,8 +63,8 @@ network, and runs the tests for a board with it. They need no change. For exampl
     python tests/virtual/build.py
     python tests/virtual/air.py --trouble lost_to=10 --trouble drop=1 -- tests/net.py PORT tcp_client udp_address
 
-`tests/virtual/full_queue.py` is a test of its own, run the same way: many pings while all places for frames to send are taken. It fails
-until answers that nobody repeats wait for a place.
+`tests/virtual/full_queue.py` is a test of its own, run the same way: many pings while all places for frames to send are taken. Their
+answers must wait for one, and what does not go out must be counted.
 
 Without a command the boards run until Ctrl-C, and `tests/virtual/control.py` gives commands: trouble, new keys, the access point goes
 away and comes back. `air.py --help` and `control.py` list everything. On a Mac `tools/ci.sh` runs some cases
@@ -83,7 +83,8 @@ of `tests/net.py` this way.
 ### The board
 
 `tests/virtual/build.py` makes `build/virtual/board`, with `CYW_NET_BARE`, `CYW_NET_TIGHT` and `tests/net` as its program. `-DCYW_NET_HTTP=1` adds
-HTTP, `--tls` makes one with TLS and `tests/tls`, for `air.py --board`. Needs clang on a Mac.
+HTTP, `-DCYW_NET_MQTT=1` MQTT for `tests/mqtt.py`, with `-DCYW_NET_TLS=1` also for its `--tls`. `--tls` makes a board with TLS and `tests/tls`. They go
+to `air.py --board`. Needs clang on a Mac. The broker of `tests/mqtt.py` is a real Mosquitto on the PC.
 
 - **Real code:** of the chip `wmac.c`, `cyw_rx.c` and `cyw_ccmp.c` of `firmware/radio` and everything from `firmware/wifi` up (joining, keys,
   encryption, TCP/IP, sockets, TLS), of the Pico everything from `pico/bus/cyw_host.c` up. In place of the rest are `chip/main.c` (start, main
