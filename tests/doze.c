@@ -21,7 +21,7 @@ static void beacon(uint32_t at, uint32_t cut, uint32_t count, uint32_t from, uin
 }
 
 static void fall_asleep(uint32_t at) {
-    doze_begin(NUMBER);
+    doze_begin(NUMBER, INTERVAL / 1024);
     MUST(!doze_can());
     for (int i = -5; i < 0; i++)
         beacon(at + i * INTERVAL, 0, 1, 0, 0);
@@ -139,7 +139,7 @@ int main(void) {
     forged(false, -40000, INTERVAL / 1024);
     forged(true, -400, 65535);
     for (int cut = 9; cut <= 45; cut++) {  // shorter than a beacon can be
-        doze_begin(NUMBER);
+        doze_begin(NUMBER, INTERVAL / 1024);
         beacon(5, cut, 0, 1, 255);
         MUST(doze_can() == (cut <= 9));
     }

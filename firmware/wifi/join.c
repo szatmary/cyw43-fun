@@ -30,6 +30,7 @@ static uint32_t looked;         // when the last channel was set, us
 enum { QUIET_US = 100000 };     // without a packet for so long, then we sleep between the beacons
 static uint32_t traffic;        // the last packet to or from us, or when we told that we sleep or are awake, us
 static uint32_t number;         // ours at the access point
+static uint32_t interval;       // of its beacons, in 1024 us
 
 static void go(int s) {
     state = s, since = radio_us();
@@ -104,7 +105,7 @@ static void about_keys(const uint8_t *in, uint32_t bytes, bool hidden) {
     if (new_keys && state == WAIT_KEYS) {
         go(UP);
         last_packet = traffic = radio_us();
-        radio_doze(number);
+        radio_doze(number, interval);
         printf("joined on channel %d, %d dBm\n", join_channel, join_dbm);
         join_link(true);
     }
@@ -175,6 +176,7 @@ static void beacon(const wmac_frame_t *m) {
         told = true;
     } else if (m->dbm > join_dbm) {
         join_dbm = m->dbm, join_channel = channel, basic = rates, last_clock = clock;
+        interval = m->data[HEAD + 8] | m->data[HEAD + 9] << 8;
         memcpy(home, m->data + 10, 6), memcpy(offer, security, 2 + security[1]);
     }
 }

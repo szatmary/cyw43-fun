@@ -35,8 +35,8 @@ void radio_slot(bool is_short) {
     (void)is_short;
 }
 
-void radio_doze(uint32_t number) {
-    (void)number;
+void radio_doze(uint32_t number, uint32_t interval) {
+    (void)number, (void)interval;
 }
 
 doze_wish_t radio_doze_wish(void) {  // this one never sleeps by itself

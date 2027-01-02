@@ -127,8 +127,8 @@ bool radio_send(uint8_t *f, uint32_t bytes, bool fast) {  // false = the queue i
     return mac_send(f, bytes, fast);
 }
 
-void radio_doze(uint32_t number) {
-    mac_doze(number);
+void radio_doze(uint32_t number, uint32_t interval) {
+    mac_doze(number, interval);
 }
 
 doze_wish_t radio_doze_wish(void) {

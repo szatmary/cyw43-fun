@@ -136,6 +136,8 @@ class World:
         elif command == "rts":
             for b in w.air.boards.values():
                 w.air.ask(b, **v)
+        elif command == "beacon":
+            p.forge(**v)
         elif command == "ping":
             return w.ping(**v)
         elif command == "mac":

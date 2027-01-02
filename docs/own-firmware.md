@@ -142,6 +142,9 @@ The receiver takes nearly all the power while nothing happens, so it is off then
    send ourselves says the same.
 4. The beacon says that broadcasts follow: the receiver stays on until the last of them, or until the next beacon. On a full channel the first came up to 53 ms after the beacon.
 
+Anybody can send a beacon with the address of our access point, as they have no proof. So their interval is taken once, when we join, and a
+beacon with another one does not count. If the access point really changes it, we stay awake until we join again.
+
 The price: a packet that comes first after a pause waits for the next beacon, up to 102 ms. Only the receiver is off. The clocks go on, and
 the CPU looks each 10 us as before.
 

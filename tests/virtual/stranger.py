@@ -37,12 +37,31 @@ def asked(air):  # a PC that is busy looks too late now and then, so not all are
     net.ok("for 33 ms", n == 0, "%d CTS, for at most %d us" % (n, longest))
 
 
+def pings(air, d, times, every_s):
+    """-> those that were answered, in ms"""
+    came = []
+    for _ in range(times):
+        came.append(air.ask("ping", to=d.ip, limit_s=1)["ms"])
+        time.sleep(every_s)
+    return [ms for ms in came if ms is not None]
+
+
+def asleep(air, d, name, **forged):
+    """The board sleeps between the beacons, and ours are mixed with others"""
+    time.sleep(1)
+    air.ask("beacon", **forged)
+    time.sleep(0.3)
+    came = pings(air, d, 10, 0.25)
+    net.ok(name, len(came) == 10, "%d of 10 pings, at most %d ms" % (len(came), max(came, default=0)))
+
+
 def main():
     d = net.Board(sys.argv[1], "~/.cyw43-test-wifi")
     air = Control(os.environ["CYW_AIR"])
     air.ask("ping", to=d.ip)  # now the addresses are known
     asked(air)
-    net.ok("still there", air.ask("ping", to=d.ip, limit_s=3)["ms"] is not None)
+    asleep(air, d, "nothing forged", times=0, early_ms=0)
+    asleep(air, d, "a beacon that says the next comes in 67 s", times=1, early_ms=0.2, interval=65535)
     d.end()
     sys.exit(net.bad > 0)
 

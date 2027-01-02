@@ -635,9 +635,9 @@ void key_to_send(uint32_t which) {
     seals = which;
 }
 
-void mac_doze(uint32_t number) {
+void mac_doze(uint32_t number, uint32_t interval) {
     uint32_t was = cyw_lock();
-    doze_begin(number);
+    doze_begin(number, interval);
     cyw_unlock(was);
 }
 

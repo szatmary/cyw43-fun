@@ -104,8 +104,8 @@ static void check_number(const uint8_t *f) {
     used[i].last = n;
 }
 
-void radio_doze(uint32_t number) {
-    (void)number;
+void radio_doze(uint32_t number, uint32_t interval) {
+    (void)number, (void)interval;
 }
 
 doze_wish_t radio_doze_wish(void) {

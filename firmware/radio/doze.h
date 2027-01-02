@@ -5,7 +5,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-void doze_begin(uint32_t number);  // ours at the access point, it gave it when we joined
+// number: ours at the access point, it gave it when we joined. interval: of its beacons, as they said then, in 1024 us. Beacons that
+// say something else are not believed, as anybody can send them. With less than 50 or more than 1000 we never sleep
+void doze_begin(uint32_t number, uint32_t interval);
 void doze_end(void);               // awake, and it stays so
 
 // At the end of each good beacon of our access point. f: from the frame control on. began: its first bit after the preamble was
