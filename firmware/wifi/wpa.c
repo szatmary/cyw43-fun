@@ -138,12 +138,18 @@ static bool answer_lost(uint32_t info) {
     return (info & third) == third && !ccmp_heard() && wpa_same(set->wanted, set->ptk + 32, sizeof set->wanted);
 }
 
+// The access point of the vendor firmware says VERSION_CMAC when it has a new key for everybody, and the standard 0. Both mean the same
+static bool version_fits(uint32_t info) {
+    uint32_t version = info & KEY_VERSIONS;
+    return version == KEY_VERSION(set->join.way) || (set->join.way == WPA3 && !(info & PAIR) && version == VERSION_CMAC);
+}
+
 int wpa_message(const uint8_t *in, uint32_t bytes, bool hidden, uint8_t *out, bool *new_keys) {
     *new_keys = false;
     if (bytes < KEY_DATA || in[1] != 3 || in[4] != 2)
         return 0;
     uint32_t info = in[INFO] << 8 | in[INFO + 1], n = in[LENGTH] << 8 | in[LENGTH + 1], all = 4 + (in[2] << 8 | in[3]);
-    if ((info & 7) != KEY_VERSION(set->join.way) || !(info & ACK) || KEY_DATA + n > all || all > bytes || all > WPA_MESSAGE)
+    if (!version_fits(info) || !(info & ACK) || KEY_DATA + n > all || all > bytes || all > WPA_MESSAGE)
         return 0;
     if (set->ready && !hidden && !answer_lost(info))
         return 0;
@@ -171,7 +177,7 @@ int wpa_message(const uint8_t *in, uint32_t bytes, bool hidden, uint8_t *out, bo
         answer = MIC | SECURE;
     } else
         return 0;
-    answer |= KEY_VERSION(set->join.way);
+    answer |= info & KEY_VERSIONS;
     memset(out, 0, KEY_DATA);
     out[0] = 1, out[1] = 3, out[3] = KEY_DATA - 4 + more;
     out[4] = 2, out[INFO] = answer >> 8, out[INFO + 1] = answer;

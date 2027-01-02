@@ -200,19 +200,21 @@ class Wpa3(Tests):
 
     async def test_new_keys(t):
         """For data and for protected frames to everybody, which the access point uses for a real goodbye at the end"""
-        async with world(security="wpa3") as w:
-            s, = w.stations
-            for _ in range(4):
-                w.point.change_group_key()
-                await s.until(lambda: not w.point.old_group)
-                had = w.point.count["pair keys"]
-                w.point.new_pair_keys()
-                await s.until(lambda: w.point.count["pair keys"] == had + 1)
-                w.network.macs.clear()
-                t.assertIsNotNone(await w.network.ping(s.ip))
-            t.assertEqual((s.joins, w.point.count["wrong"]), (1, 0))
-            w.point.manage_all(0xc0, b"\2\0")
-            await s.until(lambda: not s.up, 1)
+        for as_vendor in False, True:
+            with t.subTest(as_vendor=as_vendor):
+                async with world(security="wpa3", as_vendor=as_vendor) as w:
+                    s, = w.stations
+                    for _ in range(4):
+                        w.point.change_group_key()
+                        await s.until(lambda: not w.point.old_group)
+                        had = w.point.count["pair keys"]
+                        w.point.new_pair_keys()
+                        await s.until(lambda: w.point.count["pair keys"] == had + 1)
+                        w.network.macs.clear()
+                        t.assertIsNotNone(await w.network.ping(s.ip))
+                    t.assertEqual((s.joins, w.point.count["wrong"]), (1, 0))
+                    w.point.manage_all(0xc0, b"\2\0")
+                    await s.until(lambda: not s.up, 1)
 
     async def test_forged_goodbye(t):
         """Without protection: it asks the access point and stays. To everybody with a wrong proof, or an old one: nothing happens"""

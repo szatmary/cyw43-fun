@@ -70,8 +70,9 @@ void tip_leased(const tip_lease_t *lease) {
     (void)lease;
 }
 
-void tip_time_is(uint32_t seconds) {
-    (void)seconds;
+uint32_t tip_time_is(uint32_t seconds, uint32_t ms, uint32_t way_ms) {
+    (void)seconds, (void)ms, (void)way_ms;
+    return 3600000;
 }
 
 static void start(const host_t *h) {

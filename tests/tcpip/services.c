@@ -1,7 +1,7 @@
 // DHCP, DNS and SNTP of firmware/ip with a hand-made server. The answers also come damaged and cut off.
 #include "peer.h"
 
-enum { SERVER = THEM, SECOND = 0x0300000a, GOT = 0x0700000a };
+enum { SERVER = THEM, SECOND = 0x0300000a, GOT = 0x0700000a, CLOCK = 0x09030201 };
 
 static uint8_t f[1600], message[1500];
 
@@ -51,7 +51,8 @@ static uint32_t make_answer(uint32_t type, uint32_t seconds) {
     memcpy(message + 16, &(uint32_t){type == 6 ? 0 : GOT}, 4);
     uint8_t *o = message + 240;
     o += (memcpy(o, (uint8_t[]){53, 1, type, 0, 54, 4, 10, 0, 0, 2, 1, 4, 255, 255, 255, 0, 3, 4, 10, 0, 0, 2}, 22), 22);
-    o += (memcpy(o, (uint8_t[]){6, 8, 10, 0, 0, 2, 10, 0, 0, 3, 51, 4, 0, 0, seconds >> 8, seconds, 255}, 17), 17);
+    o += (memcpy(o, (uint8_t[]){6, 8, 10, 0, 0, 2, 10, 0, 0, 3, 42, 8, 1, 2, 3, 9, 10, 0, 0, 8}, 20), 20);
+    o += (memcpy(o, (uint8_t[]){51, 4, 0, 0, seconds >> 8, seconds, 255}, 7), 7);
     return o - message;
 }
 
@@ -97,6 +98,7 @@ static void get_lease(uint32_t seconds) {
     SAME(leased.gateway, SERVER);
     SAME(leased.dns[0], SERVER);
     SAME(leased.dns[1], SECOND);
+    SAME(leased.time, CLOCK);  // the first of those that it names
 }
 
 static void dhcp(void) {
@@ -272,27 +274,36 @@ static void dns(void) {
 
 // ---- Time ----------------------------------------------------------------------------------------
 
-static uint32_t make_time(uint32_t seconds) {
+// The server got the question `took_ms` before its answer, which has this time
+static uint32_t make_time(uint32_t seconds, uint32_t ms, uint32_t took_ms) {
     uint32_t n;
     const uint8_t *q = last_sent(&n);
     memset(message, 0, 48);
     message[0] = 0x24;
     message[1] = 2;
     memcpy(message + 24, q + 40, 8);
-    seconds = swap32(seconds + 2208988800u);
-    memcpy(message + 40, &seconds, 4);
+    for (int i = 0; i < 2; i++) {  // received, sent
+        uint64_t at = (uint64_t)(uint32_t)(seconds + 2208988800u) * 1000 + ms - (i ? 0 : took_ms);
+        uint32_t whole = swap32(at / 1000), part = swap32((at % 1000 << 32) / 1000 + 1);
+        memcpy(message + 32 + 8 * i, &whole, 4);
+        memcpy(message + 36 + 8 * i, &part, 4);
+    }
     return 48;
 }
 
+static void time_answer_from(uint32_t server, uint32_t seconds, uint32_t ms, uint32_t took_ms) {
+    receive(f, datagram(f, message, server, US, 123, sent_from_port(), make_time(seconds, ms, took_ms)));
+}
+
 static void time_answer(uint32_t seconds) {
-    receive(f, datagram(f, message, 0x04030201, US, 123, sent_from_port(), make_time(seconds)));
+    time_answer_from(0x04030201, seconds, 0, 0);
 }
 
 static void begin_time(void) {
     begin_dns("a.b");  // at the same time
     unix_time = 0;
     forget_sent();
-    tip_time_ask("time.x");
+    tip_time_ask("time.x", 0);
     step(10);
     dns_answer(ADDRESS, SERVER);
     step(10);
@@ -308,7 +319,7 @@ static void time_of_day(void) {
     last_sent(&n);
     SAME(n, 48);
     SAME(last_sent(&n)[0], 0x23);
-    make_time(5);
+    make_time(5, 0, 0);
     message[24] ^= 1;  // the answer to another question
     receive(f, datagram(f, message, 0x04030201, US, 123, sent_from_port(), 48));
     SAME(unix_time, 0);
@@ -335,6 +346,78 @@ static void time_of_day(void) {
     step(600000);
     SAME(datagrams() >= 3 && datagrams() <= 12, true);
     SAME(unix_time, 0);
+}
+
+// Parts of a second, and how long the answer was on its way
+static void time_exact(void) {
+    begin_time();
+    step(70);  // the question is on its way for 30 ms, the server takes 20, and the answer 20
+    time_answer_from(0x04030201, 1800000000, 990, 20);
+    SAME(unix_time, 1800000001);  // the time of the answer and half of the way
+    SAME(unix_ms, 15);
+    SAME(time_way, 50);
+    begin_time();
+    step(100);
+    make_time(1800000000, 500, 0);
+    memset(message + 40, 0, 8);  // a server that does not know the time
+    receive(f, datagram(f, message, 0x04030201, US, 123, sent_from_port(), 48));
+    SAME(unix_time, 0);
+    time_answer_from(0x04030201, 1800000000, 500, 400);  // its clock says that it took longer than we waited
+    SAME(unix_time, 1800000000);
+    SAME(unix_ms, 500);
+    SAME(time_way, 0);
+}
+
+// The platform says when the next question is due
+static void time_again_when_told(void) {
+    begin_time();
+    time_again = 100000;
+    time_answer(1800000000);
+    step(20000);  // now nobody asks for a.b any more
+    forget_sent();
+    step(79000);
+    SAME(datagrams(), 0);
+    step(2000);
+    SAME(datagrams(), 1);
+    time_answer(1800000100);
+    SAME(unix_time, 1800000100);
+    time_again = 3600000;
+}
+
+// A server that is known by its address is asked first, and the one with the name when it does not answer
+static void time_server_by_address(void) {
+    begin_dns("a.b");
+    dns_answer(ADDRESS, SERVER);
+    unix_time = 0;
+    forget_sent();
+    tip_time_ask("time.x", CLOCK);
+    step(10);
+    send_arp_answer(GATEWAY, their_mac);
+    step(10);
+    SAME(sent_to(), CLOCK);
+    SAME(sent_from_port() >= 49152, true);
+    time_answer_from(0x04030201, 1800000000, 0, 0);  // not the one that was asked
+    SAME(unix_time, 0);
+    time_answer_from(CLOCK, 1800000000, 0, 0);
+    SAME(unix_time, 1800000000);
+
+    unix_time = 0;
+    tip_time_ask("time.x", CLOCK);
+    for (uint32_t i = 0; i < 20000 && sent_to() == CLOCK; i++) {
+        step(10);
+        send_arp_answer(GATEWAY, their_mac);
+    }
+    dns_answer(ADDRESS, SERVER);  // for time.x now
+    for (uint32_t i = 0; i < 2000 && sent_to() != 0x04030201; i++) {
+        step(10);
+        send_arp_answer(GATEWAY, their_mac);
+    }
+    time_answer(1800000005);
+    SAME(unix_time, 1800000005);
+    tip_time_stop();
+    forget_sent();
+    step(7200000);
+    SAME(datagrams(), 0);
 }
 
 // ---- Damaged answers -----------------------------------------------------------------------------
@@ -365,6 +448,9 @@ int main(void) {
     dhcp();
     dns();
     time_of_day();
+    time_exact();
+    time_again_when_told();
+    time_server_by_address();
     damaged();
     free(frame);
 }
