@@ -48,8 +48,7 @@ struct cyw_program {
     // WIFI only. Offsets from the start of the program, log = 0: it never calls printf(). moved[] lists the words to relocate: each
     // of its move_count bytes says how many words after the last one; 255 = go on by 255 words only
     uint32_t total, box, log, move_count;
-    const uint8_t *moved;  // NULL if the chip unpacks the image: the list is part of it then,
-                           // move_count numbers of words with 16 bits each
+    const uint8_t *moved;  // NULL if the chip unpacks the image: the list is packed with it then, behind the image
     // WIFI only. Reads the next bytes of an image stored outside memory, for example in a file;
     // false = read error
     bool (*read)(void *to, uint32_t bytes);

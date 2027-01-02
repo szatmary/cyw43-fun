@@ -12,7 +12,7 @@ uint32_t cyw_put_unpacker(const cyw_program_t *p, uint32_t out, uint32_t top, ui
         .work = (top - UNPACK_WORK) & ~3u,
         .packed_bytes = p->packed_len,
         .out = out,
-        .bytes = p->len + p->move_count * 2,
+        .bytes = p->len + p->move_count,
         .moves = p->move_count,
         .crc = p->crc,
     };

@@ -12,6 +12,8 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import pack, rom_dump
 
 HEADER = "lib/cyw43-driver/firmware/w43439A0_7_95_49_00_combined.h"
+# One setting of the encoder for all that is compared here
+ENCODER = dict(pack.MODEL, dict_size=pack.FAR, mode=lzma.MODE_NORMAL, nice_len=273, mf=lzma.MF_BT4, depth=1000)
 
 
 class Options(ctypes.Structure):  # lzma_options_lzma
@@ -38,8 +40,8 @@ def library():
 
 
 def pack_with(lib, data, dictionary):
-    """LZMA with the settings of pack.py and a dictionary that lies before the data. Checked by unpacking"""
-    f = pack.FILTERS[0]
+    """LZMA for the unpacker of pack.py and a dictionary that lies before the data. Checked by unpacking"""
+    f = ENCODER
     o = Options(f["dict_size"], dictionary, len(dictionary), f["lc"], f["lp"], f["pb"], f["mode"], f["nice_len"], f["mf"], f["depth"])
     chain = (Filter * 2)(Filter(f["id"], ctypes.cast(ctypes.pointer(o), ctypes.c_void_p)), Filter(2**64 - 1, None))
 
@@ -58,12 +60,12 @@ def pack_with(lib, data, dictionary):
 
 
 def measure(firmware, rom):
-    """-> sizes. now: as pack.py does; rom: the ROM as it is; rom_calls: with the filter for code applied to it too, which
+    """-> sizes, all with one setting of the encoder. now: what pack.py packs; rom: the ROM as it is; rom_calls: with the filter for code applied to it too, which
     the unpacker would have to do while it copies; trained: if the unpacker also learned its probabilities from the ROM"""
     plain = pack.filter_code(firmware, True)
-    filtered = pack.filter_code(rom, True, rom_dump.START)
-    lzma1 = lambda d: len(lzma.compress(d, lzma.FORMAT_RAW, filters=pack.FILTERS))
-    r = {"now": len(pack.pack(firmware)), "trained": lzma1(filtered + plain) - lzma1(filtered)}
+    filtered = pack.filter_code(rom, True, base=rom_dump.START)
+    lzma1 = lambda d: len(lzma.compress(d, lzma.FORMAT_RAW, filters=[ENCODER]))
+    r = {"now": lzma1(plain), "trained": lzma1(filtered + plain) - lzma1(filtered)}
     lib = library()
     if lib:
         r["rom"] = len(pack_with(lib, plain, rom))
