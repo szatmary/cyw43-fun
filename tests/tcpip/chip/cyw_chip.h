@@ -8,6 +8,7 @@
 #define CYW_SHARED(type, name) type name
 #define CYW_ROM(function, ...) pc_##function(__VA_ARGS__)
 #define CYW_BOX (&box)
+#define CYW_WIFI_ADDRESS(pointer) ((uint32_t)(uintptr_t)(pointer))
 
 static struct {
     uint32_t seq, done;
@@ -26,4 +27,5 @@ static inline uint32_t cyw_cycles(void) { return now_ms; }
 static inline uint32_t cyw_lock(void) { return 0; }
 static inline void cyw_unlock(uint32_t was) {}
 static inline void cyw_sleep(void) {}
+uint32_t cyw_stack_left(void);
 static inline void cyw_timer(uint32_t us, void (*handler)(void)) {}

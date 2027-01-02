@@ -802,16 +802,32 @@ class Whole(unittest.TestCase):
         self.assertEqual(kinds.count(0xC0), 1)
 
     def test_no_ping_inside_of_a_packet(self):
-        """The longest message has a few bytes more than the ring. They only go out with the next call"""
+        """The longest message has more than the chip takes at once. With cyw_nonblock() the rest goes out with the next call"""
         c, fd, peer = self.connected(keep=1)
         most = 4096 - 4 - 1
         self.assertEqual(c.do("publish", fd, "x", most + 1, 0), os.strerror(errno.EMSGSIZE))
+        c.do("nonblock", fd, 1)
         self.assertEqual(c.do("publish", fd, "x", most, 0), 0)
-        c.do("busy", 1200)
+        for i in range(12):  # the room grows with each look, and in the end a few bytes are missing
+            c.do("flush", fd)
+            if i > 5:
+                c.do("busy", 800)
+                peer.send(packet(0xD0))
         self.assertEqual(c.do("flush", fd), 0)
-        c.do("busy", 300)
-        self.assertEqual(peer.message()[1], pattern(most))
+        got = [peer.packet()]
+        while got[-1] == PINGREQ:
+            got.append(peer.packet())
+        self.assertEqual(got[-1], (0x30, b"\0\1x" + pattern(most)))
+
+    def test_long_message_before_a_pause(self):
+        """All of it goes to the chip before mqtt_publish() returns, so pings can follow"""
+        c, fd, peer = self.connected(keep=1)
+        self.assertEqual(c.do("publish", fd, "x", 4091, 0), 0)
+        c.begin("busy", 1200)
+        self.assertEqual(peer.message()[1], pattern(4091))
         self.assertEqual(peer.packet(), PINGREQ)
+        peer.send(packet(0xD0))
+        self.assertEqual(c.finish(), 0)
 
     def test_late_look(self):
         """The acknowledgement came long before the program looks"""

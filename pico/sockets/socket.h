@@ -88,6 +88,7 @@ void net_places_begin(int fd);          // rx_out and tx_in are new
 void net_places_used(int fd);           // they have moved
 void net_seen(int first, int count, const net_status_t *s);  // the status of these sockets was read
 #else
+static inline void net_places_begin(int fd) {}
 static inline void net_seen(int first, int count, const net_status_t *s) {}
 #endif
 int net_adopt(int fd, int kind, const net_status_t *s);

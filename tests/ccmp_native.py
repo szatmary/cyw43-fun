@@ -1,17 +1,15 @@
 """Encryption of Wi-Fi frames on the PC:  python tests/ccmp_native.py     needs clang or gcc and the package cryptography
-firmware/wifi/ccmp.c as firmware/wifi has it in the chip, with firmware/radio/mac_ccm.h. The AES-CCM of
-cryptography makes the frames. Checked: opening, numbers, changed frames, and that a key that comes again starts nothing anew.
-The same for TKIP of tkip.c, with the RC4 of cryptography, and the examples of IEEE 802.11 for the rest."""
+firmware/wifi/ccmp.c as firmware/wifi has it in the chip, with firmware/radio/mac_ccm.h. tests/virtual/cipher.py
+makes the frames. Checked: opening, numbers, changed frames, and that a key that comes again starts nothing anew.
+The same for TKIP of tkip.c, with the examples of IEEE 802.11."""
 
-import ctypes, os, pathlib, random, struct, subprocess, sys, tempfile, zlib
+import ctypes, os, pathlib, random, subprocess, sys, tempfile
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-from cryptography.hazmat.primitives.ciphers.aead import AESCCM
-try:
-    from cryptography.hazmat.decrepit.ciphers.algorithms import ARC4
-except ImportError:  # before version 43
-    from cryptography.hazmat.primitives.ciphers.algorithms import ARC4
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tests/virtual"))
+from cipher import ccmp_seal as seal, michael, tkip_mix, tkip_seal
+
 PAIR, GROUP, HIDDEN = 0, 1, 0x40
 bad = 0
 
@@ -27,34 +25,6 @@ def header(group=False, flags=2, sequence=5):
     return bytes([8, flags | HIDDEN, 0x3a, 1]) + to + b"\x10APAPA" + b"\x20FROMF" + (sequence << 4).to_bytes(2, "little")
 
 
-def seal(key, head, number, content, slot=0):
-    n = number.to_bytes(6, "big")
-    about = bytes([head[0] & 0x8F, head[1] & 0xC7]) + head[4:22] + bytes([head[22] & 15, 0])
-    ccmp = bytes([n[5], n[4], 0, 0x20 | slot << 6, n[3], n[2], n[1], n[0]])
-    return head + ccmp + AESCCM(key, 8).encrypt(b"\0" + head[10:16] + n, content, about)
-
-
-def rc4(key, data):
-    return Cipher(ARC4(key), None).encryptor().update(data)
-
-
-def michael(key, data):
-    """IEEE 802.11, 12.5.2.3"""
-    l, r = struct.unpack("<II", key)
-    data += b"\x5a" + bytes(4 + -(len(data) + 5) % 4)
-    for m, in struct.iter_unpack("<I", data):
-        l ^= m
-        r ^= (l << 17 | l >> 15) & 0xffffffff
-        l = l + r & 0xffffffff
-        r ^= (l & 0xff00ff00) >> 8 | (l & 0xff00ff) << 8
-        l = l + r & 0xffffffff
-        r ^= (l << 3 | l >> 29) & 0xffffffff
-        l = l + r & 0xffffffff
-        r ^= (l >> 2 | l << 30) & 0xffffffff
-        l = l + r & 0xffffffff
-    return struct.pack("<II", l, r)
-
-
 def tkip_checks(c):
     def mix(key, sender, number):
         out = ctypes.create_string_buffer(16)
@@ -62,11 +32,7 @@ def tkip_checks(c):
         return out.raw
 
     def seal_tkip(key, head, number, content, slot=1, forged=False):
-        n = number.to_bytes(6, "little")
-        about = bytes([n[1], (n[1] | 0x20) & 0x7f, n[0], 0x20 | slot << 6]) + n[2:]
-        proof = michael(key[16:24], head[4:10] + head[16:22] + bytes(4) + content)
-        text = content + (bytes(8) if forged else proof)
-        return head + about + rc4(mix(key[:16], head[10:16], number), text + zlib.crc32(text).to_bytes(4, "little"))
+        return tkip_seal(key, head, number, content, slot, bytes(8) if forged else None)
 
     def open_(frame):
         b = ctypes.create_string_buffer(frame, len(frame))
@@ -75,7 +41,8 @@ def tkip_checks(c):
     key = bytes(range(16))
     sender = bytes.fromhex("102233445566")
     ok("TKIP: keys of the standard", mix(key, sender, 0).hex() == "00200033ea8d2f60ca6d1374234a660b"
-       and mix(key, sender, 1).hex() == "00200190ffdc314389a9d9d074fd20aa")
+       and mix(key, sender, 1).hex() == "00200190ffdc314389a9d9d074fd20aa"
+       and all(mix(key, sender, n) == tkip_mix(key, sender, n) for n in (0, 1, 0xffff, 0x12345678)))
     chain, good, out = bytes(8), True, ctypes.create_string_buffer(8)
     for text, result in ((b"", "82925c1ca1d130b8"), (b"M", "434721ca40639b3f"), (b"Mi", "e8f9becae97e5d29"),
                          (b"Mic", "90038fc6cf13c1db"), (b"Mich", "d55e100510128986"), (b"Michael", "0a942b124ecaa546")):
@@ -117,14 +84,26 @@ def tkip_checks(c):
        and open_(seal_tkip(group, h, number + 5, b"good")) is None)
 
 
+def wrong(c, f):
+    """The frames with a wrong proof, after f()"""
+    f()
+    return ctypes.c_uint32.in_dll(c, "ccmp_wrong").value
+
+
 def main(folder):
     stub = pathlib.Path(folder, "test.c")
     stub.write_text('''#include "mac_ccm.h"
+#include "mac.h"
 void (*aes)(const uint8_t *key, uint8_t *block);
-int mac_keys, mac_number, mac_sum;
+int mac_keys, mac_number, mac_sum, mac_before, mac_seals;
 void mac_aes_key(mac_aes_t *k, const uint8_t key[16]) { memcpy(k->schedule, key, 16); }
 void mac_aes(const mac_aes_t *k, uint8_t *block) { aes((const uint8_t *)k->schedule, block); }
-void key(const uint8_t k[16], uint32_t number) {
+void key_to_send(uint32_t which) { mac_seals = which; }
+void key(uint32_t which, const uint8_t k[16], uint32_t number) {
+    if (which == KEY_BEFORE) {
+        mac_before = number;
+        return;
+    }
     mac_keys++, mac_number = number, mac_sum = 0;
     for (int i = 0; i < 16; i++)
         mac_sum += k[i];
@@ -184,8 +163,25 @@ void key(const uint8_t k[16], uint32_t number) {
     c.ccmp_key(PAIR, other, 16, 0)
     c.ccmp_seal(f, 10)
     ok("another one does", f.raw[24] == 1 and open_(seal(other, header(), 1, b"y")) == b"y")
+    of_mac = lambda name: ctypes.c_int.in_dll(c, "mac_" + name).value
+    was, third = of_mac("number"), r.randbytes(16)
+    c.ccmp_key(PAIR, third, 16, 0)
+    ok("the key from before still opens, in the CPU and in the MAC", of_mac("before") == was
+       and open_(seal(other, header(), 2, b"y")) == b"y" and open_(seal(other, header(), 3, b"y"), was) is not None
+       and open_(seal(other, header(), 3, b"y")) is None and ctypes.c_uint32.in_dll(c, "ccmp_wrong").value == wrong(c, lambda: open_(
+           seal(other, header(), 4, b"y"))))
+    long = bytes(600)
+    ok("a long one, too", open_(seal(other, header(), 5, long)) == long)
+    c.ccmp_answer(True), c.ccmp_seal(f, 10)
+    ok("an answer goes with it, with its next number", f.raw[24] == 2 and of_mac("seals") == 1)
+    c.ccmp_answer(False), c.ccmp_seal(f, 10)
+    ok("the rest with the new one", f.raw[24] == 1 and not of_mac("seals"))
+    c.ccmp_key(PAIR, other, 16, 0), c.ccmp_answer(True), c.ccmp_seal(f, 10), c.ccmp_answer(False)
+    ok("the one from before does not become new again", f.raw[24] == 3 and open_(seal(other, header(), 5, b"y")) is None)
+    ok("the first frame with the new one ends it", open_(seal(third, header(), 1, b"z")) == b"z" and not of_mac("before")
+       and open_(seal(other, header(), 6, b"y")) is None and open_(seal(other, header(), 6, b"y"), was) is None)
     c.ccmp_forget()
-    ok("forgotten, also by the MAC", open_(seal(other, header(), 2, b"y")) is None
+    ok("forgotten, also by the MAC", open_(seal(third, header(), 2, b"y")) is None
        and not ctypes.c_int.in_dll(c, "mac_number").value and not ctypes.c_int.in_dll(c, "mac_sum").value)
     tkip_checks(c)
     sys.exit(f"{bad} failed" if bad else 0)

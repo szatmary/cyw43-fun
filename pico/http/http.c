@@ -11,6 +11,7 @@
 #include "cyw_http.h"
 #include "http_args.h"
 #include "http_conn.h"
+#include "http_unpack.h"
 
 // A power of two that has room for the head
 #define RING_BYTES (HTTP_HEAD_MAX <= 1024 ? 1024 : HTTP_HEAD_MAX <= 2048 ? 2048 : HTTP_HEAD_MAX <= 4096 ? 4096 : 8192)
@@ -33,6 +34,7 @@ typedef struct {
     bool over;             // the socket is of no use any more
     bool untold;           // the chip does not know of the last bytes in its ring yet
     bool sends;            // http_send() has more for it at once
+    bool crowded;          // of a listener: clients wait for a socket
     int error;             // errno of the socket
     char data[RING_BYTES];
 } conn_t;
@@ -204,6 +206,8 @@ int net_http_round(int first, int count, const net_status_t *s) {
         int fd = first + i, parent = (int)s[i].parent - 1;
         if (is_http(fd) && round_of(fd, &s[i]))
             return -1;
+        if (net_fds[fd].open && net_fds[fd].http == HTTP_LISTENS)
+            conns[fd].crowded = s[i].lost;
         if (!net_fds[fd].open && s[i].state != NET_FREE && parent >= 0 && net_fds[parent].open &&
             net_fds[parent].http == HTTP_LISTENS && adopt(fd, &s[i]))
             return -1;
@@ -225,14 +229,30 @@ static uint32_t take(conn_t *c, void *to, uint32_t n, bool peek) {
     return n;
 }
 
+// The same for a body that came packed. Returns 0 if there is nothing now, or an error as -errno
+static int take_unpacked(conn_t *c, void *to, uint32_t n, bool peek) {
+    for (;;) {
+        uint32_t at = c->read % RING_BYTES, used = MIN(unread(c), RING_BYTES - at);
+        int got = http_unpack(c->data + at, &used, to, n, peek);
+        c->read += used;
+        if (got || !used)
+            return got ? got : http_conn_received(&c->http) && !http_unpack_complete() ? -EPROTO : 0;
+    }
+}
+
 int net_http_recv(int fd, void *data, size_t bytes, int flags) {
     conn_t *c = &conns[fd];
     for (net_wait_t w = net_wait_begin(net_fds[fd].rx_timeout_ms);;) {
         net_status_t s;
         if (net_look(fd, &s))
             return -1;
-        if (unread(c))
+        if (http_unpacks(fd)) {
+            int n = bytes ? take_unpacked(c, data, bytes, flags & MSG_PEEK) : 0;
+            if (n)
+                return n < 0 ? net_fail(-n) : n;
+        } else if (unread(c)) {
             return take(c, data, MIN(bytes, unread(c)), flags & MSG_PEEK);
+        }
         if (http_conn_received(&c->http) && c->http.accepted)
             return 0;
         if (error_of(c))
@@ -292,6 +312,7 @@ int net_http_close(int fd) {
         drop(fd);
         return 0;
     }
+    http_unpack_release(fd);
     http_conn_close(&c->http);
     if (!c->listener)
         c->http.keep = false;  // nobody waits for another request
@@ -385,7 +406,9 @@ int http_open_verify(const char *method, const char *url, const char *headers, i
         return net_fail(ENAMETOOLONG);
     bool no_slash = *u.path != '/';
     uint32_t agent_bytes = http_lines_have(headers, "User-Agent:") ? 0 : strlen(agent);
-    if (no_slash + u.path_bytes + u.host_bytes + agent_bytes + header_bytes > RING_BYTES)
+    bool unpacks = http_unpack_free() && !http_lines_have(headers, "Accept-Encoding:");
+    uint32_t accept_bytes = unpacks ? strlen(HTTP_ACCEPT) : 0;
+    if (no_slash + u.path_bytes + u.host_bytes + agent_bytes + accept_bytes + header_bytes > RING_BYTES)
         return net_fail(EMSGSIZE);
     memcpy(name, u.host, u.name_bytes);
     name[u.name_bytes] = 0;
@@ -401,17 +424,20 @@ int http_open_verify(const char *method, const char *url, const char *headers, i
     conn_t *c = &conns[fd];
     begin(fd);
     if (http_conn_request(&c->http, net_watched_ms(), method, length, no_slash + u.path_bytes,
-                          u.host_bytes, agent_bytes + header_bytes))
+                          u.host_bytes, agent_bytes + accept_bytes + header_bytes))
         return close_with(fd, EINVAL);
     add_text(c, "/", no_slash);
     add_text(c, u.path, u.path_bytes);
     add_text(c, u.host, u.host_bytes);
     add_text(c, agent, agent_bytes);
+    add_text(c, HTTP_ACCEPT, accept_bytes);
     add_text(c, headers, header_bytes);
     e = cyw_net_chip_connect(fd, ip, u.port, &r);
     if (net_outcome(e, r) < 0)
         return close_with(fd, errno);
     net_fds[fd].http = HTTP_OPEN;
+    if (unpacks)
+        http_unpack_claim(fd);
     return fd;
 }
 
@@ -427,6 +453,10 @@ int http_status(int fd, http_head_t *head) {
             return -1;
         if (http_conn_ready(&c->http)) {
             read_head(fd, head);
+            if (!http_unpack_begin(fd, &c->http.in))
+                return net_fail(EPROTO);
+            if (head && http_unpacks(fd))
+                head->length = -1;
             return c->http.in.status;
         }
         if (error_of(c))
@@ -501,6 +531,7 @@ int http_reply(int fd, int status, const char *type, int32_t length, const char 
         if (net_wait_more(&w, EAGAIN))
             return -1;
     }
+    c->http.crowded = c->listener && conns[c->listener - 1].crowded;
     if (http_conn_reply(&c->http, status, length, type_bytes, header_bytes))
         return net_fail(error_of(c) ? error_of(c) : EINVAL);
     transmit(fd, &s, type, type_bytes);

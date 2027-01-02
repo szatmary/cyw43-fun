@@ -21,7 +21,8 @@ static uint32_t basic;          // and the rates that everybody must know, for r
 int join_channel, join_dbm;
 bool join_unfit;
 static enum { OFF, SEARCH, WAIT_AUTH, WAIT_JOIN, WAIT_KEYS, UP } state;
-static uint32_t since, last_beacon;  // us
+static uint32_t since, last_beacon, last_packet;  // us. The packet was from the access point, with a good proof
+enum { GONE_US = 5000000 };          // without one of them for so long
 static uint64_t last_clock;          // of the access point, in its beacons
 static char name[33];
 static uint8_t me[6], home[6];  // home: the address of the access point
@@ -85,17 +86,20 @@ static void ask_to_join(void) {
     radio_send(f, p - f, false);
 }
 
-static void about_keys(const uint8_t *in, uint32_t bytes) {
+static void about_keys(const uint8_t *in, uint32_t bytes, bool hidden) {
     static uint8_t out[SNAP + 2 + 256] = {0xaa, 0xaa, 3, 0, 0, 0, 0x88, 0x8e};
     bool new_keys;
-    int n = wpa_message(in, bytes, out + SNAP + 2, &new_keys);
+    int n = wpa_message(in, bytes, hidden, out + SNAP + 2, &new_keys);
     if (!n)
         return;
-    send_data(home, out, SNAP + 2 + n, wpa_ready, false);
+    ccmp_answer(true);
+    send_data(home, out, SNAP + 2 + n, hidden, false);  // as it asked: without encryption it may have no keys yet
+    ccmp_answer(false);
     if (new_keys)
         wpa_install();
     if (new_keys && state == WAIT_KEYS) {
         go(UP);
+        last_packet = radio_us();
         printf("joined on channel %d, %d dBm\n", join_channel, join_dbm);
         join_link(true);
     }
@@ -134,7 +138,9 @@ static void beacon(const wmac_frame_t *m) {
     if (state != SEARCH && memcmp(m->data + 10, home, 6))  // still from the search
         return;
     bool now = m->data[HEAD + 11] & 4, anew = state == UP && clock < last_clock;
-    last_beacon = radio_us(), last_clock = clock;
+    last_beacon = radio_us();
+    if (state != SEARCH)
+        last_clock = clock;
     static int short_slots = -1;
     if (state != SEARCH && now != short_slots) {
         short_slots = now;
@@ -163,7 +169,7 @@ static void beacon(const wmac_frame_t *m) {
             printf("the network is there, but not with a password, WPA2 and AES\n");
         join_unfit = true;
     } else if (m->dbm > join_dbm) {
-        join_dbm = m->dbm, join_channel = channel, basic = rates;
+        join_dbm = m->dbm, join_channel = channel, basic = rates, last_clock = clock;
         memcpy(home, m->data + 10, 6), memcpy(offer, security, 2 + security[1]);
     }
 }
@@ -180,7 +186,7 @@ void join_step(void) {
             radio_join(home, basic);
             uint8_t *f = frame(AUTH);
             memset(f + HEAD, 0, 6), f[HEAD + 2] = 1;  // open, first message
-            go(WAIT_AUTH), last_clock = 0;
+            go(WAIT_AUTH);
             radio_send(f, HEAD + 6, false);
         } else
             radio_tune(channel);
@@ -190,8 +196,9 @@ void join_step(void) {
     } else if (state == WAIT_KEYS && us > 3000000) {
         printf("no keys, is the password right?\n");
         search();
-    } else if (state == UP && radio_us() - last_beacon > 5000000) {
-        printf("the network is gone\n");
+    } else if (state == UP && radio_us() - last_beacon > GONE_US && radio_us() - last_packet > GONE_US) {
+        printf("the network is gone: last beacon %u ms ago, last packet %u ms ago\n", (unsigned)(radio_us() - last_beacon) / 1000,
+               (unsigned)(radio_us() - last_packet) / 1000);
         search();
     }
 }
@@ -206,11 +213,13 @@ static bool got_data(wmac_frame_t *m) {
         return false;
     if (hidden)
         n = ccmp_open(f, m->bytes, m->opened), p += CCMP_HEAD;
+    if (hidden && n >= 0)
+        last_packet = radio_us();
     if (n < SNAP + 2 || memcmp(p, snap, SNAP))
         return false;
     if (p[6] == 0x88 && p[7] == 0x8e) {
-        if (!(f[4] & 1) && (hidden || !wpa_ready))
-            about_keys(p + SNAP + 2, n - SNAP - 2);
+        if (!(f[4] & 1))
+            about_keys(p + SNAP + 2, n - SNAP - 2, hidden);
         return false;
     }
     return state == UP && hidden && join_packet(m, p, n);

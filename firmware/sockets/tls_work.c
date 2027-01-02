@@ -3,6 +3,7 @@
 #include <string.h>
 #include "clock.h"
 #include "loop.h"
+#include "second_stack.h"
 
 CYW_SHARED(net_question_t, question);
 
@@ -27,10 +28,6 @@ static uint32_t work_stack[WORK_STACK / 4] __attribute__((aligned(8)));
 static br_hmac_drbg_context chance;
 
 // ---- Its stack ----------------------------------------------------------------------------------
-
-__attribute__((naked, noinline)) static void change_stack(uint32_t **from, uint32_t *to) {
-    __asm volatile("push {r4-r11, lr}\n str sp, [r0]\n mov sp, r1\n pop {r4-r11, pc}");
-}
 
 static void leave(void) {
     change_stack(&inside.stack, inside.main_stack);
@@ -112,8 +109,7 @@ void work_begin(const void *owner, const tls_peer_t *peer, uint8_t *out, uint32_
     uint8_t seed[32];
     work.owner = owner;
     work.peer = peer;
-    inside.stack = work_stack + WORK_STACK / 4 - 9;  // what change_stack() takes
-    inside.stack[8] = (uint32_t)work_loop | 1;
+    inside.stack = new_stack(work_stack + WORK_STACK / 4, work_loop);
     tls_client_setup(&work.client, inside.in, sizeof inside.in, out, out_bytes);
     br_hmac_drbg_generate(&chance, seed, sizeof seed);
     br_ssl_engine_inject_entropy(&work.client.eng, seed, sizeof seed);
@@ -167,7 +163,7 @@ CYW_CALL(void, tls_root, uint32_t number, uint32_t bytes, const uint8_t key[NET_
     if (number != question.number || !work.waits || question.kind != NET_ASKS_ROOT)
         return;
     memcpy(inside.key, key, NET_KEY_BYTES);
-    inside.key_bytes = bytes;
+    inside.key_bytes = bytes <= NET_KEY_BYTES ? bytes : 0;
     work.waits = false;
 }
 

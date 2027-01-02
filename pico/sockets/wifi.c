@@ -28,6 +28,10 @@ int net_wifi_start(uint8_t mac[6]) {
     return e ? e : result;
 }
 
+void cyw_net_led(bool on) {
+    cyw_pin_out(CYW_LED, on);
+}
+
 int net_wifi_leave(void) {
     return cyw_net_chip_radio_leave() ? net_fail(EIO) : 0;
 }

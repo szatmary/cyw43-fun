@@ -57,7 +57,7 @@ What the network stack uses of the radio side, and what there is without the fir
 | multicast | a filter that the driver sets | all of the access point arrive, `wanted_group()` chooses | there |
 | reasons why joining failed | events | too few, `EACCES` is a guess | missing |
 | power saving | `cyw43_wifi_pm()` | | missing |
-| access point, stations, signing off | ioctls in `ap/ap.c` | | missing |
+| access point, stations, signing off | ioctls in `addons/ap/ap.c` | | missing |
 | LED and the other two pins | `cyw43_arch_gpio_put()` | `cyw_pin_out()`, in the chip and on the Pico | there, with another name |
 | bus, locking, interrupts on the Pico | `pico_cyw43_arch_none`, `cyw_wifi` | `cyw_host`, no lock, one core | there. Programs that call `cyw43_arch_...()` themselves must change |
 | Bluetooth next to it | the combined firmware arbitrates the antenna | only one of them has it | missing |
@@ -267,7 +267,7 @@ acknowledgement, whatever the rate. With 1460 bytes of data in a frame of 1552:
 | TCP acknowledgements to receive 1 MB | **600 to 642 transmissions (measured)**. 360 would do | the same lwIP, so probably as many |
 | CPU of the chip, for the radio alone | **11 % with little traffic, 32 to 35 % while receiving 1 MB, 30 to 32 % while sending (measured)**, on a full channel. 15, 45 to 49 and 34 to 37 % on the same board in turns when the CPU waited for each frame | not measured. The PSM acknowledges by itself |
 | CPU and receiver asleep between beacons | no, neither | yes: the version with it switches power saving on with a wake time of 200 ms after the last packet |
-| AES | hardware for all that is sent and for received frames to us, software for those to everybody | hardware |
+| AES | hardware for all that is sent and for received frames to us above 512 bytes, else software | hardware |
 | aggregation | none | yes, if the access point has 802.11n |
 | slow rates for a weak link | 24, 6, 1 Mb/s, always from the top | follows the link |
 
@@ -299,6 +299,7 @@ time of the CPU. What limits it:
 - It is not a unit for memory to memory, so TLS cannot use it.
 - Received frames must go to RAM by DMA. It has to begin after 54 bytes and before the end of the frame. That works for all packets
   of TCP/IP: of 1513 frames, most of about 100 bytes, 1511 were good, none was missing.
+  But with it links went deaf after some MB, so our firmware does not do it now: see the state in [own-firmware.md](own-firmware.md).
 - It checks neither repeated numbers nor makes new ones. `ccmp.c` does.
 - It knows a header of 24 bytes only. The two more of QoS, and so 802.11n, need another setting, which is not known.
 

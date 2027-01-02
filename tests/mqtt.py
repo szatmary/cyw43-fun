@@ -6,7 +6,7 @@ broker runs only during the test, with random passwords, and listens only inside
 board in, and nobody else. Name and password of the network are in ~/.cyw43-test-wifi, see tests/net.py. --list shows
 the cases."""
 
-import argparse, collections, contextlib, os, pathlib, secrets, shutil, signal, socket, struct
+import argparse, collections, contextlib, os, pathlib, re, secrets, shutil, signal, socket, struct
 import subprocess, sys, tempfile, threading, time
 import net
 from net import Failed, Lost, note, ok, pattern
@@ -52,7 +52,8 @@ class Subscriber:
         s.messages, known = [], broker.count("Sending SUBACK")
         s.p = subprocess.Popen(["mosquitto_sub", "-q", str(qos), "-F", "%t %q %r %x", *args, *options],
                                env=broker.env, stdout=subprocess.PIPE)
-        threading.Thread(target=s.run, daemon=True).start()
+        s.reader = threading.Thread(target=s.run, daemon=True)
+        s.reader.start()
         if not until(lambda: broker.count("Sending SUBACK") > known):
             s.end()
             raise Failed("mosquitto_sub does not connect")
@@ -69,6 +70,7 @@ class Subscriber:
     def end(s):
         s.p.terminate()
         s.p.wait()
+        s.reader.join()
         s.p.stdout.close()
 
 
@@ -124,7 +126,9 @@ class Broker:
 
     def publish_many(b, topic, messages, qos=1):
         """Returns at once"""
-        known = b.count("Received PUBLISH from")
+        def came():  # not those of the board, which sends at the same time
+            return len(re.findall(r"Received PUBLISH from .*'%s'" % re.escape(topic), b.log))
+        known = came()
         p = subprocess.Popen(["mosquitto_pub", "-t", topic, "-q", str(qos), "-l"], stdin=subprocess.PIPE, env=b.env)
 
         def feed():
@@ -132,7 +136,7 @@ class Broker:
                 p.stdin.write(b"".join(m + b"\n" for m in messages))
                 p.stdin.flush()
                 # At the end of its input it goes, even if it has not sent everything with QoS 0
-                until(lambda: b.count("Received PUBLISH from") >= known + len(messages), 120)
+                until(lambda: came() >= known + len(messages), 120)
                 p.stdin.close()
             p.wait()
 
@@ -168,14 +172,15 @@ class Forwarder:
                 threading.Thread(target=f.move, args=way, daemon=True).start()
 
     def move(f, a, b):
-        with contextlib.suppress(OSError):
-            while True:
+        with contextlib.suppress(OSError):  # the broker resets a connection if it closes before it has read our goodbye
+            d = True
+            while d:
                 d = a.recv(65536)
                 while f.frozen:
                     time.sleep(0.05)
-                if not d:
-                    return b.shutdown(socket.SHUT_WR)
                 b.sendall(d)
+        with contextlib.suppress(OSError):
+            b.shutdown(socket.SHUT_WR)
 
     def cut(f):
         """Both sides see a connection that broke"""
@@ -445,6 +450,7 @@ def many(t):
         b.publish_many("down/x", [numbered(i, most) for i in range(count)], q)
         r = t.d.finish()
         ok("QoS %d, %d messages of up to %d bytes, board" % (q, count, most), r.ok and got(r)["doubles"] == 0, *r.words, "%.1f s" % (r.us / 1e6))
+        t.d.do("mqtt flush %d" % fd, 60)  # with QoS 1 up to 8 are on their way, and the next ones wait in the Pico
         ok("PC", [m.data for m in s.wait(count)] == [numbered(i, most) for i in range(count)], len(s.messages))
         s.end()
 

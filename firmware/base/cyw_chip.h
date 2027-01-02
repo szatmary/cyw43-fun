@@ -83,21 +83,19 @@ extern volatile cyw_log_t cyw_own_log;
 #define CYW_BOX               (&cyw_own_box)
 #define CYW_LOG               (&cyw_own_log)
 #define CYW_WIFI_RAM(address) ((void *)(uintptr_t)(address))
+#define CYW_WIFI_ADDRESS(pointer) ((uint32_t)(uintptr_t)(pointer))
 #elif defined CYW_BT
-#ifdef CYW_BT_BOX_MOVED  // next to the Wi-Fi firmware, which owns the top of its RAM; see tests/bt_core
-#define CYW_BT_BOX_NOW (*(volatile uint32_t *)CYW_BT_BOX_POINTER)
-#define CYW_BOX        ((volatile cyw_box_t *)CYW_BT_BOX_NOW)
-#define CYW_LOG        ((volatile cyw_log_t *)(CYW_BT_BOX_NOW + sizeof(cyw_box_t)))
-#else
 #define CYW_BOX               ((volatile cyw_box_t *)(CYW_BT_BOX_ADDR + CYW_BT_SEES))
 #define CYW_LOG               ((volatile cyw_log_t *)(CYW_BT_LOG_ADDR + CYW_BT_SEES))
-#endif
 #define CYW_WIFI_RAM(address) ((void *)(uintptr_t)((address) + CYW_BT_SEES))
+#define CYW_WIFI_ADDRESS(pointer) ((uint32_t)(uintptr_t)(pointer) - CYW_BT_SEES)
 #else
 #define CYW_BOX               ((volatile cyw_box_t *)CYW_BOX_ADDR)
 #define CYW_LOG               ((volatile cyw_log_t *)CYW_LOG_ADDR)
-// Converts a Wi-Fi RAM address for the current CPU, so that both CPUs can share data
+// Converts a Wi-Fi RAM address for the current CPU, so that both CPUs can share data. CYW_WIFI_ADDRESS() is the way back: the
+// address of a variable for the other CPU and for the host
 #define CYW_WIFI_RAM(address) ((void *)(uintptr_t)(address))
+#define CYW_WIFI_ADDRESS(pointer) ((uint32_t)(uintptr_t)(pointer))
 #endif
 
 // Register access by address. Names are in cyw/regs.h, descriptions in docs/registers.md.
@@ -283,9 +281,15 @@ uint32_t cyw_wifi_interface(void);
 // Sends an Ethernet frame of up to 1514 bytes as a station. The source address must be the MAC address of the
 // Pico.
 bool cyw_wifi_send_packet(const void *frame, uint32_t bytes);
+#endif
 
-// Number of stack bytes never used; helps choose STACK in cyw_add_program()
+#ifndef CYW_BT
+// Number of stack bytes never used. In WIFI mode it helps to choose STACK in cyw_add_program(). Without it, it is of the 4 KB
+// that are sure, as more is free below them, and since cyw_stack_mark()
 uint32_t cyw_stack_left(void);
+#ifndef CYW_WIFI
+void cyw_stack_mark(void);
+#endif
 #endif
 
 #ifdef CYW_BT

@@ -13,8 +13,6 @@
 #define CYW_BT_RAM_BYTES 0x20000u
 #define CYW_BT_RAM2                                                                                \
     0xd8000u  // additional 32 KB; the loader uses the first 256 bytes until the program starts
-#define CYW_BT_BOX_POINTER                                                                         \
-    0xdfffcu  // only with CYW_BT_BOX_MOVED: where its mailbox is, as the Bluetooth CPU sees it
 #define CYW_BT_SEES  0x680000u  // Wi-Fi RAM address + this = address for the Bluetooth CPU
 // Log ring buffers, one per CPU, below the mailbox of the Bluetooth CPU
 #define CYW_LOG_ADDR 0x7f7c0u

@@ -25,8 +25,9 @@ int cyw_net_start(void);
 // Tries again until the time is over, except with a wrong password. Leaves the network before, also if it is the same.
 // 0, or -1 with errno EINVAL (a name has 1 to 32 bytes, a password 8 to 63 characters or those 64 digits),
 // EACCES (wrong password; with WPA3 some access points only stop answering then, and it takes until the end of the time),
-// ENOENT (no such network), ETIMEDOUT, EOPNOTSUPP (the network has only WPA3, and that needs the password itself; or it had
-// WPA3 before and has only WPA2 now)
+// ENOENT (no such network), ETIMEDOUT, ENETDOWN (before cyw_net_start()), EOPNOTSUPP (the network has only WPA3,
+// and that needs the password itself; or it had WPA3 before and has only WPA2 now; with CYW_NET_BARE also an open network
+// and one with only WPA3)
 int cyw_net_join(const char *ssid, const char *password, uint32_t timeout_ms);
 void cyw_net_leave(void);
 
@@ -36,8 +37,11 @@ typedef struct {
     bool up;  // joined, and there is an address
 } cyw_net_info_t;
 int cyw_net_info(cyw_net_info_t *info);
-// A fixed address instead of DHCP, in network byte order. ip 0 = DHCP again. Call it before cyw_net_join()
+// A fixed address instead of DHCP, in network byte order. ip 0 = DHCP again. Before cyw_net_join(), or later: then it
+// takes effect at once
 int cyw_net_static(uint32_t ip, uint32_t mask, uint32_t gateway, uint32_t dns);
+// The LED of the board, which is a pin of the Wi-Fi chip. After cyw_net_start()
+void cyw_net_led(bool on);
 
 // ---- Sockets ------------------------------------------------------------------------------------
 

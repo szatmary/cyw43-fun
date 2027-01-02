@@ -5,6 +5,7 @@
 # it, see cyw_net_types.h, and HTTP_HEAD_MAX that of HTTP headers, see pico/http/http_config.h. CYW_NET_TLS needs BEARSSL_PATH
 # and MICRO_ECC_PATH, see firmware/tls/tls.cmake.
 # CYW_NET_AP_LEASES and CYW_NET_AP_LEASE_S are in addons/ap/ap_config.h.
+# ESPHOME_ENTITIES is in addons/esphome/esphome_types.h, HK_SERVICES and HK_CHARACTERISTICS are in addons/homekit/hk_types.h.
 # CYW_NET_BLOCKS: memory for waiting data with CYW_NET_TIGHT, in blocks of 1600 bytes, see docs/tcpip.md.
 include_guard(GLOBAL)
 option(CYW_NET_BLUETOOTH "Bluetooth LE in the chip too, see addons/bluetooth/cyw_bt.h" OFF)
@@ -12,13 +13,14 @@ option(CYW_NET_AP "Access point with a DHCP server in the chip, see addons/ap/cy
 option(CYW_NET_REKEY "For tests/rekey.py: the access point can renew its WPA2 keys; needs CYW_NET_AP" OFF)
 option(CYW_NET_MQTT "MQTT client on top of the sockets, see pico/mqtt/cyw_mqtt.h" OFF)
 option(CYW_NET_HTTP "HTTP client and server on top of the sockets, see pico/http/cyw_http.h" OFF)
+option(CYW_NET_HTTP_GZIP "The HTTP client unpacks replies that come with gzip, see http_unpack_window() there; needs CYW_NET_HTTP" OFF)
 option(CYW_NET_TLS "TLS client in the chip, for sockets, HTTP and MQTT, see pico/tls/cyw_tls.h" OFF)
 option(CYW_NET_HOMEKIT "HomeKit accessory in the chip, see addons/homekit/cyw_homekit.h; switches CYW_NET_MDNS on" OFF)
 option(CYW_NET_MDNS "Names and services for the local network (multicast DNS), see addons/mdns/cyw_mdns.h" OFF)
 option(CYW_NET_ESPHOME "ESPHome native API for Home Assistant, see addons/esphome/cyw_esphome.h; switches CYW_NET_MDNS on" OFF)
 option(CYW_NET_ESPNOW "ESP-NOW messages next to the sockets, see addons/espnow/espnow.h" OFF)
-option(CYW_NET_TIGHT "New: TCP/IP of our own in place of lwIP, without a copy of received data, see docs/tcpip.md. Only for sockets yet" OFF)
-option(CYW_NET_BARE "EXPERIMENT: without the vendor firmware, WPA2 only, see docs/net-without-firmware.md" OFF)
+option(CYW_NET_TIGHT "New: TCP/IP of our own in place of lwIP, without a copy of received data, see docs/tcpip.md" OFF)
+option(CYW_NET_BARE "EXPERIMENT: our own firmware in place of the vendor's, WPA2 only, see docs/own-firmware.md" OFF)
 set(firmware ${CYW_ROOT}/firmware)
 set(side ${CYW_ROOT}/pico)
 set(addons ${CYW_ROOT}/addons)
@@ -56,7 +58,7 @@ endif()
 set(lwip_more)                          # of lwIP, for an option
 set(small)                              # sizes, for an option
 if(CYW_NET_TIGHT)
-  foreach(v BLUETOOTH AP MQTT HOMEKIT MDNS ESPHOME)
+  foreach(v BLUETOOTH AP HOMEKIT MDNS ESPHOME)
     if(CYW_NET_${v})
       message(FATAL_ERROR "CYW_NET_TIGHT with CYW_NET_${v}: not done yet. Switch one of them off.")
     endif()
@@ -93,6 +95,12 @@ if(CYW_NET_HTTP)
     list(APPEND pico ${side}/http/${f}.c)
   endforeach()
   list(APPEND definitions CYW_NET_HTTP=1)
+  if(CYW_NET_HTTP_GZIP)
+    list(APPEND pico ${side}/http/http_unpack.c ${side}/inflate/inflate.c)
+    list(APPEND definitions CYW_NET_HTTP_GZIP=1)
+  endif()
+elseif(CYW_NET_HTTP_GZIP)
+  message(FATAL_ERROR "CYW_NET_HTTP_GZIP needs CYW_NET_HTTP")
 endif()
 if(CYW_NET_MQTT)
   list(APPEND chip ${firmware}/sockets/ping.c)
@@ -207,7 +215,7 @@ if(CYW_NET_ESPNOW)
 endif()
 
 foreach(v CYW_NET_SOCKETS CYW_NET_RX_BYTES CYW_NET_TX_BYTES CYW_NET_PACKETS CYW_NET_MDNS_SERVICES CYW_NET_TLS_CONNECTIONS CYW_NET_ESPHOME_CLIENTS
-    HTTP_HEAD_MAX CYW_NET_AP_LEASES CYW_NET_AP_LEASE_S)
+    HTTP_HEAD_MAX CYW_NET_AP_LEASES CYW_NET_AP_LEASE_S ESPHOME_ENTITIES HK_SERVICES HK_CHARACTERISTICS)
   if(${v})
     list(APPEND definitions ${v}=${${v}})
   endif()

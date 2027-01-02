@@ -14,6 +14,9 @@ enum { HTTP_REQUEST, HTTP_REPLY, HTTP_REPLY_TO_HEAD };  // what to expect
 
 enum { HTTP_IN_HEAD, HTTP_IN_BODY, HTTP_IN_DONE, HTTP_IN_BAD };  // phase
 
+// How the body is packed, "Content-Encoding". Only known with CYW_NET_HTTP_GZIP. OTHER: in another way, or twice
+enum { HTTP_CODING_NONE, HTTP_CODING_GZIP, HTTP_CODING_DEFLATE, HTTP_CODING_OTHER };
+
 typedef struct {
     uint8_t phase, state, kind;
     bool http11, close, expects;  // HTTP/1.1, "Connection: close", "Expect: 100-continue"
@@ -26,6 +29,9 @@ typedef struct {
     uint8_t name;          // of the current header
     uint8_t dots, byte;    // in a part of the path; of %xx
     uint8_t interim;       // replies 1xx
+#ifdef CYW_NET_HTTP_GZIP
+    uint8_t coding;        // HTTP_CODING_GZIP ...
+#endif
     uint16_t spaces;       // at the end of what has come of a value, where they do not count
     uint16_t head_in, head_out;  // raw and finished bytes of the head
     uint16_t extra;        // bytes around the chunks

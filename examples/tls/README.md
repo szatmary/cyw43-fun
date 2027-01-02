@@ -8,7 +8,7 @@ Downloads web pages over HTTPS. TLS 1.2, TCP and the check of the certificate ru
 
 ## Details
 
-- **Certificates:** the 10 trusted root certificates are in `pico/tls/tls_roots.h`; `roots.py` next to it generates that file. A site with another root fails with `EPERM`. To trust others, call `cyw_tls_roots()`.
+- **Certificates:** the 12 trusted root certificates are in `pico/tls/tls_roots.h`; `roots.py` next to it generates that file. A site with another root fails with `EPERM`. To trust others, call `cyw_tls_roots()`.
 - **Time:** the chip asks `pool.ntp.org`. Without an answer nothing is downloaded.
 - **Headers:** a website that sends more than 2 KB of headers fails with `EMSGSIZE`; build with `-DHTTP_HEAD_MAX=3072` for those.
 - **Speed and memory:** see [protocols.md](../../docs/protocols.md#tls).

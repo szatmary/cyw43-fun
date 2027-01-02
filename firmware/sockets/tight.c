@@ -5,6 +5,7 @@
 #include <string.h>
 #include "loop.h"
 #include "link.h"
+#include "ping.h"
 #include "rom.h"
 #include "../ip/tcpip.h"
 #if CYW_NET_BARE
@@ -49,9 +50,13 @@ static struct {
 #ifdef CYW_NET_TLS
     net_tls_t *tls;            // NULL = without
 #endif
-    bool goodbye;              // that of TLS is on its way
+    bool goodbye;              // that of TLS or MQTT is on its way, and nothing follows it
     uint16_t after_goodbye;    // bytes received since then
     int16_t error;             // NET_E_..., if it is none of tcpip/
+#ifdef CYW_NET_MQTT
+    net_ping_t ping;
+    uint32_t heard;            // rcv_nxt of the last round
+#endif
     net_datagram_t datagram;   // the next one to send. bytes 0xffff = not read yet
 } sides[CYW_NET_SOCKETS];
 
@@ -60,6 +65,7 @@ static net_control_t seen[CYW_NET_SOCKETS];  // what the last round of the main 
 enum {
     LINGER_MS = 20000,
     YOUNG_MS = 1500,  // the first request of a new connection should be here by then
+    SERVED_MS = 200,  // and the next one of a client that goes on at once
     WAKE_US = 10000,
     NO_DATAGRAM = 0xffff,
 };
@@ -121,9 +127,11 @@ void tip_unlock(uint32_t was) {
     cyw_unlock(was);
 }
 
+static uint32_t no_send;
+
 uint8_t *tip_frame_new(uint32_t bytes) {
     uint8_t *frame = link_frame(bytes);
-    health.no_send += !frame;
+    no_send += !frame;
     return frame;
 }
 
@@ -132,15 +140,14 @@ bool tip_frame_send(uint32_t net) {
     if (sent)
         health.frames_out++;
     else
-        health.no_send++;
+        no_send++;
     return sent;
 }
 
-void tip_frame_back(uint32_t net, uint8_t *frame, uint32_t bytes) {
-    if (link_back(frame, bytes))
-        health.frames_out++;
-    else
-        health.no_send++;
+bool tip_frame_back(uint32_t net, uint8_t *frame, uint32_t bytes) {
+    bool sent = link_back(frame, bytes);
+    health.frames_out += sent;
+    return sent;
 }
 
 bool tip_datagram(const tip_ends_t *e, const uint8_t *data, uint32_t bytes) {
@@ -173,6 +180,10 @@ void tip_leased(const tip_lease_t *lease) {
 
 // ---- Sockets -------------------------------------------------------------------------------------
 
+static uint32_t place(const uint8_t *data, uint32_t bytes) {  // for net_places_t
+    return CYW_WIFI_ADDRESS(data) | bytes << 19;
+}
+
 static bool is_free(int i) {
     return status[i].state == NET_FREE && tip.sockets[i].state == TIP_FREE && !sides[i].listener;
 }
@@ -184,12 +195,17 @@ static uint32_t spare_ms(int i) {
     return spare ? tip.now - sides[i].spare_since + 1 : 0;
 }
 
-// For one more client? A new connection is not given up for the next one before its first request can arrive
-static bool has_room(void) {
+// A connection is not given up before its next request can arrive
+static bool may_go(int i) {
+    return spare_ms(i) > (status[i].rx_in == status[i].rx_start ? YOUNG_MS : SERVED_MS);
+}
+
+// For so many more clients
+static uint32_t rooms(void) {
+    uint32_t n = 0;
     for (int i = 0; i < CYW_NET_SOCKETS; i++)
-        if (is_free(i) || spare_ms(i) > YOUNG_MS)
-            return true;
-    return false;
+        n += is_free(i) || may_go(i);
+    return n;
 }
 
 static void release(int i) {
@@ -204,14 +220,14 @@ static void release(int i) {
     status[i].state = NET_FREE;
 }
 
-static int find_free(void) {
+static int find_free(bool for_client) {
     int spare = NET_E_SOCKETS;
     uint32_t longest = 0;
     for (int i = 0; i < CYW_NET_SOCKETS; i++) {
         if (is_free(i))
             return i;
         uint32_t ms = spare_ms(i);
-        if (ms > longest) {
+        if (ms > longest && (!for_client || may_go(i))) {
             longest = ms;
             spare = i;
         }
@@ -229,6 +245,7 @@ static void claim(int i, int kind) {
     status[i] = (net_status_t){.rx_start = rx, .rx_in = rx, .tx_out = tx};
     memset(&sides[i], 0, sizeof sides[i]);
     sides[i].kind = kind;
+    sides[i].spare_since = tip.now;  // `spare` may still be that of its last user
     sides[i].rx_start = sides[i].rx_read = rx;
     sides[i].tx_in = sides[i].tx_sent = tx;
     sides[i].not_wanted = pico[i].tx_wanted;
@@ -240,21 +257,44 @@ static int index_of(const tip_socket_t *s) {
     return s - tip.sockets;
 }
 
-bool tip_wants(tip_socket_t *listener) {
+uint32_t tip_wants(const tip_socket_t *listener) {
     int l = index_of(listener);
     uint32_t waiting = 0;
     for (int i = 0; i < CYW_NET_SOCKETS; i++)
         waiting += sides[i].listener == l + 1;
-    return waiting < sides[l].backlog && has_room();
+    return waiting < sides[l].backlog ? least(sides[l].backlog - waiting, rooms()) : 0;
 }
 
 tip_socket_t *tip_accepts(tip_socket_t *listener) {
     if (!tip_wants(listener))
         return NULL;
-    int i = find_free();
+    int i = find_free(true);
     claim(i, NET_TCP);
     sides[i].listener = index_of(listener) + 1;
     return &tip.sockets[i];
+}
+
+static void fail(int i, int error) {
+    sides[i].error = error;
+    if (sides[i].kind == NET_TCP)
+        tip_break(&tip.sockets[i]);
+}
+
+// The Pico writes its counts into memory that we share. A wrong one ends this socket and not the chip
+static bool right_count(int i, uint32_t n, uint32_t most) {
+    if (n > most)
+        fail(i, NET_E_ARGUMENT);
+    return n <= most;
+}
+
+// With a ping the Pico has said that it may close before it has all answers. They are no reason for a reset, which could
+// destroy its last words
+static bool swallows(int i) {
+#ifdef CYW_NET_MQTT
+    return sides[i].ping.every_ms;
+#else
+    return false;
+#endif
 }
 
 // ---- TLS -----------------------------------------------------------------------------------------
@@ -278,7 +318,7 @@ static bool list_text(int i) {  // as list_received()
         }
         switch (tls_take(sides[i].tls, &tip.sockets[i], sides[i].rx_next, &text, &n)) {
         case TLS_PLACE:
-            places[i].rx[sides[i].rx_next++ % NET_RX_PLACES] = (uint32_t)text | n << 19;
+            places[i].rx[sides[i].rx_next++ % NET_RX_PLACES] = place(text, n);
             publish();
             status[i].rx_in += n;
             break;
@@ -286,11 +326,6 @@ static bool list_text(int i) {  // as list_received()
         case TLS_NOTHING: return true;
         }
     }
-}
-
-static void fail(int i, int error) {
-    sides[i].error = error;
-    tip_break(&tip.sockets[i]);
 }
 
 // True = it is ready. The handshake may have left a block that is not full: the Pico goes on there
@@ -307,7 +342,7 @@ static bool shaken(int i) {
     uint32_t n = 1;
     uint8_t *room = tip_space(s, &n);
     if (room)
-        places[i].tx[sides[i].tx_next++ % NET_TX_PLACES] = (uint32_t)room | n << 19;
+        places[i].tx[sides[i].tx_next++ % NET_TX_PLACES] = place(room, n);
     status[i].tx_out += n;
     status[i].head_bytes = tls_head(sides[i].tls);
     return true;
@@ -326,24 +361,27 @@ static void look_for_end(int i) {
 }
 
 // The Pico has closed it. The rest goes out, then our goodbye, and then another connection can have the keys' place
+static void take_written(int i);
+
 static void close_tls(int i) {
     tip_socket_t *s = &tip.sockets[i];
     uint8_t *text;
     uint32_t n;
-    if (tls_take(sides[i].tls, s, 0, &text, &n) == TLS_PACKET) {
+    if (!swallows(i) && tls_take(sides[i].tls, s, 0, &text, &n) == TLS_PACKET) {
         more = true;
         return;
     }
     bool unread = sides[i].rx_first != sides[i].rx_next;
     tls_read_all(sides[i].tls, s);
-    if (unread || s->rx || tls_error(sides[i].tls)) {  // nobody will read it, and the other side has to know that
+    if (((unread || s->rx) && !swallows(i)) || tls_error(sides[i].tls)) {  // nobody will read it, and the other side has to know that
         tip_abort(s);
         return;
     }
-    if (sides[i].tx_in != pico[i].tx_in) {
-        sides[i].tx_in += tls_written(sides[i].tls, s);
-        more = true;
-    } else if (tls_goodbye(sides[i].tls, s)) {
+    take_written(i);
+    if (s->state != TIP_OPEN)
+        return;
+    // At once after the last record: the next connection of the Pico may already ask for the keys' place
+    if (sides[i].tx_in == pico[i].tx_in && tls_goodbye(sides[i].tls, s)) {
         tip_end(s);
         tls_close(sides[i].tls);
         sides[i].tls = NULL;
@@ -351,16 +389,6 @@ static void close_tls(int i) {
     }
 }
 
-// The other side answers our goodbye with its own, which we cannot read any more. Everything longer is data for nobody
-static void after_goodbye(int i) {
-    tip_socket_t *s = &tip.sockets[i];
-    while (s->rx && sides[i].after_goodbye + s->rx->bytes <= NET_TLS_AROUND + 2) {
-        sides[i].after_goodbye += s->rx->bytes;
-        tip_read(s, s->rx->bytes);
-    }
-    if (s->rx || s->ended)
-        tip_close(s);
-}
 #else
 enum { HAS_TLS = 0 };
 typedef struct net_tls net_tls_t;
@@ -369,10 +397,34 @@ bool list_text(int i);
 bool shaken(int i);
 void look_for_end(int i);
 void close_tls(int i);
-void after_goodbye(int i);
-uint32_t tls_written(net_tls_t *l, tip_socket_t *s);
+uint32_t tls_written(net_tls_t *l, tip_socket_t *s, uint32_t bytes);
+bool tls_ping(net_tls_t *l, tip_socket_t *s, uint16_t text);
 void tls_read(net_tls_t *l, tip_socket_t *s, uint32_t place);
 void tls_read_all(net_tls_t *l, tip_socket_t *s);
+#endif
+
+// ---- Pings ---------------------------------------------------------------------------------------
+
+#ifdef CYW_NET_MQTT
+static void step_ping(int i) {
+    tip_socket_t *s = &tip.sockets[i];
+    net_ping_t *p = &sides[i].ping;
+    p->heard = s->rcv_nxt != sides[i].heard;
+    sides[i].heard = s->rcv_nxt;
+    p->left = s->inserted;
+    if (!ping_round(p, after(s->rcv_adv, s->rcv_nxt) < TIP_MSS, tip.now))
+        fail(i, NET_E_TIMEOUT);
+    else if (ping_due(p) && pico[i].whole == sides[i].tx_in &&
+             (tls_of(i) ? tls_ping(tls_of(i), s, p->bytes) : tip_insert(s, &p->bytes, sizeof p->bytes)))
+        ping_sent(p, 0);
+}
+
+static void ping_data_sent(int i) {
+    sides[i].ping.sent = true;
+}
+#else
+static void step_ping(int i) {}
+static void ping_data_sent(int i) {}
 #endif
 
 // ---- Between the Pico and tcpip/ -----------------------------------------------------------------
@@ -384,11 +436,13 @@ static uint32_t size_of(int i, const tip_piece_t *p) {
 static void take_read(int i) {
     tip_socket_t *s = &tip.sockets[i];
     uint32_t n = pico[i].rx_out - sides[i].rx_read, bytes;
+    if (!right_count(i, n, status[i].rx_in - sides[i].rx_read))
+        return;
     sides[i].rx_read += n;
     if (sides[i].kind == NET_TCP && n && !tls_of(i))
         tip_read(s, n);
     else if (sides[i].kind == NET_UDP)
-        for (; n; tip_read_datagram(s))
+        for (; n && right_count(i, size_of(i, s->rx), n); tip_read_datagram(s))
             n -= size_of(i, s->rx);
     while (sides[i].rx_first != sides[i].rx_next &&
            sides[i].rx_read - sides[i].rx_start >= (bytes = net_place_bytes(places[i].rx[sides[i].rx_first % NET_RX_PLACES]))) {
@@ -415,8 +469,8 @@ static bool list_received(int i) {
         if (sides[i].rx_next - sides[i].rx_first == NET_RX_PLACES)
             return false;
         uint32_t n = size_of(i, p) - at;
-        uint32_t from = sides[i].kind == NET_UDP ? (uint32_t)p : (uint32_t)tip_piece_data(p) + at;
-        places[i].rx[sides[i].rx_next++ % NET_RX_PLACES] = from | n << 19;
+        const uint8_t *from = sides[i].kind == NET_UDP ? (const uint8_t *)p : tip_piece_data(p) + at;
+        places[i].rx[sides[i].rx_next++ % NET_RX_PLACES] = place(from, n);
         publish();
         status[i].rx_in += n;
     }
@@ -424,15 +478,19 @@ static bool list_received(int i) {
 
 static void take_written(int i) {
     uint32_t n = pico[i].tx_in - sides[i].tx_in;
-    if (n && tls_of(i)) {  // one record, then the others get a turn
-        uint32_t record = tls_written(tls_of(i), &tip.sockets[i]);
+    if (!n || !right_count(i, n, status[i].tx_out - sides[i].tx_in))
+        return;
+    ping_data_sent(i);
+    if (tls_of(i)) {  // one record, then the others get a turn
+        uint32_t record = tls_written(tls_of(i), &tip.sockets[i], n);
+        if (!record)
+            fail(i, NET_E_ARGUMENT);
         sides[i].tx_in += record;
         more |= record < n;
         return;
     }
     sides[i].tx_in += n;
-    if (n)
-        tip_written(&tip.sockets[i], n);
+    tip_written(&tip.sockets[i], n);
 }
 
 // There is always room for a little, with TLS for a record. More of it only if the Pico has asked for that
@@ -449,7 +507,7 @@ static void list_room(int i) {
         want = end == sides[i].tx_in;
     uint32_t n;
     for (uint8_t *b; want && (b = tip_grant(s, want, &n)); want -= least(want, n)) {
-        places[i].tx[sides[i].tx_next++ % NET_TX_PLACES] = (uint32_t)b | n << 19;
+        places[i].tx[sides[i].tx_next++ % NET_TX_PLACES] = place(b, n);
         publish();
         status[i].tx_out += n;
     }
@@ -458,6 +516,18 @@ static void list_room(int i) {
 static int error_of(const tip_socket_t *s) {
     return s->error == TIP_REFUSED ? NET_E_REFUSED : s->error == TIP_RESET ? NET_E_RESET :
            s->error == TIP_TIMEOUT ? NET_E_TIMEOUT : NET_OK;
+}
+
+// The other side answers our goodbye with its own, which we cannot read any more. Everything longer is data for
+// nobody
+static void after_goodbye(int i) {
+    tip_socket_t *s = &tip.sockets[i];
+    while (s->rx && (swallows(i) || sides[i].after_goodbye + s->rx->bytes <= NET_TLS_AROUND + 2)) {
+        sides[i].after_goodbye += s->rx->bytes;
+        tip_read(s, s->rx->bytes);
+    }
+    if (s->rx || s->ended)
+        tip_close(s);
 }
 
 static void ended(int i) {
@@ -486,12 +556,16 @@ static void connected(int i) {
 static void step_tcp(int i) {
     tip_socket_t *s = &tip.sockets[i];
     uint32_t state = status[i].state;
+    if (state == NET_LISTENS) {
+        status[i].lost = tip_waiting(s);
+        return;
+    }
     if (state == NET_CLOSING) {
         if (s->state != TIP_FREE && cyw_time_ms() - sides[i].closes_at > LINGER_MS)
             tip_abort(s);
         if (s->state == TIP_OPEN && tls_of(i))
             close_tls(i);
-        else if (HAS_TLS && s->state == TIP_OPEN && sides[i].goodbye && !s->closed)
+        else if (s->state == TIP_OPEN && sides[i].goodbye && !s->closed)
             after_goodbye(i);
         if (s->state == TIP_FREE || s->state == TIP_OVER)
             release(i);
@@ -503,9 +577,11 @@ static void step_tcp(int i) {
         take_read(i);
         if (state == NET_ENDED)
             return;
-        if (s->state == TIP_OPEN) {
+        if (s->state == TIP_OPEN)
             take_written(i);
+        if (s->state == TIP_OPEN) {
             list_room(i);
+            step_ping(i);
         }
         if (!list_received(i))
             return;
@@ -521,14 +597,21 @@ static void step_tcp(int i) {
 static void step_udp(int i) {
     tip_socket_t *s = &tip.sockets[i];
     net_datagram_t *h = &sides[i].datagram;
+    if (status[i].state == NET_ENDED)
+        return;
     take_read(i);
     list_received(i);
     take_written(i);
-    while (sides[i].tx_sent != sides[i].tx_in) {
+    while (!sides[i].error && sides[i].tx_sent != sides[i].tx_in) {
+        uint32_t there = sides[i].tx_in - sides[i].tx_sent;
         if (h->bytes == NO_DATAGRAM) {
+            if (!right_count(i, sizeof *h, there))
+                break;
             tip_copy_out(s, 0, (uint8_t *)h, sizeof *h);
             tip_sent_bytes(s, sizeof *h);
         }
+        if (!right_count(i, h->bytes, CYW_NET_DATAGRAM) || !right_count(i, net_datagram_size(h->bytes), there))
+            break;
         tip_sent_t e = tip_send_datagram(s, h->ip, h->port, h->bytes);
         if (e == TIP_LATER)
             break;
@@ -537,6 +620,10 @@ static void step_udp(int i) {
         status[i].local_port = s->ends.port;
         sides[i].tx_sent += net_datagram_size(h->bytes);
         h->bytes = NO_DATAGRAM;
+    }
+    if (sides[i].error) {
+        ended(i);
+        return;
     }
     list_room(i);
     if (status[i].state == NET_CLOSING && sides[i].tx_sent == sides[i].tx_in)
@@ -579,7 +666,9 @@ CYW_CALL(int, link, bool up, const net_address_t *address) {
 }
 
 CYW_CALL(int, open, uint32_t kind) {
-    int i = find_free();
+    if (kind != NET_TCP && kind != NET_UDP)
+        return NET_E_UNSUPPORTED;
+    int i = find_free(false);
     if (i < 0)
         return i;
     claim(i, kind);
@@ -618,20 +707,9 @@ CYW_CALL(int, listen, uint32_t i, uint32_t backlog) {
     return NET_OK;
 }
 
-// UDP: only sets the other side. TCP: status tells how it ends
-CYW_CALL(int, connect, uint32_t i, uint32_t ip, uint32_t port) {
-    if (!used(i) || status[i].state != NET_OPEN)
-        return NET_E_STATE;
+static int start_connect(int i, uint32_t ip, uint32_t port) {
     tip_socket_t *s = &tip.sockets[i];
     tip.now = cyw_time_ms();
-    if (sides[i].kind == NET_UDP) {
-        s->ends.to_ip = ip;
-        s->ends.to_port = port;
-        status[i].remote_ip = ip;
-        status[i].remote_port = port;
-        status[i].local_port = s->ends.port;
-        return NET_OK;
-    }
     if (!status[i].local_port)
         tip_reserve(s, 0, 0, false, false);
     status[i].local_port = s->ends.port;
@@ -640,6 +718,58 @@ CYW_CALL(int, connect, uint32_t i, uint32_t ip, uint32_t port) {
     status[i].state = NET_CONNECTS;
     return NET_OK;
 }
+
+// UDP: only sets the other side. TCP: status tells how it ends
+CYW_CALL(int, connect, uint32_t i, uint32_t ip, uint32_t port) {
+    if (!used(i) || status[i].state != NET_OPEN)
+        return NET_E_STATE;
+    if (sides[i].kind == NET_UDP) {
+        tip_socket_t *s = &tip.sockets[i];
+        s->ends.to_ip = ip;
+        s->ends.to_port = port;
+        status[i].remote_ip = ip;
+        status[i].remote_port = port;
+        status[i].local_port = s->ends.port;
+        return NET_OK;
+    }
+    return start_connect(i, ip, port);
+}
+
+#ifdef CYW_NET_MQTT
+// A new connection for a socket whose last one has ended, with the same name for TLS. What the Pico has not read is lost
+CYW_CALL(int, again, uint32_t i, uint32_t ip, uint32_t port) {
+    if (!used(i) || status[i].state != NET_ENDED)
+        return NET_E_STATE;
+#ifdef CYW_NET_TLS
+    net_tls_t *tls = sides[i].tls;
+#endif
+    tip_forget(&tip.sockets[i]);
+    claim(i, NET_TCP);
+    sides[i].owned = true;
+#ifdef CYW_NET_TLS
+    if (tls)
+        tls_again(tls);
+    sides[i].tls = tls;
+#endif
+    int e = start_connect(i, ip, port);
+    if (e != NET_OK) {
+        sides[i].error = e;
+        ended(i);  // so that it can be tried again
+    }
+    return e;
+}
+
+// While the connection lasts: sends these bytes when nothing was sent for every_ms, or nothing came. Ends the connection
+// when nothing comes for reply_ms after that
+CYW_CALL(int, ping, uint32_t i, uint32_t every_ms, uint32_t reply_ms, uint32_t bytes) {
+    if (!used(i) || sides[i].kind != NET_TCP || status[i].state != NET_CONNECTED)
+        return NET_E_STATE;
+    tip.now = cyw_time_ms();
+    sides[i].heard = tip.sockets[i].rcv_nxt;
+    ping_start(&sides[i].ping, every_ms, reply_ms, bytes, tip.now);
+    return NET_OK;
+}
+#endif
 
 // accept(): the Pico has found socket i with a parent, and has set its rx_out to rx_start
 CYW_CALL(int, take, uint32_t i) {
@@ -688,20 +818,26 @@ CYW_CALL(int, close, uint32_t i) {
                 tip_abort(&tip.sockets[k]);
                 release(k);
             }
-    if (sides[i].kind == NET_UDP || (status[i].state == NET_CONNECTED && s->state == TIP_OPEN)) {
-        take_read(i);
-        status[i].state = NET_CLOSING;  // the step functions go on
-        if (tls_of(i)) {
-            close_tls(i);
-            return NET_OK;
-        }
-        take_written(i);
-        if (sides[i].kind == NET_TCP)
-            tip_close(s);
-    } else {
+    bool udp = sides[i].kind == NET_UDP;
+    if (status[i].state == NET_ENDED || (!udp && (status[i].state != NET_CONNECTED || s->state != TIP_OPEN))) {
         tip_abort(s);
         release(i);
+        return NET_OK;
     }
+    take_read(i);
+    status[i].state = NET_CLOSING;  // the step functions go on
+    if (tls_of(i))
+        close_tls(i);
+    else {
+        take_written(i);
+        if (!udp && swallows(i)) {
+            tip_end(s);
+            sides[i].goodbye = true;
+        } else if (!udp)
+            tip_close(s);
+    }
+    if (!udp && (s->state == TIP_FREE || s->state == TIP_OVER))
+        release(i);  // now: the next call may already ask for its socket, or its place for TLS
     return NET_OK;
 }
 
@@ -710,6 +846,29 @@ CYW_CALL(int, reset, uint32_t i) {  // ends a connection at once. close() has to
         return NET_E_STATE;
     tip_break(&tip.sockets[i]);
     return NET_OK;  // step_tcp() tells it
+}
+
+static uint32_t bytes_of(const tip_piece_t *p) {
+    uint32_t n = 0;
+    for (; p; p = p->next)
+        n += p->bytes;
+    return n;
+}
+
+CYW_CALL(void, inspect, uint32_t i, net_watch_t *w) {
+    const tip_socket_t *s = &tip.sockets[i];
+    uint32_t now = cyw_time_ms();
+    *w = (net_watch_t){
+        .state = s->state, .sent = s->max - s->una, .unsent = s->ready - s->nxt, .window = s->wnd, .congestion = s->cwnd,
+        .tries = s->tries, .rto = s->rto, .stuck = now - s->stuck_at, .heard = now - s->heard_at, .heard_data = now - s->data_at,
+        .offered = s->rcv_adv - s->rcv_nxt, .unread = bytes_of(s->rx), .after_gap = bytes_of(s->later),
+        .rx_in = status[i].rx_in, .rx_out = pico[i].rx_out, .tx_in = pico[i].tx_in, .tx_out = status[i].tx_out,
+        .tx_wanted = pico[i].tx_wanted, .free = tip.free, .out = tip.out, .kept = tip.held, .no_room = tip.no_room,
+        .timeouts = tip.timeouts, .fast = tip.fast, .round = now - tip.now,
+    };
+#if TIP_RECORD
+    w->record = s->record, w->waits = s->turn ? now - s->asked_at : 0, w->owner = tip.owner == s;
+#endif
 }
 
 #ifdef CYW_NET_TLS
@@ -735,7 +894,9 @@ CYW_CALL(int, tls_verify, uint32_t i, bool on) {
 #endif
 
 // A server does not answer a name with an empty part or one longer than 63, and the Pico would wait
-static bool valid_name(const char *text) {
+static bool valid_name(const char text[CYW_NET_NAME]) {
+    if (!memchr(text, 0, CYW_NET_NAME))
+        return false;
     for (uint32_t part = 0;; text++) {
         if (*text && *text != '.') {
             part++;
@@ -833,6 +994,8 @@ static void do_round(void) {
     tip_round();
     health.tcp_timeouts = tip.timeouts;
     health.tcp_fast = tip.fast;
+    health.no_room = tip.no_room;
+    health.no_send = no_send + tip.answers_lost;
 }
 
 void cyw_loop(void) {

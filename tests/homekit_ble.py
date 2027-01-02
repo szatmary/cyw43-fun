@@ -3,7 +3,7 @@ emulator runs the chip program. This file also does what the Pico does.
 
 pip install unicorn bumble cryptography, then
     cmake -B build -S examples -DCYW_GUARD=ON -DCYW_BT_HOMEKIT=ON && cmake --build build --target homekit_ble_board
-    python tests/homekit_ble.py build/homekit_test [case ...]
+    python tests/homekit_ble.py build [case ...]
 """
 
 import asyncio
@@ -170,20 +170,22 @@ def short(uuid):
 
 
 class Home(World):
+    started = None  # the accessory, once a case has made one
+
     async def accessory(self, store=b""):
-        self.chip = Accessory(self.folder, self.link, store)
-        await self.chip.start()
-        return self.chip
+        self.started = Accessory(self.folder, self.link, store)
+        await self.started.start()
+        return self.started
 
     async def restart(self):
-        self.chip.stop()
-        return await self.accessory(self.chip.store)
+        self.started.stop()
+        return await self.accessory(self.started.store)
 
     async def connect(self, long_writes=False):
         if not hasattr(self, "phone"):
             self.phone = await self.peer()
         c = await self.phone.connect(hci.Address(ADDRESS, hci.Address.PUBLIC_DEVICE_ADDRESS), timeout=5)
-        await self.chip.event(CONNECTED)
+        await self.started.event(CONNECTED)
         gatt = Gatt(c, long_writes)
         await gatt.discover()
         link = Link(gatt, gatt.numbers, 512 if long_writes else c.att_mtu - 3)
@@ -192,7 +194,7 @@ class Home(World):
 
     async def disconnect(self, link):
         await link.gatt.c.disconnect()
-        await self.chip.event(DISCONNECTED)
+        await self.started.event(DISCONNECTED)
 
     async def air(self, fits=lambda a: True, seconds=5):
         """The next advertisement that fits"""
@@ -357,7 +359,8 @@ async def main():
             failed += 1
             print("FAILED:", name, type(e).__name__, e, flush=True)
             traceback.print_exc()
-        w.chip.stop()
+        if w.started:
+            w.started.stop()
     os._exit(failed > 0)  # tasks of Bumble are still there
 
 

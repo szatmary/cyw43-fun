@@ -7,7 +7,6 @@
 #include <string.h>
 #include "cyw_http.h"
 #include "hardware/adc.h"
-#include "pico/cyw43_arch.h"
 #include "pico/stdlib.h"
 
 // ---- Pages
@@ -46,7 +45,7 @@ static void post_led(int fd, const http_head_t *request) {
         http_reply_text(fd, 400, "text/plain", "on=0 or on=1\n");
         return;
     }
-    cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, *on == '1');
+    cyw_net_led(*on == '1');
     http_reply(fd, 204, NULL, 0, NULL);
 }
 

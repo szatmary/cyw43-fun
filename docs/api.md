@@ -65,6 +65,7 @@ All are off at first. `cmake -DCYW_NET_HTTP=ON`, for example, switches one on.
 | Option | What it adds | Described in |
 |---|---|---|
 | `CYW_NET_HTTP` | HTTP client and server | [cyw_http.h](../pico/http/cyw_http.h) |
+| `CYW_NET_HTTP_GZIP` | the HTTP client takes replies packed with gzip. Needs 32 KB of RAM while it does | `http_unpack_window()` in [cyw_http.h](../pico/http/cyw_http.h) |
 | `CYW_NET_TLS` | TLS 1.2 client for HTTPS, MQTT and sockets. Needs BearSSL and micro-ecc | [cyw_tls.h](../pico/tls/cyw_tls.h) |
 | `CYW_NET_MQTT` | MQTT client | [cyw_mqtt.h](../pico/mqtt/cyw_mqtt.h) |
 | `CYW_NET_MDNS` | a name such as `lamp.local`, and services that others find | [cyw_mdns.h](../addons/mdns/cyw_mdns.h) |
@@ -74,6 +75,8 @@ All are off at first. `cmake -DCYW_NET_HTTP=ON`, for example, switches one on.
 | `CYW_NET_ESPNOW` | ESP-NOW messages next to the sockets | [espnow.h](../addons/espnow/espnow.h) |
 | `CYW_NET_BLUETOOTH` | Bluetooth LE with pairing next to the sockets | [bluetooth](../addons/bluetooth) |
 | `CYW_FIRMWARE_COMPRESSED` | packs the firmware: less flash, a slower start | [Less flash](#less-flash) |
+| `CYW_NET_TIGHT` | our own TCP/IP in place of lwIP. Sockets, HTTP and TLS; not with MQTT, mDNS, the access point, HomeKit, ESPHome or Bluetooth | [tcpip.md](tcpip.md) |
+| `CYW_NET_BARE` | an experiment: our own firmware in place of the vendor's, WPA2 only. Not with the access point, Bluetooth or ESP-NOW | [own-firmware.md](own-firmware.md) |
 
 Bluetooth has its own options, described in [bluetooth.cmake](../addons/bluetooth/bluetooth.cmake):
 
@@ -93,12 +96,19 @@ Some sizes can be changed the same way, for example `cmake -DHTTP_HEAD_MAX=3072`
 | `CYW_NET_ESPHOME_CLIENTS` | 3 | at a time |
 | `CYW_NET_AP_LEASES` | 16 | addresses that the DHCP server has |
 | `CYW_NET_AP_LEASE_S` | 600 | seconds for which it gives an address |
+| `ESPHOME_ENTITIES` | 32 | entities of the ESPHome device |
+| `HK_SERVICES`, `HK_CHARACTERISTICS` | 8, 32 | of the HomeKit accessory over Wi-Fi, HomeKit's own included. At most 64 characteristics |
+| `CYW_NET_BLOCKS` | 32, 56 or 10 | with `CYW_NET_TIGHT`: blocks of 1600 bytes for all data that waits, see [tcpip.md](tcpip.md#one-pool-for-everything-that-waits). 32 with `CYW_NET_BARE`, 56 with TLS too, 10 with the vendor firmware |
+| `CYW_NET_TIME_SERVER` | `pool.ntp.org` | with TLS: the server that the chip asks for the time, which certificates need |
+
+The programs for the chip are built with `arm-none-eabi-gcc`, also for a Pico 2 W in RISC-V mode. If CMake does not find it, give its path
+with `-DCYW_GCC=...`.
 
 Not every combination fits into the chip; the build prints what the program needs. [Memory for sockets](#memory-for-sockets) tells how to make it smaller. TLS does not go together with Bluetooth, ESPHome or HomeKit.
 
 ## Memory for sockets
 
-Four CMake settings decide how much memory the sockets take in the chip, for example `cmake -DCYW_NET_SOCKETS=4 -DCYW_NET_RX_BYTES=4096 ...`. They apply to all sockets alike. HomeKit and ESPHome have smaller defaults, in brackets; with HomeKit over Bluetooth it is 3 sockets and 4 packets. With TLS the defaults are 3 sockets, 4096 bytes to receive and 8 packets.
+Four CMake settings decide how much memory the sockets take in the chip, for example `cmake -DCYW_NET_SOCKETS=4 -DCYW_NET_RX_BYTES=4096 ...`. They apply to all sockets alike. HomeKit and ESPHome have smaller defaults, in brackets; with HomeKit over Bluetooth it is 3 sockets and 4 packets. With TLS the defaults are 3 sockets, 4096 bytes to receive and 8 packets; with `CYW_NET_TIGHT` it stays 8 sockets.
 
 | Setting | Default | Allowed | |
 |---|---:|---|---|
@@ -132,6 +142,16 @@ Get a page, with `https://` too if `CYW_NET_TLS` is on:
 static char page[4096];
 int status = http_get("http://example.com/", page, sizeof page);
 printf("%d: %s\n", status, status < 0 ? strerror(errno) : page);
+```
+
+Get it packed, with `CYW_NET_HTTP_GZIP`. Most servers send text four times smaller then, so the radio is on for a quarter of the
+time. The 32 KB are what a server may copy from; [compression.md](compression.md#gzip-for-http) says what happens with less:
+
+```c
+static uint8_t window[32768];
+http_unpack_window(window, sizeof window);
+int status = http_get("http://example.com/", page, sizeof page);  // as before: the page is unpacked
+http_unpack_window(NULL, 0);                                      // the memory is yours again
 ```
 
 Talk only to a server with a known key, whoever has signed its certificate; [cyw_tls.h](../pico/tls/cyw_tls.h) says how to
@@ -221,3 +241,159 @@ Nobody sends a lost broadcast again, so some can get lost in any case.
 - `EIO` means that the program in the chip has stopped or does not answer. `cyw_print_log()` tells more.
 
 [protocols.md](protocols.md) explains how it works inside, and what was measured.
+
+## All calls
+
+Every public function, one line each. The headers have the details and all errors. Unless a line says otherwise, a call returns 0 or more, or -1 with `errno`.
+
+Network, from [cyw_net.h](../pico/sockets/cyw_net.h):
+
+| call | what it does |
+|---|---|
+| `cyw_net_start()` | starts the chip and the stack. Returns 0 or an error of `cyw_err_t`, whose text `cyw_strerror()` has |
+| `cyw_net_join()` | joins a network and waits for an address from DHCP, until the time is over. `EACCES` = wrong password, `ENOENT` = no such network, `ETIMEDOUT` |
+| `cyw_net_leave()` | leaves the network |
+| `cyw_net_info()` | fills a `cyw_net_info_t`: address, mask, gateway, DNS server, MAC, and `up` if joined with an address |
+| `cyw_net_static()` | a fixed address in place of DHCP, in network byte order; `ip` 0 = DHCP again. Before `cyw_net_join()`, or later: then it takes effect at once |
+| `cyw_net_led()` | switches the LED of the board, which is a pin of the Wi-Fi chip. After `cyw_net_start()`, also with `CYW_NET_BARE` |
+| `cyw_net_on_ready()` | has a function called from an interrupt when a `cyw_poll()` that returned 0 may have changed. Only with `CYW_NET_TIGHT` and `CYW_NET_BARE`, else `EOPNOTSUPP` |
+| `cyw_resolve()` | IPv4 address of a name, in network byte order; names with `.local` are asked from the devices in the network. `ENOENT` = no such name, `ETIMEDOUT` = no answer |
+| `inet_pton()` | an address as text to 4 bytes. Returns 1, or 0 if the text is no address; `AF_INET` only |
+| `inet_ntop()` | 4 bytes to an address as text. Returns the text, or `NULL` if the buffer has less than `INET_ADDRSTRLEN` bytes |
+| `htons()`, `ntohs()`, `htonl()`, `ntohl()` | between the byte order of the Pico and that of the network |
+
+Sockets, from the same header. Each has the POSIX name too, unless `CYW_NET_NO_POSIX_NAMES` is defined:
+
+| call | what it does |
+|---|---|
+| `cyw_socket()`, `socket()` | a new socket: `AF_INET` with `SOCK_STREAM` or `SOCK_DGRAM`. `ENFILE` = all `CYW_NET_SOCKETS` are in use |
+| `cyw_bind()`, `bind()` | gives the socket a local address and port |
+| `cyw_listen()`, `listen()` | waits for TCP connections. Each connection needs a socket, also before `accept()` |
+| `cyw_accept()`, `accept()` | the next connection, as a new file descriptor |
+| `cyw_connect()`, `connect()` | connects to an address. `EINPROGRESS` = not done within `SO_SNDTIMEO`; it goes on: `cyw_poll()` for `POLLOUT`, then `SO_ERROR` |
+| `cyw_send()`, `send()` | sends bytes. Returns their number |
+| `cyw_recv()`, `recv()` | receives bytes. Returns their number, 0 = the other side has ended |
+| `cyw_sendto()`, `sendto()` | sends a datagram to an address. `EMSGSIZE` = over 1472 bytes |
+| `cyw_recvfrom()`, `recvfrom()` | receives a datagram and tells where it came from |
+| `cyw_shutdown()`, `shutdown()` | ends one or both directions: `SHUT_RD`, `SHUT_WR`, `SHUT_RDWR` |
+| `cyw_closesocket()`, `close()` | ends a socket. `close()` is a macro, as the C library has one of its own |
+| `cyw_setsockopt()`, `setsockopt()` | sets an option: `SO_REUSEADDR`, `SO_KEEPALIVE`, `SO_BROADCAST`, `TCP_NODELAY`, `TLS_HOSTNAME`, and `SO_SNDTIMEO` and `SO_RCVTIMEO` with a `struct timeval` |
+| `cyw_getsockopt()`, `getsockopt()` | reads an option, for example `SO_ERROR` |
+| `cyw_getsockname()`, `getsockname()` | the local address and port of a socket |
+| `cyw_getpeername()`, `getpeername()` | the address and port of the other side |
+| `cyw_nonblock()` | calls on this socket do not wait any more; in place of `fcntl()` with `O_NONBLOCK` |
+| `cyw_poll()`, `poll()` | waits until one of several sockets is ready: `POLLIN`, `POLLOUT`, `POLLERR`, `POLLHUP`, `POLLNVAL` |
+
+HTTP, from [cyw_http.h](../pico/http/cyw_http.h), with `CYW_NET_HTTP`:
+
+| call | what it does |
+|---|---|
+| `http_open()` | starts a request to a URL and returns its file descriptor; a body follows with `cyw_send()`. `EINVAL` = malformed method, URL or headers |
+| `http_open_verify()` | the same for `https://`, and the program decides about the server, see `cyw_tls_on_verify()` |
+| `http_status()` | waits for the reply and returns its status, for example 200. Then `cyw_recv()` gives the body. Redirects are not followed |
+| `http_listen()` | a server on a port. Returns its file descriptor |
+| `http_accept()` | waits for the next request and returns a file descriptor for it; `cyw_recv()` gives its body |
+| `http_reply()` | starts the reply with status, type, length and more headers. Then `cyw_send()` its body and `cyw_closesocket()` |
+| `http_header()` | value of a header of a request or reply, or `NULL`. The case of the name does not matter |
+| `http_form_value()` | a value of a query or of a form, decoded. Returns its length; `ENOENT` = there is none |
+| `http_recv_all()` | the whole body with a zero byte after it. Returns its length; `EMSGSIZE` = it does not fit |
+| `http_get()` | gets a page with a zero byte after it. Returns the status |
+| `http_reply_text()` | a whole reply with a text as its body |
+| `http_serve()` | waits for a request and calls its handler from a table of routes. Answers itself with 404 and 405 |
+
+MQTT, from [cyw_mqtt.h](../pico/mqtt/cyw_mqtt.h), with `CYW_NET_MQTT`:
+
+| call | what it does |
+|---|---|
+| `mqtt_open()` | connects to a broker and waits until it has accepted. Returns a file descriptor. `EACCES` = the broker refuses user or password |
+| `mqtt_reconnect()` | after a failure: connects again with the same options. Returns 1 if the broker still has the subscriptions, 0 if they are needed again |
+| `mqtt_publish()` | sends a message with QoS 0 or 1; waits for room in the send buffer. `EMSGSIZE` = topic and data are too long |
+| `mqtt_flush()` | waits until the broker has everything that was published. With `cyw_nonblock()` `EAGAIN` until then |
+| `mqtt_receive()` | waits for a message and returns the length of its data. `EMSGSIZE` = it was too long and is dropped |
+| `mqtt_subscribe()` | subscribes to a filter and waits for the answer. Returns the QoS that the broker grants, 0 or 1 |
+| `mqtt_unsubscribe()` | ends a subscription and waits for the answer |
+
+TLS, from [cyw_tls.h](../pico/tls/cyw_tls.h), with `CYW_NET_TLS`. A socket uses TLS after `cyw_setsockopt()` with `SOL_TLS` and `TLS_HOSTNAME`, before `cyw_connect()`:
+
+| call | what it does |
+|---|---|
+| `cyw_tls_roots()` | trusts the roots of a table and no others, for connections from now on. No return value |
+| `cyw_tls_on_verify()` | the program decides about the server of one connection. After `TLS_HOSTNAME` and before `cyw_connect()`, else `EINVAL` |
+| `cyw_tls_time()` | tells the chip the Unix time, for networks without a time server. `EINVAL` = before 2026 |
+
+Random numbers, from [cyw_random.h](../pico/random/cyw_random.h):
+
+| call | what it does |
+|---|---|
+| `cyw_random()` | 32 random bytes for keys. False = the oscillator of the Pico does not work as it should |
+
+Access point, from [cyw_ap.h](../addons/ap/cyw_ap.h), with `CYW_NET_AP`:
+
+| call | what it does |
+|---|---|
+| `cyw_net_ap()` | opens a network with WPA2, or an open one without a password. Calling it again starts it anew. `EINVAL` = a wrong argument |
+| `cyw_net_ap_stop()` | closes it, which also ends the connections with its devices |
+| `cyw_net_ap_address()` | address and mask of the board from the next `cyw_net_ap()` on; without this call 192.168.4.1 and 255.255.255.0. No return value |
+| `cyw_net_ap_portal()` | for a login page: from the next `cyw_net_ap()` on the board is gateway and DNS server and answers every name with its own address. No return value |
+| `cyw_net_ap_stations()` | who is there now, with MAC and address. Returns their number |
+
+mDNS, from [cyw_mdns.h](../addons/mdns/cyw_mdns.h), with `CYW_NET_MDNS`:
+
+| call | what it does |
+|---|---|
+| `mdns_host()` | the name of the device, without `.local`. Call it again for another name. `EINVAL` = a name that is not allowed |
+| `mdns_host_name()` | the name in use, which can have a number added. `EAGAIN` = not known yet |
+| `mdns_add()` | makes a service known, with a name, a type such as `_http._tcp`, a port and texts `key=value`. Returns its number. `ENFILE` = there are `CYW_NET_MDNS_SERVICES` already |
+| `mdns_change()` | new texts for a service, in place of all old ones |
+| `mdns_remove()` | ends a service |
+
+ESP-NOW, from [espnow.h](../addons/espnow/espnow.h), with `CYW_NET_ESPNOW`. These return their own codes and do not set `errno`:
+
+| call | what it does |
+|---|---|
+| `espnow_start()` | without a network listens on the given channel, in a network on that of the network, and switches power saving off. Returns the channel |
+| `espnow_send()` | sends up to 250 bytes and waits for the acknowledgement. Returns `ESPNOW_OK`, `ESPNOW_NO_ACK`, `ESPNOW_TIMEOUT` or `ESPNOW_BAD` |
+| `espnow_receive()` | the next message that has come, with sender and signal strength. False = none |
+
+ESPHome, from [cyw_esphome.h](../addons/esphome/cyw_esphome.h), with `CYW_NET_ESPHOME`:
+
+| call | what it does |
+|---|---|
+| `esphome_open()` | starts the device with its table of entities. Returns a file descriptor. `EADDRINUSE` = there is a device already |
+| `esphome_publish()` | the state of a sensor or number, or of a binary sensor or switch with 0 = off. `EINVAL` = the entity has another kind of state |
+| `esphome_publish_text()` | the state of a text sensor. `EMSGSIZE` = over `ESPHOME_TEXT_MAX` |
+| `esphome_publish_light()` | the state of a light, an `esphome_state_t` |
+| `esphome_receive()` | waits for the next command. Nothing changes by itself: do it, then publish the new state |
+| `esphome_light_apply()` | applies a command to the state of a light, which gives the state to show and to publish. No return value |
+| `esphome_clients()` | how many clients want the states now |
+| `esphome_time()` | seconds since 1970, from Home Assistant. `EAGAIN` = not known yet |
+| `esphome_log()` | a line for clients that show the log; lost if there is none. `EMSGSIZE` = over `ESPHOME_TEXT_MAX` |
+
+HomeKit, from [cyw_homekit.h](../addons/homekit/cyw_homekit.h), with `CYW_NET_HOMEKIT` or `CYW_BT_HOMEKIT`:
+
+| call | what it does |
+|---|---|
+| `homekit_open()` | starts the accessory and returns a file descriptor. `EBUSY` = there is one already |
+| `homekit_read()` | waits for the next event: a changed value, identify, or paired. Also saves changed pairings, so call it again and again |
+| `homekit_set()` | the value has changed here: tells all phones that want to know. `EINVAL` = no such characteristic, or the value is not allowed |
+| `homekit_set_float()` | the same for a value with a fraction |
+| `homekit_paired()` | 1 = the accessory is paired, 0 = not |
+| `homekit_forget()` | forgets all pairings and becomes a new device. Only before `homekit_open()` |
+
+Bluetooth, from [cyw_bt.h](../addons/bluetooth/cyw_bt.h), with `CYW_NET_BLUETOOTH`, or alone as the [README](../addons/bluetooth/README.md) tells:
+
+| call | what it does |
+|---|---|
+| `cyw_bt_start()` | starts the chip, if `cyw_net_start()` has not, and the Bluetooth firmware. Returns 0 or an error of `cyw_err_t` |
+| `cyw_bt_address()` | the Bluetooth address of the board, 6 bytes in the order of its text |
+| `cyw_bt_advertise()` | LE: advertises with the name and the first service of the GATT server, or stops that |
+| `cyw_bt_discoverable()` | classic: others can find the board and connect, or not |
+| `cyw_bt_events()` | a file descriptor; every `recv()` gives one `cyw_bt_event_t`: connected, disconnected, a passkey to show, compare or enter, paired, encrypted |
+| `cyw_bt_confirm()` | the answer to `CYW_BT_COMPARE`: both devices show the same passkey, or not |
+| `cyw_bt_passkey()` | the answer to `CYW_BT_ENTER`: the passkey that the other device shows. `EINVAL` = over 999999 |
+| `cyw_bt_pair()` | asks the other side to pair, or to encrypt if it is bonded |
+| `cyw_bt_disconnect()` | ends a connection |
+| `cyw_bt_forget_bonds()` | forgets the keys of all bonded devices |
+| `cyw_gatt_serve()` | defines all characteristics of the GATT server, once; each gets a file descriptor for `send()` and `recv()`. `ENOMEM` = they need more than `CYW_BT_GATT_BYTES` |
+
+The rest of that header is not for programs: `cyw_bt_socket()`, `cyw_bt_bind()`, `cyw_bt_listen()`, `cyw_bt_accept()`, `cyw_bt_send()`, `cyw_bt_recv()`, `cyw_bt_close()`, `cyw_bt_getsockname()`, `cyw_bt_getpeername()`, `cyw_bt_nonblock()`, `cyw_bt_setsockopt()` and `cyw_bt_ready()` are what the calls of `cyw_net.h` use for descriptors from `CYW_BT_FD` on.
