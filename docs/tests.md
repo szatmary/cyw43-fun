@@ -5,7 +5,8 @@
 | | for |
 |---|---|
 | `PICO_SDK_PATH`, `arm-none-eabi-gcc`, CMake, Ninja, a C compiler with sanitizers | all of it |
-| `BEARSSL_PATH` and `MICRO_ECC_PATH` | TLS: its tests and builds (`tls`) |
+| `BEARSSL_PATH` | TLS: its tests and builds (`tls`) |
+| `MICRO_ECC_PATH` | TLS as well, and WPA3 |
 | `WYCHEPROOF_PATH`, a copy of [Wycheproof](https://github.com/C2SP/wycheproof) | `tests/wycheproof.py` (`wycheproof`) |
 | `FUZZ_CLANG`, a clang with libFuzzer, which that of Apple is not | `tests/hs_fuzz.py` (`fuzz`) |
 | Python package `cryptography` | HomeKit, TLS, CCMP, WPA and the virtual boards |
@@ -52,6 +53,7 @@ to the build of `examples/`. Each Python file says at its top how to start it.
 | `tests/doze_native.py` | when our own Wi-Fi client switches its receiver off between beacons, on a PC: late and missing beacons, a wrong clock, waiting packets, broadcasts. Needs a C compiler with sanitizers |
 | `tests/join_native.py` | joining a network with our own Wi-Fi client on a PC: frames that are short, in pieces, repeated, not encrypted or out of order, and random ones. Then an access point that repeats, throws out, starts again, gives new keys and stops its beacons, while frames get lost: both sides must find back to each other, and no number of a frame may be used twice with one key. Needs a C compiler with sanitizers |
 | `tests/ccmp_native.py`, `tests/wpa_native.py` | encryption and keys of our own Wi-Fi client on a PC. Need the Python package `cryptography` |
+| `tests/sae_native.py` | the handshake of WPA3 (`firmware/wifi/sae.c`) on a PC: the examples of IEEE 802.11 (annex J.10) and RFC 9380, a second implementation in Python (`tests/virtual/sae.py`), wrong passwords, tokens, our own commit sent back, points and numbers that are not allowed, and that each password takes as many multiplications. Needs a C compiler and `MICRO_ECC_PATH` |
 | `tests/virtual_native.py` | the access point and the network for [virtual boards](#virtual-boards), with our own Wi-Fi client and TCP/IP as the station. Needs `PICO_SDK_PATH` and the Python package `cryptography` |
 
 ## With a board

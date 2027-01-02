@@ -14,6 +14,15 @@ void sha256_start(sha256_t *s);
 void sha256_add(sha256_t *s, const void *data, uint32_t bytes);
 void sha256_end(sha256_t *s, uint8_t hash[32]);
 
+typedef struct {
+    sha256_t inner;
+    uint8_t key[32];
+} sha256_mac_t;  // HMAC
+
+void sha256_mac_start(sha256_mac_t *m, const uint8_t key[32]);  // a shorter key has zeros behind it
+void sha256_mac_add(sha256_mac_t *m, const void *data, uint32_t bytes);
+void sha256_mac_end(sha256_mac_t *m, uint8_t mac[32]);
+
 // HKDF as the Noise protocol uses it: salt and input give `count` keys of 32 bytes. salt is overwritten last, so
 // to[0] may be the same memory
 void sha256_hkdf(const uint8_t salt[32], const void *input, uint32_t bytes, uint8_t (*const to[])[32], int count);

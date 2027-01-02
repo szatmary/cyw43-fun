@@ -90,7 +90,7 @@ do not look whether others have reserved the channel (the standard asks for that
 
 They exchange only addresses of blocks in a queue, and counters with one writer each.
 
-**Long calculations** do not run in the main loop itself but beside it (`firmware/base/side.h`): a handshake of TLS. It has a
+**Long calculations** do not run in the main loop itself but beside it (`firmware/base/side.h`): a handshake of TLS, and the curve for WPA3. Each has a
 stack of its own. `side_go()` changes to it, and the calculation calls `side_pause()` after each multiplication on the curve, which changes back
 once 5 ms are over. So it needs no steps and no state machine, and the main loop never waits for longer than that. The price is the RAM of
 the stack. `side_go()` stops the chip if a calculation has used all of its stack, and `side_end()` erases it, as secrets were on it.
@@ -260,6 +260,45 @@ The other way there is no signal: the interrupt each 10 us wakes the chip, and i
 | TLS | CPU | the AES of the MAC only works on frames |
 
 Received text of TLS is given to the program only when its tag was right.
+
+## WPA3
+
+State: the handshake (SAE) is calculated and tested on the PC. `join.c` does not use it yet.
+
+WPA2 makes the key of the network from its name and password. Whoever records a join can try passwords at home, as fast as the computers allow. With
+WPA3 both sides first prove to each other that they know the password (SAE), and only then there is a key, a new one for each join. Who listens learns
+nothing that helps to try passwords, and who tries one needs the access point or the board for each try.
+
+| | where |
+|---|---|
+| the handshake: commit, confirm, the keys | `firmware/wifi/sae.c`. It knows no frames and no time, and serves both sides |
+| the password as a point of the curve, points and numbers | `firmware/wifi/sae_curve.c` |
+| the curve P-256 (group 19), the only one that every access point must have | micro-ecc, the same as for TLS: `firmware/crypto/ecc.c` |
+| SHA-256 | ROM |
+
+**Two ways from the password to a point.** The access point says which it can, and the newer one is used if it can both:
+
+| | per password and network | per join |
+|---|---:|---:|
+| hash-to-element | 1192 multiplications modulo p | 2836 |
+| hunting-and-pecking | | 12011 |
+
+After that both are the same: three times a point by a number, 2836 multiplications each. By the speed of the curve in TLS (about 46 ms
+for one of them) a join takes about 0.2 s of the CPU by hash, and 0.33 s by hunting. That is an estimate, not measured on a board yet.
+
+**What the time tells others.** With hunting-and-pecking the password decides which of its candidates is the first good one, and in
+early WPA3 devices the time showed it ("Dragonblood", 2019). Here:
+
+- All 40 candidates are always calculated, and the good one is chosen without a branch. Both candidates of hash-to-element, too. `tests/sae_native.py`
+  counts: the number of multiplications is the same for 200 passwords.
+- The square that is tested gets a random factor first, an inversion too, and the points for a multiplication begin with a random scale.
+- It is not free of all traces: the multiplier of a Cortex-M3 takes 3 to 5 cycles, depending on the numbers, and so do corrections after an addition. This is
+  well below 1 us in calculations of 50 ms and more, which are interrupted each 10 us by the radio and stop each 5 ms. We know of no way to
+  see it from outside, but have not proved that there is none. Somebody with a probe on the board is another matter, and could read the RAM as well.
+
+**What is refused:** numbers outside of 2 to the order, points that are not on the curve, a sum without a point, another group, a list of
+refused groups with ours in it (somebody has changed our commit), and a confirm that does not fit. Our own commit, sent back to us, is
+ignored.
 
 ## Memory
 

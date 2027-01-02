@@ -45,7 +45,7 @@ package() {
 }
 
 tls_paths() {
-  [ -f "${BEARSSL_PATH:-}/inc/bearssl.h" ] && [ -f "${MICRO_ECC_PATH:-}/uECC.h" ]
+  [ -f "${BEARSSL_PATH:-}/inc/bearssl.h" ]
 }
 
 vectors() {  # they are for TLS, so nobody misses them without it
@@ -56,11 +56,12 @@ fuzz_clang() {
   ! wanted tls || [ -x "${FUZZ_CLANG:-}" ]
 }
 
+[ -f "${MICRO_ECC_PATH:-}/uECC.h" ] || { echo "tools/ci.sh: MICRO_ECC_PATH must be the folder of micro-ecc, for WPA3 and TLS" >&2; exit 1; }
 need aioesphomeapi "30 cases of tests/esphome_native.py" "needs aioesphomeapi" package aioesphomeapi
 need unicorn "tests/emulate.py, tests/hs_chip.py, tests/bt_pairing.py and tests/homekit_ble.py" "" package unicorn
 need bumble "tests/bt_pairing.py and tests/homekit_ble.py" "" package bumble
 need mosquitto "the cases of tests/mqtt_native.py against Mosquitto" "mosquitto is not in PATH" command -v mosquitto
-need tls "tests/tls_native.py, tests/tls_client_native.py, tests/hs_native.py, tests/wycheproof.py, tests/hs_fuzz.py and all builds with TLS, which want BEARSSL_PATH and MICRO_ECC_PATH," "" tls_paths
+need tls "tests/tls_native.py, tests/tls_client_native.py, tests/hs_native.py, tests/wycheproof.py, tests/hs_fuzz.py and all builds with TLS, which want BEARSSL_PATH," "" tls_paths
 need wycheproof "tests/wycheproof.py, which wants a copy of the vectors in WYCHEPROOF_PATH," "" vectors
 need fuzz "tests/hs_fuzz.py, which wants a clang with libFuzzer in FUZZ_CLANG," "" fuzz_clang
 for name in $without; do
@@ -97,6 +98,7 @@ unit homekit_native.py
 unit homekit_ble_native.py
 python3 "$root/tests/ccmp_native.py"
 python3 "$root/tests/wpa_native.py"
+unit sae_native.py
 unit virtual_native.py
 if [ "$(uname)" = Darwin ]; then
   board_of_pc=$(python3 "$root/tests/virtual/build.py" --out "$out/virtual")
