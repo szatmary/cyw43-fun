@@ -151,7 +151,7 @@ Direct access after `cyw_radio_start()`. Before that the core is in reset, and a
 | 0x18001220 | `MAC_RX_DMA` | 0 | ON | receive queue 0: DMA of long frames to RAM, firmware/radio/cyw_rx.c | measured | PicoPad; brcmsmac |
 | 0x18001220 | `MAC_RX_DMA` | 7:1 | OFFSET | number of bytes left free at the start of the buffer | measured | PicoPad; brcmsmac |
 | 0x18001220 | `MAC_RX_DMA` | 11 | NO_PARITY | disables descriptor parity | measured | PicoPad; brcmsmac |
-| 0x18001224 | `MAC_RX_DMA_STOP` |  |  | address of the descriptor where the DMA stops, lower 16 bits | measured | PicoPad; brcmsmac |
+| 0x18001224 | `MAC_RX_DMA_STOP` |  |  | address of the descriptor where the DMA stops, lower 16 bits. The DMA reads a descriptor as soon as it may use it, and does not see later changes of it | measured | PicoPad; brcmsmac |
 | 0x18001228 | `MAC_RX_DMA_RING` |  |  | address of the descriptor ring. A descriptor has 4 words: flags (bit 28 = last descriptor, wrap around), buffer size in bytes, buffer address, 0 | measured | PicoPad; brcmsmac |
 | 0x1800122c | `MAC_RX_DMA_RING_HIGH` |  |  | upper half of the address, 0 | measured | PicoPad; brcmsmac |
 | 0x18001230 | `MAC_RX_DMA_STATUS` | 11:0 | AT | current descriptor, lower bits of its address. Advances when a frame has been written to RAM | measured | PicoPad; brcmsmac |
@@ -162,7 +162,7 @@ Direct access after `cyw_radio_start()`. Before that the core is in reset, and a
 | 0x180013fe | `MAC_PHY_DATA` |  |  | PHY register value | measured | PicoPad; rom 0x86bf78 |
 | 0x18001402 | `MAC_RX_TO` |  |  | shared memory address for the next Wi-Fi frame, in 16-bit words. The data starts with 2 unused bytes and the 6-byte PLCP header, followed by the frame | measured | PicoPad; Pico 2 W |
 | 0x18001404 | `MAC_RX_MOST` |  |  | maximum number of bytes to store, at most 512. For longer frames see firmware/radio/cyw_rx.h | measured | PicoPad; Pico 2 W |
-| 0x18001408 | `MAC_RX_QUEUE` |  |  | 0x40 = store the incoming frame. Write it when HEADER is set or later, otherwise reception stops after 2 bytes. 0x14 = discard the frame; done when bit 2 reads 0. 0x20c0 = go on storing, after RX_EXPECT was reached and changed (HT frames). 2 = also pass the frame to the DMA; must be written during reception, before the frame ends. 1 = prepend the words of RX_HEADER and start the transfer; data not yet received is cut off | measured | PicoPad; Pico 2 W |
+| 0x18001408 | `MAC_RX_QUEUE` |  |  | 0x40 = store the incoming frame. Write it when HEADER is set or later, otherwise reception stops after 2 bytes. 0x14 = discard the frame; done when bit 2 reads 0. 0x20c0 = go on storing, after RX_EXPECT was reached and changed (HT frames). 2 = also pass the frame to the DMA; written during reception or, if all of a short frame is there, soon after it. Never for a frame that broke off before byte 54 and is to be decrypted: after that the DMA brings nothing, also after a start of the DMA. 1 = prepend the words of RX_HEADER and start the transfer; data not yet received is cut off | measured | PicoPad; Pico 2 W |
 | 0x1800140e | `MAC_RX_HEADER` |  |  | shared memory address of the words prepended to a frame for the DMA, in 16-bit words | measured | PicoPad |
 | 0x18001410 | `MAC_RX_HEADER_WORDS` |  |  | number of 16-bit words to prepend; tested with 12 | measured | PicoPad |
 | 0x18001414 | `MAC_RX_RSSI` | 7:0 | DBM | signal strength of the last received frame, signed. The Wi-Fi firmware reports the same value | measured | Pico 2 W; PicoPad |
@@ -234,7 +234,7 @@ Direct access after `cyw_radio_start()`. Before that the core is in reset, and a
 | 0x180017c4 | `MAC_KEY` |  |  | key, written as 8 consecutive 16-bit words | measured | PicoPad |
 | 0x180017c6 | `MAC_AES_MODE` |  |  | 0x110 for CCMP; the individual bits are unknown | measured | PicoPad |
 | 0x180017c8 | `MAC_KEY_AT` |  |  | probably the index of the next write to KEY; set to 0 before writing a key | code | PicoPad |
-| 0x180017d0 | `MAC_AES_CONTROL` |  |  | 0x305 starts AES, 0x309 followed by 0x300 stops it | measured | PicoPad |
+| 0x180017d0 | `MAC_AES_CONTROL` |  |  | 0x305 starts AES, 0x309 followed by 0x300 stops it. With 182 or more bytes of a received frame already there it misses the frame, and AES_STATE becomes 3 | measured | PicoPad |
 | 0x180017d0 | `MAC_AES_CONTROL` | 5 | OFDM | set for frames at 6 to 54 Mb/s; with the wrong value AES does not run | measured | PicoPad |
 | 0x180017d0 | `MAC_AES_CONTROL` | 7:5 | KIND | modulation as in RX_KIND, 2 = HT | code | microcode 7.95.49 |
 | 0x180017d2 | `MAC_AES_STATE` |  |  | not 0 while a frame is processed (0xa0e, 0x70f), 0 after it: up to 0.9 us before or after SIGNAL falls at 24 Mb/s. 3 and 0x8000 were observed when AES did not run or the signal broke off | measured | PicoPad |
