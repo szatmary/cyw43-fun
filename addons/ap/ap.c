@@ -82,11 +82,30 @@ static int set_mac(const uint8_t station[6], uint8_t mac[6]) {
     return cyw43_ioctl(&cyw43_state, CYW43_IOCTL_SET_VAR, sizeof data, data, CYW43_ITF_STA) ? net_fail(EIO) : 0;
 }
 
+// The firmware closes without a word. A device with WPA2 that only waits for data would not notice when we open again soon.
+// What goes to everybody waits for the next beacon after which all devices listen (DTIM), as some sleep until then
+static int say_goodbye(void) {
+    enum { GET_BEACON_INTERVAL = 75 << 1, GET_DTIM_INTERVAL = 77 << 1 };  // in units of 1024 us, and in beacons
+    static const uint8_t everybody[6] = {255, 255, 255, 255, 255, 255};
+    cyw_net_station_t one;
+    uint32_t beacon, dtim;
+    int devices = cyw_net_ap_stations(&one, 1);
+    if (devices <= 0)
+        return devices;
+    if (cyw43_ioctl(&cyw43_state, GET_BEACON_INTERVAL, sizeof beacon, (uint8_t *)&beacon, CYW43_ITF_AP) ||
+        cyw43_ioctl(&cyw43_state, GET_DTIM_INTERVAL, sizeof dtim, (uint8_t *)&dtim, CYW43_ITF_AP) ||
+        net_wifi_deauthenticate(CYW43_ITF_AP, everybody))
+        return -1;
+    sleep_us(beacon * dtim * 1024);
+    return 0;
+}
+
 int cyw_net_ap_stop(void) {
     if (!open)
         return 0;
+    int e = say_goodbye();
     open = false;
-    int e = cyw_net_chip_ap_down();
+    e |= cyw_net_chip_ap_down();
     cyw43_wifi_set_up(&cyw43_state, CYW43_ITF_AP, false, cyw43_arch_get_country_code());
     return e || is_open() ? net_fail(EIO) : 0;
 }

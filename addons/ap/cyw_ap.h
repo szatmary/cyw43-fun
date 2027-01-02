@@ -27,7 +27,7 @@ extern "C" {
 // EINVAL = a wrong argument or address. EADDRINUSE = a UDP socket has port 67, or 53 with the portal. EIO = the chip
 // has not started it
 int cyw_net_ap(const char *ssid, const char *password, int channel);
-int cyw_net_ap_stop(void);  // also ends the connections with its devices
+int cyw_net_ap_stop(void);  // tells its devices that it closes, which takes about 0.12 s if there are any
 
 // These count from the next cyw_net_ap() on.
 // Address of the board, in network byte order; without this call 192.168.4.1, 255.255.255.0. The devices get the
