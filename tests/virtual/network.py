@@ -312,6 +312,14 @@ def build(folder):
     return library
 
 
+def set_option(s, *option):
+    try:
+        s.setsockopt(*option)
+    except OSError as e:
+        if e.errno != errno.EINVAL:  # a Mac says that if the program has closed its side already. Then it does not matter
+            raise
+
+
 class Flow:
     """A TCP connection: a socket of the real PC, and a connection of lwIP with the board"""
 
@@ -448,7 +456,7 @@ class Flow:
         f.stop_writing()
         f.read_more()
         if reset:
-            f.s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            set_option(f.s, socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
         if f.source:
             del f.g.sources[f.source]
         f.s.close()
@@ -619,9 +627,9 @@ class Gateway:
 
     def prepare(g, s):
         """Little is kept here, so that a side that does not read stops the other one. A Mac forgets it if it is not connected yet"""
-        s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 16384)
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 32768)
+        set_option(s, socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        set_option(s, socket.SOL_SOCKET, socket.SO_SNDBUF, 16384)
+        set_option(s, socket.SOL_SOCKET, socket.SO_RCVBUF, 32768)
 
     async def connect(g, s, board):
         """For a socket that a program of the PC has opened to the gateway. Returns an errno, 0 = connected. After it go()"""
