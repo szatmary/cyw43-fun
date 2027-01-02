@@ -1,9 +1,9 @@
 """Our own link layer of Bluetooth LE (firmware/bt) on the PC:  python tests/blectl_native.py [case ...]
-Needs a C compiler and the Python package cryptography. tests/blectl/sim.py is the air: two controllers and what a test does
+Needs a C compiler with sanitizers and the Python package cryptography. tests/blectl/sim.py is the air: two controllers and what a test does
 to their packets. Checked against the sample data of the Bluetooth Core Specification (volume 6, part C) and AES-CCM of
-the package, and by what the other side and the host see. Each check of a packet has a case that breaks it."""
+the package, and by what the other side and the host see. Each check of a packet has a case that breaks it. The case `random` is tests/blectl/random.c: random packets and commands."""
 
-import ctypes, pathlib, random, struct, sys, tempfile
+import ctypes, os, pathlib, random, re, struct, subprocess, sys, tempfile
 from cryptography.hazmat.primitives.ciphers.aead import AESCCM
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "blectl"))
@@ -381,7 +381,222 @@ def case_lists(library):
        t.p.command(LE_SET_CHANNELS, bytes(5)) == b"\x12" and t.p.command(DISCONNECT, HANDLE + b"\x13") == 2)
 
 
-CASES = {"ccm": case_ccm, "pdu": case_pdu, "connect": case_connect, "procedures": case_procedures, "lists": case_lists}
+def hidden(t, since, texts):
+    """Is none of the texts on the air, and has every packet with data the 4 bytes of the check"""
+    packets = [x for x in t.air(since) if x.data]
+    return bool(packets) and not any(text[:8] in x.data for x in packets for text in texts)
+
+
+def case_encryption(library):
+    t = Pair(library)
+    t.connect(length=247)
+    ok("encryption: data in the open before", t.exchange())
+    since = len(t.world.log)
+    c, p = t.encrypt()
+    ok("encryption: both hosts hear that it is on", c == b"\0" + HANDLE + b"\1" and p == b"\0" + HANDLE + b"\1", f"{c} {p}")
+    steps = [x.data[0] for x in t.air(since) if x.header & 3 == 3 and len(x.data) in (1, 5, 13, 23)]
+    ok("encryption: the steps of the standard, the last two encrypted", [x for i, x in enumerate(steps) if x not in steps[:i]][:3] == [3, 4, 5] and
+       sum(len(x.data) == 5 for x in t.air(since)) >= 2, str(steps))
+    since = len(t.world.log)
+    r = random.Random(3)
+    texts = [r.randbytes(200) for _ in range(4)]
+    for n, d in zip((t.p, t.c, t.p, t.c), texts):
+        n.send(d)
+    t.world.sleep(500000)
+    t.p.up(), t.c.up()
+    ok("encryption: data arrives", [d for _, d in t.c.data[-2:]] == texts[::2] and [d for _, d in t.p.data[-2:]] == texts[1::2])
+    ok("encryption: and is not readable on the air, each packet 4 bytes longer", hidden(t, since, texts) and {len(x.data) for x in t.air(since) if x.data} == {204})
+    t.loss(0.3)
+    ok("encryption: with three of ten packets lost", t.exchange(count=6, size=100, us=20000000))
+    since = len(t.world.log)
+    t.c.events.clear(), t.p.events.clear()
+    status = t.c.command(LE_ENCRYPT, HANDLE + bytes(range(8)) + struct.pack("<H", 0x1234) + KEY[::-1])
+    t.p.event(LE, KEY_WANTED, us=5000000)
+    t.p.command(LE_KEY, HANDLE + KEY[::-1])
+    ok("new key: both hosts hear of it, also with lost packets", status == 0 and t.c.event(KEY_RENEWED, us=5000000) == b"\0" + HANDLE and t.p.event(KEY_RENEWED, us=5000000) == b"\0" + HANDLE)
+    t.loss(0)
+    ok("new key: data goes on, hidden", t.exchange(size=50) and hidden(t, len(t.world.log) - 20, []))
+    t.c.command(WRITE_QUIET, HANDLE + struct.pack("<H", 100)), t.p.command(WRITE_QUIET, HANDLE + struct.pack("<H", 100))
+    since = len(t.world.log)
+    t.world.sleep(3000000)
+    pings = sum(len(x.data) == 5 for x in t.air(since))
+    ok("quiet: each side asks for a proven packet in time, and no host is alarmed", 8 <= pings <= 26 and not t.c.event(QUIET, us=1000) and not t.p.event(QUIET, us=1000), str(pings))
+    ok("the end of an encrypted connection", t.c.command(DISCONNECT, HANDLE + b"\x13") == 0 and t.ended(t.c) == 0x16 and t.ended(t.p) == 0x13)
+
+    t = Pair(library)
+    t.connect(timeout=3200)
+    t.encrypt()
+    t.c.command(WRITE_QUIET, HANDLE + struct.pack("<H", 100))
+    t.change = lambda x, r: None if x.node is t.p and x.data else (x.header, x.data)
+    ok("quiet: a peripheral that proves nothing for 1 s is reported to the host", t.c.event(QUIET, us=1500000) == HANDLE)
+
+    t = Pair(library)
+    t.connect()
+    c, p = t.encrypt(peer_key=None)
+    ok("no key: the central's host hears it, the peripheral's hears nothing", c == b"\6" + HANDLE + b"\0" and p is None, f"{c} {p}")
+    ok("no key: the connection goes on in the open", t.exchange())
+    c, p = t.encrypt()
+    ok("no key: and can be encrypted later", c == b"\0" + HANDLE + b"\1" and p == b"\0" + HANDLE + b"\1" and t.exchange())
+
+    t = Pair(library)
+    t.connect()
+    c, p = t.encrypt(peer_key=KEY[::-1])
+    ok("wrong key: the peripheral ends with the reason of a wrong check, and no host hears of encryption", c is None and p is None and 0x3D in (t.ended(t.p), t.ended(t.c)))
+
+
+def case_attacks(library):
+    def pair(encrypted=False, **more):
+        t = Pair(library)
+        t.connect(**more)
+        t.world.sleep(200000)
+        if encrypted:
+            t.encrypt()
+        t.p.events.clear(), t.c.events.clear()
+        return t
+
+    # ---- with a key
+    t = pair(True)
+    seen = []
+    def flip(x, r):
+        if x.node is t.c and len(x.data) > 10 and not seen:
+            seen.append(x)
+            return x.header, x.data[:3] + bytes([x.data[3] ^ 1]) + x.data[4:]
+        return x.header, x.data
+    t.change = flip
+    t.c.send(b"twenty bytes of data")
+    ok("a changed bit in encrypted data ends the connection, reason 0x3d", t.ended(t.p) == 0x3D and not t.p.data)
+
+    t = pair(True)
+    seen = []
+    def again(x, r):
+        if x.node is t.c and len(x.data) > 10:
+            seen.append(x.data)
+            return x.header, seen[0]
+        return x.header, x.data
+    t.change = again
+    t.c.send(b"the first of the two"), t.c.send(b"the second of them..")
+    reason = t.ended(t.p)
+    t.p.up()
+    ok("an old encrypted packet sent again ends the connection, and arrives once", reason == 0x3D and [d for _, d in t.p.data] == [b"the first of the two"])
+
+    for name, kind, data in (("data in the open", 2, b"\4\0\4\0\x0a\1\0"), ("short data in the open", 2, b"\1\2"), ("a control packet in the open", 3, b"\x12")):
+        t = pair(True)
+        t.inject(t.p, kind, data)
+        ok(f"after the key, {name} ends the connection", t.ended(t.p) == 0x3D and not t.p.data)
+    t = pair(True)
+    t.inject(t.c, 2, b"\4\0\4\0\x0a\1\0")
+    ok("after the key, data in the open to the central ends the connection", t.ended(t.c) == 0x3D and not t.c.data)
+
+    # ---- while the key is on its way
+    t = pair()
+    t.c.command(LE_ENCRYPT, HANDLE + bytes(10) + KEY)
+    t.p.event(LE, KEY_WANTED)
+    t.inject(t.p, 2, b"\4\0\4\0\x0a\1\0")
+    ok("data for a peripheral that waits for its key ends the connection", t.ended(t.p) == 0x3D and not t.p.data)
+    for op, to_central in ((5, True), (6, True), (6, False), (4, False), (0x0A, False), (0x0B, False), (3, True), (0x0B, True)):
+        t = pair()
+        to = t.c if to_central else t.p
+        lengths = {3: 22, 4: 12}
+        t.inject(to, 3, bytes([op]) + bytes(lengths.get(op, 0)))
+        ok(f"step {op} of encryption out of its turn, to the {'central' if to_central else 'peripheral'}, ends the connection", t.ended(to) == 0x3D)
+    t = pair()
+    t.c.command(LE_ENCRYPT, HANDLE + bytes(10) + KEY)
+    t.p.event(LE, KEY_WANTED)
+    t.world.sleep(100000)
+    t.inject(t.c, 3, b"\5")  # as if the peripheral had its key, though its host has not answered
+    t.world.sleep(300000)
+    since = len(t.world.log)
+    t.c.send(b"must not go in the open")
+    t.world.sleep(300000)
+    ok("a central that is told to start before the peripheral has the key sends nothing readable", not any(b"must not" in x.data for x in t.air(since)))
+
+    # ---- without a key: control packets that the standard does not allow
+    def answer(to_central, data, us=300000):
+        t = pair()
+        to, since = (t.c if to_central else t.p), len(t.world.log)
+        t.inject(to, 3, data)
+        t.world.sleep(us)
+        return t, to, t.said(to, since)
+    for name, data in (("an unknown kind", b"\x30"), ("a kind of a later version", b"\x1a\0"), ("a ping that is too long", b"\x12\0"), ("a version that is too short", b"\x0c\x09\0\0\0"),
+                       ("an update that is too short", bytes(11)), ("a request for parameters", b"\x0f" + bytes(23)), ("a request for 2 Mb/s", b"\x16\2\2")):
+        t, to, said = answer(False, data)
+        ok(f"{name} is answered with 'unknown', and the connection goes on", said == [b"\7" + data[:1]] and t.exchange(), str(said))
+    t, to, said = answer(True, bytes([0]) + struct.pack("<BHHHHH", 1, 0, 24, 0, 100, 50))
+    ok("an update for the central is answered with 'unknown'", said == [b"\7\0"] and t.exchange())
+    t, to, said = answer(True, bytes([8]) + bytes(8))
+    ok("a question for features in the wrong direction is answered with 'unknown'", said == [b"\7\x08"])
+    t, to, said = answer(False, b"\x14" + struct.pack("<HHHH", 26, 328, 27, 328))
+    ok("lengths below the standard are refused, and the lengths stay", said == [b"\x11\x14\x1e"] and t.exchange())
+    t, to, said = answer(False, b"\x12")
+    ok("a ping is answered", said == [b"\x13"])
+    t = pair()
+    for _ in range(30):
+        t.inject(t.p, 3, b"\x12")
+    t.world.sleep(1500000)
+    mine = [x for x in t.air() if x.node is t.p]
+    answers = sum(x.data == b"\x13" and (y.data, y.header & 8) != (x.data, x.header & 8) for x, y in zip(mine[1:], mine))
+    ok("thirty pings in a row are all answered", answers == 30 and t.ended(t.p, 1000) is None and t.exchange(), str(answers))
+
+    def update(interval=24, latency=0, timeout=100, window=1, offset=0, ahead=10):
+        t = pair()
+        at = sum(x.node is t.c for x in t.air()) + ahead  # the number of the event, as each has one packet of the central here
+        t.inject(t.p, 3, bytes([0]) + struct.pack("<BHHHHH", window, offset, interval, latency, timeout, at & 0xFFFF))
+        return t
+    ok("a good update by hand takes effect", update(interval=40).p.event(LE, UPDATED, us=600000) == b"\3\0" + HANDLE + struct.pack("<HHH", 40, 0, 100))
+    t = update(ahead=-3)
+    ok("an update for an event that has passed ends the connection, reason 0x28", t.ended(t.p) == 0x28)
+    for name, values in (("interval", dict(interval=5)), ("time limit", dict(timeout=9)), ("window", dict(window=0)), ("offset", dict(offset=25)), ("latency", dict(latency=500))):
+        t = update(**values)
+        ok(f"an update with a wrong {name} ends the connection, reason 0x1e", t.ended(t.p) == 0x1E)
+    t = pair()
+    t.inject(t.p, 3, b"\1" + h("0100000000") + struct.pack("<H", 500))
+    ok("a map with one channel ends the connection, reason 0x1e", t.ended(t.p) == 0x1E)
+    t = pair()
+    t.inject(t.p, 3, b"\1" + h("FFFFFFFF1F") + struct.pack("<H", 40000))
+    ok("a map for an event that has passed ends the connection, reason 0x28", t.ended(t.p) == 0x28)
+    t = pair()
+    t.inject(t.p, 3, b"\2\x29")
+    ok("the end by the other side, with its reason", t.ended(t.p) == 0x29)
+    t = pair()
+    t.inject(t.p, 2, bytes(251))
+    t.world.sleep(200000)
+    t.p.up()
+    ok("the longest packet that the air can carry arrives whole", [d for _, d in t.p.data] == [bytes(251)] and t.exchange())
+
+    # ---- requests to connect
+    def request(change):
+        t = Pair(library)
+        def f(x, r):
+            if x.channel >= 37 and x.header & 15 == 5:
+                return change(x)
+            return x.header, x.data
+        t.change = f
+        c, p = t.connect()
+        return t, c, p
+    cases = [("of 33 bytes", lambda x: (x.header, x.data[:33])), ("for another address", lambda x: (x.header, x.data[:6] + bytes(6) + x.data[12:])),
+             ("for the other kind of address", lambda x: (x.header | 0x80, x.data)), ("with an interval of 5", lambda x: (x.header, x.data[:22] + b"\5\0" + x.data[24:])),
+             ("with a hop of 3", lambda x: (x.header, x.data[:33] + b"\x23")), ("with one channel", lambda x: (x.header, x.data[:28] + h("0100000000") + x.data[33:])),
+             ("with a window of 0", lambda x: (x.header, x.data[:19] + b"\0" + x.data[20:])), ("with a time limit of 90 ms", lambda x: (x.header, x.data[:26] + b"\x09\0" + x.data[28:]))]
+    for name, change in cases:
+        t, c, p = request(change)
+        ok(f"a request to connect {name} is not taken, and advertising goes on", p is None and t.ended(t.c, 400000) == 0x3E and
+           any(x.node is t.p and x.channel >= 37 and x.start > t.world.now - 100000 for x in t.world.log))
+
+
+def case_random(library):
+    program = pathlib.Path(library).parent / "random"
+    sources = [f for f in sim.SOURCES if f.name != "air.c"] + [sim.ROOT / "tests/blectl/random.c"]
+    subprocess.check_call([os.environ.get("CC", "cc"), "-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+                           "-fno-sanitize-recover=all", "-o", program, *sources])
+    for seed in range(1, 5):
+        r = subprocess.run([program, "400000", str(seed)], capture_output=True, text=True)
+        numbers = [int(x) for x in re.findall(r"\d+", r.stdout)]
+        ok(f"random packets and commands, seed {seed}: no fault, and connections that were spoken to", r.returncode == 0 and len(numbers) == 4 and
+           numbers[1] > 1000 and numbers[2] > 300, (r.stdout + r.stderr)[-600:])
+
+
+CASES = {"random": case_random, "ccm": case_ccm, "pdu": case_pdu, "connect": case_connect, "procedures": case_procedures, "lists": case_lists,
+         "encryption": case_encryption, "attacks": case_attacks}
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as folder:

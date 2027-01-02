@@ -109,6 +109,11 @@ static bool reached(uint32_t time) {
     return (int32_t)(radio_now() - time) >= 0;
 }
 
+static uint32_t since(uint32_t time) {  // 0 for a time that is still to come
+    int32_t us = radio_now() - time;
+    return us > 0 ? us : 0;
+}
+
 static uint32_t get16(const uint8_t *p) {
     return p[0] | p[1] << 8;
 }
@@ -649,7 +654,6 @@ static void digest(void) {
 }
 
 static void connection(void) {
-    uint32_t now = radio_now();
     digest();
     for (; link.done; link.done--)
         up_sent();
@@ -659,23 +663,21 @@ static void connection(void) {
     }
     if (link.want && !link.busy && link.enc <= ENC_ON && !link.ending && !link.end)
         begin();
-    if (link.busy && now - link.busy_since > ANSWER_US)
-        fail(LL_NO_ANSWER);
-    if (link.enc > ENC_ON && now - link.enc_since > ANSWER_US)
+    if ((link.busy && since(link.busy_since) > ANSWER_US) || (link.enc > ENC_ON && since(link.enc_since) > ANSWER_US))
         fail(LL_NO_ANSWER);
     if (link.enc == ENC_ON) {  // a packet with a good check must come now and then, so we ask for one in time
-        uint32_t most = ll.quiet_10ms * 10000u, silent = now - link.proven;
+        uint32_t most = ll.quiet_10ms * 10000u, silent = since(link.proven);
         if (silent > most) {
-            link.proven = now;
+            link.proven = radio_now();
             up_quiet();
         } else if (silent > most / 2 && !link.pinged) {
             link.pinged = true;
             link.want |= WANT_PING;
         }
     }
-    if (link.established ? now - link.last > link.is.timing.timeout * 10000u : link.missed >= 6)
+    if (link.established ? since(link.last) > link.is.timing.timeout * 10000u : link.missed >= 6)
         fail(link.established ? LL_TIMEOUT : LL_NOT_ESTABLISHED);
-    if (link.ending && now - link.ending_since > link.is.timing.timeout * 10000u)
+    if (link.ending && since(link.ending_since) > link.is.timing.timeout * 10000u)
         fail(LL_WE_ENDED);
     if (link.end) {
         link.on = false;
