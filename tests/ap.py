@@ -248,8 +248,9 @@ def no_step_down(p):
     secure(p, MIXED)
     p.together()
     secure(p, WPA2, anew=False)
-    up, after = wait_up(p, 20)
-    ok("B does not come back with WPA2", not up, after)
+    ok("B is out", is_out(p))
+    time.sleep(30)
+    ok("B does not come back with WPA2", is_out(p) and proof(p) == "WPA3", "it asks for " + proof(p))
     r = p.join(ms=6000)
     ok("nor with another call", not r.ok and r.words[0] == "EOPNOTSUPP", *r.words)
     secure(p, WPA3, anew=False)
@@ -264,18 +265,23 @@ def no_step_down(p):
 @case
 def new_password(p):
     "A opens the same network with another password. The old one no longer lets anybody in"
+    another_password(p)
+    for security in WPA3, MIXED:
+        secure(p, security)
+        another_password(p)
+    secure(p, WPA2)
+
+
+def another_password(p):
     for how in "while the network is open", "after a stop":
         p.together()
         old, p.password = p.password, secrets.token_hex(12)
         if how == "after a stop":
             p.a.do("ap_stop")
         p.open()
-        # B was in the network. It may not have noticed, and tries to come back with the old one when it has
-        ok("another password " + how + ": B is out", p.a.stations() == {} and not answers(p))
-        p.a.clean()
-        p.b.clean()
+        ok("another password " + how + ": B is out", is_out(p))
         time.sleep(30)
-        ok("B does not come back", p.b.values("info")["up"] == "0" and p.a.stations() == {})
+        ok("B does not come back", is_out(p))
         r = p.join(old, 15000)
         ok("old password", not r.ok and r.words[0] == "EACCES", *r.words, "%.1f s" % (r.us / 1e6))
         r = p.join()
@@ -378,6 +384,21 @@ def answers(p):
     return r.ok
 
 
+def is_out(p):
+    """A does not have B in its list, and nothing that B sends gets to A. B itself may still believe that it is in the
+    network: A can begin anew without B noticing, so what B says is no proof"""
+    a, port = p.a.bound("udp")
+    b, _ = p.b.bound("udp")
+    p.a.do("timeout %d r 1000" % a)
+    got = 0
+    for i in range(5):
+        p.b.call("sendto %d %s %d 100 %d" % (b, ME, port, i))  # without a network it fails
+        got += p.a.call("recvfrom %d 1472" % a).ok
+    p.a.close(a)
+    p.b.close(b)
+    return not got and p.a.stations() == {}
+
+
 def hears(p):
     "How many of 10 datagrams of A arrive at B, which is silent and mostly asleep"
     a, _ = p.a.bound("udp")
@@ -457,7 +478,14 @@ def both(p):
     a.clean()
     p.b.clean()
     udp(p, alone=False)
+    secure(p, WPA3)
+    r = a.with_secret("ap 0 0", p.name, secrets.token_hex(12))
+    ok("no other password for WPA3, it would end the connection of A", not r.ok and r.words[0] == "EBUSY", *r.words)
+    ok("A is still in the other network", a.values("info")["up"] == "1")
+    r = p.join()
+    ok("the access point still has the first password", r.ok and proof(p) == "WPA3", *r.words)
     a.do("leave")
+    secure(p, WPA2)
 
 
 def leases(p, lease):
