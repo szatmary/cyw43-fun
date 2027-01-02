@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "rsa.h"
 #include <string.h>
-#include "tls_client.h"
+#include "../base/side.h"
 
 uint32_t br_rsa_pkcs1_sig_unpad(const unsigned char *sig, size_t len, const unsigned char *oid,
                                 size_t hash_len, unsigned char *hash);  // of BearSSL
@@ -58,7 +58,7 @@ static bool rsa_less(const uint32_t *a, const uint32_t *b, uint32_t n) {
 }
 
 static void rsa_reduce(rsa_t *s) {  // a = t / 2^(32 n) mod m (Montgomery)
-    tls_pause();
+    side_pause();
     uint32_t n = s->n, *t = s->t, top = 0;
     for (uint32_t i = 0; i < n; i++) {
         uint64_t v = (uint64_t)t[i + n] + rsa_row(t + i, s->m, t[i] * s->inv, n) + top;

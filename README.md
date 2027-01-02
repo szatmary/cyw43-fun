@@ -22,7 +22,7 @@ There are two ways, with the same calls for your program:
 | | Wi-Fi | TCP/IP | state |
 |---|---|---|---|
 | **with the vendor firmware** (default) | the firmware from your pico-sdk | lwIP, or our own with `CYW_NET_TIGHT` | the one to use today |
-| **our own firmware**: `CYW_NET_BARE` and `CYW_NET_TIGHT` | ours, WPA2 | ours | an experiment, and where the work goes on |
+| **our own firmware**: `CYW_NET_BARE` and `CYW_NET_TIGHT` | ours, WPA2 and WPA3 | ours | an experiment, and where the work goes on |
 
 With our own firmware we decide about each packet, from the air to the program: one pool of memory for all, no needless copies, little on the
 air. **[docs/own-firmware.md](docs/own-firmware.md) is its design, with a table of what works.** It is not for products: only the vendor
