@@ -19,7 +19,7 @@ with tempfile.TemporaryDirectory() as folder:
     subprocess.run(["cc", "-std=gnu11", "-g", "-O1", "-fsanitize=address,undefined", "-fno-sanitize=object-size",
                     "-fno-sanitize-recover=all", "-Wall", "-Wextra", "-Wno-sign-compare", "-Werror", "-DCYW_NET_BARE=1",
                     "-DWPA_OF_TEST", "-DMAC_AES_OF_TEST", f"-I{ROOT / 'tests/join'}", f"-I{WIFI}", f"-I{ROOT / 'firmware/radio'}",
-                    *(WIFI / f"{name}.c" for name in ("join", "parts", "wpa", "wpa_parts", "ccmp", "tkip")), ROOT / "tests/join/join.c",
+                    *(WIFI / f"{name}.c" for name in ("join", "roam", "parts", "wpa", "wpa_parts", "ccmp", "tkip")), ROOT / "tests/join/join.c",
                     "-o", program], check=True)
 
     def run(seed):

@@ -20,7 +20,7 @@ brcmsmac, **names** = only strings in the firmware, which prove little, **guess*
 | 6 | Sleep with the clocks off | after 2 | saves more, but only 2 shows if it is worth it |
 | 7 | [Protected management frames, open networks, WPA3](#7-security-of-joining) | later | needed for networks with only WPA3, saves nothing |
 | 8 | [Choice of the rate](#8-choice-of-the-rate) | later, at the edge of the range | tried near the access point, no gain (measured) |
-| 9 | [Roaming](#9-roaming) | later | only for devices that move, and it wants 2 first |
+| 9 | [Roaming](#9-roaming) | **done** on the PC | boards next |
 | 10 | [Bluetooth next to Wi-Fi](#10-bluetooth-next-to-wi-fi) | later | needs the work on the Bluetooth ROM |
 | 11 | [Access point](#11-access-point) | later | low priority, and it wants 4 first |
 | | [Channel access and retries in the PSM](#channel-access-and-retries-in-the-psm) | never for itself | the hardware does the waiting already |
@@ -275,11 +275,18 @@ On chip-sockets-11n; only the relation to the rest here.
 ## 9. Roaming
 
 - **Stock**: looks for a better access point when the signal is weak or frames get lost (names for the limits; the module for 802.11r is built in).
-- **We**: stay until 5 s without a beacon, then search all channels, 150 ms each: about 2 s without network (`join_step()`).
-- **Cost**: nothing for a device that stays in its place. Else slow rates for a long time, and some 7 s without network.
-- **Takes**: with the sleep of point 2 it is cheap: the access point keeps our packets while we listen on another channel for one beacon.
-- **Recommendation**: later, after 2. Before it a smaller step: search the last channel first after a loss.
-- **Experiment**: after 2, listen on another channel for 110 ms while the PC sends pings: none may get lost.
+- **We**: **done** on the PC, not yet on a board: see "Another access point" in [own-firmware.md](own-firmware.md). 0.3 to 0.5 s without
+  network when the access point vanishes, 6.8 s before, and 33 ms for a move to a better one.
+- **Left, with what it costs**:
+  - *The key of the network per access point (PMKSA caching)*: nothing to gain with WPA2 and a password, where the key is the same
+    everywhere and the four messages are all there is. With WPA3 it saves the SAE exchange, about 0.2 s of CPU and 4 frames, when we
+    come back to an access point. A table of 4 entries of 54 bytes inside `approach()`. Worth it once WPA3 is there.
+  - *802.11r*: saves the four messages, 2 frames each way; how much of our 33 ms that is was not measured. It needs the key hierarchy of 802.11r
+    (three more derivations), two more elements in four frames, and access points that are set up for it, which home networks
+    rarely are. Not worth it for what we measured.
+  - *802.11k and v*: the access point tells the channels of its neighbours, or asks us to move. We already know the channels of all
+    that we ever heard, and a search of them is one question of 30 ms. A list from the access point would save the first wide
+    search, 0.55 s of looking once. v needs an answer to a request that anybody can forge in WPA2. Not built.
 
 ## 10. Bluetooth next to Wi-Fi
 

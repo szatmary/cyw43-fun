@@ -405,7 +405,7 @@ This is the only route to battery operation and is item 4.
   `fullroamperiod`, `roam_scan_piggyback`), and environment/motion heuristics (`roam_env_detection`,
   `roam_motion_detection`). These are iovar **strings** in the ROM; their presence shows a roaming engine is compiled in
   and configurable, but its logic was not traced in the disassembly here. Fast BSS transition is firmer: `fbt` is a
-  compiled-in module (build banner, both 7.95.49 and 7.95.61). Ours does not roam at all; it stays until the signal is lost.
+  compiled-in module (build banner, both 7.95.49 and 7.95.61). Ours has its own rules, see "Another access point" in [own-firmware.md](own-firmware.md).
 
 ## Access point
 

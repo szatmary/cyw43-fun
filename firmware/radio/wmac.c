@@ -36,6 +36,7 @@ static struct {
 } keys[MAC_KEYS];
 static uint8_t opens, seals;  // with which of them
 static bool runs;
+static bool away;  // on another channel, to hear who is there, as in a search. The access point and its keys wait
 static wmac_frame_t *next;  // for the next frame, NULL = there was no room
 _Static_assert(offsetof(wmac_frame_t, data) == CYW_RX_FRAME, "where the DMA puts a frame");
 
@@ -132,7 +133,12 @@ static bool same(const uint8_t *a, const uint8_t *b) {
 
 static bool searching(void) {
     static const uint8_t none[6];
-    return same(home, none);
+    return away || same(home, none);
+}
+
+// What a search takes: beacons, and the answers to our question who is there
+static bool tells_of_itself(const uint8_t *f) {
+    return f[0] == 0x80 || f[0] == 0x50;
 }
 
 // Its checksum is known 12 to 14 us after its end, too late for the CTS: then the access point often asks again. So it is answered
@@ -177,9 +183,10 @@ static int way_of(const uint8_t *b, uint32_t bytes, bool ours) {
     const uint8_t *f = b + HEAD;
     if (bytes > HEAD + WMAC_MOST + 4 || !(searching() || same(f + 10, home)))
         return READ;
-    if (ours)
-        return keys[KEY].number && f[1] & HIDDEN && bytes >= OPEN_FROM ? OPEN : READ;
-    return bytes > WHOLE && f[4] & 1 && have_place() ? CHECK : READ;
+    if (ours && keys[KEY].number && f[1] & HIDDEN && bytes >= OPEN_FROM)
+        return OPEN;
+    // A long answer in a search comes this way too. It gets no acknowledgement then, and comes again, which is noticed
+    return bytes > WHOLE && (f[4] & 1 || (searching() && tells_of_itself(f))) && have_place() ? CHECK : READ;
 }
 
 enum { NOTHING, HEARD, ACK, PART };  // PART: the rest of it is still on air
@@ -189,7 +196,7 @@ static int give(const uint8_t *f, uint32_t bytes, bool ours, uint8_t opened, int
         return same(f + 4, me) ? ACK : HEARD;
     if (bytes < 24 || bytes > WMAC_MOST || (f[0] & 0x0c) == 4 || (f[0] & 0x4c) == 0x48)
         return HEARD;  // the last: data without content
-    if (searching() ? f[0] != 0x80 : !same(f + 10, home) || !(ours || f[4] & 1) || same(f + 16, me))
+    if (searching() ? !tells_of_itself(f) : !same(f + 10, home) || !(ours || f[4] & 1) || same(f + 16, me))
         return HEARD;  // the last: our own, to everybody
     if (ours) {
         static uint8_t last[2];
@@ -228,7 +235,7 @@ static bool is_it(const wmac_frame_t *m) {
 static bool foreign(const uint8_t *f, bool ours) {  // nobody here wants it
     if ((f[0] & 0x0c) == 4)
         return !same(f + 4, me);
-    return searching() ? f[0] != 0x80 : !same(f + 10, home) || !(ours || f[4] & 1);
+    return searching() ? !tells_of_itself(f) : !same(f + 10, home) || !(ours || f[4] & 1);
 }
 
 // The frame that comes in. Between two looks the CPU does something else, and it stays only for the last STAY us
@@ -471,7 +478,8 @@ bool mac_send(const uint8_t *f, uint32_t bytes, bool fast) {
 static void over(int times) {
     const uint8_t *p = (const uint8_t *)waiting[waiting_out % PLACES].start;
     count.lost += !times;
-    doze_acknowledged(times && p[7] & SLEEPS, cyw_time_us());
+    if (!(p[10] & 1))  // one to everybody, like the question who is there, tells the access point nothing
+        doze_acknowledged(times && p[7] & SLEEPS, cyw_time_us());
     memset(waiting[waiting_out % PLACES].key, 0, sizeof waiting->key);
     mac_backoff(1);
     step = NEXT;
@@ -520,7 +528,7 @@ static bool listens(void) {
     static uint32_t since;
     if (!off && !doze_asleep())
         return true;
-    bool sends = waiting_out != waiting_in, on = sends || step != NEXT || in.is != QUIET || doze_listens(cyw_time_us());
+    bool sends = waiting_out != waiting_in, on = away || sends || step != NEXT || in.is != QUIET || doze_listens(cyw_time_us());
     if (on != off || (!on && REG16(MAC_RX_STATUS) & SIGNAL))  // as it was, or a frame is on air
         return !off;
     cyw_radio_receive(on);
@@ -582,10 +590,7 @@ static void turn(void) {
 
 // ---- for the Pico ------------------------------------------------------------------------------
 
-CYW_CALL(int, tune, uint32_t channel) {  // 1 to 13
-    waiting_out = waiting_in, step = NEXT;  // they were for the other channel
-    doze_end();
-    memset(waiting, 0, sizeof waiting);
+static int retune(uint32_t channel) {
     cyw_ccmp_stop();
     int e = cyw_radio_tune(2407 + 5 * channel);
     mac_drop();
@@ -593,6 +598,22 @@ CYW_CALL(int, tune, uint32_t channel) {  // 1 to 13
         cyw_rx_start();  // without its end
     in.is = QUIET;
     return e < 0 ? e : CYW_OK;
+}
+
+CYW_CALL(int, tune, uint32_t channel) {  // 1 to 13
+    waiting_out = waiting_in, step = NEXT;  // they were for the other channel
+    doze_end();
+    memset(waiting, 0, sizeof waiting);
+    away = false;
+    return retune(channel);
+}
+
+// To another channel for a short time, and back with is_away = false. The access point, its keys and the times of its beacons
+// stay. Only when nothing waits to be sent, and the access point should know that we sleep: what it sends meanwhile is lost.
+// There the frames of a search are taken, and what is sent must be for that channel
+CYW_CALL(int, visit, uint32_t channel, bool is_away) {
+    away = is_away;
+    return retune(channel);
 }
 
 CYW_CALL(int, start, const uint8_t address[6], int dbm) {
@@ -653,6 +674,10 @@ doze_wish_t mac_doze_wish(void) {
         return DOZE_NOTHING;
     uint32_t now = cyw_time_us();
     return doze_called(now) ? DOZE_AWAKE : doze_can(now) ? DOZE_SLEEP : DOZE_NOTHING;
+}
+
+bool mac_asleep(void) {
+    return doze_asleep();
 }
 
 void mac_poll(void) {

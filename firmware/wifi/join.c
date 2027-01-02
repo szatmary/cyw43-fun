@@ -3,6 +3,7 @@
 #include "ccmp.h"
 #include "parts.h"
 #include "../radio/radio.h"
+#include "roam.h"
 #include "wpa.h"
 
 enum { CHANNELS = 13 };
@@ -19,6 +20,7 @@ typedef struct {  // an access point, as its beacon tells
     uint8_t offer[2 + 255];  // its part RSN
 } point_t;
 static point_t home, found;  // ours, and the best one of the search
+static point_t old;          // where we come from, and go back to if the new one does not prove the password
 
 int join_channel, join_dbm;
 uint32_t join_times;
@@ -31,9 +33,25 @@ static char name[33];
 static uint8_t me[6];
 static bool told;               // that the network is there, but not for us
 static uint32_t looked;         // when the last channel was set, us
+// On a channel we ask who is there, and the answers come within ANSWERS_US. On 12 and 13 we only listen, for one interval of
+// beacons and a little more, as not every country allows to send there
+enum { ASK_CHANNELS = 11, ANSWERS_US = 30000, LISTEN_US = 110000 };
 enum { QUIET_US = 100000 };     // without a packet for so long, then we sleep between the beacons
 static uint32_t traffic;        // the last packet to or from us, or when we told that we sleep or are awake, us
-static uint32_t number;         // ours at the access point
+static uint32_t number, old_number;  // ours at the access point, and at the old one
+static uint32_t keys;           // the set of keys in use, see wpa_select()
+// On the way to another access point of the network, or to ours once more, as it has forgotten us. IP knows nothing of it
+static enum { STAYS, MOVES, AGAIN } moving;
+// While joined and a search goes on: on our channel, telling the access point that we sleep, or on another channel
+static enum { HOME, LEAVING, AWAY } place;
+static uint32_t place_since;    // us
+static uint32_t visited;        // the channel
+static bool forced;             // we said that we sleep only to leave, and say that we are awake when we are back
+static bool deaf;               // the access point did not acknowledge that: nothing waits there for us
+static bool heard_home;         // a beacon of ours since we are back. It tells what waits
+static uint32_t lost_seen;      // radio_lost() at the last look
+// An access point that we move to has so long to answer, and to prove the password. Ours waits meanwhile
+enum { ANSWER_US = 500000, KEYS_US = 3000000, MOVE_ANSWER_US = 200000, MOVE_KEYS_US = 1000000 };
 
 static struct {  // to a message about keys. It waits until the queue has a place for it
     uint8_t content[SNAP + 2 + 256];
@@ -78,8 +96,10 @@ static bool send_data(const uint8_t to[6], const uint8_t *content, uint32_t n, b
 // ---- joining -----------------------------------------------------------------------------------
 
 static void search(void) {
-    if (state == UP)
+    if (state == UP || moving)
         join_link(false);
+    moving = STAYS, place = HOME, forced = false;
+    roam_search();
     home = found = (point_t){.dbm = -128};
     radio_join(none, 0);
     join_channel = 0, join_dbm = -128, told = false;
@@ -87,10 +107,34 @@ static void search(void) {
     go(SEARCH);
 }
 
+// Tunes to a channel of a search, and asks everybody there who has our name
+static void look_at(uint32_t channel, bool away) {
+    uint8_t *f = buffer, *p = f + HEAD;
+    if (away)
+        radio_visit(channel, true);
+    else
+        radio_tune(channel);
+    if (channel > ASK_CHANNELS)
+        return;
+    memset(f, 0, HEAD);
+    f[0] = WHO;
+    memset(f + 4, 0xff, 6), memcpy(f + 10, me, 6), memset(f + 16, 0xff, 6);
+    *p++ = NAME, *p++ = strlen(name);
+    memcpy(p, name, strlen(name)), p += strlen(name);
+    memcpy(p, our_rates, sizeof our_rates), p += sizeof our_rates;
+    radio_send(f, p - f, false);
+}
+
+static uint32_t look_us(uint32_t channel) {  // for so long
+    return channel > ASK_CHANNELS ? LISTEN_US : ANSWERS_US;
+}
+
 static void ask_to_join(void) {
-    uint8_t *f = frame(ASK), *p = f + HEAD;
+    uint8_t *f = frame(moving == MOVES ? ASK_AGAIN : ASK), *p = f + HEAD;
     *p++ = 0x11, *p++ = 4;  // encrypted, short slots
     *p++ = 10, *p++ = 0;
+    if (moving == MOVES)  // so the new one can tell the old one
+        memcpy(p, old.address, 6), p += 6;
     *p++ = NAME, *p++ = strlen(name);
     memcpy(p, name, strlen(name)), p += strlen(name);
     memcpy(p, our_rates, sizeof our_rates), p += sizeof our_rates;
@@ -105,6 +149,8 @@ static void ask_to_join(void) {
 // The way to an access point begins here, the first time and each later one, and goes on with ask_to_join() when it has answered
 static void approach(const point_t *p) {
     home = *p;
+    place = HOME, forced = false;
+    answer.bytes = 0;
     join_channel = home.channel, join_dbm = home.dbm;
     radio_tune(home.channel);
     radio_join(home.address, home.basic);
@@ -114,9 +160,81 @@ static void approach(const point_t *p) {
     radio_send(f, HEAD + 6, false);
 }
 
+// To another access point of our network, `found`. The keys of ours stay in their set
+static void move(void) {
+    printf("moving to channel %d, %d dBm\n", found.channel, found.dbm);
+    old = home, old_number = number;
+    moving = MOVES;
+    wpa_select(keys ^= 1);
+    wpa_same_network();
+    approach(&found);
+}
+
+// Our access point does not know us any more, or says so: the same way once more. Anybody can say that in its name, so we do
+// not search, and IP keeps what it has
+static void again(void) {
+    moving = AGAIN;
+    approach(&home);
+}
+
+static bool say(bool sleeps) {  // to the access point, with an empty frame
+    uint8_t *f = frame(EMPTY);
+    f[1] = TO_NET | (sleeps ? SLEEPS : 0);
+    traffic = radio_us();
+    return radio_send(f, HEAD, true);
+}
+
+static void at_home(void) {
+    place = HOME, place_since = radio_us();
+    forced = heard_home = false;
+}
+
+// The way to an access point has ended without keys. After a move the old one is still there, with all that we had
+static void failed(void) {
+    roam_refused(home.address, radio_us());
+    if (moving != MOVES) {
+        search();
+        return;
+    }
+    printf("back to channel %d\n", old.channel);
+    wpa_forget();
+    moving = STAYS;
+    home = old, number = old_number;
+    join_channel = home.channel, join_dbm = home.dbm;
+    radio_tune(home.channel);
+    radio_join(home.address, home.basic);
+    wpa_select(keys ^= 1);
+    go(UP);
+    radio_doze(number, home.interval);
+    at_home();
+    say(false);  // it has kept what came for us
+}
+
+static void arrived(void) {
+    uint32_t now = radio_us();
+    go(UP);
+    last_packet = traffic = now;
+    join_times++;
+    radio_doze(number, home.interval);
+    roam_joined(home.address, now);
+    at_home();
+    lost_seen = radio_lost();
+    if (moving == MOVES) {  // the old one is over
+        wpa_select(keys ^ 1);
+        wpa_forget();
+        wpa_select(keys);
+    }
+    printf("%s on channel %d, %d dBm\n", moving == MOVES ? "moved" : "joined", join_channel, join_dbm);
+    if (moving == STAYS)
+        join_link(true);
+    else if (moving == MOVES)
+        join_moved();
+    moving = STAYS;
+}
+
 // The new key comes after it in the queue: until then the access point has only the one before
 static void send_answer(void) {
-    if (!answer.bytes)
+    if (!answer.bytes || place != HOME)  // on the way to another channel nothing may tell that we are awake
         return;
     if (!ccmp_answer(answer.before)) {  // the access point has the newest key, so it needs no answer any more
         answer.bytes = 0;
@@ -130,14 +248,8 @@ static void send_answer(void) {
     if (!answer.new_keys)
         return;
     wpa_install();
-    if (state == WAIT_KEYS) {
-        go(UP);
-        last_packet = traffic = radio_us();
-        join_times++;
-        radio_doze(number, home.interval);
-        printf("joined on channel %d, %d dBm\n", join_channel, join_dbm);
-        join_link(true);
-    }
+    if (state == WAIT_KEYS)
+        arrived();
 }
 
 static void about_keys(const uint8_t *in, uint32_t bytes, bool hidden) {
@@ -151,6 +263,24 @@ static void about_keys(const uint8_t *in, uint32_t bytes, bool hidden) {
     send_answer();
 }
 
+static void our_beacon(const wmac_frame_t *m, uint64_t clock) {
+    bool now = m->data[HEAD + 11] & 4, anew = state == UP && clock < home.clock;
+    last_beacon = radio_us();
+    home.clock = clock;
+    heard_home = true;
+    roam_beacon(m->dbm, last_beacon);
+    static int short_slots = -1;
+    if (now != short_slots) {
+        short_slots = now;
+        radio_slot(now);
+    }
+    if (anew) {  // it does not know us any more
+        printf("the access point has started again\n");
+        again();
+    }
+}
+
+// A beacon, or the answer to our question who is there, which says the same
 static void beacon(const wmac_frame_t *m) {
     const uint8_t *p = m->data + HEAD + 12, *end = m->data + m->bytes, *security = NULL;
     bool ours = false;
@@ -160,22 +290,12 @@ static void beacon(const wmac_frame_t *m) {
     if (p > end)
         return;
     memcpy(&clock, m->data + HEAD, 8);
-    if (state != SEARCH && memcmp(m->data + 10, home.address, 6))  // still from the search
+    if (state != SEARCH && !memcmp(m->data + 10, home.address, 6)) {
+        if (m->data[0] == BEACON)
+            our_beacon(m, clock);
         return;
-    bool now = m->data[HEAD + 11] & 4, anew = state == UP && clock < home.clock;
-    last_beacon = radio_us();
-    if (state != SEARCH)
-        home.clock = clock;
-    static int short_slots = -1;
-    if (state != SEARCH && now != short_slots) {
-        short_slots = now;
-        radio_slot(now);
     }
-    if (anew) {  // it does not know us any more
-        printf("the access point has started again\n");
-        search();
-    }
-    if (state != SEARCH)
+    if (state != SEARCH && place != AWAY)  // still from a search
         return;
     for (; p + 2 <= end && p + 2 + p[1] <= end; p += 2 + p[1])
         if (p[0] == NAME)
@@ -193,11 +313,12 @@ static void beacon(const wmac_frame_t *m) {
         if (!told)
             printf("the network is there, but not with a password, WPA2 and AES\n");
         told = true;
-    } else if (m->dbm > found.dbm) {
+    } else if (roam_heard(m->data + 10, channel, m->dbm, radio_us())) {
         found = (point_t){.channel = channel, .dbm = m->dbm, .basic = rates, .clock = clock,
                           .interval = m->data[HEAD + 8] | m->data[HEAD + 9] << 8};
         memcpy(found.address, m->data + 10, 6), memcpy(found.offer, security, 2 + security[1]);
-        join_channel = channel, join_dbm = m->dbm;
+        if (state == SEARCH)
+            join_channel = channel, join_dbm = m->dbm;
     }
 }
 
@@ -206,36 +327,90 @@ static void doze(void) {
     doze_wish_t wish = radio_doze_wish();
     if (wish == DOZE_NOTHING || (wish == DOZE_SLEEP && radio_us() - traffic < QUIET_US))
         return;
-    uint8_t *f = frame(EMPTY);
-    f[1] = TO_NET | (wish == DOZE_SLEEP ? SLEEPS : 0);
-    radio_send(f, HEAD, true);
-    traffic = radio_us();
+    say(wish == DOZE_SLEEP);
+}
+
+static void visit(void) {
+    look_at(visited, true);
+    place = AWAY, place_since = radio_us();
+}
+
+// Joined. If roam.h wants to know what else is there, we look at one other channel at a time. The access point is told before
+// that we sleep, so it keeps what comes for us, and between two channels its beacon tells what it has kept
+static void stay(void) {
+    uint32_t now = radio_us(), lost = radio_lost();
+    roam_lost(lost - lost_seen, now);
+    lost_seen = lost;
+    if (place == AWAY) {
+        if (radio_waiting())  // on a full channel our question waits, and the answers come after it
+            place_since = now;
+        if (now - place_since < look_us(visited))
+            return;
+        bool tell = forced && !deaf;
+        radio_visit(home.channel, false);
+        at_home();
+        if (tell)
+            say(false);
+        return;
+    }
+    if (place == LEAVING) {
+        if (radio_waiting())  // nothing new comes behind it, see join_ready()
+            return;
+        if (!forced && !deaf && !radio_asleep()) {
+            forced = say(true);
+            return;
+        }
+        deaf = !radio_asleep();  // our frame is through, or given up
+        if (deaf)
+            roam_silent(now);
+        visit();
+        return;
+    }
+    bool settled = heard_home || deaf || now - place_since > 2 * home.interval * 1024;
+    if (answer.bytes || radio_doze_wish() == DOZE_AWAKE || (roam_searches() && !settled)) {
+        doze();
+        return;
+    }
+    if (!roam_searches())
+        deaf = false;
+    switch (roam_wish(now, &visited)) {
+    case ROAM_LISTEN:
+        place = LEAVING;
+        break;
+    case ROAM_MOVE:
+        move();
+        break;
+    case ROAM_STAY:
+        doze();
+    }
 }
 
 void join_step(void) {
     static int channel;
     uint32_t us = radio_us() - since;
     send_answer();
-    if (state == SEARCH && radio_us() - looked > 150000) {
+    if (state == SEARCH && radio_waiting())  // on a full channel our question waits, and the answers come after it
+        looked = radio_us();
+    else if (state == SEARCH && radio_us() - looked > look_us(channel)) {
         looked = radio_us();
         bool all = channel == CHANNELS;
         channel = all ? 1 : channel + 1;
-        if (all && found.channel)
+        if (all && roam_found())
             approach(&found);
         else
-            radio_tune(channel);
-    } else if ((state == WAIT_AUTH || state == WAIT_JOIN) && us > 500000) {
+            look_at(channel, false);
+    } else if ((state == WAIT_AUTH || state == WAIT_JOIN) && us > (moving == MOVES ? MOVE_ANSWER_US : ANSWER_US)) {
         printf("no answer\n");
-        search();
-    } else if (state == WAIT_KEYS && us > 3000000) {
+        failed();
+    } else if (state == WAIT_KEYS && us > (moving == MOVES ? MOVE_KEYS_US : KEYS_US)) {
         printf("no keys, is the password right?\n");
-        search();
+        failed();
     } else if (state == UP && radio_us() - last_beacon > GONE_US && radio_us() - last_packet > GONE_US) {
         printf("the network is gone: last beacon %u ms ago, last packet %u ms ago\n", (unsigned)(radio_us() - last_beacon) / 1000,
                (unsigned)(radio_us() - last_packet) / 1000);
         search();
     } else if (state == UP)
-        doze();
+        stay();
 }
 
 // ---- receiving ---------------------------------------------------------------------------------
@@ -285,19 +460,23 @@ bool join_frame(wmac_frame_t *m) {
     const uint8_t *f = m->data, *p = f + HEAD;
     if (state == OFF)
         return false;
-    if (f[0] == BEACON)
+    if (f[0] == BEACON || f[0] == HERE)
         beacon(m);
     else if (f[0] == AUTH && state == WAIT_AUTH && m->bytes >= HEAD + 6) {
         if (p[2] == 2 && !p[4] && !p[5])
             ask_to_join();
-    } else if (f[0] == ASKED && state == WAIT_JOIN && m->bytes >= HEAD + 6) {
+    } else if ((f[0] == ASKED || f[0] == ASKED_AGAIN) && state == WAIT_JOIN && m->bytes >= HEAD + 6) {
         if (!p[2] && !p[3])
             number = (p[4] | p[5] << 8) & 0x3fff, go(WAIT_KEYS);
         else
             printf("refused, status %d\n", p[2] | p[3] << 8);
-    } else if ((f[0] == OUT || f[0] == BYE) && state > SEARCH && m->bytes >= HEAD + 2) {
+    } else if ((f[0] == OUT || f[0] == BYE) && state > WAIT_AUTH && m->bytes >= HEAD + 2) {
+        // Not while it has not answered our new request: access points say it several times, and the later ones are about the past
         printf("thrown out, reason %d\n", p[0] | p[1] << 8);
-        search();
+        if (state == UP)
+            again();
+        else
+            failed();
     } else if ((f[0] & 0xcf) == DATA && state >= WAIT_KEYS)
         return got_data(m);
     return false;
@@ -310,7 +489,7 @@ void join_begin(const uint8_t address[6]) {
 }
 
 bool join_ready(void) {
-    return state == UP && !answer.bytes;
+    return state == UP && place == HOME && !answer.bytes;
 }
 
 bool join_send(const uint8_t to[6], const uint8_t *content, uint32_t n) {
@@ -325,15 +504,19 @@ void join_leave(void) {
         looked = radio_us();  // it goes out before the radio changes the channel
     }
     search();
-    wpa_forget();
+    for (int both = 0; both < CCMP_SETS; both++) {
+        wpa_forget();
+        wpa_select(keys ^= 1);
+    }
     go(OFF);
 }
 
 void join_network(const char *n) {
     strncpy(name, n, sizeof name - 1);
+    roam_forget();
     go(SEARCH);
 }
 
 bool join_up(void) {
-    return state == UP;
+    return state == UP || moving;
 }

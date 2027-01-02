@@ -268,6 +268,11 @@ bool tip_input(uint32_t net, uint8_t *frame, uint32_t bytes, uint32_t room, void
 void *tip_block_take(void);
 void tip_block_give(void *block);  // if tip_input() has not kept it
 void tip_address(uint32_t net, uint32_t ip, uint32_t mask, uint32_t gateway);  // ip 0 = the network is gone
+// The network is reached another way now, through another access point. Asks everybody for the router: that shows the switches
+// where we are, and the answer that it is the same network. Then ask tip_router() until it knows
+void tip_moved(uint32_t net);
+typedef enum { TIP_ROUTER_ASKED, TIP_ROUTER_SAME, TIP_ROUTER_OTHER } tip_router_t;  // the last: another one or none, so another network
+tip_router_t tip_router(uint32_t net);
 
 // For a free socket. Port 0 = any. reuse: also a port with connections, but not one on which another socket listens
 bool tip_reserve(tip_socket_t *s, uint32_t ip, uint16_t port, bool udp, bool reuse);  // false = port in use

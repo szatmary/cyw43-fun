@@ -50,6 +50,7 @@ to the build of `examples/`. Each Python file says at its top how to start it.
 | `tests/hs_chip.py` | size of that handshake on the chip, and its instructions in an emulator: it must end without an alert and within its stack. Needs `unicorn` too |
 | `tests/bt_pairing.py` | chip program of `addons/bluetooth` in an emulator, pairing with Bumble. Needs `unicorn` and `bumble` |
 | `tests/doze_native.py` | when our own Wi-Fi client switches its receiver off between beacons, on a PC: late and missing beacons, a wrong clock, waiting packets, broadcasts. Needs a C compiler with sanitizers |
+| `tests/roam_native.py` | when our own Wi-Fi client looks for another access point of its network, on a PC: good, weak, equal and vanished ones, one of somebody else, forged beacons. It counts searches, channels and moves. Needs a C compiler with sanitizers |
 | `tests/join_native.py` | joining a network with our own Wi-Fi client on a PC: frames that are short, in pieces, repeated, not encrypted or out of order, and random ones. Then an access point that repeats, throws out, starts again, gives new keys and stops its beacons, while frames get lost: both sides must find back to each other, and no number of a frame may be used twice with one key. Needs a C compiler with sanitizers |
 | `tests/ccmp_native.py`, `tests/wpa_native.py` | encryption and keys of our own Wi-Fi client on a PC. Need the Python package `cryptography` |
 | `tests/virtual_native.py` | the access point and the network for [virtual boards](#virtual-boards), with our own Wi-Fi client and TCP/IP as the station. Needs `PICO_SDK_PATH` and the Python package `cryptography` |
@@ -101,13 +102,16 @@ came from the access point. `tests/virtual/new_keys.py` is the third: new pairwi
 both ways, also if frames or the last message about the keys get lost, or the access point goes on with its old numbers.
 
 `air.py --point CHANNEL:DBM` adds an access point with the same name, password and network on another channel, as often as it is given, and says
-how strong the boards hear it. `tests/virtual/roam.py` is the test for a board between two of them: what it does when the one in use
-goes away, and how long no answer comes then.
+how strong the boards hear it. `tests/virtual/roam.py` is the test for a board between two of them, with a message every 5 ms by UDP
+and by TCP: the one in use vanishes or gets weak, both are weak, the old one is the better one right after a move, somebody forges
+weak beacons or a goodbye, and the strong one belongs to somebody else. For each case it shows the longest time without an answer,
+the frames that the board sent apart from data, and where it is afterwards, and at the end the share of the time with the receiver
+off while nothing happens. The board joins anew before each case, so none depends on the one before.
 
 Without a command the boards run until Ctrl-C, and `tests/virtual/control.py` gives commands: trouble, new keys, the access point goes
 away and comes back. `air.py --help` and `control.py` list everything. `--capture FILE` keeps
 the packets of the network for `tcpdump -r` and Wireshark. On a Mac `tools/ci.sh` runs some cases
-of `tests/net.py`, `tests/virtual/full_queue.py`, `stranger.py` and `new_keys.py` this way.
+of `tests/net.py`, `tests/virtual/full_queue.py`, `stranger.py`, `new_keys.py` and `roam.py` this way.
 
 Many runs can go on at the same moment. The port of a board is a `/dev/ttys...` of the system, and when it closes the next board of any run may
 get the same name. So a run ends when one of its boards ends, and the board and the command end with their `air.py`, even if that is killed. Our

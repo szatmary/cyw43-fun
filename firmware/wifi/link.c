@@ -109,6 +109,14 @@ void radio_tune(uint32_t channel) {
         joined.error = e;
 }
 
+void radio_visit(uint32_t channel, bool away) {
+    take_radio();
+    int e = visit(channel, away);
+    give_radio();
+    if (e)
+        joined.error = e;
+}
+
 void radio_slot(bool is_short) {
     take_radio();
     slot(is_short);
@@ -138,6 +146,18 @@ void radio_doze_group(bool more) {
 
 doze_wish_t radio_doze_wish(void) {
     return mac_doze_wish();
+}
+
+bool radio_asleep(void) {
+    return mac_asleep();
+}
+
+uint32_t radio_waiting(void) {
+    return mac_waiting();
+}
+
+uint32_t radio_lost(void) {
+    return count.lost;
 }
 
 // ---- For net.c or tight.c -----------------------------------------------------------------------
@@ -204,6 +224,10 @@ void join_link(bool up) {
     int e = net_link(up);
     if (e)
         joined.error = e;
+}
+
+void join_moved(void) {
+    net_moved();
 }
 
 void link_round(void) {

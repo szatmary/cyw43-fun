@@ -677,6 +677,10 @@ int net_link(bool up) {
     return e;
 }
 
+void net_moved(void) {  // tells the others where we are. It does not find out if it is another network
+    etharp_gratuitous(&nif);
+}
+
 // The Pico has joined a network or lost it, or changes the fixed address. address->ip 0 = ask DHCP
 CYW_CALL(int, link, bool up, const net_address_t *address) {
     fixed = *address;

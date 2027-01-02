@@ -90,7 +90,7 @@ void doze_group(bool more) {
 }
 
 void doze_acknowledged(bool sleeps, uint32_t now) {
-    doze.asleep = sleeps && doze.on, doze.called = false, doze.told = now;
+    doze.asleep = sleeps, doze.called = false, doze.told = now;
 }
 
 bool doze_asleep(void) {
@@ -98,11 +98,11 @@ bool doze_asleep(void) {
 }
 
 bool doze_called(uint32_t now) {
-    return doze.asleep && (doze.called || doze.misses >= MISSES || now - doze.told > CHECK_US);
+    return doze.asleep && doze.on && (doze.called || doze.misses >= MISSES || now - doze.told > CHECK_US);
 }
 
 bool doze_listens(uint32_t now) {
-    if (!doze.asleep)
+    if (!doze.asleep || !doze.on)
         return true;
     while ((int32_t)(now - doze.due) > LATE && doze.misses < MISSES)
         doze.due += doze.period, doze.misses++;

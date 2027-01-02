@@ -81,6 +81,11 @@ void radio_tune(uint32_t channel) {
     MUST(channel >= 1 && channel <= 13);
 }
 
+void radio_visit(uint32_t channel, bool away) {
+    (void)away;
+    MUST(channel >= 1 && channel <= 13);
+}
+
 void radio_slot(bool is_short) {
     (void)is_short;
 }
@@ -121,6 +126,18 @@ doze_wish_t radio_doze_wish(void) {
     return DOZE_NOTHING;
 }
 
+bool radio_asleep(void) {
+    return false;
+}
+
+uint32_t radio_waiting(void) {
+    return 0;
+}
+
+uint32_t radio_lost(void) {
+    return 0;
+}
+
 static void fly(const uint8_t *f, uint32_t bytes);
 
 static bool full;  // the queue of the radio
@@ -135,6 +152,10 @@ bool radio_send(uint8_t *f, uint32_t bytes, bool fast) {
         check_number(f);
     fly(f, bytes);
     return true;
+}
+
+void join_moved(void) {
+    MUST(false);  // there is only one access point here
 }
 
 void join_link(bool up) {
@@ -278,14 +299,8 @@ static void give_plain(const uint8_t *message, uint32_t n) {
 
 enum { SEARCH, AUTH, ASKED, KEYS_1, KEYS_3, UP };
 
-static void climb(int state) {  // from SEARCH
+static void go_on(int state) {  // after its first frame to the access point
     uint8_t f[WMAC_MOST];
-    do {
-        give(f, make_beacon(f, 1000));
-        now_us += 150001;
-        sent_bytes = 0;
-        join_step();
-    } while (!sent_bytes);
     MUST(sent[0] == 0xb0 && join_channel == 6);
     if (state == AUTH)
         return;
@@ -308,6 +323,17 @@ static void climb(int state) {  // from SEARCH
         return;
     give_plain(f, message_3(f));
     MUST(join_up());
+}
+
+static void climb(int state) {  // from SEARCH
+    uint8_t f[WMAC_MOST];
+    do {
+        give(f, make_beacon(f, 1000));
+        now_us += 150001;
+        sent_bytes = 0;
+        join_step();
+    } while (!sent_bytes || sent[0] == 0x40);  // on each channel it asks who is there
+    go_on(state);
 }
 
 static void go_to(int state) {  // from the beginning
@@ -650,16 +676,18 @@ static void keys_differ(void) {  // after a change that went wrong: that shows, 
     MUST(join_up());
 }
 
-static void new_start(void) {  // of the access point, seen from its clock: also if the last beacon was the one of the search
+// Of the access point, seen from its clock: also if the last beacon was the one of the search. We join it once more without a
+// search, and the network counts as there all the time
+static void new_start(void) {
     uint8_t f[WMAC_MOST];
     for (int heard = 0; heard < 2; heard++) {
         go_to(UP);
         if (heard)
             give(f, make_beacon(f, 1001));
-        MUST(join_up());
+        uint32_t before = links;
         give(f, make_beacon(f, 999));
-        MUST(!join_up());
-        climb(UP);
+        go_on(UP);
+        MUST(links == before);
     }
 }
 
@@ -871,7 +899,8 @@ static void hear(uint8_t *f, const uint8_t *k) {
     bool hidden = f[1] & 0x40;
     uint8_t *p = f + HEAD + (hidden ? 8 : 0), answer[HEAD + 6];
     memset(answer, 0, sizeof answer);
-    if (f[0] == 0xc0 || f[0] == 0xa0) {
+    if (f[0] == 0x40) {  // who is there: the beacons answer that here
+    } else if (f[0] == 0xc0 || f[0] == 0xa0) {
         forget();
     } else if (f[0] == 0xb0) {
         forget();
@@ -879,8 +908,9 @@ static void hear(uint8_t *f, const uint8_t *k) {
         head(answer, 0xb0, me);
         answer[HEAD + 2] = 2;
         throw(answer, sizeof answer, OTHERS);
-    } else if (!point.known || (f[0] == 8 && !point.joined)) {
+    } else if (!point.known || ((f[0] & 0x0c) == 8 && !point.joined)) {
         throw_out();
+    } else if (f[0] == 0x48) {  // nothing in it
     } else if (f[0] == 0) {
         point.joined = true;
         head(answer, 0x10, me);

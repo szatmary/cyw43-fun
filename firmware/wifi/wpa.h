@@ -17,3 +17,4 @@ void wpa_install(void);
 void wpa_forget(void);  // the key of the network and those of the frames, of this set
 // All of the above is about one access point, and there are two sets of it (CCMP_SETS). Selects the one in use, also in ccmp.h
 void wpa_select(uint32_t set);
+void wpa_same_network(void);  // the set in use gets the key of the network from the other one

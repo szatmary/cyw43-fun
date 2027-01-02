@@ -47,7 +47,7 @@ def build(folder):
     subprocess.run(["cc", "-std=gnu11", "-g", "-O1", "-shared", "-fPIC", "-Wall", "-Werror", "-DCYW_NET_BARE=1", "-DWPA_OF_TEST",
                     "-DMAC_AES_OF_TEST", "-DTIP_ASKERS=2", "-I", folder, "-I", ROOT / "firmware/radio", "-I", ROOT / "firmware/wifi",
                     "-I", ROOT / "firmware/ip", ROOT / "tests/virtual/station.c", ROOT / "tests/tcpip/tip_endpoint.c",
-                    *(ROOT / f"firmware/wifi/{f}.c" for f in ("join", "parts", "wpa", "wpa_parts", "ccmp", "tkip")), *(ROOT / "firmware/ip").glob("*.c"),
+                    *(ROOT / f"firmware/wifi/{f}.c" for f in ("join", "roam", "parts", "wpa", "wpa_parts", "ccmp", "tkip")), *(ROOT / "firmware/ip").glob("*.c"),
                     "-o", library], check=True)
     return library
 

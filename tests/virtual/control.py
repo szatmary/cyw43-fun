@@ -6,6 +6,7 @@
     off, on                         the access point goes away without a word, and comes back
     signal dbm=-70                  how strong the boards hear the access point
     goodbye                         somebody else tells all boards that they are thrown out
+    fake on=1                       the access point is somebody else's: it says that it is there, and answers nothing more
     throw_out reason=2              all boards, with a message
     asleep                          the access point believes it of all boards, until the next frame from one
     rts us=300 more=0 hidden=0 stranger=0   for all boards, see ask() in radio.py

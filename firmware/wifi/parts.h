@@ -6,6 +6,7 @@
 enum { HEAD = 24, SNAP = 6, ETHERNET = 12 };  // bytes: the header of a frame, what comes before the type in it, and in Ethernet
 // The first byte of a frame
 enum { BEACON = 0x80, AUTH = 0xb0, ASK = 0x00, ASKED = 0x10, BYE = 0xa0, OUT = 0xc0, DATA = 0x08, EMPTY = 0x48 };
+enum { ASK_AGAIN = 0x20, ASKED_AGAIN = 0x30, WHO = 0x40, HERE = 0x50 };  // the same from another access point; who is there, and the answer
 enum { TO_NET = 1, FROM_NET = 2, MORE = 4, FOLLOWS = 0x20, HIDDEN = 0x40 };  // the second one. Also SLEEPS, see frame.h
 enum { NAME = 0, RATES = 1, CHANNEL = 3, RSN = 48, MORE_RATES = 50 };  // parts
 enum { AES = 4, TKIP = 2, GROUP_CIPHER = 7 };  // the last: where the part RSN has the cipher of the frames to everybody

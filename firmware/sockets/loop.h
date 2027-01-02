@@ -12,5 +12,6 @@ static inline void publish(void) {
 extern net_health_t health;
 
 int net_link(bool up);  // in net.c or tight.c: the network is there, or lost. Only from the main loop
+void net_moved(void);   // we reach it through another access point now. Our address stays if the router is still there
 bool key_round(void);  // key.c. True = has more to do: no sleep now
 uint32_t key_made(void);  // key.c. How many keys it has made

@@ -132,16 +132,19 @@ class Joining(Tests):
             t.assertEqual(s.joins, 1)
 
     async def test_goes_and_comes_back(t):
+        """The station joins the same access point once more, and its network was never lost"""
         async with world() as w:
             s, = w.stations
+            keys = w.point.count["pair keys"]
             w.point.switch_off()
             await asyncio.sleep(1)
             w.point.switch_on()
-            await s.until(lambda: s.joins == 2, 20)
+            await s.until(lambda: w.point.count["pair keys"] == keys + 1, 20)
             await t.exchange(w, s, 20000)
             w.point.throw_out(w.point.stations[s.address], 2)
-            await s.until(lambda: s.joins == 3, 20)
+            await s.until(lambda: w.point.count["pair keys"] == keys + 2, 20)
             await t.exchange(w, s, 20000)
+            t.assertEqual(s.joins, 1)
 
     async def test_keeps_packets_for_a_sleeping_station(t):
         """Until a frame of it says that it is awake"""
@@ -194,9 +197,10 @@ class Faults(Tests):
             w.point.authenticate = without_beacons
             await s.until(lambda: s.up, 20)
             w.point.authenticate = authenticate
+            keys = w.point.count["pair keys"]
             w.point.switch_off()
             w.point.switch_on()
-            await s.until(lambda: s.joins == 2, 8)
+            await s.until(lambda: w.point.count["pair keys"] == keys + 1, 8)
 
     async def test_message_4_of_new_keys_lost(t):
         """The access point repeats message 3 with the old key, as it does not know that the station has the new one"""

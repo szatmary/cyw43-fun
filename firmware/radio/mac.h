@@ -8,6 +8,7 @@
 extern wmac_count_t count;
 int start(const uint8_t address[6], int dbm);
 int tune(uint32_t channel);
+int visit(uint32_t channel, bool is_away);  // see wmac.c
 void slot(bool is_short);
 void join(const uint8_t address[6], uint32_t rates);
 // For the frames between the access point and us. number: 1 to 255, another one for every key; 0 = no key. While there is
@@ -23,6 +24,7 @@ void mac_poll(void);
 void mac_doze(uint32_t number, uint32_t interval);  // see doze_begin(); join() and tune() end it
 void mac_doze_group(bool more);  // see doze_group()
 doze_wish_t mac_doze_wish(void);
+bool mac_asleep(void);  // the access point has acknowledged that we sleep
 
 // The program has these two. They run where mac_poll() does
 wmac_frame_t *mac_place(void);    // for a frame, NULL = no room. wmac.c has one of them at most

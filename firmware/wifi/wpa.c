@@ -23,6 +23,10 @@ void wpa_pmk(const uint8_t key[32]) {
     memcpy(set->pmk, key, 32);
 }
 
+void wpa_same_network(void) {
+    memcpy(set->pmk, sets[set == sets].pmk, sizeof set->pmk);
+}
+
 bool wpa_ready(void) {
     return set->ready;
 }
