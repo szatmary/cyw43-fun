@@ -125,14 +125,22 @@ def timed(call, *arguments):
 
 def run(b, names, cases):
     failed = []
-    for name in names:
-        start = time.time()
-        print(f"---- {name}", flush=True)
+    try:
+        for name in names:
+            start = time.time()
+            print(f"---- {name}", flush=True)
+            try:
+                cases[name](b)
+                print(f"ok   {name}, {time.time() - start:.0f} s", flush=True)
+            except Exception:  # the others can still tell something
+                traceback.print_exc()
+                print(f"FAIL {name}", b.state(), flush=True)
+                failed.append(name)
+    finally:  # also when it is stopped: no board carries the pairings of a test into the next one
         try:
-            cases[name](b)
-            print(f"ok   {name}, {time.time() - start:.0f} s", flush=True)
-        except Exception:  # the others can still tell something
+            b.command("erase")
+            assert b.wait("erased") == "erased 0"
+        except Exception:
             traceback.print_exc()
-            print(f"FAIL {name}", b.state(), flush=True)
-            failed.append(name)
+            failed.append("the store of the board is not erased")
     sys.exit(f"failed: {failed}" if failed else 0)

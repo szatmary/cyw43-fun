@@ -58,8 +58,8 @@ to the build of `examples/`. Each Python file says at its top how to start it.
 |---|---|
 | `tests/mqtt.py` | MQTT of `pico/mqtt` with Mosquitto on the PC and `tests/net` on the board, `--tls` with TLS. Needs the programs of Mosquitto in `PATH`; without them it fails |
 | `tests/homekit_ble_board.py` | HomeKit over Bluetooth LE on a board, with a second one as the radio of the controller |
-| `tests/homekit_board.py` | HomeKit on a board, with `tests/homekit/board.c` on it and the PC as the controller |
-| `tests/store_board.py` | the store in the flash on a board, with `tests/store/board.c` on it: the Wi-Fi record is kept, the board restarts and joins with it, forgets it and restarts again |
+| `tests/homekit_board.py` | HomeKit on a board, with `tests/homekit/board.c` on it and the PC as the controller. At its end, also after a failure, the store in the flash is erased |
+| `tests/store_board.py` | the store in the flash on a board, with `tests/store/board.c` on it: the Wi-Fi record is kept, the board restarts and joins with it, forgets it and restarts again. The only test that puts the name and the password of the network into the flash of a board: it forgets the record first and last, also when it fails or is stopped, and then the board searches its whole flash for the password and the store for the name. It prints neither |
 | `tests/board.py` | board test through the monitor, about a minute |
 | `tests/air.py` | radio test with two boards running the monitor |
 | `tests/psm.py` | tests of the assembler and, with a board running the monitor, the PSM |
