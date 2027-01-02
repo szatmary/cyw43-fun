@@ -330,6 +330,11 @@ those, and whether reads of these registers from the Wi-Fi CPU are safe while th
 [registers.md](registers.md) say they can hang the bus while the block is off). Worth it only when a connection has to hold across a room
 during long transfers.
 
+**Further, a study: our own Bluetooth controller.** We run the vendor's controller on the Bluetooth CPU today, but our own code can run
+there too, and already has (`examples/ble_bare`, `examples/classic_bare` in the history drove the baseband directly with no vendor
+controller). Whether to take over that CPU, what it buys (one program that knows both radios' schedules could share the antenna far
+better than the rule above), what it costs, and a first experiment are in [own-bluetooth-controller.md](own-bluetooth-controller.md).
+
 ## The pool
 
 All that waits for something is in **one pool of blocks with 1600 bytes**: received packets and data to send, TCP and UDP.
