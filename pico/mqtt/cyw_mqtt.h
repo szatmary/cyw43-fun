@@ -15,8 +15,9 @@
 //
 // MQTT itself runs on the Pico, inside of the calls of this file and of cyw_net.h; any call that looks at a socket, or
 // waits, serves all connections. The pings of the keepalive come from the chip. So a program that makes no calls for
-// minutes stays connected, and what the broker sends waits. But messages that could not go to the chip at once wait too,
-// with QoS 1 from the ninth that is not acknowledged: mqtt_flush() waits until everything has arrived.
+// minutes stays connected, and what the broker sends waits. But with QoS 1 messages wait from the ninth that is not
+// acknowledged, and with cyw_nonblock() all that could not go to the chip at once: mqtt_flush() waits until everything has
+// arrived.
 //
 //   int fd = mqtt_open("192.168.1.10", 1883, NULL);
 //   mqtt_subscribe(fd, "lamp/set", 1);
@@ -51,12 +52,12 @@ int mqtt_open(const char *host, uint16_t port, const mqtt_options_t *options);
 // With cyw_nonblock() -1 and EINPROGRESS; call it again after POLLOUT or POLLHUP
 int mqtt_reconnect(int fd);
 
-// cyw_closesocket(fd) returns at once. The chip sends the rest and tells the broker goodbye, which then drops the will.
-// Only if there is more than it has room for, that goes on in later calls. Messages that were not received are lost, except with `persistent` and QoS 1
+// cyw_closesocket(fd) returns when the chip has the rest, with cyw_nonblock() at once, and then that goes on in later calls.
+// The chip sends it and tells the broker goodbye, which then drops the will. Messages that were not received are lost, except with `persistent` and QoS 1
 
 // ---- Messages -----------------------------------------------------------------------------------
 
-// Sends a message; waits for room in the send buffer. Returns 0.
+// Sends a message; waits for room in the send buffer, and until the chip has it. Returns 0.
 //   qos     0 = may get lost. 1 = it is kept until the broker has it, and it may arrive twice
 //   retain  the broker keeps it for those who subscribe later. 0 bytes = it forgets the old one
 // EMSGSIZE = topic and data together are over CYW_NET_TX_BYTES - 4, or the topic is over MQTT_TOPIC_MAX.

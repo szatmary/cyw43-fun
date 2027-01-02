@@ -41,7 +41,7 @@ examples, with `-DCYW_GUARD=1`. Each Python file says at its top how to start it
 | `tests/firmware.py` | starts of the Wi-Fi firmware and of two large programs, which the chip or the Pico unpacks: packed, damaged and with too little heap; with `tests/firmware` on the board |
 | `tests/beside.py` | test of the `WIFI` mode, with `tests/beside` on the board |
 | `tests/tls.py` | TLS for the sockets, with `tests/tls` on the board; the PC makes certificates, good and bad ones, and is the server |
-| `tests/net.py` | sockets, with `tests/net` on the board and the PC as the peer; `--native` checks the tests with the sockets of a Mac |
+| `tests/net.py` | sockets, with `tests/net` on the board and the PC as the peer; `--native` checks the tests with the sockets of a Mac. `http_crowd` allows no lost request: it fails on a board when the radio brings nothing for 1.5 s, as in 2 of 5 runs |
 | `tests/ap.py` | access point of `addons/ap` between two boards with `tests/net` |
 | `tests/rekey.py` | new WPA2 keys while connections are open, between two boards with `tests/net`, built with `-DCYW_NET_AP=ON -DCYW_NET_REKEY=ON` |
 | `tests/api`, `tests/host_log` | host–chip communication tests; `host_log` prints the result on USB |

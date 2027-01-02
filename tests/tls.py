@@ -487,6 +487,18 @@ class Test:
             t.b.do("close %d" % fd)
         print("    ", t.b.state())
 
+    def case_small(t):
+        """Many small records, in the last socket: nothing that was there before may hide a fault"""
+        others = []
+        while (fd := t.b.do("socket")) >= 0:
+            others.append(fd)
+        t.b.do("close %d" % others.pop())
+        fd = t.open()
+        r = t.b.do("small %d 50000" % fd)
+        ok("50 KB in small records", r == 0, "errno %d, %d ms" % (t.b.errno, t.b.us / 1000), *t.b.text)
+        for fd in [fd, *others]:
+            t.b.do("close %d" % fd)
+
     def case_slow(t):
         fd = t.open()
         ok("slow reader, 200 KB", t.b.do("give %d 200000 50" % fd) == 0, "errno %d, %d ms" % (t.b.errno, t.b.us / 1000))

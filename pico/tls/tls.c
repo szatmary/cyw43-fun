@@ -47,6 +47,7 @@ uint32_t net_tls_held(int fd) {
 uint32_t net_tls_read(int fd, void *to, uint32_t n, bool peek) {
     return 0;
 }
+void net_tls_forget(int fd) {}
 #else
 // ---- Text that may be forged --------------------------------------------------------------------
 // A record has up to 16 KB, and only its end tells if it is genuine. What the ring in the chip has no room for waits

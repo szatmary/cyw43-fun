@@ -45,9 +45,12 @@ static int find_free(void) {
     return -1;
 }
 
-bool tip_wants(tip_socket_t *listener) {
+uint32_t tip_wants(const tip_socket_t *listener) {
     (void)listener;
-    return find_free() >= 0;
+    uint32_t n = 0;
+    for (int i = 0; i < TIP_SOCKETS; i++)
+        n += tip.sockets[i].state == TIP_FREE;
+    return n;
 }
 
 tip_socket_t *tip_accepts(tip_socket_t *listener) {

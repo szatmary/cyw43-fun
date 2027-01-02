@@ -188,6 +188,19 @@ static int upload(int fd, uint32_t n) {
     return ask(fd, "take", n) || send_pattern(fd, n) || cyw_recv(fd, block, 1, 0) != 1 ? -1 : 0;
 }
 
+// As upload(), in records of 1 to 61 bytes
+static int small(int fd, uint32_t n) {
+    if (ask(fd, "take", n))
+        return -1;
+    for (uint32_t at = 0, k; at < n; at += k) {
+        k = MIN(n - at, 1 + at % 61);
+        pattern(block, at, k);
+        if (send_all(fd, block, k))
+            return -1;
+    }
+    return cyw_recv(fd, block, 1, 0) != 1 ? -1 : 0;
+}
+
 static int one(const char *name, const char *ip, uint32_t port) {
     int fd = begin(name, ip, port, true);
     if (fd < 0)
@@ -377,6 +390,8 @@ static int command(char *line) {
         return ask(v1, "give", v2) ? -1 : receive(v1, v2, v3);
     if (IS("take"))
         return upload(v1, v2);
+    if (IS("small"))
+        return small(v1, v2);
     if (IS("ask"))
         return ask(v1, a[2], v3);
     if (IS("recv"))

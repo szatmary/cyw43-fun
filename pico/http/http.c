@@ -33,6 +33,7 @@ typedef struct {
     bool over;             // the socket is of no use any more
     bool untold;           // the chip does not know of the last bytes in its ring yet
     bool sends;            // http_send() has more for it at once
+    bool crowded;          // of a listener: clients wait for a socket
     int error;             // errno of the socket
     char data[RING_BYTES];
 } conn_t;
@@ -204,6 +205,8 @@ int net_http_round(int first, int count, const net_status_t *s) {
         int fd = first + i, parent = (int)s[i].parent - 1;
         if (is_http(fd) && round_of(fd, &s[i]))
             return -1;
+        if (net_fds[fd].open && net_fds[fd].http == HTTP_LISTENS)
+            conns[fd].crowded = s[i].lost;
         if (!net_fds[fd].open && s[i].state != NET_FREE && parent >= 0 && net_fds[parent].open &&
             net_fds[parent].http == HTTP_LISTENS && adopt(fd, &s[i]))
             return -1;
@@ -501,6 +504,7 @@ int http_reply(int fd, int status, const char *type, int32_t length, const char 
         if (net_wait_more(&w, EAGAIN))
             return -1;
     }
+    c->http.crowded = c->listener && conns[c->listener - 1].crowded;
     if (http_conn_reply(&c->http, status, length, type_bytes, header_bytes))
         return net_fail(error_of(c) ? error_of(c) : EINVAL);
     transmit(fd, &s, type, type_bytes);

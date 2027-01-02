@@ -79,7 +79,7 @@ static void other_side(uint8_t *data, uint32_t bytes) {
 static void chip_works(void) {
     uint8_t wire[NET_TLS_RECORD];
     if (sealed != told)
-        sealed += tls_written(&chip, s);
+        sealed += tls_written(&chip, s, told - sealed);
     uint32_t n = least(s->ready - s->una, some(sizeof wire));
     tip_copy_out(s, 0, wire, n);
     tip_sent_bytes(s, n);
@@ -162,7 +162,21 @@ static void program(uint32_t most) {  // bytes of text at a time
     }
 }
 
+// The Pico says that it has written a record, but its length cannot be
+static void wrong_length(void) {
+    connected(false, 1);
+    uint32_t n, before = tls_head(&chip), around = before + NET_TLS_TAG;
+    uint8_t *length = tip_ahead(s, before - 2, &n);
+    must(n >= 2, "the length is in two places");
+    length[0] = 0xff;
+    must(!tls_written(&chip, s, around), "a record that is longer than all there is");
+    length[0] = length[1] = 0;
+    must(!tls_written(&chip, s, around - 1), "no room for the tag");
+    must(tls_written(&chip, s, around) == around, "an empty record");
+}
+
 int main(void) {
+    wrong_length();
     for (int gcm = 0; gcm <= 1; gcm++)
         for (uint32_t used = 1; used <= 40; used++) {
             srand(used);

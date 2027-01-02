@@ -46,9 +46,12 @@ static tip_socket_t *free_socket(void) {
     return NULL;
 }
 
-bool tip_wants(tip_socket_t *listener) {
+uint32_t tip_wants(const tip_socket_t *listener) {
     (void)listener;
-    return free_socket();
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < accept_limit; i++)
+        n += tip.sockets[i].state == TIP_FREE;
+    return n;
 }
 
 tip_socket_t *tip_accepts(tip_socket_t *listener) {

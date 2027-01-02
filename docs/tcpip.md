@@ -192,6 +192,31 @@ and one part of a block to send, two with TLS. Of the rest a socket may have thr
   segments in half for the whole connection. When everything is full the second one gets lost. These two are the only
   cases in which a promise may not be kept.
 
+## More clients than sockets
+
+A client whose handshake is complete believes that it is connected, and sends its request. If that found no socket it was dropped.
+TCP over there sent it again after growing pauses, and each time a newer client could have the free socket: one waited for 60 s
+without an answer while 101 that came after it got theirs (measured). So now
+
+- a request for a connection that will have to wait is answered with a **closed window**. The client keeps its data;
+- when its handshake is complete it stands in line (`tip_half_t.complete`, no socket, no packets), at most for 60 s;
+- a free socket goes to the **first in line**. The open window in the next ACK tells the client to begin. Nobody
+  acknowledges that, so it is told again after 200 ms, 400 ms and so on, 7 times at most, until the client sends its data;
+- with 32 clients in line the next one gets no answer, and asks again later and later: that one can still be forgotten;
+- the Pico reads in the status of the listener how many wait (`lost`), and a server can let others go earlier, as HTTP does.
+
+A connection that the program marked with `spare` goes for the next client 200 ms after its last data, or after 1.5 s if it has not sent
+anything yet. If the radio brings nothing for that long, a client that did ask loses its connection with a reset.
+
+`http_crowd` of `tests/net.py`, 20 clients with 8 requests each and our own firmware:
+
+| | answered | longest wait |
+|---|---|---|
+| before, on a board | 155 of 160 | 60 s |
+| now, on a virtual board, 3 runs | all | 3.0 s |
+| now, on a board, 3 of 5 runs | all | 3.9 s |
+| the other 2 runs | 156 and 159 of 160, the others were reset | 10.8 s |
+
 ## Sleeping
 
 Efficiency goes before the highest speed: fewer wake-ups, frames and bus transfers for the same data. None of this is
@@ -283,7 +308,7 @@ It follows RFC 9293 with 5681 and 6582 (congestion), 3042 and 5827 (few segments
 | One answer in 500 ms to segments that could be forged | RFC 5961 leaves the number open |
 | TIME-WAIT is 60 s, in a table of 12 places with 32 bytes. When it is full, the oldest goes | it holds no socket and no buffer. An old segment for such a connection is then answered with a reset |
 | The same table has connections after `close()` whose other side has not ended. Data for them gets a reset | nobody would read it |
-| 4 requests for connections are remembered. The next ones get SYN cookies (RFC 4987), valid for 16 to 32 s | a flood takes no memory. If our answer or the last ACK gets lost there is no second answer: a client that waits for the server to speak first can then believe that it is connected |
+| 32 requests for connections are remembered, 40 bytes each. The next ones get SYN cookies (RFC 4987), valid for 16 to 32 s, if there is a socket for them, else no answer | a flood takes no memory. If our answer or the last ACK gets lost there is no second answer: a client that waits for the server to speak first can then believe that it is connected |
 | For 32 s after the last cookie, unknown ACKs to a listening port get no reset | the first data segment can be lost, and the next one must not end the connection |
 | No path MTU discovery | segments have at most 1460 bytes, and routers may cut them: DF is not set |
 | The connections stay when the address goes away for a while, and end when another one comes | a short loss of Wi-Fi or DHCP should not end them |
@@ -366,6 +391,6 @@ These numbers compare the two; they do not tell what the radio and the bus allow
 1. `KEEP_FREE` in `pico/bus/cyw_wifi.c` leaves 56 KB of the heap to the firmware. Measured by others: 251 KB are free without
    a program, transfers take at most 7 to 9 KB, an open access point 6 to 9 KB. So perhaps 30 KB more could be used. That
    needs measurements with access point and stations, TLS, Bluetooth and long runs first.
-2. MQTT with `CYW_NET_TIGHT`, and TLS records of 16 KB with the vendor firmware.
+2. TLS records of 16 KB with the vendor firmware.
 3. IGMP, and multicast DNS above it.
 4. Take the place of lwIP in the normal build, once it has run long enough on boards against many other sides.

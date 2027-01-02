@@ -68,6 +68,9 @@ bytes for the choice of the interface. On the Pico, `socket.h` is the inside of 
 - **Idle connections** must not keep new clients away while the program is busy. The library marks those without a
   request with `spare`, and the chip gives up the oldest one when it needs its socket, if the Pico has read all that came
   on it. The library sees that the socket is free or has a new parent.
+- **More clients than sockets**, with `CYW_NET_TIGHT`: they wait in the chip in the order they came, see "More clients than sockets"
+  in [tcpip.md](tcpip.md). While somebody waits, replies say `Connection: close`, and a connection goes when 200 ms have passed
+  since its last answer.
 
 `tests/http_native.py` runs all of this on the PC with real connections.
 
@@ -93,6 +96,10 @@ bytes for the choice of the interface. On the Pico, `socket.h` is the inside of 
   is more than half full, the broker may have no room to answer. Then it is enough that its TCP acknowledges the ping.
 - `cyw_closesocket()` sends DISCONNECT right behind the messages and does not wait for their PUBACK, because nobody would
   send them again. The chip throws away what comes after that; a reset could destroy what is still on its way.
+- With `CYW_NET_TIGHT` the chip gives room in small parts, so a message can still be half on the Pico when `mqtt_publish()` has
+  put it into the ring. The call then only returns when the chip has all that may go out, and so does `cyw_closesocket()`: a
+  program that does something else for minutes must not leave half a packet, as no ping can follow that. A socket that does not
+  block goes on in later calls.
 
 `tests/mqtt_native.py` tests the engine and the calls on the PC, `tests/mqtt.py` the whole with Mosquitto and a board: refused users, QoS
 0 and 1, kept messages, the will, silence, lengths up to the limit, a broker that restarts, connections that break, and a

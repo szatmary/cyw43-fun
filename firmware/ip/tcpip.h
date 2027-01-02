@@ -38,7 +38,7 @@
 #define TIP_SENDING   16    // the most blocks and parts with data to send that one socket gets
 #endif
 #ifndef TIP_HALF_OPEN
-#define TIP_HALF_OPEN 4     // requests for connections that we remember. More of them get a cookie
+#define TIP_HALF_OPEN 32    // requests for connections that we remember, also while they wait for a socket
 #endif
 #ifndef TIP_WAITS
 #define TIP_WAITS     12    // connections that are over, see tip_wait_t
@@ -148,6 +148,7 @@ typedef struct {
     bool first_end : 1;    // we ended before they did: TIME-WAIT is ours
     bool lent : 1;         // somebody knows where the free rest of the blocks is, and will write there
     uint8_t dup_acks, tries;
+    uint8_t opens;         // so often it still hears that its window is open now, at ack_at
     // Sending. una <= nxt <= max; una <= ready
     uint32_t una, nxt, max;  // max: the end of everything that was ever sent
     uint32_t ready;          // the end of the data
@@ -183,12 +184,14 @@ typedef struct {
 #endif
 } tip_socket_t;
 
-typedef struct {  // a request for a connection that got our answer, but not theirs yet. No socket until then
+typedef struct {  // a request for a connection, until it gets a socket
     tip_ends_t ends;      // to_port 0 = free
     uint8_t mac[6];
     uint8_t tries;
-    uint16_t mss;
-    uint32_t iss, irs, at;
+    bool complete;        // we have their answer to ours: it only waits for a socket, with a closed window
+    uint16_t mss, window;  // theirs
+    uint32_t iss, irs;
+    uint32_t at;          // our last answer, or since when it is complete
 } tip_half_t;
 
 typedef struct {  // what is left of a connection that is over: FIN-WAIT-2 after tip_close(), and TIME-WAIT
@@ -332,9 +335,10 @@ uint32_t tip_lock(void);                  // no interrupt may call tip_block_tak
 void tip_unlock(uint32_t was);
 uint32_t net_random(void);
 uint32_t net_hash(const uint32_t x[4]);   // with a secret, that nobody else can calculate. For RFC 6528
-// A socket for a new connection to this listener, or NULL. tip_wants() says before if there would be one
+// A socket for a new connection to this listener, or NULL. tip_wants() says before how many it would get
 tip_socket_t *tip_accepts(tip_socket_t *listener);
-bool tip_wants(tip_socket_t *listener);
+uint32_t tip_wants(const tip_socket_t *listener);
+uint32_t tip_waiting(const tip_socket_t *listener);  // so many clients wait for a socket, in the order they came
 // A datagram before the sockets get it. True = it was for a protocol in the chip
 bool tip_datagram(const tip_ends_t *e, const uint8_t *data, uint32_t bytes);
 

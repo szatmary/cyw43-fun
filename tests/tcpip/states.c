@@ -377,19 +377,89 @@ static void half_open(void) {
     pass(60000);
     SAME(segments(), 5);
     SAME(tip.half[0].ends.to_port, 0);
-    listen_();  // no socket: no answer, and he asks again
-    accept_limit = 0;
+    listen_();
     send_segment(in(HIS, 0, S, 0));
-    GIVES_NOTHING();
-    accept_limit = TIP_SOCKETS;
-    send_segment(in(HIS, 0, S, 0));
-    GIVES(S | A, isn, HIS + 1, 0);
+    SAME(segment(-1).window, 2 * TIP_MSS);
+    forget_sent();
     accept_limit = 0;  // now somebody else has the last socket
     send_segment(in(HIS + 1, isn + 1, A, 10));
+    SAME(segment(-1).window, 0);
+    GIVES(A, isn + 1, HIS + 1, 0);
+    send_segment(in(HIS + 1, isn + 1, A, 0));
     GIVES_NOTHING();
-    accept_limit = 1;
+    accept_limit = TIP_SOCKETS;
+    rounds();
+    SAME(one->state, TIP_OPEN);
+    MUST(segment(-1).window >= 2 * TIP_MSS);
+    GIVES(A, isn + 1, HIS + 1, 0);
     send_segment(in(HIS + 1, isn + 1, A, 10));
     SAME(take_all(one, HIS + 1), 10);
+}
+
+static void line_step(uint16_t port, uint32_t flags, uint32_t ack, uint32_t bytes) {
+    seg_t g = in(HIS + !(flags & S), ack, flags, bytes);
+    g.from_port = port;
+    send_segment(g);
+}
+
+// More clients than sockets: each gets one in the order they came, and nobody asks in vain
+static uint32_t segments_to(uint16_t port) {
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < segments(); i++)
+        n += segment(i).to_port == port;
+    return n;
+}
+static void line(void) {
+    tip_socket_t *l = listen_();
+    uint32_t iss[TIP_HALF_OPEN];
+    accept_limit = 0;
+    for (uint32_t i = 0; i < TIP_HALF_OPEN; i++) {
+        line_step(5000 + i, S, 0, 0);
+        SAME(segment(-1).flags, S | A);
+        SAME(segment(-1).window, 0);
+        iss[i] = segment(-1).seq;
+        line_step(5000 + i, A, iss[i] + 1, 0);
+        pass(1);
+    }
+    SAME(tip_waiting(l), TIP_HALF_OPEN);
+    forget_sent();
+    line_step(6000, S, 0, 0);  // the line is full
+    GIVES_NOTHING();
+    line_step(5001, A, iss[1] + 1, 1);  // he asks if the window is open
+    SAME(segment(-1).window, 0);
+    line_step(5000, R, 0, 0);  // and the first one gives up
+    SAME(tip_waiting(l), TIP_HALF_OPEN - 1);
+    pass(10000);
+    for (uint32_t i = 1; i < 4; i++) {
+        accept_limit = 1;
+        forget_sent();
+        rounds();
+        SAME(one->state, TIP_OPEN);
+        SAME(one->ends.to_port, 5000 + i);
+        SAME(segment(-1).to_port, 5000 + i);
+        MUST(segment(-1).window >= 2 * TIP_MSS);
+        forget_sent();
+        pass(1500);  // he does not hear it
+        SAME(segments_to(5000 + i), 3);
+        line_step(5000 + i, A, iss[i] + 1, 20);
+        forget_sent();
+        pass(5000);
+        MUST(segments_to(5000 + i) <= 1);
+        SAME(take_all(one, HIS + 1), 20);
+        line_step(7000 + i, S, 0, 0);  // who comes now has to wait behind the others
+        SAME(segment(-1).window, 0);
+        accept_limit = 0;
+        tip_forget(one);
+    }
+    forget_sent();
+    pass(31500);  // too long: a reset for those of the beginning
+    uint32_t resets = 0;
+    for (uint32_t i = 0; i < segments(); i++)
+        resets += !!(segment(i).flags & R);
+    SAME(resets, TIP_HALF_OPEN - 4);
+    SAME(tip_waiting(l), 0);
+    line_step(5005, A, iss[5] + 1, 10);
+    SAME(segment(-1).flags & R, R);
 }
 
 static void flood(void) {  // requests from everywhere, and one that is real
@@ -434,7 +504,8 @@ static void flood(void) {  // requests from everywhere, and one that is real
     g.from_port = 4001;
     for (uint32_t i = 0; i < 2; i++) {  // a cookie is not valid for ever
         forget_sent();
-        memset(tip.half, 0xff, sizeof tip.half);
+        for (uint32_t k = 0; k < TIP_HALF_OPEN; k++)
+            tip.half[k].ends.to_port = 1;
         send_segment(g);
         memset(tip.half, 0, sizeof tip.half);
         uint32_t iss = segment(-1).seq;
@@ -1385,7 +1456,7 @@ static const struct {
     const char *name;
     void (*run)(void);
 } tests[] = {{"handshakes", handshakes}, {"requests", requests}, {"both_at_once", both_at_once}, {"ends", ends},
-             {"all_segments", all_segments}, {"no_connection", no_connection}, {"half_open", half_open}, {"flood", flood},
+             {"all_segments", all_segments}, {"no_connection", no_connection}, {"half_open", half_open}, {"line", line}, {"flood", flood},
              {"waits", waits}, {"aborts", aborts}, {"round_trip", round_trip}, {"order", order}, {"small_ones", small_ones}, {"gap_makes_room", gap_makes_room},
              {"acks", acks}, {"old_numbers", old_numbers}, {"blind", blind}, {"urgent", urgent}, {"window", window}, {"their_window", their_window_},
              {"nagle", nagle}, {"lost", lost}, {"keepalive", keepalive}, {"no_memory", no_memory}, {"share", share}, {"fair", fair}, {"lent_blocks", lent_blocks},
