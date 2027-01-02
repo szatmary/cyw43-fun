@@ -9,12 +9,12 @@ from network import MASK, ROUTER, number
 from radio import AGAIN, ANSWER, BUFFER, FRAME, HEADER, MAGIC, TUNE
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-TRIES, OPEN_FROM, AROUND = 8, 80, 10  # of wmac.c. The MAC opens frames from so many bytes on, with 10 that are not in them here
+TRIES, ROOM, AROUND = 8, 512, 10  # of wmac.c. The MAC opens frames of more than ROOM bytes, with 10 that are not in them here
 
 
 class Python(ctypes.Structure):
     _fields_ = [("us", CFUNCTYPE(c_uint32)), ("tune", CFUNCTYPE(None, c_uint32)), ("send", CFUNCTYPE(None, c_void_p, c_uint32)),
-                ("key", CFUNCTYPE(None, c_void_p, c_uint32)), ("link", CFUNCTYPE(None, c_bool)),
+                ("key", CFUNCTYPE(None, c_uint32, c_void_p, c_uint32)), ("key_to_send", CFUNCTYPE(None, c_uint32)), ("link", CFUNCTYPE(None, c_bool)),
                 ("packet", CFUNCTYPE(None, c_void_p, c_uint32)),
                 ("hmac", CFUNCTYPE(None, c_void_p, c_uint32, c_void_p, c_uint32, c_void_p)),
                 ("aes", CFUNCTYPE(None, c_void_p, c_void_p, c_bool))]
@@ -56,7 +56,7 @@ class Station:
     def __init__(s, loop, folder, library, index, name, password):
         s.loop, s.address, s.ip = loop, bytes([2, 0x11, 0x22, 0x33, 0x44, index]), "192.0.2.%d" % (100 + index)
         s.up, s.joins, s.channel, s.number, s.frames, s.waits = False, 0, 0, 0, collections.deque(), None
-        s.key = s.sequence = None
+        s.keys, s.opens, s.seals, s.sequence = [(bytes(16), 0)] * 2, 0, 0, None  # the second key: the one before, see mac.h
         s.count = collections.Counter()
         own = shutil.copy(library, os.path.join(folder, "station%d.so" % index))  # the same file would be loaded only once
         s.c = ctypes.CDLL(own)
@@ -104,12 +104,16 @@ class Station:
         f = string_at(at, n)
         if f[1] & HIDDEN:  # the MAC encrypts, with the number that is there
             h = f[HEAD:HEAD + NUMBER]
-            f = ccmp_seal(s.key[0], f[:HEAD], int.from_bytes(h[:2] + h[4:], "little"), f[HEAD + NUMBER:-8])
+            f = ccmp_seal(s.keys[s.seals][0], f[:HEAD], int.from_bytes(h[:2] + h[4:], "little"), f[HEAD + NUMBER:-8])
         s.frames.append([f, 0])
         s.next()
 
-    def c_key(s, at, number):
-        s.key = string_at(at, 16), number
+    def c_key(s, which, at, number):
+        s.keys[which] = string_at(at, 16), number
+        s.opens = 0
+
+    def c_key_to_send(s, which):
+        s.seals = which
 
     def c_link(s, up):
         s.up = up
@@ -159,7 +163,7 @@ class Station:
                 s.next()
             elif kind == FRAME and (f[4] & 1 or f[4:10] == s.address):
                 again = f[1] & AGAIN and f[22:24] == s.sequence
-                opened = s.open(f) if f[1] & HIDDEN and not f[4] & 1 and len(f) + AROUND >= OPEN_FROM else (f, 0)
+                opened = s.open(f) if f[1] & HIDDEN and not f[4] & 1 and len(f) + AROUND > ROOM else (f, 0)
                 if not f[4] & 1:
                     s.message(ANSWER, number=number, acknowledged=opened is not None)
                     if opened:
@@ -170,9 +174,11 @@ class Station:
 
     def open(s, f):
         """As the MAC does. None = the proof is wrong, then it does not acknowledge"""
+        key, number = s.keys[s.opens]
         try:
-            return f[:HEAD + NUMBER] + ccmp_open(s.key[0], f) + bytes(8), s.key[1]
+            return f[:HEAD + NUMBER] + ccmp_open(key, f) + bytes(8), number
         except Wrong:
+            s.opens ^= bool(s.keys[1][1])
             s.count["wrong"] += 1
             return None
 

@@ -32,6 +32,7 @@
 
 enum { AIR_MAGIC = 0x31524941 };  // "AIR1". Another format gets another number
 enum { AIR_TUNE = 1, AIR_FRAME = 2, AIR_ANSWER = 3 };
+enum { AIR_CUT_OFF = 1, AIR_DAMAGED = 2, AIR_NO_DMA = 3 };  // the signal ends in the middle; a bit is wrong; the DMA does not bring it
 enum { AIR_MOST = 1552, AIR_BUFFER = 1024 * 1024 };
 
 typedef struct {
@@ -44,7 +45,7 @@ typedef struct {
     uint32_t number;       // AIR_FRAME: of the sender, counts up. AIR_ANSWER: that of the frame
     uint16_t bytes;        // AIR_FRAME: of data, else 0
     uint8_t acknowledged;  // AIR_ANSWER
-    uint8_t unused;        // 0
+    uint8_t fault;         // AIR_FRAME to a board: what goes wrong in its receiver, AIR_CUT_OFF ... Else 0
     uint8_t address[6];    // of the sender
     uint8_t data[AIR_MOST];
 } air_t;

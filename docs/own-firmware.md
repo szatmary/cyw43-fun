@@ -77,8 +77,8 @@ for the last 20 us it stays. So the main loop goes on while a frame is on air, a
 
 **What needs its checksum from the CPU is answered about 5 us late** (measured). The MAC gives the last 40 or so bytes of a frame at
 24 Mb/s only in the 10 us after the signal has gone. Then the CPU knows the checksum 12 us after the end, but the transmitter must be told
-within 7. So 4 to 17 % of these answers never got on air, as somebody else had begun. Encrypted frames for us do not wait for it: the MAC has
-checked their proof in time. What is left are RTS and the frames of joining.
+within 7. So 4 to 17 % of these answers never got on air, as somebody else had begun. Encrypted frames over 512 bytes do not wait for it: the MAC has
+checked their proof in time.
 
 They exchange only addresses of blocks in a queue, and counters with one writer each.
 
@@ -87,10 +87,10 @@ They exchange only addresses of blocks in a queue, and counters with one writer 
 1. The interrupt sees a frame and reads its first 24 bytes. Is it for somebody else, or is there no block? Then it does not care for it.
 2. It loads the acknowledgement into the transmitter. The answer to RTS is CTS: an access point on a full channel asks with RTS
    before it sends.
-3. **Encrypted and for us:** the block goes into the descriptor of the DMA. The MAC decrypts the frame on its way, and the DMA writes
+3. **Encrypted, for us and more than 512 bytes:** the block goes into the descriptor of the DMA. The MAC decrypts the frame on its way, and the DMA writes
    it into the block. The MAC tells if it is genuine, and only then the acknowledgement goes out.
-   **All others:** the CPU reads the frame word by word and checks it. Frames to everybody are decrypted by the main loop. If they are longer
-   than 512 bytes, the DMA brings them too.
+   **All others:** the CPU reads the frame word by word and checks it, and the main loop decrypts it. Frames to everybody that are longer
+   than 512 bytes come by the DMA too.
 4. The address of the block goes into the queue. The interrupt is done with it.
 5. The main loop checks the number of the packet (none may come twice), turns the Wi-Fi header into an Ethernet header in place, and
    calls `tip_input()`.
@@ -166,8 +166,8 @@ The other way there is no signal: the interrupt each 10 us wakes the chip, and i
 
 | | by | |
 |---|---|---|
-| Wi-Fi, all that is sent, and received frames for us | MAC | no time of the CPU. Of 1513 frames up to 512 bytes, most of them TCP acknowledgements, it opened 1511 |
-| Wi-Fi, frames to everybody | CPU, AES of the ROM | 171 us for 88 bytes: 124 for ten blocks of AES, 18 for the bytes, and about 29 for the looks in between (measured) |
+| Wi-Fi, all that is sent, and received frames for us over 512 bytes | MAC | no time of the CPU |
+| Wi-Fi, short received frames and those to everybody | CPU, AES of the ROM | 171 us for 88 bytes: 124 for ten blocks of AES, 18 for the bytes, and about 29 for the looks in between (measured) |
 | Wi-Fi, frames to everybody in mixed WPA/WPA2 networks | CPU, TKIP | only for reading |
 | keys of the network | CPU, SHA-1 and AES of the ROM | joining, and new group keys |
 | TLS | CPU | the AES of the MAC only works on frames |
@@ -212,7 +212,7 @@ firmware.
 | radio | start, channel, receive, send at 1, 6, 24 Mb/s | board |
 | | time that we reserve, and the rate of our answers | board: as the standard says, before it was 314 us for each frame instead of 44. Fewer repeats are not proved: 937 transmissions for 1 MB before, 917 now, which is within the scatter |
 | | answer to RTS | board: 400 of 400 datagrams on a full channel, 46 of 200 before |
-| | AES of the MAC for short frames | board: with it 2, 0, 1 and 0 frames for each MB sent came twice, before 22, 27, 77 and 41. Likely because our answers are now in time |
+| | AES of the MAC for short frames | taken out again. With it 2, 0, 1 and 0 frames for each MB sent came twice, without it 22, 27, 77 and 41. But links went deaf after some MB: each packet for us was acknowledged and then dropped as an old one. Why is open |
 | | queue for sending | board. No gain in speed proved |
 | | DMA straight into the block | board: 1 MB and UDP in both directions at home, no frame missing |
 | | choice of the rate | tried, no gain, not built in: 24 Mb/s stays, see [the numbers](net-without-firmware.md#a-choice-of-the-rate-that-was-not-worth-it) |
@@ -220,8 +220,10 @@ firmware.
 | | temperature, power saving | missing |
 | joining | WPA2, mixed WPA/WPA2, in the chip, coming back | board: after 2 and 12 s without the access point, and the Pico did nothing |
 | | new keys for the frames to everybody, and for ours | board: 44 and 27 new keys, one each second, all answered |
-| | | open, PC (`tests/virtual_native.py`, `Faults`): if the access point misses the last of the four messages and repeats the third without encryption, as usual, we ignore it, and are thrown out after some seconds |
-| | | open, PC (there, too): an access point that starts again before we have heard a beacon after joining is not noticed |
+| | the last of the four messages got lost | PC (`tests/virtual_native.py`): the access point has no keys then, and repeats the third without encryption. We answer it the same way, and install nothing again. Only until the first frame with the new key |
+| | an access point that starts again | PC (there, too): its clock goes back, also if the last beacon was the one of the search |
+| | new keys for ours, and the last message got lost | PC (there, too), not yet on a board: the access point repeats the third with the old key. That one stays until the first frame with the new one, and the answer goes with it: 1 s without traffic, 6 s before. While there are two, the MAC takes the other one after each frame that does not open, as that comes again, and the CPU tries both for the frames that it opens |
+| | a network that is silent | PC (there, too): we leave after 5 s without a beacon and without a good packet. Before, beacons alone counted: if they did not come, all stood still for 4 to 8 s, and up to 10 s for TCP |
 | main loop | a round should be short | board: at most 2 to 6 ms in all runs without TLS, up to 190 ms before. The CPU had waited in the interrupt for each frame. With TLS only measured without this change: up to 270 ms in 12 transfers and handshakes. The two over 100 ms, 205 and 270 ms, were spent in `link_round()`, which goes on until no received frame is left, and not in TLS. A handshake alone makes rounds of up to 71 ms |
 | | WPA3, open networks, roaming | missing |
 | pool | received packets and data to send | board: all blocks came back. Never without a free one |

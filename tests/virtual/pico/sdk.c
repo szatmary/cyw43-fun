@@ -95,7 +95,7 @@ static bool call_timer(void *t) {
 }
 
 bool add_repeating_timer_ms(int32_t ms, bool (*call)(repeating_timer_t *), void *user_data, repeating_timer_t *t) {
-    *t = (repeating_timer_t){{.every_us = abs(ms) * 1000ull, .call = call_timer, .argument = t}, user_data, call};
+    *t = (repeating_timer_t){{.every = abs(ms) * 1000000ull, .call = call_timer, .argument = t}, user_data, call};
     vb_pico_timer(&t->timer);
     return true;
 }
@@ -128,7 +128,8 @@ rosc_t *sdk_rosc(void) {
 }
 
 void pico_get_unique_board_id(pico_unique_board_id_t *to) {
-    *to = (pico_unique_board_id_t){{0, 0, 2, 'b', 'o', 'a', 'r', vb_number()}};
+    *to = (pico_unique_board_id_t){0};
+    memcpy(to->id + 2, vb_address(), 6);
 }
 
 void reset_usb_boot(uint32_t pins, uint32_t off) {

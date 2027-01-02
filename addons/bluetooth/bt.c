@@ -66,7 +66,7 @@ int cyw_bt_start(const cyw_bt_config_t *config) {
                         .need_passkey = config->need_passkey, .classic = config->classic};
     if (started)
         return CYW_OK;
-    if (strlen(config->name) > 29 || config->io > CYW_BT_KEYBOARD || (config->classic && !CYW_BT_CLASSIC) ||
+    if (strlen(config->name) > BT_NAME_MAX || config->io > CYW_BT_KEYBOARD || (config->classic && !CYW_BT_CLASSIC) ||
         (config->need_passkey && !CYW_BT_BONDING))
         return CYW_E_RANGE;
     strcpy(setup.name, config->name);

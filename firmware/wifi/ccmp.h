@@ -1,6 +1,7 @@
 // The encryption of the frames of WPA2: the keys, the numbers of the frames, and what the MAC does not do: it opens
 // only long ones. Frames to everybody may come with TKIP instead, see tkip.h.
 #pragma once
+#include <stdbool.h>
 #include <stdint.h>
 
 enum { CCMP_HEAD = 8, CCMP_PROOF = 8 };      // bytes a frame gets before and after its content
@@ -8,7 +9,8 @@ enum { CCMP_PAIR, CCMP_GROUP, CCMP_KEYS = CCMP_GROUP + 4 };  // the keys: with t
 extern uint32_t ccmp_wrong, ccmp_old;        // frames thrown away: wrong proof, a number that was there
 
 void ccmp_forget(void);  // all keys
-// bytes: 16 = AES, 32 = TKIP, not for CCMP_PAIR. last: number of the last frame that used the key
+// bytes: 16 = AES, 32 = TKIP, not for CCMP_PAIR. last: number of the last frame that used the key. The one of CCMP_PAIR
+// from before still opens frames, until the first comes with the new one
 void ccmp_key(uint32_t which, const uint8_t *key, uint32_t bytes, uint64_t last);
 // f: a frame with 24 bytes of header, room for CCMP_HEAD and n bytes of content. Makes it ready for
 // the chip, which encrypts it, and returns all its bytes
@@ -16,3 +18,7 @@ uint32_t ccmp_seal(uint8_t *f, uint32_t n);
 // opened: the MAC did it with the key of this number, and the number of the frame is left to look at; 0 = it did not.
 // Returns the bytes of the content, which begins at f + 24 + CCMP_HEAD, or -1
 int ccmp_open(uint8_t *f, uint32_t bytes, uint32_t opened);
+bool ccmp_heard(void);  // the access point has used a key of CCMP_PAIR
+// true: ccmp_seal() takes the key that has opened the last frame for us, which may be the one before the newest. The access
+// point has no other if it did not get our last message about keys. false: the newest again
+void ccmp_answer(bool on);
