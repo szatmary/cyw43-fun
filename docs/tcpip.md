@@ -311,7 +311,7 @@ It follows RFC 9293 with 5681 and 6582 (congestion), 3042 and 5827 (few segments
 | TIME-WAIT is 60 s, in a table of 12 places with 32 bytes. When it is full, the oldest goes | it holds no socket and no buffer. An old segment for such a connection is then answered with a reset |
 | The same table has connections after `close()` whose other side has not ended. Data for them gets a reset | nobody would read it |
 | 32 requests for connections are remembered, 40 bytes each. The next ones get SYN cookies (RFC 4987), valid for 16 to 32 s, if there is a socket for them, else no answer | a flood takes no memory. If our answer or the last ACK gets lost there is no second answer: a client that waits for the server to speak first can then believe that it is connected |
-| For 32 s after the last cookie, unknown ACKs to a listening port get no reset | the first data segment can be lost, and the next one must not end the connection |
+| For 32 s after the last cookie, unknown ACKs to a listening port get no reset, only those with a cookie that is too old | the first data segment can be lost, and the next one must not end the connection |
 | No path MTU discovery | segments have at most 1460 bytes, and routers may cut them: DF is not set |
 | The connections stay when the address goes away for a while, and end when another one comes | a short loss of Wi-Fi or DHCP should not end them |
 

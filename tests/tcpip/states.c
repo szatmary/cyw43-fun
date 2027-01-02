@@ -502,18 +502,25 @@ static void flood(void) {  // requests from everywhere, and one that is real
     GIVES(R, 7, 0, 0);
     g = in(HIS, 0, S, 0);
     g.from_port = 4001;
-    for (uint32_t i = 0; i < 2; i++) {  // a cookie is not valid for ever
+    for (uint32_t i = 0; i < 3; i++) {  // a cookie is not valid for ever, and who comes too late has to know it
         forget_sent();
         for (uint32_t k = 0; k < TIP_HALF_OPEN; k++)
             tip.half[k].ends.to_port = 1;
         send_segment(g);
         memset(tip.half, 0, sizeof tip.half);
         uint32_t iss = segment(-1).seq;
-        pass(i ? 16000 : 33000);
+        pass(i == 1 ? 16000 : 33000);
+        tip.cookies = true;  // others got one meanwhile
+        tip.cookie_at = tip.now;
+        forget_sent();
         seg_t last = in(HIS + 1, iss + 1, A, 0);
         last.from_port = 4001;
         send_segment(last);
-        SAME(tip.sockets[1].state, i ? TIP_OPEN : TIP_FREE);
+        SAME(tip.sockets[1].state, i == 1 ? TIP_OPEN : TIP_FREE);
+        if (i != 1)
+            GIVES(R, iss + 1, 0, 0);
+        else
+            tip_abort(&tip.sockets[1]);
     }
 }
 

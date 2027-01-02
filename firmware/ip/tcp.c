@@ -25,6 +25,7 @@ enum {
     OPEN_MS = 200,           // then it hears again that it has one, after 400 ms once more ...
     OPEN_TRIES = 7,
     COOKIE_MS = 16000,       // they are valid for one to two times as long
+    COOKIE_KNOWN = 8,        // and known as ours, but too old, for so many times
     WAIT_MS = 60000,         // TIME-WAIT, and how long their FIN may take after tip_close()
     FIRST_WINDOW = 2 * TIP_MSS,  // with less the other side cuts its segments in half, and that for as long as it lasts
     MSS_DEFAULT = 536,
@@ -669,9 +670,11 @@ static void answer_cookie(const tip_ends_t *e, const uint8_t *mac, uint32_t irs,
     }
 }
 
-static bool is_cookie(const tip_ends_t *e, uint32_t irs, uint32_t number) {
-    uint32_t period = tip.now / COOKIE_MS;
-    return cookie(e, irs, period) == (number & ~3u) || cookie(e, irs, period - 1) == (number & ~3u);
+static uint32_t cookie_age(const tip_ends_t *e, uint32_t irs, uint32_t number) {  // COOKIE_KNOWN = it is none of ours
+    uint32_t period = tip.now / COOKIE_MS, age = 0;
+    while (age < COOKIE_KNOWN && cookie(e, irs, period - age) != (number & ~3u))
+        age++;
+    return age;
 }
 
 static void request_in(const tip_ends_t *e, const tcp_t *h, uint32_t header_bytes, uint32_t length,
@@ -776,7 +779,8 @@ static tip_socket_t *half_in(const tip_ends_t *e, const tcp_t *h, uint32_t lengt
     }
     if (tip.cookies && h->flags & ACK && listener_of(e)) {
         // Only the first segment fits to it. It can get lost, so there is no reset for a later one, and it comes again
-        if (is_cookie(e, seq - 1, iss) && !(h->flags & (RST | SYN))) {
+        uint32_t age = h->flags & (RST | SYN) ? COOKIE_KNOWN : cookie_age(e, seq - 1, iss);
+        if (age < 2) {
             tip_half_t *p = place_to_wait();
             if (!p)
                 return NULL;  // it sends its data again
@@ -784,7 +788,8 @@ static tip_socket_t *half_in(const tip_ends_t *e, const tcp_t *h, uint32_t lengt
             memcpy(p->mac, mac, 6);
             return completes(p, h, length);
         }
-        return NULL;
+        if (age == COOKIE_KNOWN)
+            return NULL;
     }
     answer_reset(e, mac, h, length);
     return NULL;
