@@ -62,7 +62,7 @@ Hold BOOTSEL while plugging the board in, then copy `build/web_server/web_server
 | [`espnow`](examples/espnow) | ESP-NOW with the vendor firmware, also while connected to a network | nothing of this library |
 
 `web_server` and `tls` also build with our own firmware (`-DCYW_NET_BARE=ON`, and `-DCYW_NET_TIGHT=ON` for our TCP/IP). `wifi_setup` needs the
-vendor firmware, as it looks for networks while it has one of its own, and is left out. `espnow` is a program for the vendor firmware in any case.
+vendor firmware, as it looks for networks while it has one of its own, and is left out. `espnow` is a program for the vendor firmware in any case; with our own firmware ESP-NOW is the option `-DCYW_NET_ESPNOW=ON` of the sockets.
 
 ## Where things are
 

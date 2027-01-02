@@ -16,12 +16,16 @@ enum { PACKETS = 8 };
 #if CYW_NET_AP
 #include "ap.h"
 #endif
+#if CYW_NET_ESPNOW
+#include "../../addons/espnow/chip/espnow_link.h"
+#endif
 #include "ccmp.h"
 #include "join.h"
 #include "link.h"
 #include "mac.h"
 #include "parts.h"
 #include "radio.h"
+#include "vendor_tables.h"
 #include "wipe.h"
 #include "wpa.h"
 #include "wpa_parts.h"
@@ -136,10 +140,14 @@ void radio_join(const uint8_t address[6], uint32_t rates) {
     give_radio();
 }
 
+static void number(uint8_t *f) {
+    static uint16_t last;
+    last += 16;
+    memcpy(f + 22, &last, 2);
+}
+
 bool radio_send(uint8_t *f, uint32_t bytes, bool fast) {  // false = the queue is full
-    static uint16_t number;
-    number += 16;
-    memcpy(f + 22, &number, 2);
+    number(f);
     return mac_send(f, bytes, fast);
 }
 
@@ -253,7 +261,76 @@ void join_link(bool up) {
         joined.error = e;
 }
 
+static bool serves(void) {
+#if CYW_NET_AP
+    return ap_on();
+#else
+    return false;
+#endif
+}
+
+// ---- For ESP-NOW: frames between stations, with no access point between them ------------------------
+
+static bool answer_waits;  // link_awake()
+static uint32_t own_channel;  // where ESP-NOW listens while no network is wanted. 0 = it is off
+
+static void stay_awake(void) {  // a station that sleeps between the beacons does not hear the others
+    join_awake(answer_waits || own_channel);
+}
+
+#if CYW_NET_ESPNOW
+static bool alone;  // it listens there now
+
+static void keep_alone(void) {
+    bool is = own_channel && !join_wanted() && !serves();
+    if (is && !alone) {
+        mac_rest(false);
+        radio_tune(own_channel);
+        radio_join(me, 0);  // nobody sends from our own address, so no access point is heard: only the frames of mac_strangers()
+    }
+    alone = is;
+}
+
+bool link_direct(uint32_t channel) {
+    if (channel > CYW_CHANNEL_LAST || (channel && channel < CYW_CHANNEL_FIRST))
+        return false;
+    if (!channel)
+        channel = own_channel ? own_channel : CYW_CHANNEL_FIRST;
+    if (channel != own_channel)
+        alone = false;  // so keep_alone() goes there
+    own_channel = channel;
+    mac_strangers(true);
+    stay_awake();
+    return true;
+}
+
+uint32_t link_channel(void) {
+#if CYW_NET_AP
+    if (ap_on())
+        return ap_channel();
+#endif
+    return join_wanted() ? join_up() ? join_channel : 0 : own_channel;
+}
+
+bool link_direct_send(uint8_t *f, uint32_t bytes) {
+    if (!link_channel())
+        return false;
+    memcpy(f + 10, me, 6);
+    number(f);
+    return mac_send_watched(f, bytes, false);
+}
+
+link_sent_t link_direct_sent(void) {
+    mac_fate_t fate = mac_fate();
+    return fate == MAC_ON_ITS_WAY ? LINK_ON_ITS_WAY : fate == MAC_ARRIVED ? LINK_ARRIVED : LINK_LOST;
+}
+#endif
+
 static bool got_frame(wmac_frame_t *m) {
+#if CYW_NET_ESPNOW
+    if (espnow_frame(m))
+        return false;
+#endif
 #if CYW_NET_AP
     if (ap_on())
         return ap_frame(m);
@@ -271,6 +348,9 @@ void link_round(void) {
 #if CYW_NET_AP
     ap_step();
 #endif
+#if CYW_NET_ESPNOW
+    keep_alone();
+#endif
     join_step();
     keep_calibrated();
     if (join_channel)  // after a try that failed it is searched again, and was found all the same
@@ -284,7 +364,8 @@ bool link_idle(void) {
 }
 
 void link_awake(bool on) {
-    join_awake(on);
+    answer_waits = on;
+    stay_awake();
 }
 
 uint32_t link_told(void) {
@@ -306,19 +387,14 @@ CYW_CALL(int, radio_start, const link_start_t *s) {
     return e;
 }
 
-static bool serves(void) {
-#if CYW_NET_AP
-    return ap_on();
-#else
-    return false;
-#endif
-}
-
 CYW_CALL(void, radio_leave) {
     if (serves())
         return;
     join_leave();
     mac_rest(true);
+#if CYW_NET_ESPNOW
+    alone = false;
+#endif
     joined = (link_joined_t){0};
 }
 

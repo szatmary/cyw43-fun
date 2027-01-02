@@ -21,6 +21,13 @@ void key_to_send(uint32_t which);        // for the next frames of mac_send()
 bool mac_full(void);                     // no place for one more frame to send
 uint32_t mac_waiting(void);              // frames that are not sent yet
 bool mac_send(const uint8_t *f, uint32_t bytes, bool fast);  // puts it into the queue, see wmac.c
+// The same for one frame at a time, and mac_fate() tells what became of it: acknowledged, or sent if it was for everybody
+typedef enum { MAC_ON_ITS_WAY, MAC_ARRIVED, MAC_LOST } mac_fate_t;
+bool mac_send_watched(const uint8_t *f, uint32_t bytes, bool fast);  // false also while the last one is on its way
+mac_fate_t mac_fate(void);
+// Frames between stations with no access point between them, as ESP-NOW has them: the action frames of everybody are taken as well,
+// for us or for all, and those for us are acknowledged. The program sees who sent them
+void mac_strangers(bool on);
 void mac_poll(void);
 bool mac_calibrate(void);  // now and then, see cyw_power_keep(). Not while mac_poll() can interrupt it. false = not now, a
                            // frame is on air or the receiver off

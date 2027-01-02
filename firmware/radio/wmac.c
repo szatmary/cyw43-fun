@@ -23,6 +23,7 @@ enum {
     PROOF = 8,       // bytes at the end of an encrypted frame
     HIDDEN = 0x40,   // in the second byte of a frame: it is encrypted
     IS_DATA = 0x08,  // in the first. The MAC does not encrypt or open others, as their nonce is another one
+    ACTION = 0xd0,   // the first byte of an action frame
     AGAIN = 8,       // there, too: not the first try
     RTS = 0xb4, RTS_BYTES = 20,  // with the checksum
     POLL = 0xa4,     // a station that sleeps asks for a frame, as long as an RTS
@@ -51,6 +52,7 @@ static uint8_t opens, seals;  // with which of them, not as the access point
 static bool runs;
 static bool rests;  // nobody wants a network now
 static bool off;    // the receiver is, and Bluetooth has the antenna
+static bool strangers;  // see mac_strangers()
 static wmac_frame_t *next;  // for the next frame, NULL = there was no room
 _Static_assert(offsetof(wmac_frame_t, data) == CYW_RX_FRAME, "where the DMA puts a frame");
 
@@ -163,9 +165,13 @@ static bool is_known(const uint8_t *address) {
     return serves ? station_of(address) < STATIONS : same(address, home);
 }
 
+static bool is_direct(const uint8_t *f, bool ours) {  // a frame of mac_strangers()
+    return strangers && f[0] == ACTION && (ours || f[4] & 1);
+}
+
 // Of the good frames. ours: for us alone, as all are that a station sends to an access point, but for the question which networks there are
 static bool wanted(const uint8_t *f, bool ours) {
-    return searching() ? f[0] == BEACON : serves ? ours || f[0] == SEARCHES : same(f + 10, home) && (ours || f[4] & 1);
+    return is_direct(f, ours) || (searching() ? f[0] == BEACON : serves ? ours || f[0] == SEARCHES : same(f + 10, home) && (ours || f[4] & 1));
 }
 
 // Its checksum is known 12 to 14 us after its end, too late for the CTS: then the access point often asks again. So it is answered
@@ -261,7 +267,7 @@ static int give(const uint8_t *f, uint32_t bytes, bool ours, uint8_t opened, int
         return HEARD;  // the last: data without content
     if (!wanted(f, ours) || (!serves && same(f + 16, me)))
         return HEARD;  // the last: our own, to everybody
-    if (ours) {
+    if (ours && (!is_direct(f, ours) || is_known(f + 10))) {  // each stranger has numbers of its own, for the program to compare
         static uint8_t numbers[RECEIVERS][2];
         uint8_t *last = numbers[in.who];
         count.ours_at = cyw_time_us();
@@ -560,13 +566,11 @@ uint32_t mac_waiting(void) {
     return queue_count();
 }
 
-// f: from the frame control on, without the checksum. If it is data and says that it is encrypted, the MAC does that with the key
-// of now, and the last 8 bytes are only their place. fast: begins with 24 Mb/s, else 1. False = no place
-bool mac_send(const uint8_t *f, uint32_t bytes, bool fast) {
+static waiting_t *put(const uint8_t *f, uint32_t bytes, bool fast) {  // NULL = no place. queue_add() comes after it
     uint32_t who = f[4] & 1 ? EVERYBODY : station_of(f + 4);
     waiting_t *w = bytes > WMAC_MOST || bytes < ACK_BYTES ? NULL : queue_new(who);
     if (!w)
-        return false;
+        return NULL;
     w->bytes = bytes, w->hidden = f[0] & IS_DATA && f[1] & HIDDEN, w->fast = fast;
     memcpy(w->key, keys[serves ? who : seals].key, sizeof w->key);
     memcpy((uint8_t *)w->start + 6, f, 6);
@@ -577,7 +581,38 @@ bool mac_send(const uint8_t *f, uint32_t bytes, bool fast) {
         mac_put(place(w) + 6 + at, &v, 4);
         cyw_unlock(was);
     }
+    return w;
+}
+
+// f: from the frame control on, without the checksum. If it is data and says that it is encrypted, the MAC does that with the key
+// of now, and the last 8 bytes are only their place. fast: begins with 24 Mb/s, else 1. False = no place
+bool mac_send(const uint8_t *f, uint32_t bytes, bool fast) {
+    waiting_t *w = put(f, bytes, fast);
+    if (w)
+        queue_add(w);
+    return w;
+}
+
+static struct {
+    const waiting_t *w;  // its place, which another frame can have by now
+    uint32_t order;      // and that tells them apart
+    volatile mac_fate_t fate;
+} watched = {.fate = MAC_LOST};
+
+mac_fate_t mac_fate(void) {
+    if (watched.fate != MAC_ON_ITS_WAY || (watched.w->waits && watched.w->order == watched.order))
+        return watched.fate;
+    return watched.fate != MAC_ON_ITS_WAY ? watched.fate : MAC_LOST;  // the queue was cleared, as for another channel
+}
+
+bool mac_send_watched(const uint8_t *f, uint32_t bytes, bool fast) {
+    waiting_t *w = mac_fate() == MAC_ON_ITS_WAY ? NULL : put(f, bytes, fast);
+    if (!w)
+        return false;
+    uint32_t was = cyw_lock();
     queue_add(w);
+    watched.w = w, watched.order = w->order, watched.fate = MAC_ON_ITS_WAY;
+    cyw_unlock(was);
     return true;
 }
 
@@ -595,6 +630,8 @@ static void over(bool sent) {
         stations[sends->who].seen = cyw_time_us();
 #endif
     count.lost += !sent;
+    if (watched.fate == MAC_ON_ITS_WAY && sends == watched.w && sends->order == watched.order)
+        watched.fate = sent ? MAC_ARRIVED : MAC_LOST;
     doze_acknowledged(sent && p[7] & SLEEPS, cyw_time_us());
     queue_done(sends);
 }
@@ -787,6 +824,10 @@ void key_to_send(uint32_t which) {
 
 void mac_rest(bool on) {
     rests = on;
+}
+
+void mac_strangers(bool on) {
+    strangers = on;
 }
 
 void mac_doze(uint32_t number, uint32_t interval) {

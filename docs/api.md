@@ -75,7 +75,7 @@ All are off at first. `cmake -DCYW_NET_HTTP=ON`, for example, switches one on.
 | `CYW_NET_BLUETOOTH` | Bluetooth LE with pairing next to the sockets | [bluetooth](../addons/bluetooth) |
 | `CYW_FIRMWARE_COMPRESSED` | packs the firmware: less flash, a slower start | [Less flash](#less-flash) |
 | `CYW_NET_TIGHT` | our own TCP/IP in place of lwIP. Sockets, HTTP and TLS; not with MQTT, mDNS, HomeKit or ESPHome, and with Bluetooth only together with `CYW_NET_BARE` | [tcpip.md](tcpip.md) |
-| `CYW_NET_BARE` | an experiment: our own firmware in place of the vendor's, WPA2 only. It sends with the vendor's power for each rate, and there is no setting for the country, see [Radio limits](own-firmware.md#radio-limits). Not with ESP-NOW, and the access point only together with `CYW_NET_TIGHT`. With `CYW_NET_TIGHT` and `CYW_NET_BLUETOOTH`: [Bluetooth LE next to it](own-firmware.md#bluetooth-next-to-wi-fi), the same calls of [cyw_bt.h](../addons/bluetooth/cyw_bt.h) | [own-firmware.md](own-firmware.md) |
+| `CYW_NET_BARE` | an experiment: our own firmware in place of the vendor's, WPA2 only. It sends with the vendor's power for each rate, and there is no setting for the country, see [Radio limits](own-firmware.md#radio-limits). The access point only together with `CYW_NET_TIGHT`. With `CYW_NET_TIGHT` and `CYW_NET_BLUETOOTH`: [Bluetooth LE next to it](own-firmware.md#bluetooth-next-to-wi-fi), the same calls of [cyw_bt.h](../addons/bluetooth/cyw_bt.h) | [own-firmware.md](own-firmware.md) |
 
 Bluetooth has its own options, described in [bluetooth.cmake](../addons/bluetooth/bluetooth.cmake):
 
@@ -511,6 +511,21 @@ ESP-NOW, from [espnow.h](../addons/espnow/espnow.h), with `CYW_NET_ESPNOW`. Thes
 | `espnow_start()` | without a network listens on the given channel, in a network on that of the network, and switches power saving off. Returns the channel |
 | `espnow_send()` | sends up to 250 bytes and waits for the acknowledgement. Returns `ESPNOW_OK`, `ESPNOW_NO_ACK`, `ESPNOW_TIMEOUT` or `ESPNOW_BAD` |
 | `espnow_receive()` | the next message that has come, with sender and signal strength. False = none |
+
+```c
+#include "espnow.h"
+
+espnow_start(6);                                        // no network: listen on channel 6
+if (espnow_send(espnow_all, "hello", 5) != ESPNOW_OK)   // to everybody; or to the address of one board
+    puts("not sent");
+espnow_t m;
+while (espnow_receive(&m))
+    printf("%d bytes from %02x:...:%02x, %d dBm\n", m.bytes, m.from[0], m.from[5], m.dbm);
+```
+
+With our own firmware (`CYW_NET_BARE`) the channels without a network are 1 to 11, and `espnow_start()` returns 0 for another one and
+while the board searches its network. It follows the board into its network or to its own access point and back by itself;
+`espnow_start(0)` tells where it is. See [own-firmware.md](own-firmware.md#esp-now).
 
 ESPHome, from [cyw_esphome.h](../addons/esphome/cyw_esphome.h), with `CYW_NET_ESPHOME`:
 

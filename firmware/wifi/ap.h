@@ -11,6 +11,7 @@
 bool ap_open(const uint8_t address[6], const char *name, const uint8_t *key, uint32_t channel);
 void ap_close(void);               // says goodbye to everybody
 bool ap_on(void);
+uint32_t ap_channel(void);
 bool ap_frame(wmac_frame_t *m);  // with each that comes. The result of ap_packet(), or false
 void ap_step(void);                // call it all the time
 // An Ethernet frame is sent: content is where its type is, and before it is room for AP_BEFORE bytes, after its n bytes for AP_AFTER.

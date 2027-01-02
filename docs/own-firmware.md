@@ -274,6 +274,32 @@ is always on, as a station may send at any time.
 **Not there:** WPA3, the board in a network at the same time, 802.11n, more than one channel, new keys while a station stays, and a list of
 countries: the channels are 1 to 11.
 
+## ESP-NOW
+
+With `CYW_NET_ESPNOW` the board sends and receives the short messages of ESP32 boards, with the calls of
+[espnow.h](../addons/espnow/espnow.h): in no network, in one, or as an access point. They are action frames of the maker Espressif, not
+encrypted, from one station to another with no access point between them.
+
+- **The MAC** (`mac_strangers()`) takes the action frames of everybody, for us or for all, and acknowledges those for us. Before, a
+  station took only the frames of its access point. A frame that is sent this way is watched (`mac_send_watched()`, `mac_fate()`): one at
+  a time, and the program hears whether it was acknowledged. They go out at 1 Mb/s, as ESP32 boards and the vendor firmware send them,
+  up to 8 times.
+- **The channel** is that of the network or of our own access point while there is one. Without one the board listens where the program
+  says, 1 to 11: the channels where every country lets a board send that has heard no network there (`CYW_CHANNEL_LAST` of the vendor's
+  table). `link.c` goes there by itself when the board leaves its network or closes its access point, and the MAC is told our own address
+  as that of the access point then, so no beacon of anybody comes to the program. While the board searches its network, nothing is sent:
+  the radio changes the channel each 150 ms.
+- **A frame twice.** A sender repeats a frame when our acknowledgement got lost. The MAC compares the numbers of the frames of its access
+  point or its stations; for the others `addons/espnow/chip/espnow.c` keeps the last number of 4 senders.
+- **In the chip** 8 messages wait for the Pico; more are counted as lost. The Pico fetches one with a call, and asks each 200 us what
+  became of the one it has sent.
+
+**Cost.** The board no longer sleeps between the beacons of its network, as it would not hear the others: the receiver is on all the time,
+as with the vendor firmware, which needs power saving switched off for ESP-NOW. Without `CYW_NET_ESPNOW` nothing changes.
+
+**Not there:** encrypted messages (as with the vendor firmware), version 2 with more than 250 bytes, and a board that only sends and
+could sleep between its messages. Bluetooth next to it is not tried: it gets the antenna only while the Wi-Fi receiver is off.
+
 ## Bluetooth next to Wi-Fi
 
 With `-DCYW_NET_BLUETOOTH=ON` the same program has Bluetooth LE: a GATT server, pairing and bonding, with the calls of
@@ -718,7 +744,8 @@ loop restless, up to a reading of 21.9 dBm. Why is not known, and without it our
 | access point | with `CYW_NET_AP`, 4 stations, WPA2 or open | board, ours and the vendor firmware as the station in turns, channel 6, beside other networks: all cases of `tests/ap.py` but `new_password`. TCP to and from a station with our firmware 492 to 866 and 617 to 859 KB/s, with the vendor firmware 470 to 498 and 360 to 550; from one station to another 214 to 272. Broadcasts and single frames for a station that sleeps: 30 of 30. 20 joins: 1.5 to 1.9 s (vendor) and 2.8 to 3.0 s (ours). One that vanishes is gone from the list after 66 s. Phones and computers as stations: not tried |
 | | another password while stations are there | board: they are out at once, the old password is refused and the new one works. The vendor firmware as the station says for at least 36 s that it is still in the network, so `new_password` fails with it. With ours: PC (virtual boards) |
 | mDNS | the name `x.local` and services, with `CYW_NET_MDNS` | board, the Mac as the other device, through the home router: all 13 checks of `tests/mdns.py` (announces, answers the group and a plain resolver, new texts, goodbye, a name that is taken). No IGMP was needed for it. Receiver off, 60 s each, two rounds in turns: 82 and 83 % without the option, 81 to 87 % with it and no questions; with one question each second that it answers 78 and 80 %, and 73 and 76 % before answers to the group stopped waking it |
-| others | ESP-NOW, HomeKit, ESPHome | only with the vendor firmware or lwIP |
+| ESP-NOW | messages to and from other stations, with `CYW_NET_ESPNOW` | PC (two virtual boards): all 75 checks of `tests/espnow.py`: alone on a channel, one or both in a network, as an access point with a stranger and with its own station; to one, to everybody, to nobody; 250 bytes and none; 100 in a row at 1.9 ms each; 8 wait and 92 are counted as lost. Board: not run yet |
+| others | HomeKit, ESPHome | only with lwIP, so not at all until they are moved |
 
 ## Next, from the bottom up
 

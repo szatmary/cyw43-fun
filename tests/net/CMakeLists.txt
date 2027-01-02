@@ -17,6 +17,9 @@ endif()
 if(CYW_NET_MDNS)
   target_sources(net_test PRIVATE mdns_ops.c)  # commands for tests/mdns.py
 endif()
+if(CYW_NET_ESPNOW)
+  target_sources(net_test PRIVATE espnow_ops.c)  # commands for tests/espnow.py
+endif()
 if(CYW_NET_BLUETOOTH)
   target_sources(net_test PRIVATE bt_ops.c)  # commands for tests/bt_own.py
   include(${CYW_ROOT}/pico/store/store.cmake)

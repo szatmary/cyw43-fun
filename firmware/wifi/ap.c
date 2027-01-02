@@ -321,6 +321,10 @@ bool ap_on(void) {
     return state != OFF;
 }
 
+uint32_t ap_channel(void) {
+    return channel;
+}
+
 uint32_t ap_stations(uint8_t (*list)[6]) {
     uint32_t n = 0;
     for (uint32_t i = 0; i < STATIONS; i++)
