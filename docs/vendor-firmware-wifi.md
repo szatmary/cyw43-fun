@@ -438,23 +438,25 @@ firmware's own **names** (PHY function and tunable strings), and is marked so.
   others. The check at 0xfb12 asks for the next one when the temperature has moved by the limit `phycal_tempdelta` (20 unless the board's table says
   otherwise) or after the time `cal_period` (0 = not by time). Another check in the watchdog (0x1208c, 0x11f4a) lowers the share of time for
   sending in steps when the chip is too hot.
-- **TX power (TSSI) (name-derived).** `wlc_lcn20phy_tssi_setup`, `wlc_lcn20phy_idle_tssi_est`,
-  `wlc_lcn20phy_save_idletssi` are function-name strings for closed-loop power control off the TSSI detector; the allowed
-  targets come from the CLM table (below). The loop's behaviour is from the names, not from reading the code.
+- **TX power (code, and measured).** The PHY holds the power itself. The firmware gives it a target in quarters of a dBm (`PHY_TX_TARGET`), how far each rate stays below it, a table
+  from the reading of the detector to the power, and 128 steps of the transmitter (`PHY_TAB_POWER`). After each frame the PHY picks the next step.
+- **Order of a calibration (code).** Temperature, DC offset of the receiver, I/Q and carrier of the transmitter (0x874420), I/Q of the receiver (0x872770), zero of the detector (0x870620),
+  predistortion of the amplifier (0x874bb8), then the table of the detector.
 
-Our radio code calibrates the oscillator when it tunes and the DC offset once at the start; it does not repeat with
-temperature ([net-without-firmware.md](net-without-firmware.md)). Over hours and across temperature this matters, which is
-why that document marks temperature as "forbids" for products without it.
+Ours does the same but for the receiver's I/Q and the predistortion, see [own-firmware.md](own-firmware.md#transmit-power-and-calibration).
 
 ## Country limits and transmit power
 
-The firmware carries a CLM (Country Locale Matrix) blob — a table of allowed channels and the highest transmit power per
-rate for each country and regulatory revision (strings `clmload`, `wlc_handle_clm_dload`, `ccode`, `country_rev`,
-`autocountry`, `wlc_write_country_ie`; code). The blob is appended after the firmware in the file (the pack tool keeps it
-separate, see `tools/wifi_firmware.py`). Its role is to keep the radio within the law: the TSSI loop above holds the power
-at or below the CLM target for the chosen channel and rate. This document describes only the role of these tables; their
-contents and format, and how the limits are enforced, are out of scope (and our own stack has nothing equivalent — nobody
-keeps the limits without the firmware).
+The end of the firmware file is a CLM blob (Country Locale Matrix), 984 bytes, version 12. It begins with `CLM DATA`, and its addresses count from there. Read from the file:
+
+- **Ranges of channels**: 1 to 11, 1 to 13, 12 to 13.
+- **Limits**: lists for the rates of 802.11b/g and for 802.11n. An entry is the limit in quarters of a dBm, a range of channels and a group of rates. All are 72, 18 dBm.
+  Next to them is what the rules allow with antenna: 30 dBm in the US and for the whole world, 20 in the EU.
+- **Countries**: 9 bytes each, with two letters, a revision, and the numbers of their lists. 51 of them, and the limits are the same in all: 1 to 11 with 18 dBm.
+  `XX`, the whole world, has 1 to 13, where one has to hear a network on 12 and 13 before one sends there.
+
+The target for a rate is the lower one of this limit and that of the board (NVRAM: 21 dBm, less for fast rates), less 1.5 dB. That gives 16.5 dBm, and 16 for
+MCS 5 to 7. `tools/vendor_tables.py` reads all of this.
 
 ## Coexistence with Bluetooth
 
@@ -504,8 +506,7 @@ function table in [registers.md](registers.md)). The order is:
 
 **What we use already:** all of the above, through the ROM functions — our radio code calls the same ROM entries and
 reaches `cyw_radio_start()` parity (measured; the PHY and radio sections of [registers.md](registers.md) are this work).
-**What is missing in ours:** the periodic temperature-tracking calibration, TSSI closed-loop power, the CLM power limits,
-rate-dependent power, and the HT (802.11n) PHY settings.
+**What is missing in ours:** the calibration of the receiver's I/Q, the predistortion of the amplifier, and the HT (802.11n) PHY settings.
 
 ## What the vendor does better, and worse, for our use
 
@@ -520,8 +521,8 @@ rate-dependent power, and the HT (802.11n) PHY settings.
 | rate on a weak link | follows the feedback | 24, 6, 1 Mb/s after a fixed number of tries |
 | sleep | radio off between beacons (PM2) | never |
 | air time for bulk | A-MPDU at HT rates, about 145 ms per MB (calculated) | single frames, about 450 ms per MB (calculated) |
-| calibration over time | periodic, with temperature and TSSI (from names) | oscillator and DC offset, once at the start |
-| legality | country and power limits (CLM) | 10 dBm at most, no table of countries |
+| calibration over time | with the temperature; power by its detector | the same |
+| power and channels | table of countries and of the board | the same numbers |
 
 **Worse (for our use):** it leaves 189 KB of the chip's RAM for our program, without it there are about 505 KB
 ([own-firmware.md](own-firmware.md)). It carries many features that we do not need (p2p, fbt, wowl, aoe). The host neither sees nor
@@ -535,7 +536,7 @@ decides when a frame is sent or where a received one is stored, and it is a blac
 | 2 | a queue for sending, the main loop does not wait | the main loop is free while the radio works | done |
 | 3 | acknowledge and wait for the channel outside the CPU | no interrupt each 10 µs, so the CPU can sleep | open: it works, but on the CPU. It needs microcode of our own or an interrupt for each frame |
 | 4 | sleep between beacons | the only way to battery use | not started. The clock for it is known, see *Sleep* above; [stock-gaps.md](stock-gaps.md) has the steps |
-| 5 | rate from feedback; calibration with the temperature | fewer repeats, stable for hours | the rate is in work, the calibration not started |
+| 5 | rate from feedback; calibration with the temperature | fewer repeats, stable for hours | the rate is open, the calibration done |
 | 6 | A-MPDU and Block-Ack (802.11n) | least air time for bulk | studied |
 
 None of these needs code of the vendor; they are patterns to copy.

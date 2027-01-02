@@ -14,6 +14,10 @@ uint32_t net_random(void) {
     return random_state = random_state * 1664525u + 1013904223u;
 }
 
+uint32_t tip_us(void) {
+    return tip.now * 1000;
+}
+
 uint32_t net_hash(const uint32_t x[4]) {
     if (host.first_number && !x[3])  // not a cookie
         return host.first_number;
@@ -73,6 +77,10 @@ void tip_leased(const tip_lease_t *lease) {
 uint32_t tip_time_is(uint32_t seconds, uint32_t ms, uint32_t way_ms) {
     (void)seconds, (void)ms, (void)way_ms;
     return 3600000;
+}
+
+void tip_time_waits(bool on) {
+    (void)on;
 }
 
 static void start(const host_t *h) {

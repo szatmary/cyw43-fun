@@ -31,6 +31,12 @@ addr,name,args,meaning,sure
 0x872534,GAIN_MANUAL,,manual gain on,code
 0x874478,TX_ON,"(phy, 1 = on / 0 = off, the same)",transmitter,measured
 0x873514,TX_GAIN,,"transmit gain, all stages",code
+0x870944,TX_GAIN_TABLE,"(phy, table)",loads 128 steps of 8 bytes into PHY_TAB_POWER,code
+0x86ea54,TX_STEP,"(phy, step)","one of these steps by hand, 0 = strongest",code
+0x874420,TX_IQ_CAL,(phy),"measures and sets the I/Q and carrier correction of the transmitter, with a tone of its own; 4.4 ms",measured
+0x8747d0,TX_POWER_START,(phy),"zero of the power detector, its curve, and the loop that holds the power",measured
+0x874bb8,TX_PREDISTORT,(phy),"predistortion of the power amplifier, with a tone of its own. Ours made every frame of 24 Mb/s and more unreadable, so nobody calls it",measured
+0x873310,TX_POWER_CURVE,"(phy, 0)",fills the table from detector to power,code
 0x872e5c,POWER_MEASURE,,"sums of I*I, Q*Q, I*Q",code
 0x807dfc,CRC32,"(data, bytes, crc)","initial value ~0, invert the result; 13 cycles per byte",measured
 0x80c2d8,MD5_INIT,(context),context: 104 bytes,measured

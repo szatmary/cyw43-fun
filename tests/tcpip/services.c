@@ -368,6 +368,35 @@ static void time_exact(void) {
     SAME(time_way, 0);
 }
 
+// The radio is kept awake for an answer, for half a second at most. An answer that was too long on its way counts as none:
+// the question comes again 2 s after the first, then after 4 more, and after 8 more for the address that the name has then
+static void time_too_slow(void) {
+    begin_time();
+    time_again = 0;
+    step(400);
+    MUST(time_waited);
+    step(200);
+    MUST(!time_waited);
+    for (uint32_t wait = 2000; wait <= 4000; wait *= 2) {
+        time_answer(1800000000);
+        SAME(unix_time, 1800000000);
+        step(wait - 700);
+        MUST(!time_waited);
+        step(200);
+        MUST(time_waited);
+        step(500);
+    }
+    time_answer(1800000000);
+    MUST(!time_waited);
+    step(7300);
+    MUST(!time_waited);
+    step(200);  // the name was asked for again, and is still known
+    MUST(time_waited);
+    time_again = 3600000;
+    time_answer(1800000000);
+    MUST(!time_waited);
+}
+
 // The platform says when the next question is due
 static void time_again_when_told(void) {
     begin_time();
@@ -444,11 +473,128 @@ static void damaged(void) {
     }
 }
 
+// ---- Pings of our own ----------------------------------------------------------------------------
+
+enum { ECHO_BYTES = 8 + 32 };
+
+// The answer to the last frame that we sent, which must be a ping for `to`. Then as told: from somebody else, with another
+// token, or damaged
+static void echo_answer(uint32_t to, uint32_t from, uint32_t token_change, uint32_t damage) {
+    const frame_t *l = &sent[sents - 1];
+    uint8_t a[34 + ECHO_BYTES];
+    SAME(l->bytes, sizeof a);
+    SAME(l->data[23], IP_ICMP);
+    SAME(memcmp(l->data + 30, &to, 4), 0);
+    SAME(l->data[34], 8);
+    SAME(tip_sum_end(tip_sum(0, l->data + 34, ECHO_BYTES)), 0);
+    memcpy(a, l->data, sizeof a);
+    a[34] = 0;
+    a[38] ^= token_change;
+    memset(a + 36, 0, 2);
+    uint16_t sum = tip_sum_end(tip_sum(0, a + 34, ECHO_BYTES)) ^ damage;
+    memcpy(a + 36, &sum, 2);
+    make_ip(a, from, US, IP_ICMP, ECHO_BYTES);
+    receive(a, sizeof a);
+}
+
+static void echo(void) {
+    begin_test();  // somebody in our network: first the question for its MAC address
+    tip_echo_ask(THEM, 1000);
+    rounds();
+    SAME(sents, 1);
+    SAME(sent[0].data[13], 6);
+    pass(300);
+    send_arp_answer(THEM, their_mac);
+    SAME(sents, 1);
+    rounds();
+    SAME(sents, 2);
+    SAME(memcmp(sent[1].data, their_mac, 6), 0);
+    pass(2);
+    extra_us = 345;
+    echo_answer(THEM, OUTSIDE, 0, 0);
+    echo_answer(THEM, THEM, 1, 0);
+    echo_answer(THEM, THEM, 0, 1);
+    SAME(tip.echo.state, TIP_ECHO_WAITS);
+    echo_answer(THEM, THEM, 0, 0);
+    SAME(tip.echo.state, TIP_ECHO_ANSWERED);
+    SAME(tip.echo.us, 2345);  // without the time in which we asked for the address
+    extra_us = 0;
+    pass(2000);
+    echo_answer(THEM, THEM, 0, 0);  // once more
+    SAME(tip.echo.state, TIP_ECHO_ANSWERED);
+    SAME(tip.echo.us, 2345);
+    SAME(sents, 2);  // and we answer none of them
+
+    forget_sent();  // nobody answers, and an answer that is late
+    tip_echo_ask(THEM, 1000);
+    pass(1000);
+    SAME(sents, 1);
+    SAME(tip.echo.state, TIP_ECHO_WAITS);
+    pass(1);
+    SAME(tip.echo.state, TIP_ECHO_NO_ANSWER);
+    echo_answer(THEM, THEM, 0, 0);
+    SAME(tip.echo.state, TIP_ECHO_NO_ANSWER);
+
+    forget_sent();  // a new question ends the last one: its answer does not count for the new one
+    tip_echo_ask(THEM, 1000);
+    rounds();
+    tip_echo_ask(THEM, 1000);
+    echo_answer(THEM, THEM, 0, 0);
+    SAME(tip.echo.state, TIP_ECHO_WAITS);
+    rounds();
+    SAME(sents, 2);
+    echo_answer(THEM, THEM, 0, 0);
+    SAME(tip.echo.state, TIP_ECHO_ANSWERED);
+
+    forget_sent();  // no place for a frame: it goes out later, and the time counts from then
+    no_frames = true;
+    tip_echo_ask(THEM, 1000);
+    pass(500);
+    SAME(sents, 0);
+    no_frames = false;
+    pass(1);
+    SAME(sents, 1);
+    pass(7);
+    echo_answer(THEM, THEM, 0, 0);
+    SAME(tip.echo.state, TIP_ECHO_ANSWERED);
+    SAME(tip.echo.us, 7000);
+
+    begin_test();  // an address outside goes to the router
+    tip_echo_ask(OUTSIDE, 1000);
+    rounds();
+    send_arp_answer(GATEWAY, their_mac);
+    pass(3);
+    echo_answer(OUTSIDE, OUTSIDE, 0, 0);
+    SAME(tip.echo.state, TIP_ECHO_ANSWERED);
+
+    begin_test();  // nobody has the address: we stop asking for it after some seconds
+    tip_echo_ask(THEM, 20000);
+    pass(3000);
+    SAME(tip.echo.state, TIP_ECHO_WAITS);
+    pass(3000);
+    SAME(tip.echo.state, TIP_ECHO_NO_HOST);
+    SAME(datagrams(), 0);
+    begin_test();  // unless the limit is shorter
+    tip_echo_ask(THEM, 1000);
+    pass(1001);
+    SAME(tip.echo.state, TIP_ECHO_NO_ANSWER);
+
+    begin_test();  // we have no address
+    tip_address(0, 0, 0, 0);
+    forget_sent();
+    tip_echo_ask(THEM, 1000);
+    rounds();
+    SAME(tip.echo.state, TIP_ECHO_NO_HOST);
+    SAME(sents, 0);
+}
+
 int main(void) {
     dhcp();
     dns();
+    echo();
     time_of_day();
     time_exact();
+    time_too_slow();
     time_again_when_told();
     time_server_by_address();
     damaged();

@@ -715,6 +715,11 @@ def connect_timeout(d):
 def many(d):
     """All sockets in use"""
     count, why = d.room()
+    for _ in range(25):  # what the case before has closed still says goodbye for a moment, and is a socket until then
+        time.sleep(0.2)
+        before, (count, why) = count, d.room()
+        if count == before:
+            break
     ok("sockets at once", count >= 4 and why in ("EMFILE", "ENFILE", "ENOBUFS", "ENOMEM"), count, why)
     server = d.server()
     pairs = [d.connect(server) for _ in range(count)]
@@ -1658,6 +1663,33 @@ def clock_of(d, answers=0, limit=15):
 
 
 @case(board=True)
+def icmp(d):
+    """Pings of our own, with the time that the chip measures: the router, this PC, nobody. Needs a program with CYW_NET_TIGHT"""
+    info = d.values("info")
+    for name, address in ("the router", info["gateway"]), ("this PC", d.pc):
+        times, whole = [], []
+        for _ in range(20):
+            r = d.call("icmp %s 1000" % address)
+            if r.ok:
+                times.append(int(r.words[0].split("=")[1]) / 1000)
+                whole.append(r.us / 1000)
+        ok("%s answers 20 of 20" % name, len(times) == 20, len(times))
+        if times:
+            note("ms: %.2f lowest, %.2f median, %.2f highest. The whole call: %.1f median"
+                 % (min(times), statistics.median(times), max(times), statistics.median(whole)))
+    net = ipaddress.ip_network("%s/%s" % (info["ip"], info["mask"]), strict=False)
+    for nobody in reversed(list(net.hosts())):  # the highest address that does not answer this PC
+        if str(nobody) not in (info["ip"], info["gateway"], d.pc) and (d.ip.startswith("192.0.2.") or subprocess.run(
+                ["ping", "-c", "1", "-t", "1", str(nobody)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode):
+            break
+    r = d.fails("icmp %s 300" % nobody, "ETIMEDOUT")
+    ok("after its limit", 0.3e6 <= r.us < 0.6e6, "%.0f ms" % (r.us / 1000))
+    r = d.fails("icmp %s 20000" % nobody, "EHOSTUNREACH")
+    ok("nobody has the address: known after 4 questions", 3e6 < r.us < 8e6, "%.1f s" % (r.us / 1e6))
+    ok("the router still answers", d.call("icmp %s 1000" % info["gateway"]).ok)
+
+
+@case(board=True)
 def clock(d):
     """The time of day for programs, and which server the chip asks. Needs a program with CYW_NET_TIGHT"""
     virtual = d.ip.startswith("192.0.2.")
@@ -1671,7 +1703,10 @@ def clock(d):
 
     v, off = clock_of(d)
     ok("the time of day", abs(off) <= v["wrong_ms"] / 1000 + slack, "%+.0f ms from the PC, wrong by %d at most" % (off * 1000, v["wrong_ms"]))
-    ok("it is as good as promised", v["wrong_ms"] <= 100, v["wrong_ms"])
+    first, more = v["wrong_ms"], 0
+    while v["wrong_ms"] > 100 and more < 3:  # after an answer that was too long on its way the chip asks again after 2, 4 and 8 s
+        v, more = clock_of(d, v["answers"], 10)[0], more + 1
+    ok("it is as good as promised", v["wrong_ms"] <= 100, "%d ms, the first answer %d, %d more waited for" % (v["wrong_ms"], first, more))
     if virtual:  # its network has a server that is 1000 s ahead, and DHCP names that one
         asks("a server by its name", "ahead.test", 0, 1000)
         asks("the one of the build again", "-", 0)

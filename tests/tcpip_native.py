@@ -61,6 +61,7 @@ def setUpModule():
         *((f"{name}_{end}", *ours, blocks, *more, *sources, HERE / f"{name.split('_')[0]}.c")
           for end, blocks in (("least", LEAST), ("all", ALL))
           for name, *more in (("fuzz",), ("pool",), ("pool_records", "-DTIP_RECORD=13"))),
+        ("pool_records_many", *ours, "-DTIP_RECORD=13", "-DTIP_BLOCKS=120", *sources, HERE / "pool.c"),  # several records always have memory
         ("lent", *ours, LENT, *library, *sources, HERE / "tip_endpoint.c"),
         ("sim", *ours, HERE / "sim.c"), ("small", *ours, *library, *sources, HERE / "tip_endpoint.c"),
         ("big", *ours, *library, *BIG, *sources, HERE / "tip_endpoint.c"),
@@ -120,7 +121,7 @@ class TcpIp(unittest.TestCase):
 
     def test_shared_memory(self):
         self.all_good(parallel(lambda c: run(c[0], 500000, c[1]),
-                               [(p + end, s) for p, end in (("pool", ""), ("pool_lent", ""), ("pool_records", ""), ("pool", "_least"), ("pool", "_all"),
+                               [(p + end, s) for p, end in (("pool", ""), ("pool_lent", ""), ("pool_records", ""), ("pool_records_many", ""), ("pool", "_least"), ("pool", "_all"),
                                                             ("pool_records", "_least"), ("pool_records", "_all")) for s in range(1, 13)]))
 
     def test_random_connections(self):

@@ -68,13 +68,13 @@ to the build of `examples/`. Each Python file says at its top how to start it.
 | `tests/air.py` | radio test with two boards running the monitor |
 | `tests/psm.py` | tests of the assembler and, with a board running the monitor, the PSM |
 | `tests/rates.py` | frames at each rate from 1 to 54 Mb/s, good, with a wrong key and with a wrong checksum, from one board with the monitor to the receiver of our own firmware (`wmac.c`) on a second one |
-| `tests/ht.py` | 802.11n frames between two boards running the monitor, on the channel of our own access point |
+| `tests/ht.py` | frames of 802.11g and 802.11n between two boards running the monitor, on the channel of our own access point, with the power of the product, or less with `DBM=8`. Its last table, good frames of 50 for each rate and power, shows if the transmitter is clean |
 | `tests/rx.c` | receiving long Wi-Fi frames by DMA |
 | `tests/firmware.py` | starts of the Wi-Fi firmware and of two large programs, which the chip or the Pico unpacks: packed, damaged and with too little heap; with `tests/firmware` on the board |
 | `tests/beside.py` | test of the `WIFI` mode, with `tests/beside` on the board |
-| `tests/tls.py` | TLS for the sockets, with `tests/tls` on the board; the PC makes certificates, good and bad ones, and is the server |
+| `tests/tls.py` | TLS for the sockets, with `tests/tls` on the board; the PC makes certificates, good and bad ones, and is the server. Its case `four`, only when named and with `CYW_NET_TIGHT`: four connections that begin together, each with a server of its own so that all four have a full handshake, 300 KB each way at once, 300 KB in records of 16 KB to all four at once, and, if the pool keeps memory for four records, one connection that the program reads last |
 | `tests/stream.py` | TCP next to Bluetooth LE in all its states, bytes both ways as fast as they go, with `tests/stream` on the board and for Bluetooth a second one with `tests/homekit/radio` |
-| `tests/net.py` | sockets, with `tests/net` on the board and the PC as the peer; `--native` checks the tests with the sockets of a Mac. `http_crowd` allows no lost request. `clock` (programs with `CYW_NET_TIGHT`) compares the time of day with the PC's and names other time servers: real ones on a board, and on a virtual board one of its network that is 1000 s ahead. `second_computer` needs another board with `tests/net`: `--second PORT` |
+| `tests/net.py` | sockets, with `tests/net` on the board and the PC as the peer; `--native` checks the tests with the sockets of a Mac. `http_crowd` allows no lost request. `icmp` (programs with `CYW_NET_TIGHT`) pings the router, the PC and an address that nobody has. `clock` (programs with `CYW_NET_TIGHT`) compares the time of day with the PC's and names other time servers: real ones on a board, and on a virtual board one of its network that is 1000 s ahead. `second_computer` needs another board with `tests/net`: `--second PORT` |
 | `tests/ap.py` | access point of `addons/ap` between two boards with `tests/net`, built with `-DCYW_NET_AP=ON -DCYW_NET_HTTP=ON`: addresses, transfers, broadcasts, a wrong password, a station that sleeps, leaves or vanishes, 64 digits as the key. Each of the two may have our own firmware; what that one cannot do is left out. `--third PORT` for two stations that talk to each other |
 | `tests/rekey.py` | new WPA2 keys while connections are open, between two boards with `tests/net`, built with `-DCYW_NET_AP=ON -DCYW_NET_REKEY=ON`. The second may have our own firmware instead |
 | `tests/api`, `tests/host_log` | host–chip communication tests; `host_log` prints the result on USB |
@@ -233,4 +233,5 @@ What it cannot show:
 - **RST** comes through in both directions, but data that waits for the other side is lost with it. What matters is when: a program of the PC sees a
   connection as soon as the board asks for it, before the handshake is over.
 - **Time:** the PC is not real time. Speeds and the time on air say nothing about a board.
-- Datagrams of more than 1472 bytes from the PC, pieces of IP packets, and datagrams of the PC to everybody.
+- Datagrams of more than 1472 bytes from the PC, pieces of IP packets, and datagrams of the PC to 255.255.255.255. Those to the
+  broadcast address of the network, 192.0.2.255, reach all boards.

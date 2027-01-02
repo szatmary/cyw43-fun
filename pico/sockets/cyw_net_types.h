@@ -195,6 +195,11 @@ typedef struct {
     uint32_t state, ip;
 } net_name_t;
 
+enum { NET_ECHO_NONE, NET_ECHO_WAITS, NET_ECHO_ANSWERED, NET_ECHO_NO_ANSWER, NET_ECHO_NO_HOST };
+typedef struct {  // of the last cyw_ping(), CYW_NET_TIGHT
+    uint32_t state, us;
+} net_echo_t;
+
 typedef struct {  // name and password of a network, then only its key
     uint32_t name_bytes, text_bytes;  // text_bytes 0 = the key is not ready. Before text, so a reader sees it first
     uint8_t name[32], text[64];       // the key as hexadecimal digits
@@ -214,6 +219,7 @@ typedef struct {
 #ifdef CYW_NET_TLS
     uint32_t tls_stack_left;
     uint32_t tls_error;  // the last one, its number in BearSSL; 0 = none
+    uint32_t tls_records;  // CYW_NET_TIGHT: so many connections always have memory for a record of 16 KB at the same time
 #endif
 } net_health_t;
 

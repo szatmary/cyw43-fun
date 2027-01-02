@@ -65,9 +65,10 @@ void tip_give_back(void *packet) {
 }
 
 // ---- Records -------------------------------------------------------------------------------------
-// A record has blocks of its own, next to the share of its socket. TIP_RECORD of them are always kept, and `owner` has them
-// until its record was read. More records at once take from the rest. The last block of a record can have the beginning of
-// the next one and stay longer, so it counts for the share as well.
+// A record has blocks of its own, next to the share of its socket. TIP_RECORD of them are always kept for each of
+// tip_records() records, and a socket that `owns` has such a set until its record was read. More records at once take from
+// the rest. The last block of a record can have the beginning of the next one and stay longer, so it counts for the share as
+// well.
 
 #if TIP_RECORD
 static uint32_t read_at(const tip_socket_t *s) {
@@ -94,10 +95,18 @@ static uint32_t own_held(const tip_socket_t *s) {  // without them
     return s->record ? s->held - in_record(s, &more) + more : s->held;
 }
 
+// How many records can be complete at the same time, whatever else goes on. No more connections than that have to wait for
+// the memory of each other. One always, and of the blocks beyond the fewest every second one: what is kept for records is
+// missing in the windows of all, and with 4 blocks to share instead of 17 four connections were 16 times slower
+uint32_t tip_records(void) {
+    uint32_t n = 1 + (tip.count - TIP_BLOCKS_LEAST) / (2 * TIP_RECORD);
+    return least(n, TIP_SOCKETS);
+}
+
 static int32_t for_records(void) {
-    int32_t n = TIP_RECORD;
+    int32_t n = TIP_RECORD * tip_records();
     for (const tip_socket_t *s = tip.sockets; s < tip.sockets + TIP_SOCKETS; s++)
-        n += s == tip.owner ? 0 : s->record;
+        n += s->owns ? 0 : s->record;
     return n;
 }
 
@@ -107,8 +116,8 @@ uint32_t tip_record_end(const tip_socket_t *s) {
 
 static void record_over(tip_socket_t *s) {
     s->record = 0;
-    if (tip.owner == s)
-        tip.owner = NULL;
+    tip.owners -= s->owns;
+    s->owns = false;
 }
 #else
 static uint32_t own_held(const tip_socket_t *s) {
@@ -386,11 +395,12 @@ bool tip_expect(tip_socket_t *s, uint32_t bytes) {
     pack(s);
     uint32_t left = end - s->rcv_nxt, room = s->rx ? tip_last(s)->room : 0;
     uint32_t blocks = s->held + (left > room ? (left - room + TIP_MSS - 1) / TIP_MSS : 0);
-    if (!tip.owner)
-        tip.owner = s;
+    if (tip.owners < tip_records())
+        s->owns = true;
     else if (spare_packets(s, true) < (int32_t)blocks)
         return false;
-    s->record = tip.owner == s ? TIP_RECORD : blocks;
+    tip.owners += s->owns;
+    s->record = s->owns ? TIP_RECORD : blocks;
     s->record_end = end;
     s->proved = false;
     s->turn = 0;

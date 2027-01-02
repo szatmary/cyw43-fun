@@ -30,6 +30,7 @@ enum { LOOK_US = 10, FAST = 1 };  // the shortest frames for us need an answer 4
 CYW_SHARED(link_count_t, radio);
 CYW_SHARED(link_joined_t, joined);
 static wmac_frame_t *volatile first, *last;  // of those that have come
+enum { CHECK_US = 1000000 };  // between looks at the temperature, 0.13 ms each
 static volatile bool busy;  // the main loop has the radio
 static uint32_t looked;     // cycles, end of the last look
 static uint8_t me[6];       // our address
@@ -120,6 +121,16 @@ void radio_tune(uint32_t channel) {
     give_radio();
     if (e)
         joined.error = e;
+}
+
+static void keep_calibrated(void) {
+    static uint32_t checked;
+    if (radio_us() - checked < CHECK_US)
+        return;
+    take_radio();
+    if (mac_calibrate())
+        checked = radio_us();
+    give_radio();
 }
 
 void radio_slot(bool is_short) {
@@ -258,6 +269,7 @@ void link_round(void) {
     ap_step();
 #endif
     join_step();
+    keep_calibrated();
     if (join_channel)  // after a try that failed it is searched again, and was found all the same
         joined.channel = join_channel, joined.dbm = join_dbm;
     joined.unfit |= join_unfit;
@@ -266,6 +278,10 @@ void link_round(void) {
 
 bool link_idle(void) {
     return !first && !join_busy();
+}
+
+void link_awake(bool on) {
+    join_awake(on);
 }
 
 uint32_t link_told(void) {
@@ -277,7 +293,7 @@ uint32_t link_told(void) {
 CYW_CALL(int, radio_start, const link_start_t *s) {
     cyw_stack_mark();
     packets_begin();
-    int e = start(s->address, WMAC_DBM);
+    int e = start(s->address);
     memcpy(me, s->address, 6);
     mac_rest(true);
     join_begin(me);
