@@ -36,7 +36,7 @@ int main(void) {
 `CMakeLists.txt`:
 
 ```cmake
-cmake_minimum_required(VERSION 3.13)
+cmake_minimum_required(VERSION 3.20)
 set(PICO_BOARD pico_w)
 include($ENV{PICO_SDK_PATH}/pico_sdk_init.cmake)
 project(hello C CXX ASM)
