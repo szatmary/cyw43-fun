@@ -656,7 +656,7 @@ static void answer_half(tip_half_t *p) {
     const tip_socket_t *listener = listener_of(&p->ends);
     segment_t g = {p->iss, p->irs + 1, SYN | ACK, listener ? window_of_request(listener, requests(listener, false) - 1) : 0};
     p->closed |= !g.window;
-    if (transmit(&p->ends, p->mac, &g)) {
+    if (transmit(&p->ends, p->mac, &g) && !p->complete) {  // who waits for a socket gets no more time by asking again
         p->at = tip.now;
         p->tries += p->tries < HALF_TRIES;  // also when he asks again
     }
