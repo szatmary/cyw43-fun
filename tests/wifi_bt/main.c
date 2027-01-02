@@ -40,9 +40,20 @@ static void check(const char *what, bool good) {
     printf("%s: %s\n", good ? "ok" : "FAILED", what);
 }
 
+// The program keeps the keys of bonded devices, here in the flash: see cyw_bt_bonds_t
+static int bonds_load(void *data, size_t room) {
+    return cyw_store_get(CYW_STORE_BONDS, 1, data, room);
+}
+
+static int bonds_save(const void *data, size_t bytes) {
+    return cyw_store_set(CYW_STORE_BONDS, 1, data, bytes);
+}
+
+static const cyw_bt_bonds_t bonds_in_store = {bonds_load, bonds_save};
+
 static void start(void) {
     const cyw_bt_config_t config = {.name = "cyw43-fun", .io = io, .need_passkey = io != CYW_BT_NO_INPUT_OUTPUT,
-                                    .classic = CYW_BT_CLASSIC, .class_of_device = 0x1f00};
+                                    .classic = CYW_BT_CLASSIC, .class_of_device = 0x1f00, .bonds = &bonds_in_store};
     uint64_t t = time_us_64();
     int e = cyw_bt_start(&config);
     printf("start: %d (%s) in %llu ms\n", e, cyw_strerror(e), (time_us_64() - t) / 1000);

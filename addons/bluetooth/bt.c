@@ -67,14 +67,14 @@ int cyw_bt_start(const cyw_bt_config_t *config) {
     if (started)
         return CYW_OK;
     if (strlen(config->name) > BT_NAME_MAX || config->io > CYW_BT_KEYBOARD || (config->classic && !CYW_BT_CLASSIC) ||
-        (config->need_passkey && !CYW_BT_BONDING))
+        ((config->need_passkey || config->bonds) && !CYW_BT_BONDING))
         return CYW_E_RANGE;
     strcpy(setup.name, config->name);
     int e = cyw_bt_program_start(own_address);
     if (e)
         return e;
     memcpy(setup.address, own_address, 6);
-    if (CYW_BT_BONDING && cyw_bt_keys_load())
+    if (CYW_BT_BONDING && cyw_bt_keys_load(config->bonds))
         return CYW_E_BUS;
     int result = 0;
     e = CHIP(_bt_begin)(&setup, &result);

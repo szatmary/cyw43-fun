@@ -82,7 +82,7 @@ Bluetooth has its own options, described in [bluetooth.cmake](../addons/bluetoot
 
 | Option | Default | |
 |---|---|---|
-| `CYW_BT_BONDING` | on | pairing, with keys that stay in flash |
+| `CYW_BT_BONDING` | on | pairing, with keys that the program keeps: `cyw_bt_bonds_t` in [cyw_bt.h](../addons/bluetooth/cyw_bt.h) |
 | `CYW_BT_HOMEKIT` | off | a HomeKit accessory over Bluetooth LE. Not together with `CYW_NET_HOMEKIT` |
 | `CYW_BT_CLASSIC` | off | classic Bluetooth too. Not together with TCP/IP |
 
@@ -138,7 +138,16 @@ The build prints what the program needs. A program can have 189 KB, or 169 KB wi
 
 [cyw_store.h](../pico/store/cyw_store.h) keeps records in the flash of the Pico, one for each kind: the Wi-Fi network (`examples/wifi_setup`), the keys
 and pairings of HomeKit, the keys of bonded Bluetooth devices, and kinds of the program's own from 128 on. Link `cyw_store` from
-`pico/store/store.cmake`; HomeKit and Bluetooth bring it along.
+`pico/store/store.cmake`; HomeKit brings it along.
+
+**It is a helper, and the program decides.** The library keeps nothing across a restart by itself. Bluetooth hands the keys of bonded devices
+to two functions of the program, `load` and `save` of `cyw_bt_bonds_t` in `cyw_bt_config_t`, and the program puts them where it likes, or
+nowhere (`.bonds = NULL`: bonds are gone after a restart). With this store that is two lines:
+
+    static int load(void *data, size_t room) { return cyw_store_get(CYW_STORE_BONDS, 1, data, room); }
+    static int save(const void *data, size_t bytes) { return cyw_store_set(CYW_STORE_BONDS, 1, data, bytes); }
+    static const cyw_bt_bonds_t bonds = {load, save};
+    cyw_bt_start(&(cyw_bt_config_t){.name = "lamp", .bonds = &bonds});
 
     cyw_store_wifi_t home = {"name", "password"};
     cyw_store_set(CYW_STORE_WIFI, 1, &home, sizeof home);                         // 1: the version of this record

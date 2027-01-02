@@ -1,24 +1,25 @@
 // SPDX-License-Identifier: MIT
-// Keeps the keys of bonded devices in the flash, as a record of pico/store/cyw_store.h: a power failure during a
-// write leaves the older ones.
+// Passes the keys of bonded devices between the chip and the program. Where they stay without power is the program's choice.
 #include <errno.h>
 #include <stddef.h>
 #include <string.h>
-#include "cyw_store.h"
 #include "keys.h"
 #include "pico/stdlib.h"
 #include "program.h"
 
-enum { VERSION = 1, SETTLED_MS = 300, HEAD = offsetof(bt_keys_t, data) - offsetof(bt_keys_t, used) };
+enum { SETTLED_MS = 300, HEAD = offsetof(bt_keys_t, data) - offsetof(bt_keys_t, used) };
+_Static_assert(sizeof(bt_keys_t) - offsetof(bt_keys_t, used) == CYW_BT_BONDS_MAX, "the record of the program");
 
+static const cyw_bt_bonds_t *bonds;
 static uint32_t kept, last;
 static uint64_t last_at;
 
-// In the flash: `used` and that many bytes of the data
-int cyw_bt_keys_load(void) {
+// The record: `used` and that many bytes of the data
+int cyw_bt_keys_load(const cyw_bt_bonds_t *from) {
     static bt_keys_t keys;
     memset(&keys, 0, sizeof keys);
-    int n = cyw_store_get(CYW_STORE_BONDS, VERSION, &keys.used, sizeof keys - offsetof(bt_keys_t, used));
+    bonds = from;
+    int n = bonds ? bonds->load(&keys.used, CYW_BT_BONDS_MAX) : 0;
     if (n < 0)
         return -1;
     if (n != (int)(HEAD + keys.used))
@@ -33,6 +34,8 @@ int cyw_bt_keys_load(void) {
 
 int cyw_bt_keys_keep(void) {
     static bt_keys_t keys;
+    if (!bonds)
+        return 0;
     uint32_t changes = cyw_r32(CHIP(_bt_keys));
     if (changes != last) {
         last = changes;
@@ -51,7 +54,7 @@ int cyw_bt_keys_keep(void) {
         errno = EIO;
         return -1;
     }
-    if (cyw_store_set(CYW_STORE_BONDS, VERSION, &keys.used, HEAD + keys.used))
+    if (bonds->save(&keys.used, HEAD + keys.used))
         return -1;
     kept = changes;
     return 0;

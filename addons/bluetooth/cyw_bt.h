@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: MIT
 // Bluetooth LE and classic Bluetooth whose host stack (BTstack) runs in the Wi-Fi chip, next to its
 // firmware. The Pico has no Bluetooth stack: it moves bytes to and from ring buffers in the chip, and
-// keeps the keys of bonded devices in its flash.
+// passes the keys of bonded devices to the program, which keeps them where it likes: cyw_bt_bonds_t.
 //
 // Everything is a file descriptor for the calls of cyw_net.h: socket(), bind(), listen(), accept(),
 // send(), recv(), poll(), close(), cyw_nonblock(), setsockopt() with SO_RCVTIMEO and SO_SNDTIMEO.
 // Functions return -1 and set errno on failure. Call them from one core and not from interrupts.
-// Nothing runs in the background on the Pico: new keys go to the flash during recv() and poll(), which
-// stops the program for up to 0.1 s. See bluetooth.cmake.
+// Nothing runs in the background on the Pico: new keys go to the program during recv() and poll(), for as
+// long as its save() takes. See bluetooth.cmake.
 #pragma once
 #include "../../pico/sockets/cyw_net.h"
+#include "cyw_bt_bonds.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -30,6 +31,7 @@ typedef struct {
                          // before Secure Connections
     bool classic;        // also classic Bluetooth, for RFCOMM. Needs the option CYW_BT_CLASSIC
     uint32_t class_of_device;
+    const cyw_bt_bonds_t *bonds;  // NULL = bonded devices are forgotten when the board restarts
 } cyw_bt_config_t;
 
 // Starts the chip and its programs, if cyw_net_start() has not, and the Bluetooth firmware. 0, or an

@@ -3,6 +3,7 @@
 #include <string.h>
 #include "cyw_bt.h"
 #include "cyw_net_chip.h"
+#include "cyw_store.h"
 #include "ops.h"
 
 // The same as tests/wifi_bt has, so that tests/wifi_bt/peer is the other side: what is written to the first comes back from the second
@@ -16,10 +17,22 @@ enum { COUNT = sizeof table / sizeof *table, INPUT = 0, OUTPUT = 1, SECRET = 2 }
 static int gatt[COUNT], events = -1;
 static uint8_t link;
 
+// The program keeps the keys of bonded devices, here in the flash: see cyw_bt_bonds_t
+static int bonds_load(void *data, size_t room) {
+    return cyw_store_get(CYW_STORE_BONDS, 1, data, room);
+}
+
+static int bonds_save(const void *data, size_t bytes) {
+    return cyw_store_set(CYW_STORE_BONDS, 1, data, bytes);
+}
+
+static const cyw_bt_bonds_t bonds_in_store = {bonds_load, bonds_save};
+
 // io: what the device has for pairing, 0 to 3 as in cyw_bt.h
 static void do_start(char **a, int n) {
     uint32_t io = ops_number(a[0]);
-    const cyw_bt_config_t config = {.name = "cyw43-fun", .io = io, .need_passkey = io != CYW_BT_NO_INPUT_OUTPUT};
+    const cyw_bt_config_t config = {.name = "cyw43-fun", .io = io, .need_passkey = io != CYW_BT_NO_INPUT_OUTPUT,
+                                    .bonds = &bonds_in_store};
     uint8_t m[6];
     int e = cyw_bt_start(&config);
     if (e) {

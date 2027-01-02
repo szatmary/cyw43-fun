@@ -30,7 +30,7 @@ enum {
     CYW_STORE_NAME = 2,     // name of the device, a text with its 0
     CYW_STORE_ADDRESS = 3,  // cyw_store_address_t
     CYW_STORE_HOMEKIT = 4,  // keys and pairings, by addons/homekit
-    CYW_STORE_BONDS = 5,    // keys of bonded devices, by addons/bluetooth
+    CYW_STORE_BONDS = 5,    // keys of bonded devices, for a program that keeps those of addons/bluetooth here
     CYW_STORE_OWN = 128,    // from here to 255: the program's own kinds
 };
 

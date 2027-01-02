@@ -214,6 +214,17 @@ static void the_store(void) {
         must(mock_flash[FIRST + i] == 0xff);
 }
 
+// The program keeps the keys of bonded devices, here in the flash: see cyw_bt_bonds_t
+static int bonds_load(void *data, size_t room) {
+    return cyw_store_get(CYW_STORE_BONDS, 1, data, room);
+}
+
+static int bonds_save(const void *data, size_t bytes) {
+    return cyw_store_set(CYW_STORE_BONDS, 1, data, bytes);
+}
+
+static const cyw_bt_bonds_t bonds_in_store = {bonds_load, bonds_save};
+
 static void the_users(void) {
     enum { RECORD = 1100 };
     static uint8_t pairings[RECORD], seen[RECORD];
@@ -232,7 +243,7 @@ static void the_users(void) {
     must(homekit_flash.save(pairings, RECORD) == -1 && errno == EPERM);
     forbidden = false;
 
-    must(!cyw_bt_keys_load() && !mock_chip_keys.used);  // no keys yet
+    must(!cyw_bt_keys_load(&bonds_in_store) && !mock_chip_keys.used);  // no keys yet
     mock_chip_keys.changes = 2;
     mock_chip_keys.used = 300;
     for (int i = 0; i < 300; i++)
@@ -248,7 +259,7 @@ static void the_users(void) {
     for (int i = 0; i < 400000; i++)
         must(!cyw_bt_keys_keep() && !used);
     memset(&mock_chip_keys, 1, sizeof mock_chip_keys);
-    must(!cyw_bt_keys_load() && mock_chip_keys.used == 300 && !memcmp(mock_chip_keys.data, bonds.data, sizeof bonds.data));
+    must(!cyw_bt_keys_load(&bonds_in_store) && mock_chip_keys.used == 300 && !memcmp(mock_chip_keys.data, bonds.data, sizeof bonds.data));
 
     must(!cyw_store_set(CYW_STORE_WIFI, 1, &home, sizeof home));
     must(cyw_store_get(CYW_STORE_WIFI, 1, &stored, sizeof stored) == sizeof stored && !memcmp(&home, &stored, sizeof home));
@@ -257,7 +268,7 @@ static void the_users(void) {
     must(!cyw_store_set(CYW_STORE_WIFI, 1, NULL, 0) && !in_flash("password", 8));
     pairings[0]--;
     must(homekit_flash.load(seen, RECORD) == 1 && !memcmp(seen, pairings, RECORD));
-    must(!cyw_bt_keys_load() && mock_chip_keys.used == 300 && !memcmp(mock_chip_keys.data, bonds.data, sizeof bonds.data));
+    must(!cyw_bt_keys_load(&bonds_in_store) && mock_chip_keys.used == 300 && !memcmp(mock_chip_keys.data, bonds.data, sizeof bonds.data));
 }
 
 int main(void) {

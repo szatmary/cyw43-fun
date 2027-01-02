@@ -19,6 +19,8 @@ if(CYW_NET_MDNS)
 endif()
 if(CYW_NET_BLUETOOTH)
   target_sources(net_test PRIVATE bt_ops.c)  # commands for tests/bt_own.py
+  include(${CYW_ROOT}/pico/store/store.cmake)
+  target_link_libraries(net_test cyw_store)  # where this program keeps the keys of bonded devices
 endif()
 if(CYW_NET_REKEY)
   target_sources(net_test PRIVATE rekey.c)  # commands for tests/rekey.py
