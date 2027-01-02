@@ -103,7 +103,7 @@ ROM of the chip, whose functions for radio, AES and SHA-1 we call, and the vendo
 
 | | does | rules |
 |---|---|---|
-| **interrupt**, each 10 us | `mac_poll()`: takes frames, acknowledges them, sends | never waits for the main loop. Is there memory for a frame? Else it is not acknowledged, and comes again |
+| **interrupt**, each 10 us while the receiver is on | `mac_poll()`: takes frames, acknowledges them, sends | never waits for the main loop. Is there memory for a frame? Else it is not acknowledged, and comes again |
 | **main loop** | everything else: opening frames, TCP/IP, TLS, joining | may take long. A round took up to 270 ms with TLS, and the radio goes on meanwhile |
 
 The time limit comes from Wi-Fi: an acknowledgement must begin 10 us after the end of a frame. The CPU prepares it while the
@@ -124,6 +124,22 @@ do not look whether others have reserved the channel (the standard asks for that
 [net-without-firmware.md](net-without-firmware.md#reservations-of-others-are-not-why-our-frames-get-lost).
 
 They exchange only addresses of blocks in a queue, and counters with one writer each.
+
+**The CPU sleeps whenever neither has work** (`cyw_sleep()`, WFI). Three things end that:
+
+- the timer of the looks. `mac_poll()` says with `mac_next()` when the next look is needed: in 10 us while the receiver is on, and else
+  when `doze.c` wants it on again (`doze_off()`), at most `ROUND_US` later. Whoever gives a frame to send, changes the channel, joins or
+  ends the rest asks for the 10 us again, as that may come from the main loop at any moment;
+- the Pico, which rings with `cyw_ring()` after a call or after it moved a counter. The write to `SDIO_MAILBOX` interrupts the Wi-Fi CPU on
+  line 3 when `SDIO_MASK` allows it (measured; no firmware is needed for that). `firmware/base/start.c` enables it for every program;
+- nothing else: the MAC has no interrupt of its own for a frame without a program in its PSM (measured, see [psm.md](psm.md)).
+
+The main loop makes a round only when there is a reason: an interrupt says so with `loop_wake()` (a frame has come, a frame to send has left
+the queue), the Pico has written something, or `ROUND_US` have passed, 10 ms, and 2 ms with Bluetooth, which has no interrupt. Before, each
+look ended the sleep and a whole round followed, so the CPU was awake nearly all the time also with nothing to do. Now a look that brought
+nothing is followed by sleep at once. `health.asleep` counts the cycles slept, and the `radio` line of `tests/net` shows it as
+`awake_percent`. On the virtual board, joined and idle, in six windows of 20 s each: awake for 1 to 2 %, before 72 %; in the interrupt for
+below 1 %, before 9 %; 184 to 196 beacons heard in 20 s with both, and the receiver off for 94 to 98 % with both.
 
 **Long calculations** do not run in the main loop itself but beside it (`firmware/base/side.h`): a handshake of TLS, and the curve for WPA3. Each has a
 stack of its own. `side_go()` changes to it, and the calculation calls `side_pause()` after each multiplication on the curve, which changes back
@@ -229,8 +245,8 @@ kept. That is the longest time that such a stranger can hold up a packet, if the
 and 88 % without it and the other rules against forged beacons, in turns. And who says in forged beacons that something waits keeps us awake, which
 takes power but loses nothing.
 
-The price: a packet that comes first after a pause waits for the next beacon, up to 102 ms. Only the receiver is off. The clocks go on, and
-the CPU looks each 10 us as before.
+The price: a packet that comes first after a pause waits for the next beacon, up to 102 ms. While the receiver is off nobody looks at the radio: the timer of the
+looks is set to the moment `doze.c` wants the receiver again, and the CPU sleeps until then, see [Two levels](#two-levels). The clocks go on.
 
 ## Access point
 
@@ -408,7 +424,7 @@ at all); [tcpip.md](tcpip.md#sleeping) has the table.
 Programs that do not want to wait in a call get one with `cyw_net_on_ready()`, and sleep in their own loop with
 `cyw_idle_until()`. [api.md](api.md#the-pico-sleeps-while-it-waits) has what more can be saved on the Pico.
 
-The other way there is no signal: the interrupt each 10 us wakes the chip, and it looks at the counters then.
+The other way the Pico rings with `cyw_ring()`: an interrupt for the chip, which ends its sleep, and it looks at the counters then.
 
 ## The time of day
 
@@ -713,7 +729,8 @@ loop restless, up to a reading of 21.9 dBm. Why is not known, and without it our
 | time of day | SNTP in the chip for programs, the server at run time | board: 2 to 11 ms from the PC's clock, see [The time of day](#the-time-of-day). PC: `tests/tcpip/services.c`, and a virtual board with a second server that is 1000 s ahead |
 | waiting | signal to the Pico | board: `on_ready`, 300 of 300 signals came |
 | | the Pico sleeps while it waits | board: `idle` 99.6 % asleep, 15 wake-ups/s; `wake` 200 of 200 in time |
-| | chip sleeps until the next timer | planned. Of no use before the radio has an interrupt for each frame: today one each 10 us wakes it |
+| | chip sleeps while the receiver is off | virtual board: the CPU is awake for 1 to 2 % of the time when joined and idle, before 72 %. While the receiver is on it still wakes each 10 us, and the fast clock stays on in the sleep |
+| | chip sleeps until the next timer of TCP/IP | planned. The main loop still makes a round each 10 ms |
 | Bluetooth | LE next to Wi-Fi, the antenna follows the Wi-Fi receiver | board, two of them: [the table](#bluetooth-next-to-wi-fi). Across a room, and a phone or computer as the other side: not tried |
 | access point | with `CYW_NET_AP`, 4 stations, WPA2 or open | board, ours and the vendor firmware as the station in turns, channel 6, beside other networks: all cases of `tests/ap.py` but `new_password`. TCP to and from a station with our firmware 492 to 866 and 617 to 859 KB/s, with the vendor firmware 470 to 498 and 360 to 550; from one station to another 214 to 272. Broadcasts and single frames for a station that sleeps: 30 of 30. 20 joins: 1.5 to 1.9 s (vendor) and 2.8 to 3.0 s (ours). One that vanishes is gone from the list after 66 s. Phones and computers as stations: not tried |
 | | another password while stations are there | board: they are out at once, the old password is refused and the new one works. The vendor firmware as the station says for at least 36 s that it is still in the network, so `new_password` fails with it. With ours: PC (virtual boards) |
@@ -749,7 +766,8 @@ loop restless, up to a reading of 21.9 dBm. Why is not known, and without it our
    answer to our request to join is so long. At home it has 87 bytes, and the messages about keys 135 and 239 (7 times each). Those cannot be
    longer than about 390, as we take at most 256 bytes of keys. Our own access point (`addons/ap`, 5 times): 64, 135 and 229. Others
    are not measured.
-6. Later: 802.11n, an interrupt for each frame and not each 10 us, then sleep of the chip between frames.
+6. Later: an interrupt for each frame and not each 10 us, from a PSM program of our own, then sleep of the chip between frames
+   while the receiver is on.
 
 The reasons are in [stock-gaps.md](stock-gaps.md).
 
@@ -833,7 +851,7 @@ OpenSSL, and random damaged input before it is used.
 | one TLS of our own, without BearSSL (decided 2027-01-02, being built) | TLS 1.3 needs a handshake of our own, as BearSSL has none. Two implementations next to each other would do the same things twice: records, key derivation, hashes, the check of certificates. So one handshake speaks 1.3 and 1.2, with one record layer and one set of hashes, and DTLS uses the same. The maths of ciphers and curves stays published constant-time code; the protocol is ours |
 | the vendor firmware is a yardstick only (2027-01-02) | the goal is our own firmware. Work on builds with the vendor firmware brought nothing for it. It is compared against, and it is the other side in tests |
 | the radio does what the vendor firmware does: its power for each rate, channel and country, probe requests when it searches (2027-01-02) | limits of our own below that had no reason, and cost 8 to 11 dB of signal and slow searches. The vendor's tables are lists of facts and are checked in as a header |
-| a look each 10 us, no microcode of our own | works, and was quick to build. It costs CPU time and sleep, see "Later" |
+| a look each 10 us while the receiver is on, no microcode of our own | works, and was quick to build. It costs CPU time and sleep while the receiver is on, see "Later" |
 | the MAC gets what needs microseconds or is the same for each frame, the CPU keeps what is a decision | the MAC encrypts all frames and decrypts those for us. Planned as an experiment: a program of a few instructions in the PSM that wakes the CPU for a frame. Retries, ping and TCP stay with the CPU. See [stock-gaps.md](stock-gaps.md) |
 | the standard headers stay | `stdint.h`, `stdbool.h` and `stddef.h` contain no code. Of the C library about 1 KB is in the program (measured: `strcmp()`, `memmove()`, `memcmp()` and smaller ones), and `memcpy()`, `memset()`, `printf()` and the division of 64 bits (`firmware/base/div64.c`) are our own |
 | the program for the chip stays packed with LZMA, not DEFLATE | DEFLATE is 5.3 KB larger for the firmware with TLS and needs heap of the Pico; it would start 0.1 s sooner. Measured in [compression.md](compression.md#deflate-for-our-own-firmware-measured-lzma-stays) |
