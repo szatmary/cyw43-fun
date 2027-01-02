@@ -552,7 +552,7 @@ static void list_room(int i) {
 // only come when this one is acknowledged
 static void mark_more(int i) {
     uint32_t around = tls_of(i) ? NET_TLS_AROUND : 0;
-    tip.sockets[i].more = pico[i].tx_more && status[i].tx_out - sides[i].tx_in > around;
+    tip.sockets[i].more = pico[i].tx_end != (uint16_t)sides[i].tx_in && status[i].tx_out - sides[i].tx_in > around;
 }
 
 static int error_of(const tip_socket_t *s) {
@@ -1084,7 +1084,7 @@ static bool idle(void) {
         return false;
     for (int i = 0; i < CYW_NET_SOCKETS; i++)
         if (status[i].state != NET_FREE && (pico[i].rx_out != seen[i].rx_out || pico[i].tx_in != seen[i].tx_in ||
-                                            pico[i].tx_wanted != seen[i].tx_wanted || pico[i].tx_more != seen[i].tx_more))
+                                            pico[i].tx_wanted != seen[i].tx_wanted || pico[i].tx_end != seen[i].tx_end))
             return false;
     return true;
 }

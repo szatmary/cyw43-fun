@@ -246,7 +246,7 @@ int net_tell(int fd) {
     net_places_used(fd);
 #endif
     net_control_t c = {.spare = net_fds[fd].spare, .rx_out = net_fds[fd].rx_out, .tx_in = net_fds[fd].tx_in,
-                       .tx_more = net_fds[fd].more};
+                       .tx_end = net_fds[fd].tx_in - net_fds[fd].more};
 #ifdef CYW_NET_TIGHT
     c.tx_wanted = net_fds[fd].tx_wanted;
 #endif

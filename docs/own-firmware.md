@@ -347,7 +347,7 @@ block can be cut into three parts with 512 bytes for data.
 | **all**, 406 KB (`tests/net` with HTTP) | **260** |
 
 **The pool takes all RAM that the program leaves.** `cyw_rest()` gives the chip program everything between the end of its variables and the 4 KB of the stack, and
-`tip_start()` makes blocks of it. The number is counted at start and not chosen: 260 with sockets and HTTP, 221 with TLS
+`tip_start()` makes blocks of it. The number is counted at start and not chosen: 260 with sockets and HTTP, 219 with TLS
 (`tests/tls`), see [Memory](#memory). Whoever compiles in more gets fewer, without a setting to change. What follows from it:
 
 - Nothing else may have a size for a certain number of blocks. Received frames that wait for the main loop are a chain through the blocks themselves,
@@ -408,8 +408,10 @@ there, or from flash, into the chip's block. That copy is the only one on the Pi
 
 **A message in pieces.** With `MSG_MORE` the bytes go into the granted blocks, and the chip hears nothing of them until the rest comes or the
 room is used up. So a header, a body from flash and an end become the packets that one buffer would have given, without that buffer. If the
-chip has to hear of a part before, `tx_more` next to `tx_in` says that more follows, and TCP keeps a packet that is not full
-(`more` in `tip_socket_t`) without a timer. It only does so while there is room for the rest: without a free block the packet goes, as only
+chip has to hear of a part before, `tx_end` says that the message does not end at `tx_in`, and TCP keeps a packet that is not full
+(`more` in `tip_socket_t`) without a timer. It is a count and not a flag, as the chip can look between two words that the Pico writes: a flag that
+was cleared before the new `tx_in` arrived let the unfinished packet go (virtual board, up to 4 of 22 messages in a run took one packet too many). The
+hold only lasts while there is room for the rest: without a free block the packet goes, as only
 its acknowledgement would bring one. HTTP and MQTT write the same way: `net_put()`, `net_more()` and `net_tell_news()` in `pico/sockets/socket.h`
 are what `send()` is made of. They do not call it because what they write is made in steps, and only begins when all of it has room.
 
@@ -574,7 +576,8 @@ code and constants. Now [the pool](#the-pool) has what is free, too. With 8 sock
 | sockets and HTTP | 260 | 406 |
 | and the access point | 252 | 394 |
 | and Bluetooth LE | 218 | 341 |
-| TLS, `tests/tls` without HTTP | 221 | 345 |
+| TLS, `tests/tls` without HTTP | 219 | 342 |
+| TLS, HTTP, MQTT and the access point | 211 | 330 |
 
 WPA3 is in every build of our firmware, and costs 15.3 KB of code and constants and 7.5 KB of variables (3 KB of them are the stack for the curve). With TLS,
 which has the curve and SHA-256 already, it is 9.1 KB and 7.5 KB. Both by the program of 2027-01-02 with and without it.

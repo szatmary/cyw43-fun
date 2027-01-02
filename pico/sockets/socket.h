@@ -18,7 +18,7 @@ typedef struct {
     uint8_t http;            // HTTP_LISTENS ...
     bool spare;              // as in net_control_t
     uint32_t rx_out, tx_in;  // as in net_control_t
-    bool more;               // as tx_more there
+    bool more;               // follows after tx_in, see tx_end there
     bool untold;             // the chip does not know all of it yet
     uint16_t room_low;       // SO_SNDLOWAT, 0 = 1
 #ifdef CYW_NET_MQTT

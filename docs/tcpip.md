@@ -150,7 +150,7 @@ are only tested on the PC (`tests/tcpip/pool.c`, `tests/tls_pieces.c`).
 
 - **`TIP_RECORD` blocks are always kept for one record**: 13, as a record in full segments needs 12, and the first may have only
   a byte of it. They are not lent for a window in the meantime, because a window is never taken back. More records at
-  once take from the rest: with the 221 blocks of `tests/tls` there is room for all connections.
+  once take from the rest: with the 219 blocks of `tests/tls` there is room for all connections.
 - **All or nothing, first come first served.** `tip_expect()` is asked in each round until it is true. Only then the window grows
   to the end of the record. It may only be asked when everything before the record was read: to save
   blocks it moves what is there, and the Pico may still have addresses of text that it was given.
