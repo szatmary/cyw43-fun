@@ -750,6 +750,13 @@ loop restless, up to a reading of 21.9 dBm. Why is not known, and without it our
    longer than about 390, as we take at most 256 bytes of keys. Our own access point (`addons/ap`, 5 times): 64, 135 and 229. Others
    are not measured.
 6. Later: 802.11n, an interrupt for each frame and not each 10 us, then sleep of the chip between frames.
+7. An RTS right after our own frame that is not seen. On the virtual board, of the RTS at 24 Mb/s that begin 96 to 195 us after the end of a
+   frame of ours that was acknowledged, 3 to 5 % get no CTS (8 of 240, and 8 of 160 in four other runs); 3 ms later all 240 get one. The
+   board does not see them at all: none of the counters moves, the receiver is on, and the frame before was dropped in time. Such an RTS
+   shows for 7.5 us only, from 26 us after its beginning until 5.5 us after its end. Others that began 113 to 240 us after our frame were
+   answered, so it is not the distance alone. With four such runs at once on the PC up to 3 of 20 were not seen, so a busy PC has a part
+   in it. Not known: what the CPU does then, and if a real board does the same. `tests/virtual/stranger.py` asks in this way, and allows
+   half without CTS for it.
 
 The reasons are in [stock-gaps.md](stock-gaps.md).
 
