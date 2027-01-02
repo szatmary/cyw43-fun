@@ -729,6 +729,16 @@ class Changed(Case):
         t.assertNotIn(APPLICATION, [s[0] for s in t.p.secrets], info)
         return state
 
+    def after_finished(t, more, cut):
+        """The right Finished, and more in its record. The handshake is done by then, and the alert ends the connection"""
+        state = t.replay(t.with_one(len(t.messages) - 1, t.messages[-1][1] + more), cut)
+        t.assertEqual((state.done, state.alert), (True, 10 if more else 0), (more, cut))
+
+    def test_after_finished(t):
+        for more in b"", b"\0", b"\4\0\0", t.messages[-1][1], bytes(1000):
+            for cut in 1, 3, len(t.messages[-1][1]), 100000:
+                t.after_finished(more, cut)
+
     def test_cut(t):
         for cut in range(1, 80):
             t.assertTrue(t.replay(t.messages, cut).done, cut)
@@ -780,8 +790,11 @@ class Changed(Case):
                     data[at:at + 30] = other[:rng.randrange(1, 60)]
             if rng.randrange(2) and len(data) > 4:
                 data[1:4] = (len(data) - 4).to_bytes(3, "big")
-            if data != t.messages[i][1]:
-                t.bad(t.with_one(i, bytes(data)), (k, i), rng.choice((3, 100, 100000)))
+            cut = rng.choice((3, 100, 100000))
+            if i == len(t.messages) - 1 and data.startswith(t.messages[i][1]):
+                t.after_finished(bytes(data[len(t.messages[i][1]):]), cut)
+            elif data != t.messages[i][1]:
+                t.bad(t.with_one(i, bytes(data)), (k, i), cut)
 
 
 if __name__ == "__main__":
