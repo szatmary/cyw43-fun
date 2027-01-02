@@ -97,9 +97,11 @@ class Station:
 class AccessPoint:
     """packet(ethernet) gets what comes from a station"""
 
-    def __init__(p, loop, air, random, name, password, packet, log, channel=6, mixed=False, address=bytes.fromhex("021a11000001")):
+    def __init__(p, loop, air, random, name, password, packet, log, channel=6, mixed=False, address=bytes.fromhex("021a11000001"),
+                 dbm=-40, has_keys=lambda station: None):
+        """dbm: how strong the boards hear it. has_keys(station): it has joined here, also after new keys"""
         p.loop, p.air, p.random, p.name, p.packet, p.log = loop, air, random, name, packet, log
-        p.channel, p.mixed, p.address = channel, mixed, address
+        p.channel, p.mixed, p.address, p.dbm, p.has_keys = channel, mixed, address, dbm, has_keys
         p.pmk = network_key(name, password)
         p.on, p.sequence, p.stations, p.count = False, 0, {}, collections.Counter()
         pairwise = [AES, TKIP] if mixed else [AES]
@@ -110,7 +112,7 @@ class AccessPoint:
                     + b"".join(suite + bytes([c]) for c in pairwise) + b"\1\0" + suite + b"\2" + abilities)
         p.rsn = element(RSN, body(SUITE, b"\x0c\0"))
         p.security = p.rsn + (element(0xdd, OLD_SUITE + b"\1" + body(OLD_SUITE, b"")) if mixed else b"")
-        air.access_point = p
+        air.points.append(p)
 
     # ---- on and off
 
@@ -141,7 +143,7 @@ class AccessPoint:
             + struct.pack("<H", p.sequence << 4)
 
     def manage(p, kind, to, body):
-        p.air.send(to, lambda: p.on and p.head(kind, to) + body)
+        p.air.send(p, to, lambda: p.on and p.head(kind, to) + body)
 
     def answer(p, kind, to, body):
         """Late, if the trouble says so"""
@@ -158,19 +160,25 @@ class AccessPoint:
     def beacon(p):
         p.beacons += 1
         p.beacon_timer = p.loop.call_later(max(0, p.began + p.beacons * INTERVAL * TU - time.monotonic()), p.beacon)
-        for early, make in p.forged:
-            p.loop.call_at(p.beacon_timer.when() - early, lambda: p.air.send_all(make()))
+        for early, make, dbm in p.forged:
+            p.loop.call_at(p.beacon_timer.when() - early, lambda: p.air.send_all(p, make(), dbm))
             break
         if p.air.trouble.hits("no_beacon"):
             return
-        p.air.send_all(p.head(BEACON, ALL) + p.about() + p.waiting() + p.more())
+        p.air.send_all(p, p.head(BEACON, ALL) + p.about() + p.waiting() + p.more())
         kept, p.kept = p.kept, []
         for packet in kept:
             p.to_all_now(*packet)
 
-    def forge(p, times, early_ms, interval=INTERVAL):
-        """So long before each of the next beacons comes one of somebody else, for whom nothing ever waits"""
-        p.forged = iter([(early_ms / 1000, lambda: p.head(BEACON, ALL) + p.about(interval) + element(WAITING, bytes(4)) + p.more())] * times)
+    def forge(p, times, early_ms, interval=INTERVAL, dbm=None):
+        """So long before each of the next beacons comes one of somebody else, for whom nothing ever waits. dbm: and so strong"""
+        p.forged = iter([(early_ms / 1000, lambda: p.head(BEACON, ALL) + p.about(interval) + element(WAITING, bytes(4)) + p.more(),
+                          dbm if dbm is None else int(dbm))] * int(times))
+
+    def forge_goodbye(p, reason=2):
+        """Somebody else tells every station that it is thrown out. The access point knows nothing of it"""
+        for s in p.stations.values():
+            p.manage(DEAUTHENTICATE, s.address, struct.pack("<H", reason))
 
     def waiting(p):
         """For which sleeping stations it has something (9.4.2.5)"""
@@ -331,6 +339,7 @@ class AccessPoint:
             p.log("%s has %s keys" % (s.address.hex(":"), "new" if s.up else "its"))
             p.count["pair keys"] += 1
             s.up = True
+            p.has_keys(s)
             while s.later:
                 p.to_station(s, *s.later.popleft())
         elif s.waits == "group" and not info & PAIR and info & SECURE:
@@ -422,7 +431,7 @@ class AccessPoint:
             if not number:
                 number = s.number = s.number + 1
             return ccmp_seal(s.keys[2], head, number, SNAP + content)
-        p.air.send(s.address, make)
+        p.air.send(p, s.address, make)
 
     def to_all(p, *packet):
         if any(s.asleep for s in p.stations.values()):
@@ -439,4 +448,4 @@ class AccessPoint:
             slot, key, number = p.slot, p.group_key, p.group_number
             p.group_number += 1
         seal = tkip_seal if p.group_cipher == TKIP else ccmp_seal
-        p.air.send_all(seal(key, head, number + 1, SNAP + content, slot))
+        p.air.send_all(p, seal(key, head, number + 1, SNAP + content, slot))

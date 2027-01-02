@@ -4,13 +4,17 @@
     status                          what was counted
     group_keys, pair_keys           new keys for the frames to everybody, or for each board
     off, on                         the access point goes away without a word, and comes back
+    signal dbm=-70                  how strong the boards hear the access point
+    goodbye                         somebody else tells all boards that they are thrown out
     throw_out reason=2              all boards, with a message
     asleep                          the access point believes it of all boards, until the next frame from one
     rts us=300 more=0 hidden=0 stranger=0   for all boards, see ask() in radio.py
     junk                            for all boards, a packet without encryption
-    beacon times=1 early_ms=5 interval=100  forged ones before the next of the access point
+    beacon times=1 early_ms=5 interval=100 dbm=-40  forged ones before the next of the access point
     ping to=192.0.2.10              a board
-    mac to=192.0.2.10               its hardware address, or "no entry"""
+    mac to=192.0.2.10               its hardware address, or "no entry"
+
+With `air.py --point` there are more access points: point=1 is the second one, for all commands about one; without it the first."""
 import json, os, socket, sys
 
 
