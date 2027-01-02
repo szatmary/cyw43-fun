@@ -1,5 +1,6 @@
 # Bluetooth in the Wi-Fi chip, see cyw_bt.h. Two ways:
-# - next to TCP/IP: set CYW_NET_BLUETOOTH and include cmake/net.cmake, which includes this file
+# - next to TCP/IP: set CYW_NET_BLUETOOTH and include cmake/net.cmake, which includes this file. With the vendor's Wi-Fi
+#   firmware, or with our own (CYW_NET_BARE and CYW_NET_TIGHT)
 # - alone, without the Wi-Fi firmware. The chip program has 512 KB then. After cyw43_fun.cmake:
 #     include(/path/to/cyw43-fun/addons/bluetooth/bluetooth.cmake)
 #     target_link_libraries(my_project cyw_bt)
@@ -100,9 +101,14 @@ if(CYW_BT_HOMEKIT)
   target_link_libraries(cyw_bt INTERFACE cyw_random)
 endif()
 if(CYW_NET_BLUETOOTH)  # the program is the one of cmake/net.cmake
-  target_sources(cyw_bt INTERFACE ${bt_dir}/with_net.c)
   target_compile_definitions(cyw_bt INTERFACE CYW_NET_BLUETOOTH=1)
-  target_link_libraries(cyw_bt INTERFACE cyw_wifi_bt)
+  if(CYW_NET_BARE)
+    target_sources(cyw_bt INTERFACE ${bt_dir}/with_own.c)
+    target_link_libraries(cyw_bt INTERFACE cyw_bluetooth)
+  else()
+    target_sources(cyw_bt INTERFACE ${bt_dir}/with_net.c)
+    target_link_libraries(cyw_bt INTERFACE cyw_wifi_bt)
+  endif()
 else()
   cyw_add_program(cyw_bt_chip SOURCES ${bt_dir}/chip/alone.c ${CYW_BT_SOURCES} HEADERS ${bt_dir}/cyw_bt_types.h
     LIBRARIES ${bt_libraries} OPTIONS -Os)

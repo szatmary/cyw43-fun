@@ -47,6 +47,7 @@ static struct {
 } keys[RECEIVERS];  // as the access point one for each station, for EVERYBODY, and none for NOBODY. Else KEY and KEY_BEFORE
 static uint8_t opens, seals;  // with which of them, not as the access point
 static bool runs;
+static bool rests;  // nobody wants a network now
 static wmac_frame_t *next;  // for the next frame, NULL = there was no room
 _Static_assert(offsetof(wmac_frame_t, data) == CYW_RX_FRAME, "where the DMA puts a frame");
 
@@ -269,6 +270,7 @@ static int give(const uint8_t *f, uint32_t bytes, bool ours, uint8_t opened, int
     }
     if (f[0] == BEACON && !searching()) {
         count.beacon_at = cyw_time_us();
+        count.beacons++;
         doze_beacon(f, bytes, began);
     }
     if (!have_place())
@@ -533,9 +535,9 @@ static void beacon_time(void) {  // when its first bit is on air
 
 static void beacon_begins(void) {  // on air
     uint32_t late = cyw_time_us() - beacon.w.began;
-    count.beacons++, count.beacons_us += late;
-    if (late > count.beacon_most)
-        count.beacon_most = late;
+    count.served++, count.late_us += late;
+    if (late > count.latest_us)
+        count.latest_us = late;
 }
 #endif
 
@@ -641,22 +643,25 @@ static void go(waiting_t *w) {
     mac_backoff(w->tries);  // somebody else was faster, this was no try
 }
 
-// Switches the receiver. False = it is off, as we sleep and there is nothing to send
+// Switches the receiver, and the antenna with it: while we do not listen, Bluetooth has it. False = it is off, as we sleep
+// or rest and there is nothing to send
 static bool listens(void) {
     static bool off;
     static uint32_t since;
-    if (!off && !doze_asleep())
+    if (!off && !rests && !doze_asleep())
         return true;
-    bool waits = queue_count(), on = waits || step != NEXT || in.is != QUIET || doze_listens(cyw_time_us());
+    uint32_t now = cyw_time_us();
+    bool sends = queue_count();
+    bool on = sends || step != NEXT || in.is != QUIET || (!rests && doze_listens(now));
+    if (off)
+        count.off_us += now - since;
+    since = now;
     if (on != off || (!on && REG16(MAC_RX_STATUS) & SIGNAL))  // as it was, or a frame is on air
         return !off;
     cyw_radio_receive(on);
+    cyw_radio_antenna(on);
     off = !on;
-    if (off)
-        since = cyw_time_us();
-    else
-        count.off_us += cyw_time_us() - since;
-    if (waits)
+    if (sends)
         mac_backoff(1);  // somebody may be sending, which is heard only from now on
     return on;
 }
@@ -765,6 +770,10 @@ CYW_CALL(void, key, uint32_t which, const uint8_t k[16], uint32_t number) {
 
 void key_to_send(uint32_t which) {
     seals = which;
+}
+
+void mac_rest(bool on) {
+    rests = on;
 }
 
 void mac_doze(uint32_t number, uint32_t interval) {

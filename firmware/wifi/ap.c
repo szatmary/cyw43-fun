@@ -276,6 +276,7 @@ void ap_step(void) {
         step(i);
     if (state == CLOSING && radio_us() - since > CLOSE_US) {
         mac_serve(NULL, 0, 0);
+        mac_rest(true);
         ccmp_forget();
         state = OFF;
     }
@@ -291,6 +292,7 @@ bool ap_open(const uint8_t address[6], const char *n, const uint8_t *key, uint32
     memset(stations, 0, sizeof stations);
     radio_tune(channel);
     radio_slot(true);
+    mac_rest(false);
     f = frame(BEACON, everybody);
     uint32_t bytes = about_us(f + HEAD, &waiting) - f;
     mac_serve(f, bytes, waiting - f);

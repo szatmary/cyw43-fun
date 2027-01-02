@@ -159,6 +159,7 @@ static void chip_interrupt(void) {
     chip.tick += chip.every;
     if (chip.tick < self->at_ns)
         chip.tick = self->at_ns;  // only one can wait
+    vb_mac_pass();
     chip.handler();
 }
 

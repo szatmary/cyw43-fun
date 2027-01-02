@@ -26,6 +26,9 @@
 #if CYW_NET_MQTT
 #include "mqtt_ops.h"
 #endif
+#if CYW_NET_BLUETOOTH
+#include "bt_ops.h"
+#endif
 #include "ops.h"
 #include "../limit.h"
 #if CYW_NET_BARE
@@ -383,6 +386,9 @@ const command_t platform_commands[] = {
 #endif
 #if CYW_NET_MQTT
     {"mqtt", 1, mqtt_command},
+#endif
+#if CYW_NET_BLUETOOTH
+    {"bt", 1, bt_command},
 #endif
 #if CYW_NET_BARE
     {"radio", 0, do_radio},

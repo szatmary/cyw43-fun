@@ -272,6 +272,7 @@ CYW_CALL(int, radio_start, const link_start_t *s) {
     packets_begin();
     int e = start(s->address, WMAC_DBM);
     memcpy(me, s->address, 6);
+    mac_rest(true);
     join_begin(me);
     wpa_seed(s->seed);
     looked = cyw_cycles();
@@ -291,6 +292,7 @@ CYW_CALL(void, radio_leave) {
     if (serves())
         return;
     join_leave();
+    mac_rest(true);
     joined = (link_joined_t){0};
 }
 
@@ -299,6 +301,7 @@ CYW_CALL(int, radio_enter, const link_network_t *n) {
     bool can = !serves();
     if (can) {
         radio_leave();
+        mac_rest(false);
         wpa_pmk(n->key);
         join_network(n->name);
     }

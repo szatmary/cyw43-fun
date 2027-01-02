@@ -20,6 +20,13 @@
 #include "tls_tight.h"
 #include "tls_work.h"
 #endif
+#if CYW_NET_BLUETOOTH
+#include "../../addons/bluetooth/chip/bt.h"
+CYW_HCI_BUFFER(bt_hci);  // no firmware of the vendor is there to have one
+#else  // as if it never had anything to do
+static void bt_loop(void) {}
+static bool bt_idle(void) { return true; }
+#endif
 
 _Static_assert(TIP_SOCKETS == CYW_NET_SOCKETS && TIP_SENDING <= NET_TX_PLACES, "");
 _Static_assert(offsetof(net_received_t, ip) == offsetof(tip_piece_t, ip) && offsetof(net_received_t, start) ==
@@ -1006,7 +1013,7 @@ static void tell_change(void) {}
 #endif
 
 static bool idle(void) {
-    if (busy || !link_idle() || CYW_BOX->seq != CYW_BOX->done)
+    if (busy || !link_idle() || CYW_BOX->seq != CYW_BOX->done || !bt_idle())
         return false;
     for (int i = 0; i < CYW_NET_SOCKETS; i++)
         if (status[i].state != NET_FREE && (pico[i].rx_out != seen[i].rx_out || pico[i].tx_in != seen[i].tx_in ||
@@ -1053,6 +1060,7 @@ void cyw_loop(void) {
         do_round();
     tell_change();
     busy = key_round() || more;
+    bt_loop();
     health.stack_left = cyw_stack_left();
     health.longest_us = most(health.longest_us, cyw_time_us() - start);
     uint32_t was = cyw_lock();  // an interrupt from here on ends the sleep at once

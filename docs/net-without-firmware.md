@@ -60,7 +60,7 @@ What the network stack uses of the radio side, and what there is without the fir
 | access point, stations, signing off | ioctls in `addons/ap/ap_vendor.c` | `firmware/wifi/ap.c` | there, with `CYW_NET_TIGHT` |
 | LED and the other two pins | `cyw43_arch_gpio_put()` | `cyw_pin_out()`, in the chip and on the Pico | there, with another name |
 | bus, locking, interrupts on the Pico | `pico_cyw43_arch_none`, `cyw_wifi` | `cyw_host`, no lock, one core | there. Programs that call `cyw43_arch_...()` themselves must change |
-| Bluetooth next to it | the combined firmware arbitrates the antenna | only one of them has it | missing |
+| Bluetooth next to it | the combined firmware arbitrates the antenna | Bluetooth has it while the Wi-Fi receiver is off | there since 2027-01-02, see [own-firmware.md](own-firmware.md#bluetooth-next-to-wi-fi) |
 | ESP-NOW next to it | `addons/espnow` | the original has `espnow_bare`, a program of its own | missing |
 
 The calls of the driver were all in `socket.c`. They are in `pico/sockets/wifi_vendor.c` now, and those of the firmware in the

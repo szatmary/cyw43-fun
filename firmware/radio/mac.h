@@ -22,6 +22,8 @@ bool mac_full(void);                     // no place for one more frame to send
 uint32_t mac_waiting(void);              // frames that are not sent yet
 bool mac_send(const uint8_t *f, uint32_t bytes, bool fast);  // puts it into the queue, see wmac.c
 void mac_poll(void);
+// No network is wanted: the receiver is off and Bluetooth has the antenna, but for the frames that still wait to be sent
+void mac_rest(bool on);
 // Sleep between beacons, doze.h. It begins when a frame with SLEEPS was acknowledged, and ends with one without
 void mac_doze(uint32_t number, uint32_t interval);  // see doze_begin(); join() and tune() end it
 void mac_doze_group(bool more);  // see doze_group()
