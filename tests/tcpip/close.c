@@ -438,6 +438,37 @@ static void silent_for_ever(void) {
     pass(LINGER_MS + 100);
 }
 
+// The same port asks for a new connection while the request of its last one still waits for a socket: that memory must come back
+static void asks_again(void) {
+    enum { ROOM = CYW_NET_SOCKETS - 1 };
+    uint32_t next[ROOM + 1];
+    int l = chip_open(NET_TCP);
+    SAME(chip_bind(l, 0, 80), NET_OK);
+    SAME(chip_listen(l, ROOM), NET_OK);
+    for (uint32_t k = 0; k < ROOM; k++) {
+        next[k] = connects(k);
+        adopt(socket_of(k));
+        pass(1);
+    }
+    pass(YOUNG_MS);
+    next[ROOM] = connects(ROOM);  // the first one goes back to the line
+    adopt(socket_of(ROOM));
+    for (uint32_t k = 1; k <= ROOM; k++) {
+        client(k, A, 101, next[k], 50);
+        control[socket_of(k)].spare = 0;
+    }
+    uint32_t before = tip.held;
+    client(0, A, 101, next[0], 50);
+    SAME(tip.held, before + 1);
+    client(0, S, 90000, 0, 0);
+    SAME(tip.held, before);
+    for (int i = 0; i < CYW_NET_SOCKETS; i++) {
+        control[i].spare = 0;
+        chip_close(i);
+    }
+    pass(LINGER_MS + 100);
+}
+
 int main(void) {
     net_setup_t setup = {0};
     memcpy(setup.mac, our_mac, 6);
@@ -454,5 +485,6 @@ int main(void) {
     more_clients();
     silent_clients();
     silent_for_ever();
+    asks_again();
     puts("ok");
 }
