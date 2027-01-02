@@ -22,7 +22,7 @@ examples, with `-DCYW_GUARD=1`. Each Python file says at its top how to start it
 | `tests/tls_native.py` | on the PC: the TLS records, cut everywhere, forged and in the wrong order. Needs `BEARSSL_PATH` and the Python package cryptography |
 | `tests/tls_client_native.py` | on the PC: how the chip checks a server, in handshakes with OpenSSL: good, bad and damaged certificates, the program that decides, attacks on it, old sessions. Needs `openssl`, `BEARSSL_PATH` and `MICRO_ECC_PATH` |
 | `tests/bt_pairing.py` | chip program of `addons/bluetooth` in an emulator, pairing with Bumble |
-| `tests/join_native.py` | joining a network with our own Wi-Fi client on a PC: frames that are short, in pieces, repeated, not encrypted or out of order, and random ones. Needs a C compiler with sanitizers |
+| `tests/join_native.py` | joining a network with our own Wi-Fi client on a PC: frames that are short, in pieces, repeated, not encrypted or out of order, and random ones. Then an access point that repeats, throws out, starts again, gives new keys and stops its beacons, while frames get lost: both sides must find back to each other, and no number of a frame may be used twice with one key. Needs a C compiler with sanitizers |
 | `tests/ccmp_native.py`, `tests/wpa_native.py` | encryption and keys of our own Wi-Fi client on a PC. Need the Python package `cryptography` |
 | `tests/virtual_native.py` | the access point and the network for [virtual boards](#virtual-boards), with our own Wi-Fi client and TCP/IP as the station. Needs `PICO_SDK_PATH` and the Python package `cryptography` |
 
