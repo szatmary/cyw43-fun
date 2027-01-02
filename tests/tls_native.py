@@ -38,7 +38,7 @@ def setUpModule():
     ours = [ROOT / "tests/tls_native.c", firmware / "tls/tls_record.c"]
     tight = [*strict, "-Wno-sign-compare", "-Wno-missing-field-initializers", "-Wno-unused-function", "-Wno-unused-variable",
              "-Wno-pointer-to-int-cast", "-DTIP_ASKERS=2", "-DTIP_SHARE_PARTS=2", "-DCYW_NET_TIGHT", "-DCYW_NET_TLS",
-             "-DCYW_NET_TLS_CONNECTIONS=2", f"-I{ROOT}/pico/sockets", f"-I{firmware}/ip",
+             f"-I{ROOT}/pico/sockets", f"-I{firmware}/ip",
              *(f"-I{ROOT}/tests/{f}" for f in ("tls/pc", "tcpip/chip", "pc"))]
     sealed = [ROOT / "tests/tls_words.c", ROOT / "pico/sockets/places.c", ROOT / "pico/tls/tls_put.c", firmware / "ip/pool.c"]
     theirs = [firmware / "tls/aead.c", firmware / "crypto/monocypher.c", *(bear / "src" / f for f in (
@@ -57,7 +57,10 @@ def setUpModule():
     both = [record, *objects[len(sealed):]]
     received = [*flags, *tight, ROOT / "tests/tls_pieces.c", firmware / "ip/pool.c"]
     for to, more in ((program, [main]), (words, objects[:len(sealed)]), (pieces / "short", received),
-                     (pieces / "long", ["-DTIP_RECORD=13", "-DTIP_BLOCKS=48", *received])):
+                     (pieces / "long", ["-DTIP_RECORD=13", "-DTIP_BLOCKS=48", *received]),
+                     # Four connections: with memory for one record that all share, and for a record each
+                     (pieces / "four_share", ["-DCONNECTIONS=4", "-DTIP_RECORD=13", "-DTIP_BLOCKS=48", *received]),
+                     (pieces / "four", ["-DCONNECTIONS=4", "-DSETS=4", "-DTIP_RECORD=13", "-DTIP_BLOCKS=120", *received])):
         subprocess.run(["cc", "-fsanitize=address,undefined", *both, *more, "-o", to], check=True)
 
 
@@ -150,8 +153,8 @@ class Together(unittest.TestCase):
         self.assertEqual((p.returncode, p.stdout), (0, "ok\n"), p.stderr)
 
     def test_records_in_packets(self):
-        """With CYW_NET_TIGHT: two connections, segments of any size, and records that somebody has changed"""
-        for name in "short", "long":  # up to 4096 bytes, and with memory for 16 KB
+        """With CYW_NET_TIGHT: two or four connections, segments of any size, and records that somebody has changed"""
+        for name in "short", "long", "four_share", "four":  # up to 4096 bytes, and with memory for 16 KB
             for seed in range(1, 9):
                 p = subprocess.run([pieces / name, "300", str(seed)], capture_output=True, text=True, timeout=60)
                 self.assertEqual(p.returncode, 0, "%s, seed %d: %s" % (name, seed, p.stderr))

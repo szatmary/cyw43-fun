@@ -2,8 +2,8 @@
 The PC is the server and has to be on the same network; its certificates are made for the run, and only the board gets
 their root. The name of the network is line 1 of ~/.cyw43-test-wifi, the password line 2; they only go to the board over
 USB. The case "web" uses the internet. --list shows the cases; "notime" is only for a program
-built with -DCYW_NET_TIME_SERVER=none.test, "two" for one with -DCYW_NET_TLS_CONNECTIONS=2 -DCYW_NET_SOCKETS=2
--DCYW_NET_RX_BYTES=2048 -DCYW_NET_TX_BYTES=2048 and without HTTP and MQTT. Needs pyserial and openssl."""
+built with -DCYW_NET_TIME_SERVER=none.test, "four" for one with -DCYW_NET_TIGHT=ON, where every socket can have TLS.
+Needs pyserial and openssl."""
 
 import argparse, contextlib, http.server, os, pathlib, socket, ssl, struct, subprocess, sys, tempfile, threading, time, zlib
 import serial
@@ -476,10 +476,10 @@ class Test:
         ok("name with a slash", t.b.do("name %d a/b" % fd) == -1 and t.b.errno == EINVAL, t.b.errno)
         ok("name", t.b.do("name %d %s" % (fd, NAME)) == 0, t.b.errno)
         ok("listen()", t.b.do("listen %d" % fd) == -1 and t.b.errno == EOPNOTSUPP, t.b.errno)
-        others = []  # as many as CYW_NET_TLS_CONNECTIONS has room for, and one more
-        while len(others) < 8:
+        others = []  # CYW_NET_TLS_CONNECTIONS of lwIP, every socket of our own TCP/IP, and one more
+        while len(others) < 16:
             others.append(t.b.do("socket"))
-            if t.b.do("name %d %s" % (others[-1], NAME)):
+            if others[-1] < 0 or t.b.do("name %d %s" % (others[-1], NAME)):
                 break
         ok("one connection too many", t.b.errno == ENFILE, t.b.errno, "room for %d" % len(others))
         t.b.do("close %d" % fd)
@@ -771,10 +771,27 @@ class Test:
         r = t.b.do("mqtt %s %d other.test 1" % (NAME, s.port))
         ok("MQTT, wrong name", r == -1 and t.b.errno == ENXIO, r, t.b.errno)
 
-    def special_two(t):
+    def special_four(t):
+        """Each connection has a server of its own, so that none can go on with the session of another"""
         t.b.do("root " + t.ca.root())
-        r = t.b.do("two %s %s %d" % (NAME, t.me, t.server.port))
-        ok("two connections at once, 300 KB in both directions of each", r == 0, t.b.errno, "%d ms" % (t.b.us / 1000), *t.b.text)
+        servers = [Listener(commands, context(t.files)) for _ in range(4)]
+        ports = " ".join(str(s.port) for s in servers)
+        alone = t.b.do("together %s %s 100 %d" % (NAME, t.me, Listener(commands, context(t.files)).port), 60), t.b.text
+        echoed.clear()
+        r = t.b.do("together %s %s 300000 %s" % (NAME, t.me, ports), 300)
+        ok("four connections at once, 300 KB in both directions of each", r == 0, t.b.errno, "%d ms" % (t.b.us / 1000),
+           "one alone: " + " ".join(alone[1]), *t.b.text, "records of up to %d bytes came back" % max(echoed, default=0))
+        ok("none with an old session", not any(s.resumed for s in servers), [s.resumed for s in servers])
+        r = t.b.do("give_together %s %s 300000 %s" % (NAME, t.me, ports), 300)
+        ok("four at once receive 300 KB in records of 16 KB", r == 0, t.b.errno, "%d ms" % (t.b.us / 1000), *t.b.text)
+        after = t.b.state()
+        if after["tls_records"] < 4:
+            print("     memory for %d records at once: one that is not read would have to end, see tests/tls_pieces.c" % after["tls_records"])
+        else:
+            r = t.b.do("one_unread %s %s 300000 %s" % (NAME, t.me, ports), 300)
+            ok("the program reads one of four only at the end, records of 16 KB", r == 0, t.b.errno, "%d ms" % (t.b.us / 1000), *t.b.text)
+            after = t.b.state()
+        ok("nothing broken", not after["assert"] and not after["tls_error"], after)
 
     def special_notime(t):
         t.fails("no time known", ETIME, t.server)
@@ -812,7 +829,7 @@ def main():
         p.error("the port is missing")
     t = Test(Board(a.port), a.loss, a.newest)
     for name in a.cases or cases:
-        getattr(t, ("special_" if name in ("notime", "two") else "case_") + name)()
+        getattr(t, ("special_" if name in ("notime", "four") else "case_") + name)()
     print("    ", t.b.state())
     ok("all", not bad)
     sys.exit(bool(bad))

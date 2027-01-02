@@ -63,10 +63,6 @@ bytes for the choice of the interface. On the Pico, `socket.h` is the inside of 
 - Nothing is copied for sending: the engine says what comes next, and it goes straight into the send ring of the chip. A
   chunk only begins when all of it has room there, so its end never depends on what the program does next. The head of
   a reply with a body waits in the ring for the first bytes of the body, to be in one packet with them.
-- **Packed replies** (`CYW_NET_HTTP_GZIP`): `http_in.c` notes `Content-Encoding`, and `http_unpack.c` puts `pico/inflate` between
-  the ring and `cyw_recv()`. It works from the ring into the window that the program gave, and from there into the buffer of
-  the call, so no packed or unpacked byte waits anywhere else. There is one window, and the request that has it is the only one
-  that asks for gzip. See [compression.md](compression.md#gzip-for-http).
 - **Time limits** only count time in which the program makes calls: pauses between two looks count as at most a second
   (`net_watched_ms()`), and what has come is handled first. The other side did nothing wrong in a pause, its bytes wait.
 - **Idle connections** must not keep new clients away while the program is busy. The library marks those without a
@@ -239,7 +235,7 @@ with the ring of 4096, did not help enough to be an option.
   - A session keeps the hash and the fault. The program is asked before the chip offers it to the server; if it refuses, there is a
     full handshake and it is asked again. A session that was allowed against our check is never used for a connection without
     the program's decision.
-- **Time** comes from SNTP in the chip (`firmware/sockets/clock.c`) or from `cyw_tls_time()`. SNTP is not authenticated: who can forge
+- **Time** comes from SNTP in the chip (`firmware/sockets/clock.c`, with `CYW_NET_TIGHT` see [the time of day](own-firmware.md#the-time-of-day)) or from `cyw_tls_time()`. SNTP is not authenticated: who can forge
   its answers can make an old certificate look valid, but not one of another name or root.
 - **Sessions** of the last two servers stay in the chip, to go on with them. The certificate is not checked again then, so
   a session is used for 24 hours at most, the limit that RFC 5246 suggests, and not after the first end of a certificate

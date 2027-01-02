@@ -19,7 +19,6 @@ enum {
 };
 
 struct net_tls {
-    bool used;
     enum {
         CONNECTS,  // TCP does
         WAITS,     // for the clock, and for the handshake of another connection
@@ -53,7 +52,9 @@ struct net_tls {
     uint8_t kind;
     uint32_t ends[NET_RX_PLACES];  // of each place
 };
-static net_tls_t links[CYW_NET_TLS_CONNECTIONS];
+// One for each socket: what a connection needs after its handshake are its keys and these counts. How many of them can get a
+// record of 16 KB at the same time is a question of the pool, see tip_records()
+static net_tls_t links[CYW_NET_SOCKETS];
 _Static_assert(sizeof links[0].peer.name >= CYW_NET_NAME, "");
 _Static_assert(NET_TLS_AROUND >= TLS_BEFORE + AEAD_TAG && NET_TLS_AROUND >= 5 + TLS_AFTER, "the two kinds of records");
 _Static_assert(TIP_INSERT >= TLS_BEFORE + 2 + AEAD_TAG && TIP_INSERT >= 5 + 5 + TLS_AFTER, "an alert, and new keys with TLS 1.3");
@@ -62,21 +63,16 @@ _Static_assert(!TIP_RECORD || TIP_RECORD_MOST >= 5 + TEXT_MAX + AFTER_TEXT + AEA
 _Static_assert(TIP_SHARE_PARTS > 1, "");
 _Static_assert(!TIP_RECORD || TIP_SHARE_PACKETS > 1, "the header can be in two segments, and only then we ask for memory");
 
-net_tls_t *tls_open(const char *name, uint32_t trust) {
-    for (net_tls_t *l = links; l < links + CYW_NET_TLS_CONNECTIONS; l++) {
-        if (l->used)
-            continue;
-        l->used = true;
-        l->least = TLS_1_2;
-        l->peer.trust = trust;
-        memcpy(l->peer.name, name, CYW_NET_NAME - 1);
-        return l;
-    }
-    return NULL;
+net_tls_t *tls_open(uint32_t socket, const char *name, uint32_t trust) {
+    net_tls_t *l = &links[socket];
+    l->peer.socket = socket;
+    l->least = TLS_1_2;
+    l->peer.trust = trust;
+    memcpy(l->peer.name, name, CYW_NET_NAME - 1);
+    return l;
 }
 
-void tls_asks(net_tls_t *l, uint32_t socket, bool on) {
-    l->peer.socket = socket;
+void tls_asks(net_tls_t *l, bool on) {
     l->peer.decides = on;
 }
 
@@ -98,7 +94,6 @@ void tls_again(net_tls_t *l) {
     tls_peer_t peer = l->peer;
     uint32_t least = l->least;
     tls_close(l);
-    l->used = true;
     l->peer = peer;
     l->least = least;
 }

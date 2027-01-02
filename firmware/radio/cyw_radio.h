@@ -69,6 +69,8 @@ void cyw_radio_zero(void);
 // "phy_tempsense": both read 28 to 30 on a Pico 2 W while the RP2350 sensor read 28. Readings start
 // about 4 degrees lower in the first seconds after power-up.
 int cyw_radio_temperature(void);
+// Finds the zero of the receiver again, 0.1 to 0.4 ms. cyw_radio_start() does it once
+void cyw_radio_dc_calibration(void);
 // Current signal level: 16 * mean of I*I + Q*Q over count samples (1 to 65535). 0 = invalid count or below the
 // resolution; use more gain or more samples. Takes count / 20 us, the CPU waits.
 uint32_t cyw_radio_level(uint32_t count);

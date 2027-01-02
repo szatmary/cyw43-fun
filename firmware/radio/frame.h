@@ -4,7 +4,6 @@
 #include <stdint.h>
 
 enum { WMAC_MOST = 1552 };  // 1500 of IP, 24 + 8 of headers, 16 of encryption
-enum { WMAC_DBM = 10 };     // power for sending
 
 typedef struct {     // the DMA puts a long frame here itself, see cyw_rx.h
     uint16_t bytes;  // without the checksum

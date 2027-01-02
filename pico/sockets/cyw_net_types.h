@@ -197,6 +197,11 @@ typedef struct {
     uint32_t state, ip;
 } net_name_t;
 
+enum { NET_ECHO_NONE, NET_ECHO_WAITS, NET_ECHO_ANSWERED, NET_ECHO_NO_ANSWER, NET_ECHO_NO_HOST };
+typedef struct {  // of the last cyw_ping(), CYW_NET_TIGHT
+    uint32_t state, us;
+} net_echo_t;
+
 typedef struct {  // name and password of a network, then only its key
     uint32_t name_bytes, text_bytes;  // text_bytes 0 = the key is not ready. Before text, so a reader sees it first
     uint8_t name[32], text[64];       // the key as hexadecimal digits
@@ -215,6 +220,7 @@ typedef struct {
 #ifdef CYW_NET_TLS
     uint32_t tls_stack_left;
     uint32_t tls_error;  // the last one, its number in BearSSL; 0 = none
+    uint32_t tls_records;  // CYW_NET_TIGHT: so many connections always have memory for a record of 16 KB at the same time
 #endif
 } net_health_t;
 
@@ -234,6 +240,15 @@ typedef struct {  // how a connection is doing and the memory of all, for tests.
 #endif
 
 enum { NET_REUSE, NET_KEEPALIVE, NET_BROADCAST, NET_NODELAY };  // options
+
+#ifndef CYW_NET_TIME_GOOD_MS
+#define CYW_NET_TIME_GOOD_MS 100  // the chip asks a time server so often that its clock is wrong by less
+#endif
+typedef struct {  // the time of day
+    uint32_t seconds, nanoseconds;  // since 1970
+    uint32_t wrong_ms;              // by this at most, if the server was right
+    uint32_t answers;               // of time servers so far
+} net_clock_t;
 
 enum { NET_TLS_SEED_BYTES = 32, NET_KEY_BYTES = 552 };
 enum { NET_ASKS_ROOT, NET_ASKS_DECISION };

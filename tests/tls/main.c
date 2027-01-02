@@ -222,26 +222,46 @@ static int beside(const char *name, const char *ip, uint32_t port, uint32_t plai
     return longest;
 }
 
-#if CYW_NET_TLS_CONNECTIONS > 1
-static int two(const char *name, const char *ip, uint32_t port) {
-    enum { BYTES = 300000 };
-    int fd[2];
-    uint32_t out[2] = {0}, in[2] = {0};
-    for (int i = 0; i < 2; i++)
-        if ((fd[i] = begin(name, ip, port, false)) < 0)
+// Connections with TLS at the same time, one for each port: all begin together, then each sends `bytes` and gets them back
+enum { TOGETHER = 8 };
+static int open_together(int *fd, uint32_t count, const char *name, const char *ip, char **ports) {
+    uint32_t start = time_us_32();
+    for (uint32_t i = 0; i < count; i++)
+        fd[i] = -1;
+    for (uint32_t i = 0; i < count; i++)
+        if ((fd[i] = begin(name, ip, strtoul(ports[i], NULL, 0), false)) < 0)
             return -1;
-    for (int i = 0; i < 2; i++) {
+    for (uint32_t i = 0; i < count; i++) {
         struct pollfd p = {fd[i], POLLOUT, 0};
-        if (cyw_poll(&p, 1, 10000) != 1 || p.revents & POLLERR || cyw_nonblock(fd[i], false) ||
-            ask(fd[i], "echo", BYTES))
+        if (cyw_poll(&p, 1, 20000) != 1 || p.revents & POLLERR || cyw_nonblock(fd[i], false))
             return -1;
     }
-    while (in[0] < BYTES || in[1] < BYTES)
-        for (int i = 0; i < 2; i++) {
-            uint32_t k = MIN(BYTES - out[i], 1000);
+    printf("handshakes %lu ms\n", (time_us_32() - start) / 1000);
+    return 0;
+}
+
+// Ends them all, with the result and the errno of what was done with them
+static int close_together(const int *fd, uint32_t count, int result) {
+    int e = errno;
+    for (uint32_t i = 0; i < count; i++)
+        if (fd[i] >= 0)
+            cyw_closesocket(fd[i]);
+    errno = e;
+    return result;
+}
+
+// what: "echo", or "give" for the longest records, which only come
+static int exchange_together(const int *fd, uint32_t count, uint32_t bytes, const char *what) {
+    uint32_t out[TOGETHER] = {0}, in[TOGETHER] = {0}, done = 0, up = strcmp(what, "give") ? bytes : 0;
+    for (uint32_t i = 0; i < count; i++)
+        if (ask(fd[i], what, bytes))
+            return -1;
+    while (done < count)
+        for (uint32_t i = 0; i < count; i++) {
+            uint32_t k = MIN(up - out[i], BLOCK);
             pattern(block, out[i], k);
             int s = k ? cyw_send(fd[i], block, k, MSG_DONTWAIT) : 0;
-            int r = in[i] < BYTES ? cyw_recv(fd[i], block, BLOCK, MSG_DONTWAIT) : 0;
+            int r = in[i] < bytes ? cyw_recv(fd[i], block, BLOCK, MSG_DONTWAIT) : 0;
             if ((s < 0 || r < 0) && errno != EAGAIN)
                 return -1;
             if (r > 0 && !right(block, in[i], r)) {
@@ -250,10 +270,41 @@ static int two(const char *name, const char *ip, uint32_t port) {
             }
             out[i] += MAX(s, 0);
             in[i] += MAX(r, 0);
+            done += r > 0 && in[i] == bytes;
         }
-    return cyw_closesocket(fd[0]) | cyw_closesocket(fd[1]);
+    return 0;
 }
-#endif
+
+static int together(const char *what, const char *name, const char *ip, uint32_t bytes, char **ports, uint32_t count) {
+    int fd[TOGETHER];
+    if (!count || count > TOGETHER) {
+        errno = EINVAL;
+        return -1;
+    }
+    return close_together(fd, count, open_together(fd, count, name, ip, ports) || exchange_together(fd, count, bytes, what) ? -1 : 0);
+}
+
+// The same connections, and each server sends `bytes` in its longest records. The program does not read the first one
+// until it has all of the others
+static int read_last_first(const int *fd, uint32_t count, uint32_t bytes) {
+    for (uint32_t i = 0; i < count; i++)
+        if (ask(fd[i], "give", bytes))
+            return -1;
+    sleep_ms(1000);  // its record is there now
+    for (uint32_t i = count; i--;)
+        if (receive(fd[i], bytes, 0))
+            return -1;
+    return 0;
+}
+
+static int one_unread(const char *name, const char *ip, uint32_t bytes, char **ports, uint32_t count) {
+    int fd[TOGETHER];
+    if (count < 2 || count > TOGETHER) {
+        errno = EINVAL;
+        return -1;
+    }
+    return close_together(fd, count, open_together(fd, count, name, ip, ports) || read_last_first(fd, count, bytes) ? -1 : 0);
+}
 
 // ---- MQTT ---------------------------------------------------------------------------------------
 
@@ -329,9 +380,9 @@ static int use_dns(const char *ip) {  // the same address, but names come from t
 static int command(char *line) {
     static tls_root_t root;
     static uint8_t key[NET_KEY_BYTES];
-    char *a[6] = {"", "", "", "", "", ""};
+    char *a[4 + TOGETHER] = {"", "", "", "", "", ""};
     uint32_t n = 0;
-    for (char *w = strtok(line, " "); w && n < 6; w = strtok(NULL, " "))
+    for (char *w = strtok(line, " "); w && n < 4 + TOGETHER; w = strtok(NULL, " "))
         a[n++] = w;
     uint32_t v1 = strtoul(a[1], NULL, 0), v2 = strtoul(a[2], NULL, 0), v3 = strtoul(a[3], NULL, 0);
 #define IS(word) !strcmp(a[0], word)
@@ -403,10 +454,12 @@ static int command(char *line) {
         return send_pattern(v1, v2);
     if (IS("beside"))
         return beside(a[1], a[2], v3, strtoul(a[4], NULL, 0));
-#if CYW_NET_TLS_CONNECTIONS > 1
-    if (IS("two"))
-        return two(a[1], a[2], v3);
-#endif
+    if (IS("together"))
+        return together("echo", a[1], a[2], v3, a + 4, n - 4);
+    if (IS("give_together"))
+        return together("give", a[1], a[2], v3, a + 4, n - 4);
+    if (IS("one_unread"))
+        return one_unread(a[1], a[2], v3, a + 4, n - 4);
 #ifdef CYW_NET_MQTT
     if (IS("mqtt"))
         return mqtt(a[1], v2, a[3], strtoul(a[4], NULL, 0));
@@ -452,8 +505,9 @@ static int command(char *line) {
     if (IS("state")) {
         net_health_t h;
         cyw_net_chip_read_health(&h);
-        printf("free %lu stack %lu tls_stack %lu longest_us %lu assert %lu no_room %lu no_send %lu tls_error %lu\n", cyw_wifi_free(),
-               h.stack_left, h.tls_stack_left, h.longest_us, h.lwip_assert, h.no_room, h.no_send, h.tls_error);
+        printf("free %lu stack %lu tls_stack %lu longest_us %lu assert %lu no_room %lu no_send %lu tls_error %lu tls_records %lu\n",
+               cyw_wifi_free(), h.stack_left, h.tls_stack_left, h.longest_us, h.lwip_assert, h.no_room, h.no_send, h.tls_error,
+               h.tls_records);
         h.longest_us = 0;
         cyw_net_chip_write_health(&h);
         return 0;

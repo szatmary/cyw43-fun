@@ -71,9 +71,9 @@ int cyw_tls_on_verify(int fd, cyw_tls_verify_t verify, void *arg);
 // other values. Today TLS 1.3 is used only when it is the oldest that is allowed
 int cyw_tls_min_version(int version);
 
-// The chip asks pool.ntp.org, or the CMake option CYW_NET_TIME_SERVER, for the time as soon as it has an address, and
-// connections wait for the answer for up to 5 s. Without such a server tell it the Unix time, after cyw_net_start().
-// EINVAL if that is before 2026
+// The chip asks a time server as soon as it has an address, and connections wait for the answer for up to 5 s: pool.ntp.org,
+// the CMake option CYW_NET_TIME_SERVER, or what cyw_net_time_server() in cyw_net.h says. Without such a server tell it the Unix
+// time, after cyw_net_start(). EINVAL if that is before 2026
 int cyw_tls_time(uint32_t now);
 
 #ifdef __cplusplus

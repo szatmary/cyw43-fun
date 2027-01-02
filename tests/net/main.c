@@ -279,6 +279,38 @@ static void do_memory(char **a, int n) {
                h.lwip_assert);
 }
 
+#ifdef CYW_NET_TIGHT
+// The time as the program gets it, and how many answers of servers the chip has had
+static void do_clock(char **a, int n) {
+    struct timespec now = {0};
+    uint32_t wrong = 0;
+    net_clock_t c = {0};
+    int r, e = cyw_net_time(&now, &wrong) ? errno : 0;
+    if (cyw_net_chip_time_read(&c, &r) || (e && e != ETIME))
+        ops_errno("");
+    else
+        ops_ok("known=%d seconds=%lu ns=%lu wrong_ms=%lu answers=%lu", !e, (unsigned long)now.tv_sec, (unsigned long)now.tv_nsec,
+               (unsigned long)wrong, (unsigned long)c.answers);
+}
+
+static void do_time_server(char **a, int n) {  // name or address, "-" = the one of the build; 1 = first the one of the network
+    if (cyw_net_time_server(strcmp(a[0], "-") ? a[0] : NULL, atoi(a[1])))
+        ops_errno("");
+    else
+        ops_ok("");
+}
+
+static void do_icmp(char **a, int n) {  // address, limit in ms: a ping of our own, and the time that the chip measured
+    uint32_t ip, us;
+    if (inet_pton(AF_INET, a[0], &ip) != 1)
+        ops_fail("USAGE", " address");
+    else if (cyw_ping(ip, ops_number(a[1]), &us))
+        ops_errno("");
+    else
+        ops_ok("us=%lu", (unsigned long)us);
+}
+#endif
+
 static void do_frames(char **a, int n) {  // since the start
     net_health_t h;
     int e = cyw_net_chip_read_health(&h);
@@ -400,6 +432,11 @@ const command_t platform_commands[] = {
     {"idle_clocks", 2, do_idle_clocks},
 #endif
     {"on_ready", 3, do_on_ready},
+#ifdef CYW_NET_TIGHT
+    {"clock", 0, do_clock},
+    {"time_server", 2, do_time_server},
+    {"icmp", 2, do_icmp},
+#endif
     {"frames", 0, do_frames},
     {"refused", 0, do_refused},
     {"loss", 1, do_loss},

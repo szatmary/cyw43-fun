@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "cyw_radio.h"
 #include "../base/div64.h"
-extern const uint16_t cyw_chan_tab[14][33];  // from the firmware in pico-sdk, see tools/chan_tab.py
+#include "vendor_tables.h"
 uint32_t cyw_phy[0x400] __attribute__((aligned(16)));  // structures the ROM wants, mostly zeros
 static uint32_t lcn[0x400] __attribute__((aligned(16))), shared[0x80] __attribute__((aligned(16)));
 #define P8(p, o)  (*(uint8_t *)((uint8_t *)(p) + (o)))
@@ -57,7 +57,7 @@ void cyw_radio_receive(bool on) {
 }
 
 // Finds the zero of the receiver, 0.1 to 0.4 ms
-static void dc_calibration(void) {
+void cyw_radio_dc_calibration(void) {
     cyw_radio_receive(false);
     CYW_ROM(ROM_DC_CAL, PH, 3, 10);
     cyw_radio_receive(true);
@@ -150,7 +150,7 @@ int cyw_radio_start(void) {
     narrow = true;  // perhaps, from the program before
     filter(false);
     cyw_radio_antenna(true);
-    dc_calibration();  // the one above often ends wrong: then no Wi-Fi frame of 1 to 11 Mb/s is
+    cyw_radio_dc_calibration();  // the one above often ends wrong: then no Wi-Fi frame of 1 to 11 Mb/s is
                        // read
     return 0;
 }
@@ -297,8 +297,9 @@ int cyw_radio_temperature(void) {
     int raw = (int16_t)CYW_ROM(ROM_SENSE, (uint32_t)cyw_phy, 1);
     REG16(MAC_CAPTURE) = was;
     phy_w(0x4a4, a), phy_w(0x480, b), phy_w(0x6da, c);
-    // Scale and zero are those of the firmware; here the reading comes with the other sign
-    return (26127 - 161 * raw + 128) >> 8;
+    if ((a & PHY_TX_LOOP_ON_M) != PHY_TX_LOOP_ON_M)
+        raw = -raw;  // the reading has the other sign without the loop that holds the transmit power
+    return (26127 + 161 * raw + 128) >> 8;  // scale and zero of the vendor firmware
 }
 
 int cyw_radio_dbm(uint32_t power) {

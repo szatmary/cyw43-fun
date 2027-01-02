@@ -16,10 +16,13 @@
 #include "../wifi/ap.h"
 #include "../../addons/ap/chip/ap_tight.h"
 #endif
-#ifdef CYW_NET_TLS
 #include "clock.h"
+#ifdef CYW_NET_TLS
 #include "tls_tight.h"
 #include "tls_work.h"
+enum { TIME_ALWAYS = true };  // certificates need it
+#else
+enum { TIME_ALWAYS = false };
 #endif
 #if CYW_NET_BLUETOOTH
 #include "../../addons/bluetooth/chip/bt.h"
@@ -33,12 +36,14 @@ _Static_assert(TIP_SOCKETS == CYW_NET_SOCKETS && TIP_SENDING <= NET_TX_PLACES, "
 _Static_assert(offsetof(net_received_t, ip) == offsetof(tip_piece_t, ip) && offsetof(net_received_t, start) ==
                offsetof(tip_piece_t, start) && offsetof(net_received_t, port) == offsetof(tip_piece_t, port), "");
 _Static_assert((int)NAME_WAITS == TIP_NAME_WAITS && (int)NAME_NO_ANSWER == TIP_NAME_NO_ANSWER, "");
+_Static_assert((int)NET_ECHO_WAITS == TIP_ECHO_WAITS && (int)NET_ECHO_NO_HOST == TIP_ECHO_NO_HOST, "");
 
 CYW_SHARED(net_status_t, status[CYW_NET_SOCKETS]);
 CYW_SHARED(net_control_t, control[CYW_NET_SOCKETS]);
 CYW_SHARED(net_places_t, places[CYW_NET_SOCKETS]);
 CYW_SHARED(net_address_t, address);
 CYW_SHARED(net_name_t, name);
+CYW_SHARED(net_echo_t, echo);
 CYW_SHARED(net_health_t, health);
 CYW_SHARED(volatile uint32_t, loss);  // for tests: drops this many of 256 frames in each direction
 
@@ -101,6 +106,10 @@ uint32_t net_random(void) {
     uint32_t x[4] = {++random_state, cyw_cycles(), ~0u, 0};
     digest(x, x);
     return x[0];
+}
+
+uint32_t tip_us(void) {
+    return cyw_time_us();
 }
 
 uint32_t net_hash(const uint32_t x[4]) {
@@ -168,28 +177,41 @@ bool tip_datagram(const tip_ends_t *e, const tip_in_t *in) {
     if (ap_net_in(e, in))
         return true;
 #endif
-#ifdef CYW_NET_TLS
-    if (tip_time_in(e, in->data, in->bytes))
-        return true;
-#endif
-    return tip_dhcp_in(e, in->data, in->bytes) || tip_dns_in(e, in->data, in->bytes);
+    return tip_time_in(e, in->data, in->bytes) || tip_dhcp_in(e, in->data, in->bytes) || tip_dns_in(e, in->data, in->bytes);
+}
+
+// ---- The time of day -----------------------------------------------------------------------------
+
+static struct {
+    bool wanted;              // by TLS, or by a program that has asked for the time or named a server
+    bool first_of_network;    // the server that DHCP names comes first
+    uint32_t ip, of_network;  // of a server to ask first, 0 = none
+    char name[CYW_NET_NAME];  // "" = CYW_NET_TIME_SERVER
+} time_from = {.wanted = TIME_ALWAYS};
+
+static void ask_time(void) {
+    uint32_t ip = time_from.first_of_network && time_from.of_network ? time_from.of_network : time_from.ip;
+    if (time_from.wanted && address.ip)
+        tip_time_ask(*time_from.name ? time_from.name : CYW_NET_TIME_SERVER, ip);
+    else
+        tip_time_stop();
+}
+
+uint32_t tip_time_is(uint32_t seconds, uint32_t ms, uint32_t way_ms) {
+    return clock_set_exact(seconds, ms, (way_ms + 1) / 2);
+}
+
+void tip_time_waits(bool on) {
+    link_awake(on);
 }
 
 static void use_address(const tip_lease_t *l) {
     tip_address(0, l->ip, l->mask, l->gateway);
     tip_dns_servers(l->dns);
     address = (net_address_t){l->ip, l->mask, l->gateway, l->dns[0]};
-#ifdef CYW_NET_TLS
-    if (l->ip)
-        tip_time_ask(CYW_NET_TIME_SERVER);
-#endif
+    time_from.of_network = l->time;
+    ask_time();
 }
-
-#ifdef CYW_NET_TLS
-void tip_time_is(uint32_t seconds) {
-    clock_set(seconds);
-}
-#endif
 
 void tip_leased(const tip_lease_t *lease) {
     use_address(lease);
@@ -901,7 +923,7 @@ CYW_CALL(void, inspect, uint32_t i, net_watch_t *w) {
         .timeouts = tip.timeouts, .fast = tip.fast, .round = now - tip.now,
     };
 #if TIP_RECORD
-    w->record = s->record, w->waits = s->turn ? now - s->asked_at : 0, w->owner = tip.owner == s;
+    w->record = s->record, w->waits = s->turn ? now - s->asked_at : 0, w->owner = s->owns;
 #endif
 }
 
@@ -914,15 +936,15 @@ CYW_CALL(int, tls_name, uint32_t i, const char name[CYW_NET_NAME], uint32_t trus
         return NET_E_UNSUPPORTED;
     if (sides[i].tls)
         tls_close(sides[i].tls);
-    sides[i].tls = tls_open(name, trust);
-    return sides[i].tls ? NET_OK : NET_E_SOCKETS;
+    sides[i].tls = tls_open(i, name, trust);
+    return NET_OK;
 }
 
 // After tls_name(): the program decides about the server, or no longer
 CYW_CALL(int, tls_verify, uint32_t i, bool on) {
     if (!used(i) || status[i].state != NET_OPEN || !sides[i].tls)
         return NET_E_STATE;
-    tls_asks(sides[i].tls, i, on);
+    tls_asks(sides[i].tls, on);
     return NET_OK;
 }
 
@@ -972,6 +994,45 @@ CYW_CALL(int, resolve, const char text[CYW_NET_NAME]) {
     return NET_OK;
 }
 
+// Whom the chip asks for the time. name "" = CYW_NET_TIME_SERVER. ip: asked first, and the name if it does not answer.
+// first_of_network: before both the server that DHCP names, if it names one
+CYW_CALL(int, time_server, const char name[CYW_NET_NAME], uint32_t ip, bool first_of_network) {
+    if (*name && !valid_name(name))
+        return NET_E_ARGUMENT;
+    memcpy(time_from.name, name, sizeof time_from.name);
+    time_from.ip = ip;
+    time_from.first_of_network = first_of_network;
+    time_from.wanted = true;
+    tip.now = cyw_time_ms();
+    ask_time();
+    return NET_OK;
+}
+
+// The first call makes the chip ask a server, if it does not do that already
+CYW_CALL(int, time_read, net_clock_t *c) {
+    if (!time_from.wanted) {
+        time_from.wanted = true;
+        tip.now = cyw_time_ms();
+        ask_time();
+    }
+    return clock_read(c) ? NET_OK : NET_E_TIME;  // c->answers also then
+}
+
+static void tell_echo(void) {
+    if (echo.state != NET_ECHO_WAITS || tip.echo.state == TIP_ECHO_WAITS)
+        return;
+    echo.us = tip.echo.us;
+    publish();
+    echo.state = tip.echo.state;
+}
+
+CYW_CALL(int, echo_ask, uint32_t ip, uint32_t limit_ms) {
+    tip.now = cyw_time_ms();
+    tip_echo_ask(ip, limit_ms);
+    echo.state = NET_ECHO_WAITS;
+    return NET_OK;
+}
+
 // ---- Main loop -----------------------------------------------------------------------------------
 
 static void wake(void) {}  // the timer only ends cyw_sleep()
@@ -992,11 +1053,12 @@ static bool news(void *told, const void *now, size_t bytes) {
 }
 
 // Signals once for each number, if something that a call of the Pico can wait for has changed in a round that was not over
-// when the number came: the status of a socket, the answer for a name, our address, the link, a key made of a password, a
-// question of TLS
+// when the number came: the status of a socket, the answer for a name or to a ping, our address, the link, a key made of a
+// password, a question of TLS
 static void tell_change(void) {
     static net_status_t told[CYW_NET_SOCKETS];
     static net_name_t told_name;
+    static net_echo_t told_echo;
     static net_address_t told_address;
     static uint32_t told_rest[3], answered;
 #ifdef CYW_NET_TLS
@@ -1006,6 +1068,7 @@ static void tell_change(void) {
 #endif
     bool any = news(told, status, sizeof told);  // each part has to be remembered, so no ||
     any |= news(&told_name, &name, sizeof name);
+    any |= news(&told_echo, &echo, sizeof echo);
     any |= news(&told_address, &address, sizeof address);
     any |= news(told_rest, rest, sizeof rest);
     if (!any)
@@ -1038,9 +1101,7 @@ static void do_round(void) {
 #if CYW_NET_AP
     ap_net_round();
 #endif
-#ifdef CYW_NET_TLS
     tip_time_round();
-#endif
     tell_name();
     for (int i = 0; i < CYW_NET_SOCKETS; i++) {
         if (!pico[i].spare)
@@ -1054,11 +1115,15 @@ static void do_round(void) {
             step_tcp(i);
     }
     tip_round();
+    tell_echo();
     health.tcp_timeouts = tip.timeouts;
     health.tcp_fast = tip.fast;
     health.no_room = tip.no_room;
     health.refused = tip.refused;
     health.no_send = no_send + tip.answers_lost;
+#if CYW_NET_TLS && TIP_RECORD
+    health.tls_records = tip_records();
+#endif
 }
 
 void cyw_loop(void) {

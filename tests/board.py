@@ -2,7 +2,7 @@
 bt and program need tests/check.c: python tools/chip_build.py --out build tests/check.c
                                    python tools/chip_build.py --out build --name check_bt --bt tests/check.c
                                    python tools/chip_build.py --out build tests/big.c
-play needs tests/radio.c: python tools/chip_build.py --out build --radio PICO_SDK_PATH tests/radio.c; the same for rx and tests/rx.c"""
+play needs tests/radio.c: python tools/chip_build.py --out build --radio tests/radio.c; the same for rx and tests/rx.c"""
 
 import os, struct, sys, time
 

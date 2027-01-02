@@ -799,6 +799,59 @@ int cyw_resolve(const char *text, uint32_t *to) {
     }
 }
 
+#ifdef CYW_NET_TIGHT
+int cyw_net_time_server(const char *server, bool first_of_network) {
+    char padded[CYW_NET_NAME] = {0};
+    uint32_t ip = 0;
+    if (!started)
+        return net_fail(ENETDOWN);
+    if (server && inet_pton(AF_INET, server, &ip) != 1) {
+        if (strlen(server) >= sizeof padded)
+            return net_fail(ENAMETOOLONG);
+        strcpy(padded, server);
+    }
+    int r = 0, e = cyw_net_chip_time_server(padded, ip, first_of_network, &r);
+    return net_outcome(e, r);
+}
+
+int cyw_net_time(struct timespec *now, uint32_t *wrong_ms) {
+    net_clock_t c;
+    if (!started)
+        return net_fail(ENETDOWN);
+    int r = 0, e = cyw_net_chip_time_read(&c, &r);
+    if (net_outcome(e, r) < 0)
+        return -1;
+    *now = (struct timespec){c.seconds, c.nanoseconds};
+    if (wrong_ms)
+        *wrong_ms = c.wrong_ms;
+    return 0;
+}
+
+int cyw_ping(uint32_t address, uint32_t timeout_ms, uint32_t *us) {
+    enum { MORE_MS = 1000 };  // the chip has the limit. This one is for a chip that says nothing
+    net_echo_t p;
+    if (!started)
+        return net_fail(ENETDOWN);
+    int r = 0, e = cyw_net_chip_echo_ask(address, timeout_ms, &r);
+    if (net_outcome(e, r) < 0)
+        return -1;
+    for (net_wait_t w = net_wait_begin(timeout_ms + MORE_MS);;) {
+        if (cyw_net_chip_read_echo(&p))
+            return net_fail(EIO);
+        if (p.state == NET_ECHO_NO_ANSWER)
+            return net_fail(ETIMEDOUT);
+        if (p.state == NET_ECHO_NO_HOST)
+            return net_fail(EHOSTUNREACH);
+        if (p.state == NET_ECHO_ANSWERED) {
+            *us = p.us;
+            return 0;
+        }
+        if (net_tls_serve() || net_others() || net_wait_more(&w, EIO))
+            return -1;
+    }
+}
+#endif
+
 int inet_pton(int family, const char *text, void *address) {
     uint8_t *to = address;
     if (family != AF_INET)
