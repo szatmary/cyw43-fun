@@ -22,7 +22,7 @@ TCP/IP of our own in place of lwIP. This page tells what runs today.
 | `firmware/wifi/wpa_key.c` | makes the key of a network's name and password, in `key.c` between everything else: 0.7 s, rounds of the main loop of up to 4 ms. The firmware needs 2.2 s for it, in which the whole chip stands still. Password and key are wiped from the chip program's memory afterwards |
 | `pico/http` | HTTP/1.1 client and server, with the CMake option `CYW_NET_HTTP`. Runs on the Pico on top of the sockets, and in the chip for HomeKit; requests are file descriptors |
 | `pico/mqtt` | MQTT 3.1.1 client engine, with the CMake option `CYW_NET_MQTT`. Runs on the Pico on top of the sockets; the pings come from the chip |
-| `firmware/tls`, `pico/tls` | TLS 1.2 client, with the CMake option `CYW_NET_TLS`: `tls_client.c` is the handshake with BearSSL, micro-ecc and the chip's ROM, `tls_record.c` the records after it; roots, names, random numbers and text that is not checked yet on the Pico |
+| `firmware/tls`, `pico/tls` | TLS 1.2 client, with the CMake option `CYW_NET_TLS`: `tls_client.c` is the handshake with BearSSL, micro-ecc and the chip's ROM, `certificates.c` checks the server, `tls_record.c` the records after it; roots, names, random numbers and text that is not checked yet on the Pico |
 | `addons/ap` | access point with a DHCP and a DNS server, with the CMake option `CYW_NET_AP`. Both servers run in the chip |
 | `addons/mdns` | the device's name and services in the local network (multicast DNS, DNS-SD), with the CMake option `CYW_NET_MDNS`. Runs in the chip, for the Pico (`cyw_mdns.h`) and for protocols in the chip (`net_mdns.h`) |
 | `addons/esphome` | the device side of ESPHome's native API for Home Assistant, with the CMake option `CYW_NET_ESPHOME`. Runs in the chip; the Pico has one file descriptor for the device |
@@ -222,7 +222,7 @@ with the ring of 4096, did not help enough to be an option.
   looks at a socket answers with `tls_root()`.
 - **The program can decide about a server** with `cyw_tls_on_verify()`, for one connection. The question goes the same way, with the
   first fault of our own check and the SHA-256 of the server's key, and the answer is `tls_decide()`. What makes it safe:
-  - BearSSL stops at the first fault and then gives no key. So `tls_client.c` reads the key from the certificate itself, and both the
+  - BearSSL stops at the first fault and then gives no key. So `certificates.c` reads the key from the certificate itself, and both the
     hash and the check of the signature in the handshake use these bytes. A server that shows the certificate of another one fails.
   - A wrong date does not end the check, so `ESTALE` comes only if all else was right. Any other fault can hide more.
   - A session keeps the hash and the fault. The program is asked before the chip offers it to the server; if it refuses, there is a
