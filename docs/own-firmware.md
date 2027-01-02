@@ -802,6 +802,18 @@ loop restless, up to a reading of 21.9 dBm. Why is not known, and without it our
    longer than about 390, as we take at most 256 bytes of keys. Our own access point (`addons/ap`, 5 times): 64, 135 and 229. Others
    are not measured.
 6. Later: 802.11n, an interrupt for each frame and not each 10 us, then sleep of the chip between frames.
+7. Short frames that come and go between two looks. The CPU looks at the radio each 10 us, and the MAC shows a frame from 26 us after its
+   beginning until 5.5 us after its end (30 us at 6 Mb/s). An RTS at 24 Mb/s is 28 us long, so it shows for 7.5 us: when no look falls into
+   that time, the board never knows that it came. No counter moves, and no CTS goes out. Measured on the virtual board with a trace of
+   each look and each frame, RTS 0.1 to 0.2 ms after the answer to a ping: 145 of 160 had one look in those 7.5 us and all of them got a
+   CTS, 15 had none and got none. Each look took less than 8 us there, and 10 us lay between two, so it is not a long look, and not the next
+   frame being prepared. How many are lost depends on when the RTS begins between two looks: 3 to 5 % in runs without the trace, up to
+   15 % with four runs at once, none of 240 when the RTS came 3 ms after the ping. Acknowledgements at 24 Mb/s are as short, but we look
+   for those at the right time. At 6 and 12 Mb/s and at 1 Mb/s the frame shows for longer than 10 us.
+   Not known: if a real board loses them too. Its counters cannot tell, as such an RTS is not counted: "we answer 99 %" above is of those
+   that were seen. The first step is a count of frames that were there and over at a look (`MAC_RX_BYTES` is not 0 and no signal), on
+   a board. If it happens there, the fix is the interrupt when a frame begins (item 1, tried and not built in), or a look each 5 us.
+   `tests/virtual/stranger.py` asks in this way, and allows half without CTS for it.
 
 The reasons are in [stock-gaps.md](stock-gaps.md).
 

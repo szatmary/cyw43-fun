@@ -100,8 +100,9 @@ network, and runs the tests for a board with it. They need no change. For exampl
 
 `tests/virtual/full_queue.py` is a test of its own, run the same way: many pings while all places for frames to send are taken. Their
 answers must wait for one, and what does not go out must be counted. `tests/virtual/stranger.py` is another: frames that only look as if they
-came from the access point. `tests/virtual/packets.py` counts the packets of messages that are sent at once or in
-pieces: never more than the bytes need. `tests/virtual/new_keys.py` is the fourth: new pairwise keys while data goes
+came from the access point. A ping goes before each of its RTS, as the board sleeps 100 ms after its last packet and hears none then; for
+those that must get no CTS it shows from the board's counters that they were heard. `tests/virtual/packets.py` counts the packets of
+messages that are sent at once or in pieces: never more than the bytes need. `tests/virtual/new_keys.py` is the fourth: new pairwise keys while data goes
 both ways, also if frames or the last message about the keys get lost, or the access point goes on with its old numbers.
 
 `air.py --security wpa3` or `both` gives the access points WPA3, `--hunting` without hash-to-element, as older ones are, and `--token` with a token for each join:
