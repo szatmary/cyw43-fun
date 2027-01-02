@@ -124,6 +124,7 @@ class Joining(Tests):
                 w.point.new_pair_keys()
                 await s.until(lambda: not any(x.waits for x in w.point.stations.values()))
                 w.point.change_group_key()
+                await s.until(lambda: not w.point.old_group)
                 await asyncio.sleep(0.05)
             await work
             log("%d pair keys" % w.point.count["pair keys"])
