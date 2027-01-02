@@ -100,6 +100,7 @@ unit virtual_native.py
 if [ "$(uname)" = Darwin ]; then
   board_of_pc=$(python3 "$root/tests/virtual/build.py" --out "$out/virtual")
   python3 "$root/tests/virtual/air.py" --board "$board_of_pc" -- "$root/tests/net.py" PORT tcp_client tcp_server bulk lengths many udp_ring poll dns
+  python3 "$root/tests/virtual/air.py" --board "$board_of_pc" --trouble ahead=5 -- "$root/tests/net.py" PORT bulk
   python3 "$root/tests/virtual/air.py" --board "$board_of_pc" -- "$root/tests/virtual/full_queue.py" PORT
 else
   left_out "tests/net.py and tests/virtual/full_queue.py with a virtual board" "tests/virtual/build.py needs a Mac"

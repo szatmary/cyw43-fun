@@ -229,7 +229,7 @@ Direct access after `cyw_radio_start()`. Before that the core is in reset, and a
 | 0x180016b4 | `MAC_ANT_A` | 1:0 | WIFI | with ANT_B: connects the shared antenna to Wi-Fi. Without it signals are 23 dB weaker | measured | PicoPad |
 | 0x180016b8 | `MAC_ANT_B` | 7:6 | WIFI | see ANT_A | measured | PicoPad |
 | 0x180017c0 | `MAC_CRYPTO` |  |  | data path to the radio (0x100) or from the radio to the DMA (0x8300, firmware/radio/cyw_rx.c; with AES firmware/radio/cyw_ccmp.c), one at a time. WEP, TKIP and AES for 802.11 frames, up to 0x7d6. Works only on data going to or from the radio, not from memory to memory; use ROM_AES_ENCRYPT for other data | measured | brcmsmac; PicoPad |
-| 0x180017c0 | `MAC_CRYPTO` | 15 | WRONG | after decrypting a frame: the MIC is invalid. Also 0 if AES did not run, check AES_STATE | measured | brcmsmac; PicoPad |
+| 0x180017c0 | `MAC_CRYPTO` | 15 | WRONG | after decrypting a frame: the MIC is invalid. Valid only once AES_STATE is 0, so read it second. Writing the register clears it. Also 0 if AES did not run | measured | brcmsmac; PicoPad |
 | 0x180017c2 | `MAC_AES_NUMBER_AT` |  |  | byte offset of the packet number in the frame, including the 6-byte PLCP header | measured | PicoPad |
 | 0x180017c4 | `MAC_KEY` |  |  | key, written as 8 consecutive 16-bit words | measured | PicoPad |
 | 0x180017c6 | `MAC_AES_MODE` |  |  | 0x110 for CCMP; the individual bits are unknown | measured | PicoPad |
@@ -237,7 +237,7 @@ Direct access after `cyw_radio_start()`. Before that the core is in reset, and a
 | 0x180017d0 | `MAC_AES_CONTROL` |  |  | 0x305 starts AES, 0x309 followed by 0x300 stops it | measured | PicoPad |
 | 0x180017d0 | `MAC_AES_CONTROL` | 5 | OFDM | set for frames at 6 to 54 Mb/s; with the wrong value AES does not run | measured | PicoPad |
 | 0x180017d0 | `MAC_AES_CONTROL` | 7:5 | KIND | modulation as in RX_KIND, 2 = HT | code | microcode 7.95.49 |
-| 0x180017d2 | `MAC_AES_STATE` |  |  | 0 after a frame was processed; 3 and 0x8000 were observed when AES did not run | measured | PicoPad |
+| 0x180017d2 | `MAC_AES_STATE` |  |  | not 0 while a frame is processed (0xa0e, 0x70f), 0 after it: up to 0.9 us before or after SIGNAL falls at 24 Mb/s. 3 and 0x8000 were observed when AES did not run or the signal broke off | measured | PicoPad |
 | 0x180017d6 | `MAC_AES_LENGTH` |  |  | HT frames: length of the frame or part. 0x7d4 is set to 0 before | code | microcode 7.95.49 |
 
 ## PHY

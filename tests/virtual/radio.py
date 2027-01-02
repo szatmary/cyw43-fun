@@ -7,6 +7,7 @@ HEADER = struct.Struct("<IBBbBQIHBB6s")  # air_t
 BUFFER, MOST = 1 << 20, 1552
 FAULTS = {"cut": 1, "damaged": 2, "no_dma": 3}  # of air_t
 AGAIN, HIDDEN, TRIES, DBM, MBIT = 8, 0x40, 7, -40, 24
+NUMBER_END = 32  # of the packet number in a frame
 
 
 @dataclass
@@ -25,6 +26,7 @@ class Trouble:
     no_dma: float = 0       # long or encrypted frames that a board acknowledges, and the DMA does not bring them into its RAM
     no_message_4: float = 0  # the last messages about keys of a station that do not get to the access point, though acknowledged
     forged: float = 0       # before a frame comes a copy of it with a wrong tag
+    ahead: float = 0        # the same with a number far ahead: whoever believes it takes every later frame for an old one
     drop: float = 0         # packets between the access point and the network, which nobody sends again
     double: float = 0       # packets there that come twice
     swap: float = 0         # packets there that the next one overtakes
@@ -71,13 +73,13 @@ class Waiting:
     """A frame for one board"""
 
     def __init__(f, make):
-        f.make, f.tries, f.frame, f.forged = make, 0, None, False
+        f.make, f.tries, f.frame, f.forged = make, 0, None, None
 
-    def prepare(f, forged):
-        """False = there is no such frame any more"""
+    def prepare(f, forged=None):
+        """False = there is no such frame any more. forged: the trouble that makes a copy of it"""
         if f.frame is None:
             f.frame = f.make()
-            f.forged = forged and bool(f.frame) and bool(f.frame[1] & HIDDEN)
+            f.forged = forged if f.frame and f.frame[1] & HIDDEN else None
         return f.frame
 
 
@@ -186,7 +188,7 @@ class Air:
     def next(a, b):
         while b.waits is None and b.frames:
             f = b.frames[0]
-            if not f.tries and not b.behind and a.trouble.hits("behind", b.address) and f.prepare(False):
+            if not f.tries and not b.behind and a.trouble.hits("behind", b.address) and f.prepare():
                 f.tries = 1
                 b.behind = b.frames.popleft()
                 a.count["behind"] += 1
@@ -195,13 +197,16 @@ class Air:
             if b.behind and b.behind is not f:
                 b.frames.insert(1, b.behind)
                 b.behind = None
-            if f.tries == TRIES or not f.tries and not f.prepare(a.trouble.hits("forged", b.address)):
+            if f.tries == TRIES or not f.tries and not f.prepare(next((k for k in ("forged", "ahead") if a.trouble.hits(k, b.address)), None)):
                 a.count["given up"] += f.tries == TRIES
                 b.frames.popleft()
                 continue
             if f.forged:  # somebody else sends it, once
-                f.forged, frame = False, f.frame[:-1] + bytes([f.frame[-1] ^ 1])
-                a.count["forged"] += 1
+                frame = f.frame[:-1] + bytes([f.frame[-1] ^ 1])
+                if f.forged == "ahead":
+                    frame = frame[:NUMBER_END - 1] + b"\x7f" + frame[NUMBER_END:]
+                a.count[f.forged] += 1
+                f.forged = None
             else:
                 frame = f.frame if not f.tries else f.frame[:1] + bytes([f.frame[1] | AGAIN]) + f.frame[2:]
                 f.tries += 1

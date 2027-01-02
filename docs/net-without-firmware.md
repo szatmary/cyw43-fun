@@ -299,7 +299,7 @@ time of the CPU. What limits it:
 - It is not a unit for memory to memory, so TLS cannot use it.
 - Received frames must go to RAM by DMA. It has to begin after 54 bytes and before the end of the frame. That works for all packets
   of TCP/IP: of 1513 frames, most of about 100 bytes, 1511 were good, none was missing.
-  But with it links went deaf after some MB, so our firmware does not do it now: see the state in [own-firmware.md](own-firmware.md).
+  Our firmware leaves frames up to 512 bytes to the CPU for now: see the state in [own-firmware.md](own-firmware.md).
 - It checks neither repeated numbers nor makes new ones. `ccmp.c` does.
 - It knows a header of 24 bytes only. The two more of QoS, and so 802.11n, need another setting, which is not known.
 

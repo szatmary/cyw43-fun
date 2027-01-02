@@ -30,9 +30,9 @@ async def world(stations=1, password=PASSWORD, seed=1, wait=True, trouble={}, **
         w.stations = [station.Station(loop, folder, library, i, NAME.encode(), password.encode()) for i in range(stations)]
         os.environ["CYW_AIR"] = folder
         try:
-            if wait:
+            if wait:  # also for the access point: it has the keys a moment after the station, with message 4
                 for s in w.stations:
-                    await s.until(lambda: s.up, 20)
+                    await s.until(lambda: s.up and any(x.up and x.address == s.address for x in w.point.stations.values()), 20)
             yield w
         finally:
             for s in w.stations:
@@ -124,6 +124,7 @@ class Joining(Tests):
                 w.point.new_pair_keys()
                 await s.until(lambda: not any(x.waits for x in w.point.stations.values()))
                 w.point.change_group_key()
+                await s.until(lambda: not w.point.old_group)
                 await asyncio.sleep(0.05)
             await work
             log("%d pair keys" % w.point.count["pair keys"])
@@ -196,7 +197,6 @@ class Faults(Tests):
             w.point.switch_off()
             w.point.switch_on()
             await s.until(lambda: s.joins == 2, 8)
-
 
     async def test_message_4_of_new_keys_lost(t):
         """The access point repeats message 3 with the old key, as it does not know that the station has the new one"""

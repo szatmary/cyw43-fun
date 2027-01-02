@@ -185,7 +185,7 @@ static int round_of(int fd, const net_status_t *s) {
 }
 
 static int adopt(int fd, const net_status_t *s) {
-    int listener = s->parent - 1, r = 0;
+    int listener = NET_LISTENER(s->parent), r = 0;
     if (net_adopt(fd, NET_TCP, s))
         return -1;
     net_fds[fd].http = HTTP_WAITS;
@@ -203,7 +203,7 @@ static bool is_http(int fd) {
 
 int net_http_round(int first, int count, const net_status_t *s) {
     for (int i = 0; i < count; i++) {
-        int fd = first + i, parent = (int)s[i].parent - 1;
+        int fd = first + i, parent = NET_LISTENER(s[i].parent);
         if (is_http(fd) && round_of(fd, &s[i]))
             return -1;
         if (net_fds[fd].open && net_fds[fd].http == HTTP_LISTENS)

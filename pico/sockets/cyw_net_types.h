@@ -79,6 +79,10 @@ enum {  // errors, mapped to errno in socket.c
 // `eof`, then NET_ENDED: whoever sees one of them gets what was written before it from the words after it. In another
 // order a connection that breaks during the read looks like a proper end: the bus fetches blocks of 64 bytes, and
 // microseconds can pass between two of them.
+// Connections that wait for accept() are taken in the order they came: number grows with each
+#define NET_PARENT(listener, number) ((uint32_t)(number) << 8 | ((listener) + 1))
+#define NET_LISTENER(parent) ((int)((parent) & 0xff) - 1)  // -1 = none
+
 typedef struct {
     uint32_t state;
     uint32_t eof;              // the other side has ended
@@ -94,7 +98,7 @@ typedef struct {
 #ifdef CYW_NET_TIGHT
     uint32_t head_bytes;       // in front of the text of each TLS record to send, see NET_TLS_AROUND. 0 = no TLS
 #endif
-    uint32_t parent;           // socket + 1 it came from, while it waits for accept()
+    uint32_t parent;           // NET_PARENT() of the socket it came from, while it waits for accept(); 0 = it does not
     uint32_t local_ip, remote_ip;
     uint16_t local_port, remote_port;  // host byte order
     uint32_t rx_start;         // an accepted socket is read from here
@@ -201,6 +205,9 @@ typedef struct {
     uint32_t longest_us;  // round of the main loop. The Pico may set it to 0
     uint32_t tcp_timeouts, tcp_fast;  // segments sent again: nobody acknowledged them in time, or later ones arrived
     uint32_t tcp_rto_ms;  // the longest of these times. The Pico may set it to 0
+#ifdef CYW_NET_TIGHT
+    uint32_t refused;  // clients that got a reset, as too many waited for a socket, or for too long
+#endif
 #ifdef CYW_NET_TLS
     uint32_t tls_stack_left;
     uint32_t tls_error;  // the last one, its number in BearSSL; 0 = none

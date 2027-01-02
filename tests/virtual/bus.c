@@ -3,6 +3,7 @@
 // other end of the wire, the registers it uses, and the RAM. A word is read or written at once, and between two of them
 // the chip goes on.
 #include "board.h"
+#include <sanitizer/asan_interface.h>
 #include <string.h>
 #include "cyw/box.h"
 #include "cyw/regs.h"
@@ -33,21 +34,35 @@ static uint32_t *reg(uint32_t address) {
     return &registers[i].value;
 }
 
+// With build.py --sanitize: between two variables of the chip, or in memory that vb_chip_unused() has got
+static bool nobodys(const void *p) {
+#if __has_feature(address_sanitizer)
+    return __asan_address_is_poisoned(p);
+#else
+    return false;
+#endif
+}
+
 uint32_t *vb_chip_ram(uint32_t address) {
     if (address & 3 || address >= CYW_RAM_BYTES)
         vb_fail("address 0x%x of the chip is used", address);
-    if (address >= VB_PROGRAM && address < VB_PROGRAM + vb_chip.bytes)
-        return (uint32_t *)(vb_chip.data + address - VB_PROGRAM);
-    return (uint32_t *)(vb_ram + address);
+    bool program = address >= VB_PROGRAM && address < VB_PROGRAM + vb_chip.bytes;
+    uint32_t *p = (uint32_t *)(program ? vb_chip.data + address - VB_PROGRAM : vb_ram + address);
+    if (nobodys(p))
+        vb_fail("address 0x%x of the chip is used, which belongs to no variable or to a block that nobody has", address);
+    return p;
 }
 
-static uint32_t chip_read(uint32_t address) {
+// A word can end after its variable
+#define WHOLE_WORDS __attribute__((no_sanitize("address")))
+
+WHOLE_WORDS static uint32_t chip_read(uint32_t address) {
     if (address == CC_CHIP_ID)
         return CHIP_ID;
     return address >> 24 ? *reg(address) : *(volatile uint32_t *)vb_chip_ram(address);
 }
 
-static void chip_write(uint32_t address, uint32_t v) {
+WHOLE_WORDS static void chip_write(uint32_t address, uint32_t v) {
     if (!(address >> 24)) {
         *(volatile uint32_t *)vb_chip_ram(address) = v;
         return;

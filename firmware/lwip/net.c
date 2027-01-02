@@ -509,7 +509,8 @@ static err_t on_accept(void *arg, struct tcp_pcb *p, err_t e) {
         sockets[i].protocol->accepted(i);  // tells the Pico when it has something for it
     else {
         tcp_backlog_delayed(p);
-        status[i].parent = listener + 1;
+        static uint32_t came;
+        status[i].parent = NET_PARENT(listener, came++);
     }
     status[i].state = NET_CONNECTED;
     return ERR_OK;

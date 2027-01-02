@@ -470,6 +470,7 @@ def tcp_server(d):
         ok("%d bytes echoed" % size, got == pattern(seed, size) and s.recv(1) == b"" and address == s.getsockname(), *address)
 
 
+LINE = 32  # clients that wait for a socket, TIP_HALF_OPEN in firmware/ip/tcpip.h
 CHUNKS = (1460, 8192, BLOCK)
 
 
@@ -757,6 +758,36 @@ def crowd(d):
         c.result()
     ok("%d clients get all their data, none is reset" % count, results == ["good"] * count,
        *("%d %s" % (n, r) for r, n in collections.Counter(results).items()), "%d asked again" % len(late))
+
+
+@case(board=True)
+def full_line(d):
+    """More clients than sockets and places to wait: the next ones are told at once, and all others get their turn"""
+    before = d.call("refused")
+    if before.words == ["EOPNOTSUPP"]:
+        return note("not in this build")
+    listener, port = d.listener(4)
+    s, refused, longest = [], 0, 0
+    for _ in range(4 + LINE + 10):
+        p, begin = d.peer(), time.time()
+        try:
+            p.connect((d.ip, port))
+            p.sendall(pattern(len(s), 500))
+            s.append(p)
+        except ConnectionRefusedError:
+            refused += 1
+            longest = max(longest, time.time() - begin)
+    counted = int(d.do("refused").words[0]) - int(before.words[0])
+    ok("4 are connected, %d wait, and 10 are refused at once" % LINE, len(s) == 4 + LINE and refused == counted == 10 and longest < 1,
+       len(s), refused, counted, "%.0f ms" % (longest * 1000))
+    names, turns = [p.getsockname() for p in s], []
+    for _ in s:
+        fd, address = d.accept(listener)
+        i = names.index(address)
+        if d.call("pull %d 500 %d 500" % (fd, i)).ok:
+            turns.append(i)
+        d.close(fd)
+    ok("all others get their turn and their data arrives, in order", turns == [*range(len(s))], turns)
 
 
 @case(board=True)

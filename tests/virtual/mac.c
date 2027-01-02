@@ -54,6 +54,7 @@ static struct {  // the last frame that came
     uint64_t begins, ends;
     uint64_t shows, hides;   // MAC_RX_STATUS
     uint64_t content, full;  // the first byte after the header, the last one
+    uint64_t proved;         // the AES is through with it
     bool asks;               // for an acknowledgement, and there was none yet
     uint32_t number;
     uint8_t fault;
@@ -235,6 +236,7 @@ static void begin_rx(plcp_t h, uint64_t begins) {
     rx.shows = begins + (ofdm ? h.mbit == 6 ? 30 US : 26 US : 144 US);
     rx.hides = ends + (ofdm ? 5500 : 2 US);
     rx.content = begins + (ofdm ? 29 US : 192 US), rx.full = ends + (ofdm ? 9 US : 1 US);
+    rx.proved = rx.hides - 900 + vb_dice() % 1800;
     occupy(begins, ends);
 }
 
@@ -261,12 +263,13 @@ static void tell(bool acknowledged) {  // the air, about the frame that came
     vb_air_put(&(air_t){.kind = AIR_ANSWER, .channel = channel, .dbm = power, .number = rx.number, .acknowledged = acknowledged});
 }
 
-static void open_frame(void) {  // by the AES, when all of it has come
+// By the AES, when all of it has come. Only then WRONG is set, and in the same moment AES_STATE becomes 0
+static void open_frame(void) {
     rx.opened = true;
     bool ran = aes.on && aes.ofdm == rx.ofdm && aes.since < rx.ends && rx.streams && rx.fault != AIR_CUT_OFF;
-    uint32_t bytes = rx.bytes - HEAD - CHECKSUM;
+    bool wrong = ran && !run_aes(rx.data + HEAD, rx.bytes - HEAD - CHECKSUM, false);
     *reg16(MAC_AES_STATE) = ran ? 0 : AES_MISSED;
-    *reg16(MAC_CRYPTO) = (OPEN_TO_DMA & ~MAC_CRYPTO_WRONG_M) | (ran && !run_aes(rx.data + HEAD, bytes, false) ? MAC_CRYPTO_WRONG_M : 0);
+    *reg16(MAC_CRYPTO) = (OPEN_TO_DMA & ~MAC_CRYPTO_WRONG_M) | (wrong ? MAC_CRYPTO_WRONG_M : 0);
 }
 
 // ---- DMA -----------------------------------------------------------------------------------------
@@ -385,7 +388,7 @@ static void play(void) {  // all that happens until now
     for (;;) {
         uint64_t ours = tx_begins(), theirs = next_begins(now), answer = tx.asks ? tx.ends : never;
         uint64_t late = rx.asks ? rx.ends + (ANSWER_MOST + 1) US : never;
-        uint64_t open = *reg16(MAC_CRYPTO) == OPEN_TO_DMA && !rx.opened ? rx.ends : never;
+        uint64_t open = (*reg16(MAC_CRYPTO) | MAC_CRYPTO_WRONG_M) == OPEN_TO_DMA && !rx.opened ? rx.proved : never;
         uint64_t next = now + 1;
         for (int i = 0; i < 6; i++) {
             uint64_t t = (uint64_t[]){ours, theirs, answer, late, open, dma.ready}[i];
@@ -441,7 +444,7 @@ static void receive_as_told(uint16_t v, uint64_t now) {  // MAC_RX_QUEUE
     if (v == 0x40)
         rx.stored = true;
     else if (v == 2)
-        rx.streams = now < rx.ends;
+        rx.streams = now < rx.ends, rx.full = rx.hides;  // on this way the last bytes are not late
     else if (v == 1)
         dma_begin(now);
     else if (v == 0x14)
@@ -479,7 +482,9 @@ void vb_mac_written(uint32_t at, uint32_t bytes) {
             vb_fail("address %08x of the memory of the MAC is written", a);
         memcpy(shared + word * 4, reg32(address), 4);
         *reg32(MAC_MEM_ADDR) += a >> 24 & 1;
-    } else if (address == MAC_KEY_AT)
+    } else if (address == MAC_CRYPTO)
+        *reg16(address) = v & ~MAC_CRYPTO_WRONG_M;  // writing clears it
+    else if (address == MAC_KEY_AT)
         aes.words = v;
     else if (address == MAC_KEY) {
         if (aes.words >= 8)

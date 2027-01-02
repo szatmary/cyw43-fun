@@ -107,10 +107,19 @@ of `tests/net.py` and `tests/virtual/full_queue.py` this way.
 - **The sockets** (`sockets.py`, `gateway.c`): TCP of the board ends at lwIP, and goes on through a socket of 127.0.0.1. The PC's Python programs
   get sockets that know 192.0.2.0/24, so the board sees the right addresses and ports, and so do they. Other programs (`curl`) get a SOCKS proxy.
   Each test has a home folder of its own, with a made-up name and password, so the real ones cannot be used.
-- **Trouble** (`radio.py`): on the air (lost, not acknowledged, forged, out of order, no beacons), in the receiver of a board (cut off, a wrong bit, not brought by the
+- **Trouble** (`radio.py`): on the air (lost, not acknowledged, forged, `ahead`: forged with a number far ahead, out of order, no beacons), in the receiver of a board (cut off, a wrong bit, not brought by the
   DMA), and behind the access point (lost, double, swapped, late). The same
   `--seed` makes the same decisions. `tests/net.py --udp-trouble PERCENT` says how many datagrams are lost or doubled on purpose, for the
   cases `latency`, `udp_echo`, `udp_ring` and `udp_sizes`; the other cases with datagrams need each one.
+- **`tests/tls.py --loss PERCENT`** says the same for its case `data`, which then sends 1 MB / (1 + PERCENT): a command has 60 s, and with losses TCP
+  waits most of the time. Everything must arrive, only the speed is open. With `--trouble drop=PERCENT`, 10 runs each, KB/s: lowest, median, highest
+
+  | | the PC sends | the board sends | echo |
+  |---|---|---|---|
+  | 5 % | 33, 131, 293 | 198, 444, 1267 | 22, 62, 882 |
+  | 10 % | 6, 36, 768 | 10, 149, 1068 | 9, 24, 67 |
+
+  The PC is slower because its TCP (lwIP) has no more than 6 packets on their way, and waits 0.6 s or longer if that does not show a loss.
 
 ### What stops the traffic
 
@@ -158,6 +167,11 @@ to `air.py --board`. Needs clang on a Mac. The broker of `tests/mqtt.py` is a re
   same run, as the PC is never equally fast.
 - **Mistakes end the board** with a list of functions: undefined behaviour in C, a transaction that the real bus would not take, an address outside
   the chip's memory. A hang ends in a restart by the watchdog, as on a board.
+- **Memory that nobody has:** a block of the pool that is given back, and a part of one that is not in use, are filled with `a8 54` here, so
+  whoever reads them afterwards gets nonsense. With `build.py --sanitize` (AddressSanitizer, also in BearSSL) the board ends at the first
+  access to such memory, and at one between two variables or behind a variable on the stack, by the chip, the Pico over the bus or the
+  DMA. `air.py --verbose` shows what it says. It does not see a write that lands inside another variable, nor one from a field of a
+  structure into the next field. The time of the board is the same with and without it.
 
 **64 bits:** the chip's code keeps pointers in variables of its own only, so they may be larger. Where the Pico reads an address from the chip's
 memory, or gives one, it has 32 bits and is the place in the chip's memory: `CYW_WIFI_ADDRESS()` makes it, and here it is the distance from the
