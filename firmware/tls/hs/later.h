@@ -26,6 +26,7 @@ typedef struct {
     void *to;
     hs_fault_t fault;
     uint16_t suite;
+    bool server;                               // we are one: no tickets may come
     uint8_t ours[HASH_MAX], theirs[HASH_MAX];  // traffic secrets
     uint32_t session;                          // see session.h
     uint8_t head[5];                           // of the message in work, and the one byte of KeyUpdate

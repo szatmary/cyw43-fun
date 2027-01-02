@@ -21,6 +21,7 @@ always checked up to a root, unless the program decides itself, and an error alw
 | in the chip | `tls_tight.c` carries it, see [In the chip](#in-the-chip) |
 | the program decides about a certificate (`tls_decide_t`) | works, also for old sessions |
 | own check of certificates | missing |
+| the server's side | works on the PC with OpenSSL, curl (LibreSSL), Python and our own client, see [Server](#server). Not in the chip yet |
 
 ## Parts
 
@@ -28,7 +29,9 @@ always checked up to a root, unless the program decides itself, and an error alw
 
 | | |
 |---|---|
-| `hs.c` | the states and the messages until Finished |
+| `hs.c` | the client: its states and the messages until Finished |
+| `server.c` | the server: the same for the other side, and its tickets |
+| `common.c` | what both have: numbers of messages and extensions, what we offer, lists of extensions, how messages are cut out of what comes |
 | `later.c` | what a connection keeps, and the messages after the handshake |
 | `session.c` | the tickets of the last two servers |
 | `schedule.c` | transcript, HKDF, all secrets |
@@ -175,6 +178,63 @@ end, and each time costs a calculation and an answer, so the carrier needs a lim
 **No hybrid key exchange after quantum computers** (X25519MLKEM768) yet: 1.2 KB more in the ClientHello, which then needs two packets, and
 some KB of code. All servers still take X25519. To be looked at again each year.
 
+## Server
+
+`server.c` is the other role on the same parts: the same carrier, transcript, secrets, `later_t` and curves, so records, DTLS and the
+chip's sockets need nothing new for it. `serve_start()`, `serve_take()` until `done` or an alert. What it does:
+
+| | |
+|---|---|
+| versions | TLS 1.3. A client that offers less gets `protocol_version` |
+| ciphers, curves | those of the client, in our order: ChaCha20, AES-128-GCM, AES-256-GCM; X25519, P-256 |
+| HelloRetryRequest | if the client knows one of our curves and has sent no key for it. Without a cookie: the state stays here |
+| certificate | one chain for the board, up to 3 KB as a message, with a key for P-256. Signed with ECDSA and SHA-256 |
+| sessions | one ticket after each handshake, for 24 hours, with a new key exchange. No data before the handshake (0-RTT) |
+| new keys | answered, as the client does |
+| request for a certificate of the client | missing: it needs the check on the Pico that is being built |
+| TLS 1.2, RSA keys | missing. RSA needs a calculation with the secret number that takes the same time for every key, which `rsa.c` has not |
+
+**One certificate for every name.** The name that a client asks for (SNI) is read for its form only. A board is reached by its address, by
+a name of mDNS, or by what a router calls it, and cannot know all of them. Whether the certificate fits is the client's check, and
+OpenSSL, curl and Python do refuse a wrong name (tested).
+
+**Tickets without a list.** A ticket is the secret of its session with the suite and the time, closed with ChaCha20-Poly1305 (the code of
+the records) and a key that the chip makes at its first handshake and keeps in RAM: 110 bytes for the client, nothing for the board. After
+a restart old tickets do not open, and the handshake is a full one. A ticket can be used more than once; that is safe because each
+connection has a new key exchange and nothing is sent before it. What a client could gain by repeating one is the time of our X25519,
+as without a ticket. A ticket for a suite with another hash is not used.
+
+**The key.** The secret number is given to `serve_start()` and used in one place, `key_sign_ecdsa()` (`firmware/tls/key.c`, micro-ecc,
+whose time does not depend on it). It is never part of a message, and the tests print no key.
+
+**Checked before use.** `serve_identity_fits()` says when the chain is loaded whether a handshake can show it, so a chain that is too
+long fails there and not with each client.
+
+### Time and memory of the server
+
+Calculated from instructions in the emulator, as [above](#steps) (`tests/hs_chip.py`); a board has not run it yet.
+
+| ms, calculated | X25519, a chain of two | after a retry with P-256, SHA-384 |
+|---|---:|---:|
+| ClientHello, to our Finished: two steps of the curve, and the signature | 121 | 2 + 191 |
+| Finished of the client, and the ticket | 4 | 19 |
+| **all** | **125** | **212** |
+| longest stretch without a pause | 40 | 37 |
+| **all, with an old session** | **76** | **169** |
+
+The signature takes 50 ms of a full handshake, and a session saves exactly that. It pauses after each multiplication; the two steps of
+X25519 have a pause between them.
+
+| | bytes |
+|---|---:|
+| code, next to the client's | 5339: `server.c` 4489, signing 584 in micro-ecc and 266 around it |
+| in a handshake, once | 3824: 3072 for the ClientHello and our Certificate, 456 for the two hashes of the messages. Stack: 2148 of 4608 used |
+| always | 57 for the key of the tickets, and the chain and the key of the board |
+| of each connection afterwards | as a client's: 144 for the secrets |
+
+A ClientHello of OpenSSL 4.1 has 1.5 KB with its key for after quantum computers, a browser's 1.8 KB; longer ones than 3 KB are
+refused with `internal_error`.
+
 ## Records of TLS 1.3
 
 `tls_record.c` has three forms of a record: plain, as a handshake begins, TLS 1.2 and TLS 1.3. One reader and one writer do all of them,
@@ -230,9 +290,26 @@ others there is no root, and nobody may get to the end. Besides the sanitizers i
 after a chain and a signature or with an old session, and that nothing is read after the end of a message. It does not see a read
 too far inside of the memory of BearSSL or `certificates.c`. Curves are not watched.
 
-Not done: other peers than OpenSSL (GnuTLS, NSS).
+`tests/hs_serve_native.py`, for the server (`tests/hs_serve.py` has a listening socket with records and a client that breaks rules on purpose):
+
+| | |
+|---|---|
+| OpenSSL 4.1 `s_client` | 3 ciphers x 6 offers of curves (with a retry, and with the key for after quantum computers that we skip), a name, another name, none; a certificate signed by itself; sessions, also after a retry; TLS 1.2 only, no curve or signature in common |
+| curl (LibreSSL), Python `ssl` | a page over `https://`, sessions, and that they refuse another name |
+| our own client | `hs.c` with `server.c` over records, with a session, cut into single bytes |
+| rules | each check of the ClientHello with the alert it has to cause; bad keys; a wrong, short, long or misplaced Finished; messages of the wrong level; a ClientHello that is too long; all of a recorded client sent again; a client that stops after or inside of each message |
+| sessions | each limit of time, a ticket of another board or changed in any byte, another hash, a wrong MAC, malformed offers, after a retry |
+| damaged ClientHello | each byte changed in two ways, cut at each place, longer, and 3000 random changes: nothing is read outside, and the handshake ends only with a Finished that fits |
+
+`tests/hs_serve_fuzz.py`: libFuzzer as for the client, from good handshakes with a session each. Only a right Finished, which the
+fuzzer cannot make, may end a handshake or give out keys for data. 0.9 million inputs in 120 s without a finding.
+
+`tests/identity_native.py`: how the Pico reads the board's certificates and key from PEM or DER (`pico/tls/tls_identity.c`).
+
+Not done: other peers than OpenSSL and LibreSSL (GnuTLS, NSS, a browser).
 
 ## What remains
 
 1. TLS 1.2 in this handshake. Then BearSSL's handshake can go, and one ClientHello offers both versions.
 2. Our own check of certificates.
+3. The server in the chip: a listening socket with TLS, the board's certificate from the program, how many at once, and its time on a board.

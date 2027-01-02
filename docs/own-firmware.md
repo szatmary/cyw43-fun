@@ -708,6 +708,7 @@ loop restless, up to a reading of 21.9 dBm. Why is not known, and without it our
 | sockets | as with the vendor firmware | board: 7 cases of `tests/net.py` with the pool, more before it. PC: all of `tests/net.py` with a [virtual board](tests.md#virtual-boards), which has the real `wmac.c` on a model of the MAC |
 | TLS | client 1.2, on every socket | board: four connections at once with 300 KB each way in 14.1 and 14.6 s (165 KB/s in all, each direction), and four handshakes begun together in 1.29 and 1.35 s, one alone 0.33 and 0.36 s, with 56 blocks, so one kept set of blocks for a record (`tests/tls.py four`, before it had the four downloads in records of 16 KB). All of `tests/tls.py`, and the program that decides about a server (`verify`), before that. 1 MB at 250 to 530 KB/s each way with ChaCha20, 109 in one run, and 155 to 290 with AES-GCM, a handshake in 0.33 s, 0.07 s with an old session. A long record is decrypted one packet at a time, and after 5 ms others get a turn. For 1 MB the CPU works 1.7 to 2.1 s with ChaCha20, which we ask for first, and 3.7 to 3.9 s with AES-GCM (4.4 to 4.6 before GHASH had a table) |
 | | client 1.3 | PC: the handshake alone, [tls13.md](tls13.md) |
+| | server 1.3 | PC: the handshake alone, with OpenSSL, curl, Python and our client; 125 ms calculated for a full handshake, 76 with a session, see [tls13.md](tls13.md#server). Not in the chip yet |
 | HTTP | client, also over TLS, and server | board. Clients for whom there is no socket wait in line: 20 that keep their connections with 8 requests each, all answered in 18 of 18 runs, see [tcpip.md](tcpip.md#more-clients-than-sockets) |
 | MQTT | client, also over TLS; the pings come from the chip | board, with Mosquitto: all 13 cases of `tests/mqtt.py` with and without TLS, in one of them 3000 messages each way and none lost. Run again on 2027-01-02, after the changes to receiving, sleep, keys, the access point and Bluetooth: all pass, on two boards and on a virtual one; the 3000 each way took 17.2 and 19.2 s, 13.9 and 15.0 s with TLS |
 | time of day | SNTP in the chip for programs, the server at run time | board: 2 to 11 ms from the PC's clock, see [The time of day](#the-time-of-day). PC: `tests/tcpip/services.c`, and a virtual board with a second server that is 1000 s ahead |
@@ -775,11 +776,14 @@ ask the client for a certificate, and AWS IoT and many MQTT brokers accept nothi
 
 - **The handshake.** Answer the server's CertificateRequest with our certificate and a signature over the handshake, with RSA or
   P-256. Both are in the chip already, for checking servers.
-- **Keep.** A certificate and a private key for each board, in the store in the flash of the Pico. Like the Wi-Fi password the key is
-  not encrypted there, unless the store learns that.
-- **Load.** A call that takes them in PEM or DER at run time, and a tool that puts them on a board.
+- **Load.** A call that takes the certificate and the private key in PEM or DER at run time and gives them to the chip, where they
+  stay until the power goes off. Where a program keeps them is its own matter (decided 2027-01-02): the library stores nothing, and
+  a program can put any storage behind the call. Reading PEM and DER is written and tested on the PC (`pico/tls/tls_identity.c`);
+  the call and the chip's side are missing.
 
-A TLS server on the board, which does not exist yet either, needs the same storage and the same signature.
+A TLS server on the board needs the same call and the same signature. Its handshake is written, and signs with P-256
+(`key_sign_ecdsa()` in `firmware/tls/key.c`): [tls13.md](tls13.md#server). In the chip it is missing: a listening socket with TLS,
+how many clients at once, and what protects it from clients that open and say nothing.
 
 ### To do: more of roaming
 

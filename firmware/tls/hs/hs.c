@@ -140,6 +140,7 @@ void hs_start(hs_t *h, const hs_setup_t *setup) {
     uint8_t public[PUBLIC_MAX];
     memset(h, 0, sizeof *h);
     h->setup = *setup;
+    h->frame = (frame_t){h->message, sizeof h->message, 0, 0};
     h->group = hs_groups[0];
     transcript_start(&h->transcript);
     chain_begin(setup->peer->name, setup->find_root, setup->decide, setup->now);
@@ -464,7 +465,7 @@ static void take_head(hs_t *h) {
         h->frame.have = 0;
         if (!size)
             fail(h, DECODE_ERROR, HS_PROTOCOL);
-    } else if (h->frame.size > sizeof h->frame.message)
+    } else if (h->frame.size > h->frame.room)
         fail(h, INTERNAL_ERROR, HS_PROTOCOL);
 }
 

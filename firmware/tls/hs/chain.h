@@ -15,5 +15,7 @@ hs_fault_t chain_end(void);  // all are there. alert 0 = they are good
 tls_key_t chain_key(void);   // of the server, after chain_end(). It stays until the next chain_begin()
 const verdict_t *chain_verdict(void);
 
-// Of the messages before CertificateVerify, with the key of the first certificate
+// What a CertificateVerify signs: the hash of all messages before it, and of who signs (RFC 8446, 4.4.3)
+void signed_hash(bool by_server, hash_t hash, const transcript_t *t, uint8_t to[HASH_MOST]);
+// Of the messages before the server's CertificateVerify, with the key of the first certificate
 hs_fault_t chain_signature(uint16_t scheme, const transcript_t *t, const uint8_t *signature, uint32_t n);

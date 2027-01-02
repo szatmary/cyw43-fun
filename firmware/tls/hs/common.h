@@ -30,7 +30,6 @@ enum {  // extensions
 };
 
 enum { TLS_1_2 = 0x0303, TLS_1_3 = 0x0304 };
-enum { HS_MESSAGE_MAX = 1024 };  // of one message. Certificates and requests for one are not stored, and may be longer
 enum { HS_SUITES = 3, HS_GROUPS = 2 };
 extern const uint16_t hs_suites[HS_SUITES], hs_groups[HS_GROUPS];  // the best one first
 
@@ -47,12 +46,13 @@ int list_fault(reader_t list);
 reader_t find_extension(reader_t list, uint32_t type, bool *found);
 
 typedef struct {
-    uint8_t message[HS_MESSAGE_MAX];
+    uint8_t *message;     // memory of its owner, `room` bytes: a client and a server have different long messages
+    uint32_t room;
     uint32_t have, size;  // size: of the message with its head of 4 bytes, known when that is there
 } frame_t;
 
 // Takes what belongs to the message in work. True = its head is complete just now: look at message[0] and size, which may
-// be too much for message[]. Who takes a message in another way sets have to 0
+// be more than room. Who takes a message in another way sets have to 0
 bool frame_take(frame_t *f, const uint8_t **data, uint32_t *n);
 bool frame_whole(const frame_t *f);  // all of it is in message[]. Then set have to 0
 // For parts of a message that is not stored: true = r has the next `size` bytes of it

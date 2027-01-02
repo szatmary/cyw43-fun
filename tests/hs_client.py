@@ -32,7 +32,7 @@ def build(folder, main="hs_native.c", without=(), fuzz=None):
     # What the ROM of the chip does is BearSSL's here
     library = [(f, theirs) for f in (bear / "src").rglob("*.c") if f.name != "sysrng.c"]
     jobs = [(ROOT / "firmware/crypto" / f, []) for f in ("ecc.c", "monocypher.c", "monocypher-ed25519.c")]
-    jobs += [(f, ours) for f in (tls / "certificates.c", tls / "key.c", tls / "rsa.c", ROOT / "firmware/crypto/hash.c",
+    jobs += [(f, ours) for f in (tls / "certificates.c", tls / "key.c", tls / "rsa.c", tls / "aead.c", ROOT / "firmware/crypto/hash.c",
                                  ROOT / "firmware/crypto/sha256.c", ROOT / "tests/sha256_blocks.c", ROOT / "tests" / main)]
     jobs += [(f, ours) for f in (tls / "hs").glob("*.c")]
     jobs = [j for j in jobs if j[0].name not in without]
@@ -62,6 +62,8 @@ class State:
 
 class Program:
     """Jobs for the process, and its events"""
+
+    State = State  # of this program
 
     def __init__(p, path):
         p.p = subprocess.Popen([path], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
@@ -94,7 +96,7 @@ class Program:
             elif kind == 4:
                 p.numbers = [data[i:i + 48] for i in range(0, n, 48)]
             else:
-                p.state = State(a, b, c, d, data)
+                p.state = p.State(a, b, c, d, data)
                 return p.state
 
     def root(p, name, key):
