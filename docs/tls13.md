@@ -56,26 +56,27 @@ There are no steps in the state machine. As today it runs on the stack of `tls_w
 What a step would have to keep is inside of micro-ecc and BearSSL, which can only be cut in this way.
 
 Instructions in the emulator. The time assumes 3.07 cycles for each, so that the check of a P-256 signature takes the 63 ms that a board
-needed; SHA-256 of the ROM is added with its 68 cycles per byte. The longest stretch is the one without `tls_pause()`.
+needed before it had pauses; SHA-256 of the ROM is added with its 68 cycles per byte. The longest stretch is the one without `tls_pause()`.
 
 | ms, calculated | X25519, chain with P-256 | retry with P-256, chain with P-384, SHA-384 | X25519, chain with RSA-4096 and 2048 |
 |---|---:|---:|---:|
 | ClientHello, makes a key | 28 | 28 | 28 |
-| HelloRetryRequest, makes another | | 39 | |
-| ServerHello, shared secret | 33 | 53 | 33 |
-| Certificate | 70 | 327 | 213 |
-| CertificateVerify | 62 | 63 | 38 |
+| HelloRetryRequest, makes another | | 49 | |
+| ServerHello, shared secret | 33 | 64 | 33 |
+| Certificate | 88 | 340 | 213 |
+| CertificateVerify | 78 | 81 | 38 |
 | Finished | 5 | 22 | 5 |
-| **all** | **200** | **530** | **317** |
-| longest stretch | 63 | 62 | 34 |
+| **all** | **232** | **584** | **318** |
+| longest stretch | 33 | 28 | 34 |
 | **all, with an old session** | **70** | **104** | **70** |
 
-- **Longer than a few ms in one piece:** all of X25519 and P-256. Only P-384 and RSA have pauses inside. This is so today as well.
-  With our own firmware the radio goes on meanwhile; what waits is TCP and the other sockets. Both can be cut without a change in
-  micro-ecc, on the stack of `tls_work.c` as it is, but not for nothing (emulator, not done yet):
-  - P-256: with `uECC_P256_MONTGOMERY=0` micro-ecc calls a function of the curve after each multiplication, where `ecc.c` can pause as
-    with P-384. Longest stretch 2 ms, 1.1 KB less code, and 25 to 30 % slower: 78 instead of 63 ms for the check of a signature.
-  - X25519: micro-ecc has no such place. `crypto_slices.h` has it in slices of 3 ms, but takes 43 instead of 28 ms and 4 KB more code.
+- **Pauses** are in P-384, RSA and P-256, also with TLS 1.2. P-256 takes micro-ecc's slower form for that (`uECC_P256_MONTGOMERY 0` in
+  `ecc.c`), which calls a function of the curve after each multiplication: 78 instead of 63 ms for the check of a signature, 1.1 KB
+  less code, and 2 ms in one piece. Not on a board yet.
+- **Longer than a few ms in one piece:** X25519, 28 ms, 45 with the secrets after it if they need SHA-384. micro-ecc has no place for
+  a pause there. `crypto_slices.h` has it in slices of 3 ms, but takes 43 ms and 4 KB more code, so it stays as it is. Reading a
+  certificate signed with RSA-4096 takes BearSSL up to 34 ms, if all of it comes at once. With our own firmware the radio goes on
+  meanwhile; what waits is TCP and the other sockets.
 - The second key after a HelloRetryRequest is the price for sending only X25519 at first. A share for P-256 in each ClientHello would
   cost that time in every connection, and all eight public servers took X25519.
 
@@ -95,12 +96,12 @@ Code and constants in bytes, compiled as for the chip and linked without the res
 | | TLS 1.2 today | 1.3 alone | both |
 |---|---:|---:|---:|
 | BearSSL | 26025 | 14677 | 26591 |
-| micro-ecc | 11940 | 12068 | 12068 |
+| micro-ecc | 10836 | 10964 | 10964 |
 | our handshake | | 7693 | 7693 |
 | `tls_client.c` | 620 | | 620 |
 | `certificates.c`, `ec.c`, `rsa.c`, `rom_crypto.c` | 4064 | 4052 | 4064 |
 | records, Poly1305 | 2990 | 2990 | 2990 |
-| **all** | **45639** | **41480** | **54026** |
+| **all** | **44535** | **40376** | **52922** |
 
 - TLS 1.3 alone is 4.1 KB smaller than 1.2 today, next to it 8.2 KB more.
 - With 1.3 alone BearSSL's handshake (6.9 KB), its engine and its records (3.7 KB) are gone.

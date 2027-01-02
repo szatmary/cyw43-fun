@@ -5,7 +5,7 @@
 #include "tls_client.h"
 
 static uECC_Curve ec_curve(int curve) {
-    return curve == BR_EC_secp256r1   ? uECC_secp256r1()
+    return curve == BR_EC_secp256r1   ? ecc_p256()
            : curve == BR_EC_secp384r1 ? ecc_p384()
                                       : NULL;
 }

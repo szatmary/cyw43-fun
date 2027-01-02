@@ -247,7 +247,8 @@ def steps(elf, title, files, ca, suite, retry):
     all_steps()
 
 
-# Cycles for each instruction: to check a P-256 signature took 63 ms on a board (docs/protocols.md), and takes 1.97 million here
+# Cycles for each instruction: to check a P-256 signature took 63 ms on a board (docs/protocols.md), and 1.97 million here, when it
+# had no pauses
 CPI = 63000 * MHZ / 1.97e6
 
 if __name__ == "__main__":

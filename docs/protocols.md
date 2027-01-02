@@ -242,10 +242,10 @@ Measured on a Pico W with a PC as the server, 3 sockets, rings of 4 KB and one T
 
 | | |
 |---|---|
-| new connection, P-256 | 0.25 to 0.32 s; with the last session 0.04 to 0.07 s |
+| new connection, P-256 | 0.25 to 0.32 s, before P-256 had pauses, which make it a quarter slower; with the last session 0.04 to 0.07 s |
 | chains with RSA-4096 or P-384 | 0.35 to 0.9 s |
 | 1 MB | 150 to 260 KB/s received, 100 to 190 KB/s sent, depending on the cipher |
-| longest round of the main loop | 63 ms: one signature with P-256 |
+| longest round of the main loop | 63 ms: one signature with P-256, which had no pauses then. With them not measured yet; 33 ms calculated, for X25519 |
 | chip program | 159 KB, with and without HTTP; 160 KB with MQTT |
 | heap left for the firmware, joined | 78 to 82 KB |
 | flash | 60 KB more, 41 KB with `CYW_FIRMWARE_COMPRESSED` |

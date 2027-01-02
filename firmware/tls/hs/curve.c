@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "curve.h"
-#include "uECC.h"
+#include "../ecc.h"
 
 static curve_random_t chance;
 
@@ -16,7 +16,7 @@ uint32_t curve_public_bytes(uint16_t group) {
 bool curve_pair(uint16_t group, uint8_t secret[32], uint8_t public[PUBLIC_MAX]) {
     if (group == P256) {
         public[0] = 4;  // not compressed
-        return uECC_make_key(public + 1, secret, uECC_secp256r1());
+        return uECC_make_key(public + 1, secret, ecc_p256());
     }
     if (!chance(secret, 32))
         return false;
@@ -28,6 +28,6 @@ bool curve_shared(uint16_t group, const uint8_t secret[32], const uint8_t *publi
     if (bytes != curve_public_bytes(group))
         return false;
     if (group == P256)
-        return public[0] == 4 && uECC_shared_secret(public + 1, secret, shared, uECC_secp256r1());
+        return public[0] == 4 && uECC_shared_secret(public + 1, secret, shared, ecc_p256());
     return uECC_x25519_shared_secret(public, secret, shared);
 }
