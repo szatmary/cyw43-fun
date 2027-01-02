@@ -41,6 +41,8 @@ static inline void chip_wait_us(uint32_t us) {
 #define REG16(address) (*(volatile uint16_t *)(vb_registers + ((address) - 0x18001000u)))
 #define REG32(address) (*(volatile uint32_t *)(vb_registers + ((address) - 0x18001000u)))
 
+#define TIP_UNUSED vb_chip_unused  // ../../../firmware/ip/pool.c
+
 #define CYW_ROM(function, ...) chip_##function(__VA_ARGS__)
 void chip_ROM_MD5_INIT(uintptr_t context);
 void chip_ROM_MD5_UPDATE(uintptr_t context, const void *data, uint32_t bytes);
