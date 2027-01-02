@@ -210,6 +210,10 @@ bool link_idle(void) {
     return queue_in == queue_out;
 }
 
+uint32_t link_told(void) {
+    return joined.up | (uint8_t)joined.error << 8;
+}
+
 // ---- For the Pico -------------------------------------------------------------------------------
 
 CYW_CALL(int, radio_start, const link_start_t *s) {
