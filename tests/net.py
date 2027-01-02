@@ -170,6 +170,26 @@ class Device:
         s.bind((d.pc, 0))
         return s
 
+    def echoed(d, came=None):
+        """A datagram socket of the device, and a peer that sends everything back until the case is over. came: gets them too"""
+        s, fd = d.udp_peer(), d.open("udp")
+        d.do("connect %d %s %d" % (fd, *s.getsockname()))
+
+        def echo():
+            s.settimeout(0.2)  # closing it does not end a recvfrom()
+            while True:
+                try:
+                    data, address = s.recvfrom(2000)
+                    if came is not None:
+                        came.append(data)
+                    s.sendto(data, address)
+                except TimeoutError:
+                    pass
+                except OSError:  # closed
+                    return
+        go(echo)
+        return fd
+
     def taken(d, server):
         s, _ = server.accept()
         s.settimeout(30)
@@ -482,17 +502,6 @@ def latency(d):
         while r := s.recv(65536):
             s.sendall(r)
 
-    def echo_udp(s):  # until the device is ready, as some may not come
-        came = 0
-        s.settimeout(0.1)
-        while not ready.is_set():
-            try:
-                data, address = s.recvfrom(2000)
-            except TimeoutError:
-                continue
-            came += 1
-            s.sendto(data, address)
-        return came
     for size in (1, 64, 1460):
         fd, s = d.incoming()
         s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -520,18 +529,31 @@ def latency(d):
         d.close(fd)
         done.result()
         ok("TCP %d bytes, from the device, us" % size, True, *r.words)
-    udp, fd = d.udp_peer(), d.open("udp")
-    d.do("connect %d %s %d" % (fd, *udp.getsockname()))
-    ready = threading.Event()
-    done = go(echo_udp, udp)
-    try:
-        v = d.values("udp_ping %d 50 64 2000" % fd, 110)
-    finally:
-        ready.set()
+    came = []
+    v = d.values("udp_ping %d 50 64 2000" % d.echoed(came), 110)
     ok("UDP 64 bytes, from the device, us", v["lost"] == "0", *("%s=%s" % x for x in v.items()),
-       "%d of 50 came to the PC" % done.result())
+       "%d of 50 came to the PC" % len(came))
     if v["lost"] != "0":
         d.show_radio()
+
+
+@case
+def lengths(d):
+    """Our own radio: how often a frame goes on air must not depend on its length. At 24 Mb/s it grows by 4 us with each 12
+    bytes, so ten in a row meet our looks at the radio, one in 10 us, in every way"""
+    if not d.call("radio").ok:
+        return note("only with our own radio")
+
+    def sent():
+        return int(d.values("radio")["sent"])
+    fd, rounds, tries = d.echoed(), 20, collections.defaultdict(list)
+    for _ in range(3):
+        for symbols in [*range(8, 18), *range(115, 125)]:
+            before = sent()
+            d.do("udp_ping %d %d %d 1000" % (fd, rounds, 12 * symbols - 89), 60)  # the headers and the proof have 76 bytes
+            tries[symbols].append((sent() - before) / rounds)
+    for symbols, t in tries.items():
+        ok("%d symbols" % symbols, min(t) < 2.5, "on air per frame:", *t)
 
 
 @case

@@ -359,7 +359,11 @@ static waiting_t waiting[PLACES];
 static volatile uint32_t waiting_in, waiting_out;
 static enum { NEXT, CHANNEL, ON_AIR, ANSWER_COMES } step;  // what the first of them waits for
 static uint32_t tries, began;  // began: the work on this frame, us
-static uint32_t ends, patience;  // when it is over on air, and how long its answer may take to begin, us
+static uint32_t ends;            // when it is over on air, us. The MAC says so up to 12 us too early
+static bool quick;               // its answer comes with OFDM
+// Measured: such an answer shows in MAC_RX_STATUS 41.6 us after the end, and at 24 Mb/s only for 7.5 us, less than from one
+// look to the next. So the last look before it waits. At 6 Mb/s it comes after 45.8 us and stays for 20
+enum { ANSWER_SHOWS = 42, BETWEEN_LOOKS = 12, PATIENCE = 50, PATIENCE_1 = 250 };  // us, the last two: until there is none
 
 enum { TRIES = 8, LIFE_US = 500000 };  // after so many, or so long without a free channel, a frame is given up
 
@@ -435,7 +439,7 @@ static void go(waiting_t *w) {
     if (mac_begins(20)) {
         count.sent++;
         ends = cyw_time_us() + air_us(w->bytes, r);
-        patience = r.ofdm ? 80 : 250;  // the answer begins after 10 us, and is seen after 20 more, or 144
+        quick = r.ofdm;
         step = ON_AIR;
         return;
     }
@@ -456,20 +460,23 @@ static void turn(void) {
         }
         if (w->hidden)
             cyw_ccmp_stop();
-        ends = cyw_time_us();
         if (w->group)
             over(tries);
         else
             step = ANSWER_COMES;
         return;
     }
+    if (step == ANSWER_COMES && quick)
+        for (int32_t t; (t = cyw_time_us() - ends) > ANSWER_SHOWS - BETWEEN_LOOKS && t < ANSWER_SHOWS + 2;)
+            if (REG16(MAC_RX_STATUS) & SIGNAL)
+                break;
     int what = hear();
     if (what == PART)
         return;
     if (step == ANSWER_COMES) {
         if (what == ACK)
             over(tries);
-        else if (cyw_time_us() - ends > patience)
+        else if ((int32_t)(cyw_time_us() - ends) > (quick ? PATIENCE : PATIENCE_1))
             once_more();
         return;
     }
