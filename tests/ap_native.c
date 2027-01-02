@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Runs the DHCP and DNS server of the access point (addons/ap) and its WPA2 key on the PC for ap_native.py.
+// Runs the DHCP and DNS server of the access point (addons/ap) and its WPA2 key, and the look at what a network offers,
+// on the PC for ap_native.py.
 //   ap_native                     commands from stdin, one answer of several lines to each, "." ends it
 //   ap_native fuzz SEED ROUNDS    random input
 #include <assert.h>
@@ -8,6 +9,7 @@
 #include <string.h>
 #include "dhcp_server.h"
 #include "dns_server.h"
+#include "offer.h"
 #include "wpa_key.h"
 
 static dhcp_server_t s;
@@ -96,6 +98,11 @@ static void commands(void) {
             for (int i = 0; i < 8; i++)
                 printf("%08x", k.key[i]);
             printf("\n");
+        } else if (!strcmp(word, "offer")) {
+            n = sscanf(line, "%*s %7999s", text) == 1 ? from_hex(text, data, sizeof data) : 0;
+            uint8_t *p = exact(data, n);
+            printf("%u\n", offer_of(p, n));
+            free(p);
         } else {
             abort();
         }
@@ -202,6 +209,15 @@ static void fuzz(uint32_t seed, uint32_t rounds) {
         p = exact(d, n);
         n = dns_server_answer(p, n, s.ip, out);
         assert(n <= sizeof out);
+        free(p);
+        n = pick(64);
+        for (uint32_t i = 0; i < n; i++)
+            d[i] = pick(4) ? pick(6) : pick(256);
+        if (n > 1)
+            memcpy(d, (uint8_t[]){48, pick(3) ? n - 2 : pick(64)}, 2);
+        p = exact(d, n);
+        n = offer_of(p, n);
+        assert(n && n <= (OFFERS_WPA3 | OFFERS_OTHER));
         free(p);
     }
     printf("%u answers\n", answers);

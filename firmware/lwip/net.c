@@ -686,6 +686,12 @@ CYW_CALL(int, link, bool up, const net_address_t *address) {
     return net_link(up);
 }
 
+// The access point may have begun anew and not know us any more. Then it says so to whoever sends something
+CYW_CALL(void, announce, void) {
+    if (!ip4_addr_isany_val(*netif_ip4_addr(&nif)))
+        etharp_gratuitous(&nif);
+}
+
 CYW_CALL(int, open, uint32_t kind) {
     int i = take_free(kind);
     if (i < 0)

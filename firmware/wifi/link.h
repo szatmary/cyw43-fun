@@ -15,7 +15,7 @@ typedef struct {
 
 typedef struct {
     bool up;          // in the network, with or without an IP address
-    int8_t channel;   // of the access point, 0 = not found since radio_enter()
+    int8_t channel;   // of the access point, 0 = not found since radio_enter(), -1 = found, but without WPA2
     int8_t dbm;
     int8_t error;     // the radio could not be tuned, CYW_E_...
 } link_joined_t;

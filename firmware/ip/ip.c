@@ -105,6 +105,11 @@ static void ask_everybody(uint32_t net, uint32_t ip) {
     tip_frame_send(net);
 }
 
+void tip_announce(uint32_t net) {
+    if (tip.nets[net].ip)
+        ask_everybody(net, tip.nets[net].ip);
+}
+
 static tip_arp_t *find_arp(uint32_t net, uint32_t ip) {
     for (tip_arp_t *a = tip.arp; a < tip.arp + TIP_ARP; a++)
         if (a->ip == ip && a->net == net)

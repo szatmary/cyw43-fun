@@ -204,6 +204,8 @@ void link_round(void) {
     join_step();
     if (join_channel)  // after a try that failed it is searched again, and was found all the same
         joined.channel = join_channel, joined.dbm = join_dbm;
+    else if (join_unfit && !joined.channel)
+        joined.channel = -1;
     joined.up = join_up();
 }
 

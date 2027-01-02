@@ -1,4 +1,5 @@
-"""Tests the DHCP and DNS server and the WPA2 key of the access point (addons/ap) on this PC, without a board: python tests/ap_native.py.
+"""Tests the DHCP and DNS server and the WPA2 key of the access point (addons/ap), and how the board sees whether a
+network has WPA3, on this PC, without a board: python tests/ap_native.py.
 
 Needs a C compiler with AddressSanitizer. The DHCP client here is written from RFC 2131 and 2132, the DNS client from
 RFC 1035, independent of the servers."""
@@ -27,8 +28,9 @@ def setUpModule():
     program = Path(folder.name) / "ap_native"
     engine = ROOT / "addons/ap"
     subprocess.run(["cc", "-std=gnu11", "-g", "-O1", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
-                    "-fno-sanitize-recover=all", f"-I{engine}", f"-I{ROOT / 'firmware/wifi'}", ROOT / "tests/ap_native.c", engine / "dhcp_server.c",
-                    engine / "dns_server.c", ROOT / "firmware/wifi/wpa_key.c", "-o", program], check=True)
+                    "-fno-sanitize-recover=all", f"-I{engine}", f"-I{ROOT / 'firmware/wifi'}", f"-I{ROOT / 'pico/sockets'}", ROOT / "tests/ap_native.c", engine / "dhcp_server.c",
+                    engine / "dns_server.c", ROOT / "firmware/wifi/wpa_key.c",
+                    ROOT / "pico/sockets/offer.c", "-o", program], check=True)
 
 
 def tearDownModule():
@@ -410,6 +412,40 @@ class Key(unittest.TestCase):
         for name, password in pairs:
             key = hashlib.pbkdf2_hmac("sha1", password, name, 4096, 32).hex()
             self.assertEqual(s.ask(f"key {name.hex()} {password.hex()}"), [key], (name, password))
+
+
+class Offer(Test):
+    """Elements of a beacon, IEEE 802.11, 9.4.2"""
+    WPA3, OTHER = 1, 2
+
+    def check(self, want, *elements):
+        data = b"".join(bytes([kind, len(content)]) + content for kind, content in elements)
+        self.assertEqual(self.s.ask("offer " + data.hex()), [str(want)])
+        return data
+
+    def rsn(self, *ways, pairs=1, end=bytes(2)):
+        suite = b"\x00\x0f\xac"
+        return 48, struct.pack("<H", 1) + suite + b"\x04" + struct.pack("<H", pairs) + pairs * (suite + b"\x04") + \
+            struct.pack("<H", len(ways)) + b"".join(suite + bytes([w]) for w in ways) + end
+
+    def test_offers(self):
+        name, rates = (0, b"a name"), (1, b"\x82\x84\x8b\x96")
+        self.check(self.OTHER)
+        self.check(self.OTHER, name, rates)
+        self.check(self.OTHER, name, self.rsn(2), rates)
+        self.check(self.OTHER, name, self.rsn(1, 2, 6))
+        self.check(self.WPA3, name, rates, self.rsn(8), rates)
+        self.check(self.WPA3, name, self.rsn(8, pairs=2, end=b""))
+        for ways in (2, 8), (8, 2), (2, 6, 8):
+            self.check(self.WPA3 | self.OTHER, name, self.rsn(*ways))
+        self.check(self.OTHER, name, (48, struct.pack("<H", 1)))  # the rest may be missing and is WPA2 then
+
+    def test_broken(self):
+        data = self.check(self.WPA3, self.rsn(8, end=b""))
+        for n in range(len(data)):
+            self.assertEqual(self.s.ask("offer " + data[:n].hex()), [str(self.OTHER)])
+            if n > 2:  # the element itself is shorter
+                self.check(self.OTHER, (48, data[2:n]))
 
 
 class Random(unittest.TestCase):

@@ -19,13 +19,13 @@ static uint8_t offer[2 + 255];  // the same of the access point
 static uint32_t basic;          // and the rates that everybody must know, for radio_join()
 
 int join_channel, join_dbm;
+bool join_unfit;
 static enum { OFF, SEARCH, WAIT_AUTH, WAIT_JOIN, WAIT_KEYS, UP } state;
 static uint32_t since, last_beacon, last_packet;  // us. The packet was from the access point, with a good proof
 enum { GONE_US = 5000000 };          // without one of them for so long
 static uint64_t last_clock;          // of the access point, in its beacons
 static char name[33];
 static uint8_t me[6], home[6];  // home: the address of the access point
-static bool told;               // that the network is there, but not for us
 static uint32_t looked;         // when the last channel was set, us
 
 static void go(int s) {
@@ -66,7 +66,7 @@ static void search(void) {
         join_link(false);
     memset(home, 0, 6);
     radio_join(none, 0);
-    join_channel = 0, join_dbm = -128, told = false;
+    join_channel = 0, join_dbm = -128, join_unfit = false;
     go(SEARCH);
 }
 
@@ -165,9 +165,9 @@ static void beacon(const wmac_frame_t *m) {
     if (!ours || channel < 1 || channel > CHANNELS)
         return;
     if (!security || !fits(security + 2, security[1])) {
-        if (!told)
+        if (!join_unfit)
             printf("the network is there, but not with a password, WPA2 and AES\n");
-        told = true;
+        join_unfit = true;
     } else if (m->dbm > join_dbm) {
         join_dbm = m->dbm, join_channel = channel, basic = rates, last_clock = clock;
         memcpy(home, m->data + 10, 6), memcpy(offer, security, 2 + security[1]);

@@ -191,21 +191,102 @@ def without_password(p):
     p.open()
 
 
+WPA2, MIXED, WPA3 = range(3)  # of cyw_ap.h
+
+
+def secure(p, security, anew=True):
+    "A opens its network with this, under a new name if it is not to be the one that B knows"
+    if anew:
+        p.b.do("leave")
+        p.name = "cyw-test-" + secrets.token_hex(3)
+    p.a.do("ap_security %d" % security)
+    p.open()
+
+
+def proof(p):
+    return {"40000": "WPA3", "80": "WPA2"}.get(p.b.do("proof").words[0], "something else")
+
+
+def wait_up(p, limit=60):
+    start = time.time()
+    while not (up := p.b.values("info")["up"] == "1") and time.time() < start + limit:
+        time.sleep(0.5)
+    return up, "%.0f s" % (time.time() - start)
+
+
+@case
+def wpa3(p):
+    "B takes WPA3 from a network that has only that, and from one that also has WPA2"
+    key = lambda: hashlib.pbkdf2_hmac("sha1", p.password.encode(), p.name.encode(), 4096, 32).hex()
+    for security, name in (WPA3, "only WPA3"), (MIXED, "WPA2 and WPA3"):
+        secure(p, security)
+        r = p.join()
+        ok(name, r.ok and proof(p) == "WPA3" and answers(p), proof(p), "%.1f s" % (r.us / 1e6), *r.words)
+        ok("A has it in its list", list(p.a.stations().values()) == [p.b.values("info")["ip"]])
+        r = p.join("not " + p.password, 15000)
+        ok("wrong password", not r.ok and r.words[0] == "EACCES", *r.words, "%.1f s" % (r.us / 1e6))
+        ok("B is not in the list", p.a.stations() == {})
+        r = p.join(key(), 15000)
+        if security == WPA3:
+            ok("a finished key is for WPA2", not r.ok and r.words[0] == "EOPNOTSUPP", *r.words, "%.1f s" % (r.us / 1e6))
+        else:
+            ok("finished key", r.ok and proof(p) == "WPA2" and answers(p), proof(p), *r.words)
+        r = p.join()
+        ok("right password", r.ok and proof(p) == "WPA3", "%.1f s" % (r.us / 1e6), *r.words)
+        p.a.do("ap_stop")
+        time.sleep(20)
+        ok("B knows that the network is gone", p.b.values("info")["up"] == "0")
+        p.open()
+        up, after = wait_up(p)
+        ok("B is back", up and proof(p) == "WPA3" and answers(p), after)
+    secure(p, WPA2)
+
+
+@case
+def no_step_down(p):
+    "B does not take WPA2 from a name that it has joined with WPA3"
+    secure(p, MIXED)
+    p.together()
+    address = p.b.values("info")["ip"]
+    to_a, to_b = datagrams(p, address)
+    ok("datagrams get through both ways", to_a and to_b > 5, to_a, to_b)
+    secure(p, WPA2, anew=False)
+    start = time.time()
+    for after in 0, 10, 20, 30, 45:
+        time.sleep(max(0, start + after - time.time()))
+        ok("B is out, look at %d s" % after, is_out(p, address) and proof(p) == "WPA3", "it asks for " + proof(p))
+    r = p.join(ms=6000)
+    ok("nor with another call", not r.ok and r.words[0] == "EOPNOTSUPP", *r.words)
+    secure(p, WPA3, anew=False)
+    r = p.join()
+    ok("with WPA3 it does", r.ok and proof(p) == "WPA3", *r.words)
+    for password in "", secrets.token_hex(32):
+        r = p.a.with_secret("ap 0 0", p.name, password)
+        ok("no network with WPA3 without the password itself", not r.ok and r.words[0] == "EINVAL", *r.words)
+    secure(p, WPA2)
+
+
 @case
 def new_password(p):
     "A opens the same network with another password. The old one no longer lets anybody in"
+    another_password(p)
+    for security in WPA3, MIXED:
+        secure(p, security)
+        another_password(p)
+    secure(p, WPA2)
+
+
+def another_password(p):
     for how in "while the network is open", "after a stop":
         p.together()
+        address = p.b.values("info")["ip"]
         old, p.password = p.password, secrets.token_hex(12)
         if how == "after a stop":
             p.a.do("ap_stop")
         p.open()
-        # B was in the network. It may not have noticed, and tries to come back with the old one when it has
-        ok("another password " + how + ": B is out", p.a.stations() == {} and not answers(p))
-        p.a.clean()
-        p.b.clean()
+        ok("another password " + how + ": B is out", is_out(p, address))
         time.sleep(30)
-        ok("B does not come back", p.b.values("info")["up"] == "0" and p.a.stations() == {})
+        ok("B does not come back", is_out(p, address))
         r = p.join(old, 15000)
         ok("old password", not r.ok and r.words[0] == "EACCES", *r.words, "%.1f s" % (r.us / 1e6))
         r = p.join()
@@ -239,11 +320,9 @@ def away(p):
     time.sleep(20)
     ok("B knows that the network is gone", p.b.values("info")["up"] == "0")
     p.open()
-    start = time.time()
-    while p.b.values("info")["up"] == "0" and time.time() < start + 60:
-        time.sleep(0.5)
+    up, after = wait_up(p)
     i = p.b.values("info")
-    ok("B is back, same address", i["up"] == "1" and i["ip"] == ip, "%.0f s" % (time.time() - start), i["ip"])
+    ok("B is back, same address", up and i["ip"] == ip, after, i["ip"])
     fd = p.a.open()
     r = p.a.call("connect %d %s %d" % (fd, ip, port), 40)
     ok("connection to the server of B", r.ok, *r.words)
@@ -252,6 +331,31 @@ def away(p):
         for d, out, e, into in (p.a, fd, p.b, other), (p.b, other, p.a, fd):
             d.do("push %d 8 7 8" % out)
             ok("%s to %s" % (d.name, e.name), e.call("pull %d 8 7 8" % into).ok)
+
+
+def comes_back(p):
+    fd, _ = p.b.bound("udp")
+    p.b.do("timeout %d r 20000" % fd)
+    p.b.start("recvfrom %d 1472" % fd, 40)
+    p.open()
+    start = time.time()
+    while not p.a.stations() and time.time() < start + 20:
+        time.sleep(0.5)
+    after = time.time() - start
+    p.b.finish()
+    p.b.close(fd)
+    return p.a.stations() != {}, "%.0f s" % after
+
+
+@case
+def anew(p):
+    "A begins its network anew within a second. B only waits for data, and still notices and comes back"
+    for security, name in (WPA2, "WPA2"), (WPA3, "WPA3"), (MIXED, "WPA2 and WPA3"):
+        secure(p, security)
+        p.together()
+        back, after = comes_back(p)
+        ok(name, back and answers(p), after)
+    secure(p, WPA2)
 
 
 @case
@@ -308,6 +412,32 @@ def answers(p):
     fd = p.b.open()
     r = p.b.call("connect %d %s %d" % (fd, ME, port), 40)
     return r.ok
+
+
+def datagrams(p, address):
+    "How many of 5 datagrams get from B to A, and of 10 from A to B, half of them to everybody. address = the last one of B"
+    a, port = p.a.bound("udp")
+    b, b_port = p.b.bound("udp")
+    p.a.do("option %d broadcast 1" % a)
+    for d, fd in (p.a, a), (p.b, b):
+        d.do("timeout %d r 500" % fd)
+    to_a = to_b = 0
+    for i in range(5):
+        # without a network, or without an answer to the question for the address, sending fails
+        p.b.call("sendto %d %s %d 100 %d" % (b, ME, port, i))
+        to_a += p.a.call("recvfrom %d 1472" % a).ok
+        for to in address, HERE + "255":
+            p.a.call("sendto %d %s %d 100 %d" % (a, to, b_port, i))
+            to_b += p.b.call("recvfrom %d 1472" % b).ok
+    p.a.close(a)
+    p.b.close(b)
+    return to_a, to_b
+
+
+def is_out(p, address):
+    """A does not have B in its list, and no datagram gets through either way. B itself may still believe that it is in
+    the network: A can begin anew without B noticing, so what B says is no proof"""
+    return p.a.stations() == {} and datagrams(p, address) == (0, 0) and p.a.stations() == {}
 
 
 def hears(p):
@@ -389,7 +519,14 @@ def both(p):
     a.clean()
     p.b.clean()
     udp(p, alone=False)
+    secure(p, WPA3)
+    r = a.with_secret("ap 0 0", p.name, secrets.token_hex(12))
+    ok("no other password for WPA3, it would end the connection of A", not r.ok and r.words[0] == "EBUSY", *r.words)
+    ok("A is still in the other network", a.values("info")["up"] == "1")
+    r = p.join()
+    ok("the access point still has the first password", r.ok and proof(p) == "WPA3", *r.words)
     a.do("leave")
+    secure(p, WPA2)
 
 
 def leases(p, lease):
@@ -429,6 +566,7 @@ def main():
                 leases(p, a.lease) if name == "leases" else cases[name](p)
             except Failed as e:
                 ok(name, False, e)
+                secure(p, WPA2)  # the next case begins with the network that it expects
             for d in p.a, p.b:
                 d.clean()
         for d in p.a, p.b:
