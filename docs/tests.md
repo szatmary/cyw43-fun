@@ -8,7 +8,7 @@ to the build of `examples/`. Each Python file says at its top how to start it.
 
 | | |
 |---|---|
-| `tests/offline.py` | generator, Python API and host tests with a simulated bus, using GCC and arm-none-eabi-gcc |
+| `tests/offline.py` | generator, Python API and host tests with a simulated bus, and the division of `firmware/base/div64.c`, using GCC and arm-none-eabi-gcc |
 | `tests/random_native.py` | the random numbers of `pico/random`, with oscillators that work and that do not. Needs a C compiler with sanitizers |
 | `tests/http_native.py` | HTTP of `pico/http` on a PC, with its sockets and with random input. Needs a C compiler with sanitizers |
 | `tests/mqtt_native.py` | MQTT client of `pico/mqtt` against a broker on the PC, and with random input. Also against Mosquitto if it is in `PATH` |

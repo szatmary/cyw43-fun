@@ -290,6 +290,6 @@ OpenSSL, and random damaged input before it is used.
 | TLS in the chip, HTTP and MQTT on the Pico | keys and checks belong where the data is. The place of HTTP and MQTT is to be compared once this is stable |
 | a look each 10 us, no microcode of our own | works, and was quick to build. It costs CPU time and sleep, see "Later" |
 | the MAC gets what needs microseconds or is the same for each frame, the CPU keeps what is a decision | planned as experiments: a program of a few instructions in the PSM that wakes the CPU for a frame, and the AES of the MAC also for short frames. Retries, ping and TCP stay with the CPU. See [stock-gaps.md](stock-gaps.md) |
-| the standard headers stay | `stdint.h`, `stdbool.h` and `stddef.h` contain no code. Of the C library about 2 KB are in the program (measured), and `memcpy()`, `memset()` and `printf()` are our own |
+| the standard headers stay | `stdint.h`, `stdbool.h` and `stddef.h` contain no code. Of the C library about 1 KB is in the program (measured: `strcmp()`, `memmove()`, `memcmp()` and smaller ones), and `memcpy()`, `memset()`, `printf()` and the division of 64 bits (`firmware/base/div64.c`) are our own |
 | no update over the air | not wanted |
 | Zigbee, Thread with Matter, SDR, and LoRa at 2.4 GHz later, each as a firmware of its own | wanted back, not now. They need the radio, but neither Wi-Fi nor our TCP/IP, so `firmware/radio` must stay usable alone. Their code is in the history, last in commit 284eb92 |
