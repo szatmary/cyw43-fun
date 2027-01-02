@@ -61,6 +61,9 @@ network, and runs the tests for a board with it. They need no change. For exampl
     python tests/virtual/build.py
     python tests/virtual/air.py --trouble lost_to=10 --trouble drop=1 -- tests/net.py PORT tcp_client udp_address
 
+`tests/virtual/full_queue.py` is a test of its own, run the same way: many pings while all places for frames to send are taken. It fails
+until answers that nobody repeats wait for a place.
+
 Without a command the boards run until Ctrl-C, and `tests/virtual/control.py` gives commands: trouble, new keys, the access point goes
 away and comes back. `air.py --help` and `control.py` list everything. On a Mac `tools/ci.sh` runs some cases
 of `tests/net.py` this way.
