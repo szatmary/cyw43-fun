@@ -185,11 +185,15 @@ longer 8 bytes of a number.
 | sessions | each limit of time, one use for each ticket, other servers, a server that does not take it or does not know the secret, damaged tickets |
 | damaged messages | each byte changed, cut at each place, longer, left out, twice, exchanged, and 20000 random changes |
 
-Not done: Wycheproof vectors for ECDSA, RSA-PSS and X25519, a fuzzer that follows the coverage, other peers than OpenSSL (GnuTLS, NSS).
+`tests/wycheproof.py`: 2915 vectors for X25519, P-256, ECDSA with P-256 and P-384, RSA-PSS and PKCS#1. All as they should be but
+8 signatures with ECDSA that are not DER to the letter: BearSSL takes them. They have the right numbers, so nobody can forge one that way.
+Not for HMAC and HKDF.
+
+Not done: a fuzzer that follows the coverage, other peers than OpenSSL (GnuTLS, NSS).
 
 ## What remains
 
-1. The vectors and the fuzzer.
+1. The fuzzer.
 2. Records for 1.3, then a first connection on a board.
 3. TLS 1.2 in this handshake. Then BearSSL's handshake can go.
 4. Our own check of certificates.

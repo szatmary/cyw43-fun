@@ -16,18 +16,18 @@ FINE, PROTOCOL, DAMAGED, NAME, DATE, TRUST, RANDOM = range(7)  # hs_error_t
 CHANGE_CIPHER_SPEC, ALERT, MESSAGES, DATA = 20, 21, 22, 23  # records
 
 
-def build(folder):
-    """Returns the program"""
+def build(folder, main="hs_native.c", without=None):
+    """Returns the program. without: a file of the handshake that main includes itself"""
     folder, bear, ecc, tls = Path(folder), Path(os.environ["BEARSSL_PATH"]), os.environ["MICRO_ECC_PATH"], ROOT / "firmware/tls"
     flags = ["-g", "-O1", "-DBR_USE_UNIX_TIME=0", "-DBR_USE_URANDOM=0", f"-I{bear}/inc", f"-I{bear}/src", f"-I{ecc}", f"-I{tls}",
              f"-I{tls}/hs", f"-I{ROOT}/firmware/crypto", "-DuECC_SUPPORTS_secp384r1=1", "-DuECC_SUPPORTS_x25519=1"]
     ours = ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-Wno-unused-function", "-Wno-sign-compare",
             "-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
-    program = folder / "hs_native"
+    program = folder / Path(main).stem
     # What the ROM of the chip does is BearSSL's here
     library = [(f, []) for f in (bear / "src").rglob("*.c") if f.name != "sysrng.c"]
     jobs = [(f, []) for f in (tls / "ecc.c", ROOT / "firmware/crypto/monocypher.c")]
-    jobs += [(f, ours) for f in (tls / "certificates.c", tls / "ec.c", tls / "rsa.c", ROOT / "tests/hs_native.c", *(tls / "hs").glob("*.c"))]
+    jobs += [(f, ours) for f in (tls / "certificates.c", tls / "ec.c", tls / "rsa.c", ROOT / "tests" / main, *(f for f in (tls / "hs").glob("*.c") if f.name != without))]
 
     def compile(job):
         source, more = job
