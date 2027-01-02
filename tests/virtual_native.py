@@ -310,6 +310,16 @@ class Sockets(Tests):
         t.assertEqual(len(await in_thread(read_all, c)), sent)
         c.close()
 
+    async def test_nothing_leaves_the_pc(t):
+        for kind, f in (socket.SOCK_STREAM, "connect"), (socket.SOCK_DGRAM, "connect"), (socket.SOCK_DGRAM, "sendto"):
+            with t.assertRaises(OSError) as e:
+                getattr(t.socket(kind), f)(*([b"x"] if f == "sendto" else []), ("198.51.100.1", 9))
+            t.assertEqual(e.exception.errno, errno.ENETUNREACH)
+        known = t.sockets.only_known(lambda name: name)
+        t.assertEqual((known("pc.test"), known("127.0.0.1")), (PC, "127.0.0.1"))
+        with t.assertRaises(socket.gaierror):
+            known("a-real-name.org")
+
     async def test_port_below_1024(t):
         one, two = t.socket(socket.SOCK_DGRAM), t.socket(socket.SOCK_DGRAM)
         await in_thread(one.bind, ("", 53))

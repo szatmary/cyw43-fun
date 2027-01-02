@@ -4,7 +4,7 @@ air.py does that, with the folder of the air in CYW_AIR. The PC has the address 
 knows from which port it is asked, UDP through a port that stands for the one of the board."""
 import errno, os, pathlib, runpy, socket, struct, sys, threading
 from control import Control
-from network import LOOPBACK, PC, PREFIX
+from network import LOOPBACK, NAMES, PC, PREFIX
 
 FOLDER = os.environ["CYW_AIR"]
 Real = socket.socket
@@ -21,8 +21,19 @@ def is_board(address):
 
 
 def here(address):
-    """An address of the PC as the real one"""
-    return (LOOPBACK, *address[1:]) if address[0] == PC else address
+    """An address of the PC as the real one. There are no others, so nothing leaves the PC"""
+    if address[0] not in (PC, LOOPBACK, "localhost", ""):
+        raise OSError(errno.ENETUNREACH, "%s is not in the network of the virtual boards" % address[0])
+    return (LOOPBACK, *address[1:])
+
+
+def only_known(look_up):
+    def known(host, *a, **more):
+        name = host.decode() if isinstance(host, bytes) else host
+        if name and name not in NAMES and name != "localhost" and not name.replace(".", "").replace(":", "").isdigit() and name != "::1":
+            raise socket.gaierror(socket.EAI_NONAME, "%s is not known to the virtual boards" % name)
+        return look_up(NAMES.get(name, host), *a, **more)
+    return known
 
 
 class Socket(Real):
@@ -34,7 +45,7 @@ class Socket(Real):
         return s.family == socket.AF_INET
 
     def bind(s, address):
-        if not s.virtual() or address[0] not in (PC, ""):
+        if not s.virtual() or address[0] not in (PC, "", "0.0.0.0"):
             return super().bind(address)
         if not 0 < address[1] < 1024:
             super().bind((LOOPBACK, address[1]))
@@ -167,6 +178,8 @@ class Socket(Real):
 def main():
     program = sys.argv[1]
     socket.socket = socket.SocketType = Socket
+    for name in "getaddrinfo", "gethostbyname":
+        setattr(socket, name, only_known(getattr(socket, name)))
     sys.argv = sys.argv[1:]
     sys.path[0] = str(pathlib.Path(program).resolve().parent)
     runpy.run_path(program, run_name="__main__")
