@@ -89,7 +89,9 @@ It is one program for one chip, not a set of layers for reuse: what makes it sma
 
 No code of the vendor is loaded for the Wi-Fi CPU, and no microcode for the small processor in the MAC (PSM). What stays is the
 ROM of the chip, whose functions for radio, AES and SHA-1 we call, and the vendor's tables for tuning and power in
-`firmware/radio/vendor_tables.h` (numbers only, made by `tools/vendor_tables.py`).
+`firmware/radio/vendor_tables.h` (numbers only, made by `tools/vendor_tables.py`). None of the ROM functions we call is
+one that the vendor firmware replaces with a patch, so they behave for us as the ROM code reads; the study of those
+patches, and why they hold nothing we need to copy, is [vendor-rom-patches.md](vendor-rom-patches.md).
 
 ## Start
 

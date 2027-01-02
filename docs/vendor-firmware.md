@@ -82,8 +82,9 @@ after the ROM was frozen. Two mechanisms join them (measured + code):
 
 - **ROM patches.** `SOCSRAM_PATCH_CONTROL` (0x18004028) turns on a table that replaces 8‑byte blocks of ROM with RAM
   contents; the firmware fills the table and enables it during the start (measured, firmware 0x17016/0x1702a; see
-  [registers.md](registers.md) Memory). There are **76** such patches (earlier). A patch either fixes a few instructions in
-  place or redirects a ROM routine to a replacement in `text`.
+  [registers.md](registers.md) Memory). There are **76** such patches (earlier); each replaces a whole ROM function by
+  overwriting its entry with a `b.w` into `text`. The mechanism, the 167 jump stubs and the full function list are in
+  [vendor-rom-patches.md](vendor-rom-patches.md).
 - **Stubs and direct calls.** Where a ROM routine needs to call into RAM, it reads a pointer from a low fixed table and
   jumps through it (a "stub"). These links, the patch targets, and direct ROM→RAM calls
   place each resident function into the ROM module it belongs to.

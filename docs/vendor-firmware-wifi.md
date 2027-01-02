@@ -555,3 +555,7 @@ None of these needs code of the vendor; they are patterns to copy.
   ([net-without-firmware.md](net-without-firmware.md)); doing so would need a board run reading the relevant iovar
   counters after a 1 MB transfer.
 - Whether the inline crypto engine can decrypt short frames that never reach RAM by DMA (open in our own work too).
+
+How the RAM image patches and hooks the ROM — the SOCSRAM patch table, the 167 jump stubs, the full list of the
+76 replaced functions, and why they are a rebuild of the ROM rather than access-point workarounds — is its own
+document, [vendor-rom-patches.md](vendor-rom-patches.md).
