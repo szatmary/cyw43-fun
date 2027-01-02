@@ -252,9 +252,13 @@ again: 20 us of pause, then a read of more than 50 us. With it the chip tells th
   says 0, `f` is called once, from an interrupt, when that may have changed. It is not called again until the program has used
   `cyw_poll()` once more. In `f` only a flag is set or a task is woken: no call for sockets, as it needs the bus.
 - **No event gets lost.** The Pico first writes a new number, `watch`, and looks at the status after that. At the end of each
-  round the chip compares the status with that of the round before. If it has changed, and there is a `watch` that it has not
+  round the chip compares what a call can wait for with that of the round before: the status of the sockets, the answer for a
+  name, our address, the state of the link, a key made of a password, and a question of TLS. If it has changed, and there is a `watch` that it has not
   answered yet, it signals. So a change before the number is seen by the look of the Pico, and the chip signals one after
   it. If the number comes in the middle of a round both can happen: then the Pico looks once too often.
+- **Nor between the look and the sleep.** The sleep is WFE (`cyw_idle_until()` in `pico/bus/cyw_idle.c`). The interrupt of the
+  signal sets the event of the processor, which stays set until a WFE takes it. If the signal comes after the look, the WFE
+  returns at once, and the call looks again.
 - A number that is not answered yet stays valid. So only the first call that waits after a signal writes one.
 - **Writable** needs no rule of its own: the chip only lists room that the Pico has asked for with `tx_wanted`.
 - **The line.** The chip sets `SDIO_HOST_MAILBOX`, and that makes the data line of the bus high while CS is high. During a
@@ -264,13 +268,46 @@ again: 20 us of pause, then a read of more than 50 us. With it the chip tells th
   its interrupt and the bus, and it does not clear this signal: the line would stay high, and its interrupt come again and
   again. There the chip has to send a frame on the firmware's own way, which the driver already waits for. That
   is not built; until then calls ask again and again there, and `cyw_net_on_ready()` says EOPNOTSUPP.
-- **Time limits** on the Pico still end a wait: it sleeps until the signal or the earliest limit, and for at most 10 ms, as
-  that is how often a call that waits looks after the Wi-Fi and the chip (`CHECK_US`). The limits of HTTP and MQTT are
-  looked at then too. Once the chip alone keeps the connection to the access point this can be much longer.
+- **Time limits** on the Pico still end a wait: it sleeps until the signal or the earliest limit. Two things are periodic.
+  Once a second a call that waits asks if the chip still runs (`CHECK_US`), as a chip that has stopped signals nothing. And
+  while HTTP or MQTT have connections it looks ten times a second, for their time limits, which end without a change in the
+  chip (`net_protocols_due()`). Before, both were a look each 10 ms. A signal that got lost would now show as a wait of a
+  second; `wake` of `tests/net.py` looks for that.
+- **Joining** waits in the same way, as the chip tells of the link and the address. Before, the Pico asked each 0.5 ms.
+- **Making the key** of a password, about a second in the chip, ends with a signal too. Before, the Pico asked each 5 ms.
+- **Still not asleep:** the Pico spins while a transfer runs on the bus, and asks one read after the other for the end of a
+  call into the chip, which takes the chip one round. A trial that slept during transfers of 256 bytes and more, until the
+  interrupt of the DMA, was asleep for 91.5 % of 2 MB against 91.2 %, with four times the wake-ups: not kept.
+- **With the vendor firmware** nothing has changed: calls ask again and again, see "Who has the line".
 
-**Measured** with `CYW_NET_BARE`, while `recv()` waits for 10 s: 3,001 transfers on the bus in place of 393,295, and the Pico sleeps
-99.4 % of the time in place of 39 %. What is left are the looks each 10 ms. An echo of 20
-bytes is not slower: medians of 7.1 and 7.0 ms, and 7.7 and 7.3 ms without signals, in turns with 600 each.
+**Measured** on a Pico W with `CYW_NET_BARE` and `CYW_NET_TIGHT`, `tests/net` over USB, before and after on one board:
+
+| | asleep before | wake-ups/s | transfers/s | asleep now | wake-ups/s | transfers/s |
+|---|---:|---:|---:|---:|---:|---:|
+| joining, 3 to 4 s | 0.0 % | 0 | 5165 | 99.7 % | 13 | 24 |
+| `cyw_poll()` of two sockets, 2 s | 97.9 % | 305 | 296 | 99.6 % | 16 | 6 |
+| `recv()` with a time limit, 2 s | 98.8 % | 308 | 299 | 99.6 % | 15 | 6 |
+| `accept()` with a time limit, 2 s | 97.8 % | 305 | 296 | 99.6 % | 15 | 6 |
+| the loop of `tests/net` between two commands | 0.0 % | 0 | 298 | 99.7 % | 14 | 4 |
+| 1 MB from the device and 1 MB to it | 89.1 % | 421 | 2828 | 93.7 % | 95 | 1835 |
+
+- The last row changes with the speed that the air allows, 12 s before and 16 s now; see bulk below.
+- Of the 14 wake-ups a second that stay, one is the look after the chip. Where the others come from is not looked into:
+  pico-sdk's USB and its timer are in the program.
+- In 200 waits with a byte sent at a different moment each, none took the second that a lost wake-up would (`wake`), and
+  300 of 300 calls of `cyw_net_on_ready()` came to a loop that sleeps.
+- Nothing got slower. `latency` twice each on one board, median of a round trip from the PC, before and now: 1 byte 15.2 and
+  19.2 ms against 7.8 and 9.8; 64 bytes 17.9 and 18.1 against 17.9 and 7.1; 1460 bytes 28.3 and 22.1 against 26.1 and 12.3.
+  The shortest from the device: 4.9 to 7.8 ms before, 4.8 to 8.7 now. `bulk`, seven rows: 158 to 245 KB/s before, 141 to
+  350 now, on a channel where two runs of one build differ as much.
+- What that saves in mW is not measured: it needs a meter. The datasheet of the RP2040 has no number for a processor that
+  sleeps against one that runs.
+- For the meter: `python tests/net.py PORT --idle` joins and ends, and the board stays idle in the loop of `tests/net`, asleep
+  for 99.7 %. `--idle clocks` also calls `cyw_idle_clocks(0, 0)`. The same with a build from before (04fb115), whose loop
+  never sleeps, is the comparison.
+
+The numbers come from `cyw_activity()`, which counts the time in `cyw_idle_until()`, its ends and the transfers; `idle` of
+`tests/net.py` prints them.
 
 ## What lwIP does today
 

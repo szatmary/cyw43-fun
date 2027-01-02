@@ -213,6 +213,7 @@ static __noinline void go(uint32_t *to, uint32_t words) {
             memset(to, 0, words * 4);
         return;
     }
+    cyw_bus_transfers++;
     if (listens)
         hear_pin(false);
     take_pin(CYW_PIN_DATA);

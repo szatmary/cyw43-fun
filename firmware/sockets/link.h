@@ -12,6 +12,7 @@ bool net_input(uint8_t *frame, uint32_t bytes, uint32_t room, void *packet);
 // The link
 void link_round(void);  // gives all that have come to net_input()
 bool link_idle(void);   // none have
+uint32_t link_told(void);  // only with CYW_NET_BARE: another number when link_joined_t has news that the Pico waits for
 void link_free(void *packet);  // only with TIP_LENT
 uint8_t *link_frame(uint32_t bytes);  // place for a frame to send, one at a time. NULL = not now
 bool link_send(void);   // that one. False = it got lost
