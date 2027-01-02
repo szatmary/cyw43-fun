@@ -37,6 +37,7 @@ static struct {
     bool owned;                // the Pico has it: open, and accepted
     bool reuse;
     uint8_t listener;          // + 1, until accept()
+    uint32_t came;             // for the order of accept()
     uint8_t backlog;
     uint32_t closes_at;
     uint32_t spare_since;
@@ -270,7 +271,9 @@ tip_socket_t *tip_accepts(tip_socket_t *listener) {
         return NULL;
     int i = find_free(true);
     claim(i, NET_TCP);
+    static uint32_t came;
     sides[i].listener = index_of(listener) + 1;
+    sides[i].came = came++;
     return &tip.sockets[i];
 }
 
@@ -548,7 +551,7 @@ static void connected(int i) {
     status[i].local_port = e->port;
     status[i].remote_ip = e->to_ip;
     status[i].remote_port = e->to_port;
-    status[i].parent = sides[i].listener;
+    status[i].parent = sides[i].listener ? NET_PARENT(sides[i].listener - 1, sides[i].came) : 0;
     publish();
     status[i].state = NET_CONNECTED;
 }

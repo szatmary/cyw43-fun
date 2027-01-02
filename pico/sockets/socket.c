@@ -350,12 +350,14 @@ int cyw_listen(int fd, int backlog) {
     return net_outcome(e, r);
 }
 
-// A connection that waits for accept() on this socket, or -1
+// The connection that waits the longest for accept() on this socket, or -1
 static int waiting_for(int fd, const net_status_t all[CYW_NET_SOCKETS]) {
+    int first = -1;
     for (int i = 0; i < CYW_NET_SOCKETS; i++)
-        if (all[i].state != NET_FREE && all[i].parent == (uint32_t)fd + 1)
-            return i;
-    return -1;
+        if (all[i].state != NET_FREE && NET_LISTENER(all[i].parent) == fd &&
+            (first < 0 || (int32_t)(all[i].parent - all[first].parent) < 0))
+            first = i;
+    return first;
 }
 
 int cyw_accept(int fd, struct sockaddr *address, socklen_t *bytes) {
