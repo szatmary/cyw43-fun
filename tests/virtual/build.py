@@ -138,7 +138,7 @@ def build(out, options, tests_tls):
     (made / (name + ".h")).write_text(chip_build.c_header(name, headers, False, calls, shared, [], address))
     (made / (name + ".c")).write_text(chip_build.c_source(name, False, {}, nothing, None, calls, shared, address))
     sources = [*(P / f"sockets/{n}.c" for n in ("socket", "wifi", "signal", "places")),
-               *(P / f"bus/{n}.c" for n in ("cyw_host", "cyw_program", "cyw_log")), P / "random/random.c", F / "crypto/monocypher.c", HERE / "pico/sdk.c", made / (name + ".c")]
+               *(P / f"bus/{n}.c" for n in ("cyw_host", "cyw_program", "cyw_idle", "cyw_log")), P / "random/random.c", F / "crypto/monocypher.c", HERE / "pico/sdk.c", made / (name + ".c")]
     sources += [ROOT / "tests/tls/main.c"] if tests_tls else [ROOT / "tests/net/main.c", ROOT / "tests/net/ops.c"]
     sources += [P / "tls/tls.c", P / "tls/tls_put.c"] if tls else []
     if "CYW_NET_HTTP" in known:

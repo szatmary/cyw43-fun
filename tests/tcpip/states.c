@@ -377,6 +377,13 @@ static void half_open(void) {
     pass(60000);
     SAME(segments(), 5);
     SAME(tip.half[0].ends.to_port, 0);
+    listen_();  // he asks again and again, and then no more
+    for (uint32_t i = 0; i < 40; i++)
+        send_segment(in(HIS, 0, S, 0));
+    forget_sent();
+    pass(60000);
+    SAME(segments(), 0);
+    SAME(tip.half[0].ends.to_port, 0);
     listen_();
     send_segment(in(HIS, 0, S, 0));
     SAME(segment(-1).window, 2 * TIP_MSS);
@@ -665,10 +672,17 @@ static void gap_makes_room(void) {  // segments after a gap never keep out the o
     pass(1);
     for (uint32_t at = 2; at < TIP_WINDOW * TIP_MSS; at += 2)
         send_segment(in(HIS + 1 + at, isn + 1, A, 1));
+    SAME(one->held, TIP_WINDOW);  // and take no more than full ones would
     SAME(one->later != NULL, true);
     SAME(one->rx == NULL, true);
     send_segment(in(HIS + 1, isn + 1, A, 1460));
     SAME(take_all(one, HIS + 1) >= 1460, true);
+    open_();  // without gaps between them they share packets
+    for (uint32_t at = 50; at < 1050; at += 50)
+        send_segment(in(HIS + 1 + at, isn + 1, A, 50));
+    SAME(one->held, 1);
+    send_segment(in(HIS + 1, isn + 1, A, 50));
+    SAME(take_all(one, HIS + 1), 1050);
 }
 
 static void acks(void) {

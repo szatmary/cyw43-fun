@@ -9,6 +9,7 @@
 #include "pico/cyw43_arch.h"
 #endif
 #include "pico/stdlib.h"
+#include "hardware/sync.h"
 #include "hardware/watchdog.h"
 #include "cyw/program.h"
 #include "cyw_net.h"
@@ -31,7 +32,7 @@
 #include "../radio_line.h"
 #endif
 
-enum { IDLE_LIMIT = 10 };
+enum { IDLE_LIMIT = 10, LOG_US = 1000000 };
 
 static bool restarted, started;
 
@@ -49,14 +50,26 @@ void platform_limit(uint32_t seconds) {
     limit_set(seconds);
 }
 
+static volatile bool typed;
+
+static void on_typed(void *unused) {  // in an interrupt
+    typed = true;
+    __sev();
+}
+
+// Sleeps while nothing comes: getchar_timeout_us() of pico-sdk would not
 bool platform_read_line(char *line, size_t size) {
     size_t n = 0;
     bool whole = true;
     for (;;) {
         platform_limit(IDLE_LIMIT);
-        int c = getchar_timeout_us(10000);
+        typed = false;  // before the look: what comes after it sets it again
+        int c = getchar_timeout_us(0);
         if (c == PICO_ERROR_TIMEOUT) {
             cyw_print_log();
+            uint64_t end = time_us_64() + LOG_US;
+            while (!typed && !cyw_idle_until(end)) {
+            }
         } else if (c == '\n') {
             line[n] = 0;
             return whole;
@@ -304,24 +317,39 @@ static void do_boot(char **a, int n) {
     reset_usb_boot(0, 0);
 }
 
-static volatile uint32_t ready_at;
-
-static void ready(void *context) {
-    ready_at = time_us_32();
+// How much the Pico slept. The numbers wrap, net.py takes differences
+static void do_activity(char **a, int n) {
+    cyw_activity_t v = cyw_activity();
+    ops_ok("us=%lu asleep=%lu wakes=%lu transfers=%lu", (unsigned long)time_us_32(), (unsigned long)(uint32_t)v.asleep_us,
+           (unsigned long)v.wakes, (unsigned long)v.transfers);
 }
 
-// Waits for a call of cyw_net_on_ready(), with nothing else. fd events ms
+#if PICO_RP2040
+// Which clocks go on while the Pico sleeps. keep0 keep1
+static void do_idle_clocks(char **a, int n) {
+    cyw_idle_clocks(strtoul(a[0], NULL, 0), strtoul(a[1], NULL, 0));
+    ops_ok("");
+}
+#endif
+
+static volatile bool is_ready;
+
+static void ready(void *context) {
+    is_ready = true;
+}
+
+// Sleeps until a call of cyw_net_on_ready(), with nothing else. fd events ms
 static void do_on_ready(char **a, int n) {
     struct pollfd p = {.fd = atoi(a[0]), .events = atoi(a[1])};
-    uint32_t start = time_us_32(), ms = atoi(a[2]);
-    ready_at = 0;
+    uint64_t end = time_us_64() + atoi(a[2]) * 1000ull;
+    is_ready = false;
     int r = cyw_net_on_ready(ready, NULL);
     while (!r && !(r = cyw_poll(&p, 1, 0))) {
-        while (!ready_at && time_us_32() - start < ms * 1000)
-            tight_loop_contents();
-        if (!ready_at)
+        while (!is_ready && !cyw_idle_until(end)) {
+        }
+        if (!is_ready)
             break;
-        ready_at = 0;
+        is_ready = false;
     }
     int e = errno;
     cyw_net_on_ready(NULL, NULL);
@@ -361,6 +389,10 @@ const command_t platform_commands[] = {
 #endif
     {"hold", 1, do_hold},
     {"memory", 0, do_memory},
+    {"activity", 0, do_activity},
+#if PICO_RP2040
+    {"idle_clocks", 2, do_idle_clocks},
+#endif
     {"on_ready", 3, do_on_ready},
     {"frames", 0, do_frames},
     {"refused", 0, do_refused},
@@ -376,5 +408,6 @@ int main(void) {
     platform_limit(IDLE_LIMIT);
     limit_begin();
     stdio_init_all();
+    stdio_set_chars_available_callback(on_typed, NULL);
     ops_run();
 }

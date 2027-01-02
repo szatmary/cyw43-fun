@@ -192,10 +192,9 @@ bool tip_may_hold(const tip_socket_t *s, uint32_t seq) {
         if (seq != s->rcv_nxt || !s->rx || tip_last(s)->room < s->record_end - seq)
             return false;
     }
-#else
-    (void)seq;
 #endif
-    return own_held(s) < TIP_SHARE_PACKETS || spare_packets(s, false) > 0;
+    // After a gap each one can be a byte alone. In order they fill their blocks, so there the window is the limit
+    return own_held(s) < TIP_SHARE_PACKETS || ((seq == s->rcv_nxt || own_held(s) < TIP_WINDOW) && spare_packets(s, false) > 0);
 }
 
 tip_piece_t *tip_keep(tip_socket_t *s, tip_in_t *in) {

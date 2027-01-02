@@ -35,8 +35,8 @@ static int ask(void) {
     return cyw_net_chip_write_watch(number) ? net_fail(EIO) : 0;
 }
 
-int net_pause(uint64_t until_us) {
-    while (!heard && !best_effort_wfe_or_timeout(from_us_since_boot(until_us)))
+int net_pause(uint64_t until_us, uint32_t ask_us) {
+    while (!heard && !cyw_idle_until(until_us))
         ;
     return ask();
 }

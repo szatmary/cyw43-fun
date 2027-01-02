@@ -420,11 +420,23 @@ static void fills_gap(tip_socket_t *s) {
     }
 }
 
+// Small ones share a packet. last: what comes right before it, or NULL
+static bool shares(tip_piece_t *last, const tip_in_t *in) {
+    if (!last || last->room < in->bytes)
+        return false;
+    memcpy(tip_piece_data(last) + last->bytes, in->data, in->bytes);
+    last->bytes += in->bytes;
+    last->room -= in->bytes;
+    return true;
+}
+
 static bool after_gap(tip_socket_t *s, uint32_t seq, tip_in_t *in) {
-    tip_piece_t **at = &s->later;
-    while (*at && after(seq, (*at)->seq) > 0)
-        at = &(*at)->next;
+    tip_piece_t **at = &s->later, *before = NULL;
+    for (; *at && after(seq, (*at)->seq) > 0; at = &(*at)->next)
+        before = *at;
     if (*at && (*at)->seq == seq && (*at)->bytes >= in->bytes)
+        return false;
+    if (before && before->seq + before->bytes == seq && shares(before, in))
         return false;
     if (!tip_may_hold(s, seq)) {
         tip.no_room++;
@@ -444,17 +456,13 @@ static bool data_in(tip_socket_t *s, uint32_t seq, tip_in_t *in) {
         s->ack_now = true;  // tells them what is missing
         return after_gap(s, seq, in);
     }
-    tip_piece_t *last = tip_last(s);
-    if (last && last->room >= in->bytes) {  // small ones share a packet
-        memcpy(tip_piece_data(last) + last->bytes, in->data, in->bytes);
-        last->bytes += in->bytes;
-        last->room -= in->bytes;
-    } else if (has_room(s, seq)) {
+    if (!shares(tip_last(s), in)) {
+        if (!has_room(s, seq)) {
+            tip.no_room++;
+            s->ack_now = true;
+            return false;
+        }
         tip_join(s, tip_keep(s, in));
-    } else {
-        tip.no_room++;
-        s->ack_now = true;
-        return false;
     }
     s->rcv_nxt += in->bytes;
 #if TIP_RECORD
@@ -647,7 +655,7 @@ static void answer_half(tip_half_t *p) {
     segment_t g = {p->iss, p->irs + 1, SYN | ACK, listener ? window_of_request(listener, requests(listener, false) - 1) : 0};
     if (transmit(&p->ends, p->mac, &g)) {
         p->at = tip.now;
-        p->tries++;
+        p->tries += p->tries < HALF_TRIES;  // also when he asks again
     }
 }
 

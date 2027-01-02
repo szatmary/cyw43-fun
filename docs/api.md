@@ -54,7 +54,7 @@ What differs from POSIX:
 - A socket ends with `cyw_closesocket()`.
 - `cyw_nonblock(fd, true)` stands for `fcntl()` with `O_NONBLOCK`, and `cyw_resolve()` for `getaddrinfo()`.
 - Every call also has a name with `cyw_`. With `CYW_NET_NO_POSIX_NAMES` defined, only these exist.
-- IPv4 only. All calls come from one core, and not from interrupts.
+- IPv4 only. All calls come from one core, with interrupts on, and not from interrupts.
 
 [cyw_net.h](../pico/sockets/cyw_net.h) describes every call and its errors.
 
@@ -230,6 +230,59 @@ cyw43_wifi_pm(&cyw43_state, CYW43_NONE_PM);
 ```
 
 Nobody sends a lost broadcast again, so some can get lost in any case.
+
+## The Pico sleeps while it waits
+
+With our own firmware (`CYW_NET_BARE` and `CYW_NET_TIGHT`) a call that waits lets the processor of the Pico sleep: `cyw_poll()`,
+`recv()`, `accept()`, `connect()`, `send()` without room, joining, and the calls of HTTP and MQTT. It wakes when the chip signals
+that something has changed, when its time limit ends, and once a second to ask if the chip still runs. Measured on a Pico W: asleep for
+99.6 % of a wait and for 99.7 % of joining, with 15 wake-ups a second; before, 98 % with 305 wake-ups and as many transfers on
+the bus, and joining did not sleep at all ([tcpip.md](tcpip.md#sleeping)). With the vendor firmware calls still ask again and again.
+
+A program with a loop of its own can do the same:
+
+```c
+static volatile bool ready;
+static void on_ready(void *context) {  // in an interrupt
+    ready = true;
+}
+
+cyw_net_on_ready(on_ready, NULL);
+for (;;) {
+    ready = false;
+    while (cyw_poll(sockets, count, 0) > 0)
+        work();
+    uint64_t second = time_us_64() + 1000000;
+    while (!ready && !cyw_idle_until(second)) {
+    }
+}
+```
+
+`cyw_idle_until()` sleeps until an interrupt of this core has called `__sev()`, as the one behind `on_ready` does, or until the
+time. An interrupt of your own that sets a flag for the loop has to call `__sev()` too. `cyw_activity()` tells how long
+the Pico has slept this way, how often it woke, and how many transfers went over the bus ([host.h](../include/cyw/host.h)).
+
+With the vendor firmware or lwIP the chip cannot signal yet, and a call that waits asks over the bus again and again.
+
+What is not in our hands: `getchar_timeout_us()` of pico-sdk never sleeps. `tests/net/main.c` shows a loop that waits for
+input over USB and sleeps: 14 wake-ups a second in all.
+
+### More to save
+
+By the datasheet of the RP2040 (tables 656 to 658; it gives no number for a processor that runs against one that sleeps). Currents are
+those of the 1.1 V supply, which come from 3.3 V one to one. Only the first row is part of this library; nothing is on by itself.
+The RP2040 takes clocks away only while both processors sleep, so a second core that runs keeps them all on.
+On a Pico 2 W the calls sleep in the same way. `cyw_idle_clocks()` is not there: the RP2350 has other clocks, and a program that
+uses it does not link.
+
+| | saves | costs |
+|---|---|---|
+| **no clock for unused parts while asleep**: `cyw_idle_clocks(0, 0)`, Pico W only | 89.5 uA for each MHz, 11.2 mA at 125 MHz, about 37 mW (calculated from table 656: flash 37.6, both PIO 24.8, PWM 5.0, I2C 7.7, UART 7.2, SPI 3.5, DMA 2.6, RTC 1.1). Not measured | these parts stand still while both processors sleep: a PWM output, a UART that receives, a PIO program of yours. Give their bits to keep them. Memory, pins, timer, watchdog and USB always go on. On a board `wake`, `idle`, `on_ready` and `latency` pass with it (`idle_clocks` of `tests/net.py`), 99.6 % asleep as without. A trial that also stopped the busses, the memory and the clock sources ended in the watchdog |
+| a slower system clock for the whole program: `set_sys_clock_khz()` before `cyw_net_start()` | each peripheral takes current by the MHz, 117 uA for all of them: 7.6 mA less at 60 MHz than at 125, and the processor takes less too | the program is slower. The bus to the chip is 30 MHz at 60 MHz, 41.7 at 125. USB needs more than 52.8 MHz (erratum E16). Not tried on a board |
+| a slower clock only while asleep | as above, down to 12 MHz from the crystal with both PLLs off: 0.39 mA in all for the example `hello_sleep` | no USB. Not built: a UART and other parts of the program would change their speed in the middle |
+| no USB | 1.3 mA for the controller, 0.2 to 1.4 mA for its pins | no USB serial port. Nothing to build: a program that does not switch it on has none. pico-sdk keeps the PLL for USB on all the same |
+| the regulator of the board | nothing more: its pin is the chip's `CYW_SMPS_MODE`, and low, as after the start, is the mode that saves | |
+| dormant: all clocks off, the signal of the chip as the pin that wakes | 0.18 mA for the whole RP2040, 0.8 mA at 5 V for a Pico without its Wi-Fi chip | no timer runs, so no time limit and no look after the chip; USB ends; more than 1 ms to wake, for the crystal, and the PLLs after it. Not built |
 
 ## When something goes wrong
 

@@ -113,6 +113,8 @@ in each:
 - So ours takes nearly as much when it waits as when it works, and the look each 10 us costs at most 0.02 W of it: **the receiver is the cost**.
 - Asleep the vendor firmware is at about 0.42, but it is awake for over half of the time here. If ours slept whenever nothing is to do, 0.15 W
   or more could be saved (calculated from these numbers). Why the vendor firmware is awake so much is open: broadcasts of the network, or its 200 ms.
+- The RP2040 is in these numbers too. It now sleeps while a program waits in our calls ([tcpip.md](tcpip.md#sleeping)); what that takes off
+  the rows of our firmware is not measured yet.
 - The Pico and the meter are not exact: compare the rows, do not take them as absolute. Awake
 time if each beacon is heard: 1.3 to 6.3 ms of 102, 1 to 6 % (calculated: 0.3 or 2.4 ms before, a beacon of 300 bytes with 0.4 ms at 6 Mb/s or 2.6 at 1, and
 0.5 to 1.5 ms because beacons come late on a full channel).
