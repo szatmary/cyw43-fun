@@ -476,7 +476,7 @@ The host↔chip protocol is Broadcom's SDPCM over gSPI (strings, measured for th
 - **SDPCM** frames carry a sequence number and a channel (control, event, data); glomming packs several into one transfer
   (`rxglom`/`txglom`).
 - **CDC** carries ioctls and iovars — named commands and variables. The firmware exposes about **120** distinct iovar
-  names across 19 tables (from `iov.py`, code): the whole control surface (`wsec`, `bsscfg`, `ampdu_*`, `roam_*`, `btc_*`,
+  names across 19 tables (from a script that walks the tables of names in the image, not in the repository; code): the whole control surface (`wsec`, `bsscfg`, `ampdu_*`, `roam_*`, `btc_*`,
   `pm2_*`, `ccode`, and so on).
 - **BDC** is the small header in front of each data frame (priority, interface). "unsupported bdc protocol version" is
   logged on a mismatch (code).

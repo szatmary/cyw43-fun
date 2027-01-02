@@ -59,7 +59,7 @@ frames (`mfp`), and WPA3 (`sae`). Most of this is dead weight for our use; the l
 ## Memory and image layout (code)
 
 The Wi-Fi CPU has a 640 KB mask ROM at 0x800000–0x8a0000 and RAM that starts at 0. The firmware file is loaded to RAM at
-address 0 and is laid out in six parts (from `an.py`'s section table, which matches the image; **code**):
+address 0 and is laid out in six parts (from the table of sections in the image; **code**):
 
 | part | range in `w.raw` | size | what it is |
 |---|---|---:|---|
@@ -85,10 +85,10 @@ after the ROM was frozen. Two mechanisms join them (measured + code):
   [registers.md](registers.md) Memory). There are **76** such patches (earlier). A patch either fixes a few instructions in
   place or redirects a ROM routine to a replacement in `text`.
 - **Stubs and direct calls.** Where a ROM routine needs to call into RAM, it reads a pointer from a low fixed table and
-  jumps through it (the `full.py` "stub" pattern). `mods.py` uses these links, the patch targets, and direct ROM→RAM calls
-  to place each resident function into the ROM module it belongs to.
+  jumps through it (a "stub"). These links, the patch targets, and direct ROM→RAM calls
+  place each resident function into the ROM module it belongs to.
 
-The ROM is organised in the usual Broadcom modules (from `mods.py`, anchored by strings and patch targets; **code**):
+The ROM is organised in the usual Broadcom modules (anchored by strings and patch targets; **code**):
 a C library and crypto at 0x800000, the HND RTE at 0x806000, the bus/SI/PMU at 0x80d000, offloads at 0x813000, the `wl`
 glue at 0x817000, the Wi-Fi core (`wlc`) at 0x81a000, then per-feature modules — AMPDU at 0x837000, AMSDU at 0x83ec00,
 the access point at 0x83fa00, association/authentication at 0x844000, the `bmac` MAC driver at 0x84c000, BT coexistence
@@ -107,7 +107,7 @@ at 0x851800, channels/country at 0x856000–0x859000, events at 0x85b000, key ma
   carry any of this.
 - **Packet pool.** A guaranteed pool (`g-pool`) of **50** buffers of **1920** bytes, **33** of them in a fixed 64 KB region
   at 0x70000 (earlier). The buffer count is set during the start and can be changed by a patch at `init` offset 0x169e0
-  (the `var.py` tool does this to study the effect). The RX ring is re-posted from this pool in batches (`dma64`'s
+  (done once with a script to study the effect). The RX ring is re-posted from this pool in batches (`dma64`'s
 `dma_rxfill` at a fill threshold, not a hardware self-refill).
 - **Stacks and RTE.** The firmware runs on the HND "RTE" runtime (strings `rte_*`): a single main context with a
   hardware-interrupt → deferred-work (DPC) split, software timers, and a console. It is not a pre-emptive multitasking OS;
