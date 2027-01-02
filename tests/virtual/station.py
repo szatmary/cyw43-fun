@@ -47,7 +47,7 @@ def build(folder):
     subprocess.run(["cc", "-std=gnu11", "-g", "-O1", "-shared", "-fPIC", "-Wall", "-Werror", "-DCYW_NET_BARE=1", "-DWPA_OF_TEST",
                     "-DMAC_AES_OF_TEST", "-Wno-unused", "-I", os.environ["MICRO_ECC_PATH"], "-I", ROOT / "firmware/crypto", "-DTIP_ASKERS=2", "-I", folder, "-I", ROOT / "firmware/radio", "-I", ROOT / "firmware/wifi",
                     "-I", ROOT / "firmware/ip", ROOT / "tests/virtual/station.c", ROOT / "tests/tcpip/tip_endpoint.c",
-                    *(ROOT / f"firmware/wifi/{f}.c" for f in ("join", "parts", "wpa", "wpa_parts", "wpa_key", "ccmp", "tkip", "cmac", "kdf", "protect",
+                    *(ROOT / f"firmware/wifi/{f}.c" for f in ("join", "parts", "wpa", "wpa_parts", "wpa_key", "ccmp", "tkip", "cmac", "kdf", "kept", "protect",
                                                             "query", "sae", "sae_curve", "sae_join", "sae_work")),
                     *(ROOT / f"firmware/crypto/{f}.c" for f in ("ecc", "sha256", "monocypher")), ROOT / "tests/sha256_blocks.c", *(ROOT / "firmware/ip").glob("*.c"),
                     "-o", library], check=True)

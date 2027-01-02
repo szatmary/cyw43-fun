@@ -142,6 +142,7 @@ class AccessPoint:
         p.on, p.began, p.beacons = True, time.monotonic(), 0
         p.stations.clear()
         p.meets = {}  # SAE that has begun: address -> Sae
+        p.kept_keys = {}  # of each SAE that ended well: (address, name of the key) -> key
         p.slot, p.group_key, p.group_number, p.old_group = 1, p.new_group_key(), 0, None
         p.protect_slot, p.protect_key, p.protect_number = 4, p.random.randbytes(16), 0
         p.forged = iter(())  # beacons of somebody else, see forge()
@@ -345,6 +346,7 @@ class AccessPoint:
                 del p.meets[sender]
                 answer(2, 15, b"")
                 return
+            p.kept_keys[sender, m.pmkid] = m.pmk
             s = p.stations.get(sender)
             if s and s.up and s.wpa3:
                 s.next_pmk = m.pmk
@@ -398,9 +400,8 @@ class AccessPoint:
             pmk = s.next_pmk
             p.forget(s)
             s = p.new_station(s.address)
-            s.pmk, s.wpa3 = pmk, True
-            if not pmk:
-                raise Wrong("it asks to join without SAE")
+            if pmk:
+                s.pmk, s.wpa3 = pmk, True
         found = elements(body[4 if kind == ASSOCIATE else 10:])
         status = 0
         if found.get(NAME) != p.name:
@@ -412,7 +413,12 @@ class AccessPoint:
             pairwise, at = suites(rsn, 6)
             ways, at = suites(rsn, at)
             abilities = rsn[at] if len(rsn) > at else 0
-            status = (rsn[:2] != b"\1\0" and 44 or rsn[2:6] != SUITE + bytes([p.group_cipher]) and 41
+            wants = [rsn[i:i + 16] for i in range(at + 4, len(rsn), 16)]  # the names of the keys that it has kept
+            if not s.wpa3 and ways == [SUITE + SAE]:
+                s.pmk = next((p.kept_keys[s.address, w] for w in wants if (s.address, w) in p.kept_keys), None)
+                s.wpa3 = bool(s.pmk)
+                p.count["kept keys" if s.pmk else "forgotten keys"] += 1
+            status = (not s.pmk and 53 or rsn[:2] != b"\1\0" and 44 or rsn[2:6] != SUITE + bytes([p.group_cipher]) and 41
                       or pairwise != [SUITE + b"\4"] and 42 or ways != [SUITE + (SAE if s.wpa3 else PASSWORD)] and 43 or ways[0][3:] not in p.ways and 43
                       or s.wpa3 and not abilities & CAN_PROTECT and 31
                       or s.wpa3 and p.as_vendor and not abilities & MUST_PROTECT and 45 or 0)

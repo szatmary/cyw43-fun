@@ -78,7 +78,7 @@ It is one program for one chip, not a set of layers for reuse: what makes it sma
 | frames: receive, acknowledge, send, repeat | chip, interrupt | `firmware/radio/wmac.c`, `firmware/radio` |
 | DMA for received frames, AES of the MAC | chip | `firmware/radio/cyw_rx.c`, `firmware/radio/cyw_ccmp.c` |
 | search, join, come back, keys | chip, main loop | `firmware/wifi/join.c`, `wpa.c`, `ccmp.c`, `tkip.c` |
-| WPA3: proof of the password, protected management frames | chip, main loop, the curve beside it | `firmware/wifi/sae_join.c`, `sae.c`, `protect.c`, `query.c` |
+| WPA3: proof of the password, its key for the next join, protected management frames | chip, main loop, the curve beside it | `firmware/wifi/sae_join.c`, `sae.c`, `kept.c`, `protect.c`, `query.c` |
 | our own access point, with `CYW_NET_AP` | chip, main loop | `firmware/wifi/ap.c`, `wpa_ap.c`; `firmware/radio/queue.c` for stations that sleep; its DHCP and DNS servers in `addons/ap` |
 | between frames and TCP/IP | chip | `firmware/wifi/link.c` |
 | ARP, IP, ping, UDP, TCP, DHCP, DNS, the pool | chip, main loop | `firmware/ip` |
@@ -443,6 +443,16 @@ until the chip starts again: else anybody could open one and record a proof to t
 when the real access point is not heard. The user can want WPA2: 64 hexadecimal digits in place of the password are its finished key and can be
 nothing else. We take WPA3 only with protected management frames and AES for everything, as the standard demands it. When a network is there
 but not in a way that we take, `cyw_net_join()` ends with `EOPNOTSUPP`.
+
+**The next join with the same access point** needs no SAE: both sides keep the key that the last one gave (PMK, in the standard "PMKSA caching"), and we
+name it in the request to join (PMKID). That saves two messages each way and about 0.24 s of the CPU, when the board comes back or changes between
+access points of the network. `firmware/wifi/kept.c` has the keys of the last four access points.
+
+- The access point decides how long it keeps its copy. If it has none, as after a start, it refuses the request (status 53). Then, and also if it refuses for
+  another reason, does not answer the request, throws us out or sends no good keys, we drop ours and begin anew with SAE. A join can take longer by that, but not fail.
+- The keys for the frames are new at each join all the same, made of the key and two random numbers.
+- The price: who reads the RAM of the chip can open what was recorded with these keys, and with SAE each time only what was recorded since the last join. So they
+  are erased when the board leaves or joins another network, as the password is.
 
 **Where the password is:** in `password` of `firmware/wifi/join.c`, in the RAM of the chip, as long as the board is in the network or wants to be: each new
 join needs it, and the chip comes back without the Pico. A copy for the calculation is in `sae_work.c`, with the point made of name and password. All of it

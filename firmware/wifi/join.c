@@ -1,6 +1,7 @@
 #include "join.h"
 #include <string.h>
 #include "ccmp.h"
+#include "kept.h"
 #include "parts.h"
 #include "protect.h"
 #include "query.h"
@@ -40,6 +41,7 @@ static bool key_made;
 static bool finished;       // the user gave the key of WPA2 and not the password, so it can not be WPA3
 static wpa_key_t work;
 static char strong[33];     // a network that we have joined with WPA3: never again with WPA2, until the board starts again
+static const kept_t *kept;  // the way to `home` goes with this key of an earlier SAE. NULL = it does not
 static uint32_t come_back;  // the access point wants the request to join once more after so long, us. 0 = no
 static uint8_t me[6];
 bool join_unfit;
@@ -133,15 +135,20 @@ static bool by_hash(void) {  // hash-to-element, if the access point knows it
 // What we want: our_rsn, and with WPA3 what differs there. The frames to everybody have what the access point uses, AES or TKIP
 static uint32_t our_parts(uint8_t p[WPA_OURS]) {
     enum { WAY = 19, ABILITIES = 20, SAE = 8 };  // the first two: where they are in our_rsn
+    uint32_t n = RSN_BYTES;
     memcpy(p, our_rsn, RSN_BYTES);
     p[GROUP_CIPHER] = home.offer[GROUP_CIPHER];
     if (home.way != WPA3)
-        return RSN_BYTES;
+        return n;
     p[WAY] = SAE, p[ABILITIES] = RSN_MUST_PROTECT | RSN_CAN_PROTECT;  // the vendor firmware refuses us without the first
-    if (!by_hash())
-        return RSN_BYTES;
-    memcpy(p + RSN_BYTES, (uint8_t[3]){RSNX, 1, RSNX_BY_HASH}, 3);
-    return RSN_BYTES + 3;
+    if (kept) {  // a list of one
+        p[n++] = 1, p[n++] = 0;
+        memcpy(p + n, kept->id, sizeof kept->id), n += sizeof kept->id;
+        p[1] = n - 2;
+    }
+    if (by_hash())
+        memcpy(p + n, (uint8_t[3]){RSNX, 1, RSNX_BY_HASH}, 3), n += 3;
+    return n;
 }
 
 static void ask_to_join(void) {
@@ -162,8 +169,8 @@ static void ask_to_join(void) {
     radio_send(f, p - f, false);
 }
 
-static void authenticate(void) {  // WPA2: it says nothing, the keys come later
-    wpa_pmk(key);
+static void authenticate(const uint8_t pmk[32]) {  // without SAE: it says nothing, the keys come later
+    wpa_pmk(pmk);
     uint8_t *f = frame(AUTH);
     memset(f + HEAD, 0, 6), f[HEAD + 2] = 1;  // open, first message
     go(WAIT_AUTH);
@@ -182,15 +189,29 @@ static void approach(const point_t *p) {
     join_channel = home.channel, join_dbm = home.dbm;
     radio_tune(home.channel);
     radio_join(home.address, home.basic);
-    if (home.way == WPA3) {
+    kept = home.way == WPA3 ? kept_find(home.address) : NULL;
+    if (kept)
+        authenticate(kept->pmk);
+    else if (home.way == WPA3) {
         go(WAIT_SAE);
         sae_join_begin(name, password, by_hash(), me, home.address);
     } else if (key_made)
-        authenticate();
+        authenticate(key);
     else {
         go(MAKE_KEY);
         wpa_key_start(&work, (const uint8_t *)name, strlen(name), (const uint8_t *)password, strlen(password));
     }
+}
+
+// The access point did not take the key of an earlier SAE: with a new one from here on. false = there was none
+static bool begin_anew(void) {
+    if (!kept)
+        return false;
+    printf("WPA3: the access point has forgotten the last key\n");
+    kept_forget(home.address);
+    say_goodbye();  // as after an SAE that failed, see join_step()
+    approach(&home);
+    return true;
 }
 
 static void make_key(void) {
@@ -200,7 +221,7 @@ static void make_key(void) {
         key[i] = work.key[i / 4] >> (24 - i % 4 * 8);
     wipe(&work, sizeof work);
     key_made = true;
-    authenticate();
+    authenticate(key);
 }
 
 // The new key comes after it in the queue: until then the access point has only the one before
@@ -352,15 +373,22 @@ void join_step(void) {
         if (s != SAE_JOIN_DONE)
             return;
         wpa_pmk(sae.pmk);
+        kept_add(home.address, sae.pmk, sae.pmkid);
         sae_work_end();
         ask_to_join();
     } else if (state == WAIT_JOIN && come_back) {
-        if (us > come_back)
+        if (us > come_back && kept)
+            approach(&home);  // the access point may have dropped the authentication with its old knowledge of us
+        else if (us > come_back)
             ask_to_join();
     } else if ((state == WAIT_AUTH || state == WAIT_JOIN) && us > 500000) {
+        if (state == WAIT_JOIN && begin_anew())
+            return;
         printf("no answer\n");
         search();
     } else if (state == WAIT_KEYS && us > 3000000) {
+        if (begin_anew())
+            return;
         printf("no keys, is the password right?\n");
         search();
     } else if (state == UP && radio_us() - last_beacon > GONE_US && radio_us() - last_packet > GONE_US) {
@@ -419,7 +447,8 @@ static bool got_data(wmac_frame_t *m) {
 
 static void thrown_out(const uint8_t *reason) {
     printf("thrown out, reason %d\n", reason[0] | reason[1] << 8);
-    search();
+    if (state == UP || !begin_anew())
+        search();
 }
 
 // With protection, once the keys are there. Without it anybody can send the same, and then we ask the access point
@@ -458,6 +487,8 @@ static void asked(const uint8_t *p, const uint8_t *end) {
         return;
     }
     printf("refused, status %u\n", (unsigned)status);
+    if (status != COME_BACK && begin_anew())
+        return;
     for (p += 6; status == COME_BACK && p + 2 <= end && p + 2 + p[1] <= end; p += 2 + p[1])
         if (p[0] == WAIT && p[1] == 5 && p[2] == TIME) {
             uint32_t t = p[3] | p[4] << 8 | p[5] << 16 | (uint32_t)p[6] << 24;
@@ -474,6 +505,8 @@ bool join_frame(wmac_frame_t *m) {
     else if (f[0] == AUTH && state == WAIT_AUTH && m->bytes >= HEAD + 6) {
         if (p[2] == 2 && !p[4] && !p[5])
             ask_to_join();
+        else if (p[2] == 2)
+            begin_anew();
     } else if (f[0] == AUTH && state == WAIT_SAE)
         sae_join_frame(p, m->bytes - HEAD);
     else if (f[0] == ASKED && state == WAIT_JOIN && m->bytes >= HEAD + 6)
@@ -507,6 +540,7 @@ void join_leave(void) {
     search();
     wpa_forget();
     sae_work_forget();
+    kept_forget_all();
     wipe(password, sizeof password), wipe(key, sizeof key), wipe(&work, sizeof work);
     key_made = finished = false;
     go(OFF);

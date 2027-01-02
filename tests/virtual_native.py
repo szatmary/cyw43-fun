@@ -216,6 +216,26 @@ class Wpa3(Tests):
                     w.point.manage_all(0xc0, b"\2\0")
                     await s.until(lambda: not s.up, 1)
 
+    async def test_kept_key(t):
+        """The next join with the same access point needs no SAE. An access point that has started again knows nothing of it, so that is
+        the only time with a new SAE. And none of it is left after the board has left"""
+        async with world(security="wpa3") as w:
+            s, count = w.stations[0], w.point.count
+            for n in range(1, 4):
+                w.point.manage_all(0xc0, b"\2\0")
+                await s.until(lambda: not s.up, 1)
+                await t.joined(w, s, n + 1)
+                t.assertEqual((count["commits by hash"], count["kept keys"], count["forgotten keys"]), (1, n, 0))
+            t.assertIsNotNone(await w.network.ping(s.ip))
+            w.point.switch_off()
+            w.point.switch_on()
+            await t.joined(w, s, 5)
+            t.assertEqual((count["commits by hash"], count["kept keys"], count["forgotten keys"]), (2, 3, 1))
+            s.start_again(NAME.encode(), PASSWORD.encode())
+            await t.joined(w, s, 6)
+            t.assertEqual((count["commits by hash"], count["kept keys"]), (3, 3))
+            t.assertEqual(count["wrong"], 0)
+
     async def test_forged_goodbye(t):
         """Without protection: it asks the access point and stays. To everybody with a wrong proof, or an old one: nothing happens"""
         async with world(security="wpa3") as w:

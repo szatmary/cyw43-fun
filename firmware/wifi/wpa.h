@@ -5,7 +5,7 @@
 #include <stdint.h>
 #include "wpa_parts.h"
 
-enum { WPA_OURS = 25 };
+enum { WPA_OURS = 43 };
 void wpa_pmk(const uint8_t key[32]);     // of the network, made by wpa_key.c, or with WPA3 of this join, by sae.c. For the set in use
 // Before every try to join. ours: what we ask for, the parts RSN and maybe RSNX as they are in the request to join. offer and offer_more: these
 // parts of its beacons, the second has 0 bytes of content if there is none. Message 3 has to repeat them: a beacon can be forged, this message not.
