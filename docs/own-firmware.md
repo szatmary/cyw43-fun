@@ -517,6 +517,12 @@ it. Wanted:
   an interval that keeps the chip's clock within a stated error, and not more often: each question wakes the radio.
 - **The clock between answers.** The chip's own, which goes on while the radio sleeps. Measure its drift, and say how good the time is.
 
+### To do: sending a ping
+
+The chip answers pings by itself. A program cannot send one. Wanted: a call that pings a host and gives the time until the answer,
+or says that none came. The chip has the parts: it builds and reads these packets already. All in the chip, with the time measured
+there, so that the bus and the Pico's wake-up are not in the number.
+
 ### Goals for later: TLS 1.3 and what builds on it
 
 Only after the steps above. Of TLS 1.3 there is a study and a handshake on the PC, [tls13.md](tls13.md), in no program for the chip yet. In the
