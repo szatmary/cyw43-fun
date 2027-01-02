@@ -17,11 +17,12 @@ enum { PACKETS = 8 };
 #include "join.h"
 #include "link.h"
 #include "mac.h"
+#include "parts.h"
 #include "radio.h"
 #include "wipe.h"
 #include "wpa.h"
+#include "wpa_parts.h"
 
-enum { HEAD = 24, LLC = 6, ETHERNET = 12 };  // the last without the type
 enum { LOOK_US = 10, FAST = 1, QUEUE = 64 };  // the shortest frames for us need an answer 42 us after they begin
 
 CYW_SHARED(link_count_t, radio);
@@ -142,18 +143,17 @@ doze_wish_t radio_doze_wish(void) {
 // ---- For net.c or tight.c -----------------------------------------------------------------------
 
 static uint8_t out[WMAC_MOST] __attribute__((aligned(4)));
-static uint8_t *const ethernet_out = out + HEAD + CCMP_HEAD + LLC - ETHERNET;  // so the type and the data can stay there
+static uint8_t *const ethernet_out = out + HEAD + CCMP_HEAD + SNAP - ETHERNET;  // so the type and the data can stay there
 
 // It is changed, and needs room around it as there is in out[]
 static bool send_ethernet(uint8_t *ethernet, uint32_t bytes) {
-    static const uint8_t llc[LLC] = {0xaa, 0xaa, 3};
     uint8_t to[6], *f = ethernet - (ethernet_out - out);
     if (!join_ready())
         return false;
     memcpy(to, ethernet, 6);  // the places overlap
     join_head(f, to);
-    memcpy(f + HEAD + CCMP_HEAD, llc, LLC);
-    return radio_send(f, ccmp_seal(f, LLC + bytes - ETHERNET), FAST);
+    memcpy(f + HEAD + CCMP_HEAD, snap, SNAP);
+    return radio_send(f, ccmp_seal(f, SNAP + bytes - ETHERNET), FAST);
 }
 
 #ifdef CYW_NET_TIGHT
@@ -193,10 +193,10 @@ static bool net_input(uint8_t *frame, uint32_t bytes, uint32_t room, void *packe
 #endif
 
 bool join_packet(wmac_frame_t *m, uint8_t *content, uint32_t bytes) {
-    uint8_t *ethernet = content + LLC - ETHERNET;
+    uint8_t *ethernet = content + SNAP - ETHERNET;
     memcpy(ethernet + 6, m->data + 16, 6);  // from. First, the places overlap
     memcpy(ethernet, m->data + 4, 6);
-    bytes += ETHERNET - LLC;
+    bytes += ETHERNET - SNAP;
     return net_input(ethernet, bytes, m->data + sizeof m->data - (ethernet + bytes), m);
 }
 

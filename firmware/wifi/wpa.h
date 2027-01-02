@@ -4,7 +4,6 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-void wpa_seed(const uint8_t seed[32]);  // first. Random, other ones after each start
 void wpa_pmk(const uint8_t key[32]);     // the key of the network, made of its name and password by wpa_key.c
 // Before every try to join. rsn: what we ask for, the same as in the request to join. offer: the same element of its
 // beacons. Message 3 has to repeat it: a beacon can be forged, this message not
