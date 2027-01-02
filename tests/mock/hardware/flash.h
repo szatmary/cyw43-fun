@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Flash of 32 KB, see tests/homekit/flash.c.
+// Flash of 32 KB, see tests/store/flash.c.
 #pragma once
 #include <stddef.h>
 #include <stdint.h>

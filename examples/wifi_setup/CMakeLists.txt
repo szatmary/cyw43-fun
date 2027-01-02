@@ -1,5 +1,6 @@
-add_executable(wifi_setup main.c settings.c ${CYW_GUARD_SRC})
-target_link_libraries(wifi_setup cyw_net pico_flash pico_unique_id hardware_flash hardware_watchdog hardware_exception)
+include(${CMAKE_CURRENT_LIST_DIR}/../../pico/store/store.cmake)
+add_executable(wifi_setup main.c ${CYW_GUARD_SRC})
+target_link_libraries(wifi_setup cyw_net cyw_store pico_unique_id hardware_watchdog hardware_exception)
 pico_enable_stdio_usb(wifi_setup 1)
 pico_enable_stdio_uart(wifi_setup 0)
 pico_add_extra_outputs(wifi_setup)

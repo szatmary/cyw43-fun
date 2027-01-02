@@ -81,6 +81,7 @@ vendor firmware for its access point, and the build says so. `espnow` is a progr
 | `pico/bus` | the bus to the chip, loading programs |
 | `pico/sockets`, `pico/tls` | the calls of POSIX |
 | `pico/random` | random numbers for keys |
+| `pico/store` | what stays without power: records in the flash of the Pico |
 | `pico/http`, `pico/mqtt` | HTTP and MQTT on top of the sockets |
 | `pico/inflate` | unpacks gzip, for HTTP |
 | **`addons/`** | access point, mDNS, HomeKit, ESPHome, ESP-NOW, Bluetooth. What is in a folder `chip/` there runs only in the chip |

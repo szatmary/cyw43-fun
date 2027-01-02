@@ -126,6 +126,37 @@ The build prints what the program needs. About 195 KB are available, or 175 KB w
 | 4 sockets, buffers of 2048 bytes, 6 packets | 77 |
 | the same with Bluetooth LE, HTTP, MQTT and ESP-NOW | 139 |
 
+## What stays without power
+
+[cyw_store.h](../pico/store/cyw_store.h) keeps records in the flash of the Pico, one for each kind: the Wi-Fi network (`examples/wifi_setup`), the keys
+and pairings of HomeKit, the keys of bonded Bluetooth devices, and kinds of the program's own from 128 on. Link `cyw_store` from
+`pico/store/store.cmake`; HomeKit and Bluetooth bring it along.
+
+    cyw_store_wifi_t home = {"name", "password"};
+    cyw_store_set(CYW_STORE_WIFI, 1, &home, sizeof home);                         // 1: the version of this record
+    if (cyw_store_get(CYW_STORE_WIFI, 1, &home, sizeof home) == sizeof home) ...  // 0: there is none
+    cyw_store_set(CYW_STORE_WIFI, 1, NULL, 0);                                    // forgets it, its old copy too
+
+- **One place.** All records are in one sector, 4080 bytes together, which is written to two sectors in turn: the fifth and the fourth
+  from the end of the flash (`CYW_STORE_AT`). The last three belong to pico-sdk (keys of BTstack, and one for a workaround on the RP2350).
+  HomeKit takes about 1.1 KB of it and the Bluetooth keys up to 1.5 KB.
+- **A power cut** at any moment of a write leaves the records as they were before or as they are after: each sector has a number and a
+  checksum, and the newer good one counts. The write copies the other records from the old sector, so it needs no memory for them.
+- **Versions.** A record has the version that its writer gave it. `cyw_store_get()` with another version finds nothing, and the record stays
+  until somebody sets that kind: an older program does not misread what a newer one wrote, and does not lose it by writing other kinds.
+- **Wear.** A sector lasts about 100000 erases, so the store lasts 200000 writes. A pairing or a bond is a few writes; HomeKit over
+  Bluetooth writes once in 64 changes of a value. Setting what is stored already writes nothing. Not for counters or logs.
+- **A write stops the Pico** for the time of an erase, typically 50 ms and at most 400 ms, with interrupts off (`flash_safe_execute()` of
+  pico-sdk). A program on the second core must have called `flash_safe_execute_core_init()`, or the write ends with `EPERM`.
+- **Nothing is encrypted.** RP2040 and RP2350 as used here have no place for a key that a reader of the flash does not find too. Whoever
+  holds the board reads the Wi-Fi password and all keys over USB. Removing a record erases the sector with its old copy.
+- **Not in it:** TLS sessions (they are secrets that change with every connection, and a new handshake replaces them) and the TLS roots
+  (they are part of the program; changing them in the field is a task in [own-firmware.md](own-firmware.md)). The name of the device and a
+  fixed address have a kind, and no example uses them yet.
+- **Earlier layouts are not read.** Before, the example for the setup, HomeKit and Bluetooth each wrote sectors of their own, and the
+  first two used the same one. A device with such data starts as new: join and pair again. Old Bluetooth keys stay in the last sectors of
+  the flash until those are erased, for example with `picotool erase`.
+
 ## Less flash
 
 With `-DCYW_FIRMWARE_COMPRESSED=ON`, off by default, the Wi-Fi firmware and the programs for the Wi-Fi CPU are stored packed (LZMA). The chip unpacks them itself before they start, so the Pico needs no RAM for it, with one exception below. `tests/net` takes 258 KB of flash instead of 378 KB; the start of Wi-Fi takes 0.43 s longer, 1.21 s instead of 0.78 s, and the start of a small program 28 ms longer. `cyw_net_start()` takes 1.37 s instead of 0.83 s in all. The free memory in the chip stays the same (all measured on a Pico W). If the packed bytes in flash are damaged, nothing starts and `cyw_run()` returns `CYW_E_DAMAGED`.
@@ -371,6 +402,14 @@ TLS, from [cyw_tls.h](../pico/tls/cyw_tls.h), with `CYW_NET_TLS`. A socket uses 
 | `cyw_tls_roots()` | trusts the roots of a table and no others, for connections from now on. No return value |
 | `cyw_tls_on_verify()` | the program decides about the server of one connection. After `TLS_HOSTNAME` and before `cyw_connect()`, else `EINVAL` |
 | `cyw_tls_time()` | tells the chip the Unix time, for networks without a time server. `EINVAL` = before 2026 |
+
+The store in the flash, from [cyw_store.h](../pico/store/cyw_store.h), see [What stays without power](#what-stays-without-power):
+
+| call | what it does |
+|---|---|
+| `cyw_store_get()` | the record of a kind with a version: its bytes, 0 = none. `EMSGSIZE` = longer than the buffer |
+| `cyw_store_set()` | replaces the record of a kind, 0 bytes = removes it. Returns when it is safe. `ENOSPC` = more than 4080 bytes in all, `EPERM` and `EBUSY` = the other core did not stop, `EIO` = the flash did not take it |
+| `cyw_store_erase()` | erases all records of all kinds |
 
 Random numbers, from [cyw_random.h](../pico/random/cyw_random.h):
 

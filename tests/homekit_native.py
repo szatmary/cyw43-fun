@@ -54,7 +54,6 @@ def setUpModule():
             pool.submit(make, "fuzz", "fuzz.c"),
             pool.submit(make, "vectors", "vectors_main.c", "vectors.c"),
             pool.submit(make, "slices", "slices.c"),
-            pool.submit(make, "flash", "flash.c", homekit / "homekit_flash.c"),
         ]
         for job in jobs:
             job.result()
@@ -158,9 +157,6 @@ class Parts(unittest.TestCase):
 
     def test_slices(self):
         self.run_it("slices", str(random.randrange(2**31)))
-
-    def test_power_cut_while_saving(self):
-        self.run_it("flash")
 
     def test_random_input(self):
         seed = str(random.randrange(2**31))
