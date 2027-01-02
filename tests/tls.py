@@ -257,6 +257,10 @@ class Board:
         w = b.text[-1].split()
         return dict(zip(w[::2], map(int, w[1::2])))
 
+    def radio(b):
+        """What our own radio has counted, nothing with the vendor firmware"""
+        return b.text if b.do("radio") == 0 else []
+
 
 class Test:
     def __init__(t, board):
@@ -470,9 +474,16 @@ class Test:
         for cipher in "CHACHA20", "AES128-GCM-SHA256", "AES256-GCM-SHA384":
             s = Listener(commands, context(t.files, "ECDHE+" + cipher if cipher == "CHACHA20" else "ECDHE-ECDSA-" + cipher))
             fd = t.open(s)
+            if fd < 0:
+                ok("open, " + cipher, False, "errno %d" % t.b.errno, *t.b.radio())
+                continue
             for what in "give", "take", "echo":
                 r = t.b.do("%s %d %d" % (what, fd, MB))
-                ok("1 MB %s, %s" % (what, s.cipher), r == 0, "errno %d, %d KB/s" % (t.b.errno, 1e6 * 1024 / t.b.us), *t.b.text)
+                name, ms = "1 MB %s, %s" % (what, s.cipher), t.b.us / 1000
+                if r == 0:
+                    ok(name, True, "%d KB/s" % (1e3 * 1024 / ms))
+                else:
+                    ok(name, False, "errno %d after %d ms" % (t.b.errno, ms), *t.b.text, *t.b.radio())
             t.b.do("close %d" % fd)
         print("    ", t.b.state())
 

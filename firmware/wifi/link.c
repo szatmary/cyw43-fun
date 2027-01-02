@@ -251,6 +251,8 @@ CYW_CALL(void, radio_enter, const link_network_t *n) {
     wipe((void *)n, sizeof *n);  // the arguments stay until the next call that has some
 }
 
-CYW_CALL(void, radio_count, wmac_count_t *c) {  // of wmac.c
-    *c = count;
+CYW_CALL(void, radio_count, link_frames_t *f) {  // since the start
+    *f = (link_frames_t){.mac = count, .old = ccmp_old, .wrong = ccmp_wrong, .waiting = mac_waiting()};
+    uint32_t now = radio_us();
+    f->beacon_ms = (now - f->mac.beacon_at) / 1000, f->ours_ms = (now - f->mac.ours_at) / 1000;
 }
