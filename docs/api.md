@@ -74,6 +74,8 @@ All are off at first. `cmake -DCYW_NET_HTTP=ON`, for example, switches one on.
 | `CYW_NET_ESPNOW` | ESP-NOW messages next to the sockets | [espnow.h](../addons/espnow/espnow.h) |
 | `CYW_NET_BLUETOOTH` | Bluetooth LE with pairing next to the sockets | [bluetooth](../addons/bluetooth) |
 | `CYW_FIRMWARE_COMPRESSED` | packs the firmware: less flash, a slower start | [Less flash](#less-flash) |
+| `CYW_NET_TIGHT` | our own TCP/IP in place of lwIP. Sockets, HTTP and TLS; not with MQTT, mDNS, the access point, HomeKit, ESPHome or Bluetooth | [tcpip.md](tcpip.md) |
+| `CYW_NET_BARE` | an experiment: our own firmware in place of the vendor's, WPA2 only. Not with the access point, Bluetooth or ESP-NOW | [own-firmware.md](own-firmware.md) |
 
 Bluetooth has its own options, described in [bluetooth.cmake](../addons/bluetooth/bluetooth.cmake):
 
@@ -93,12 +95,17 @@ Some sizes can be changed the same way, for example `cmake -DHTTP_HEAD_MAX=3072`
 | `CYW_NET_ESPHOME_CLIENTS` | 3 | at a time |
 | `CYW_NET_AP_LEASES` | 16 | addresses that the DHCP server has |
 | `CYW_NET_AP_LEASE_S` | 600 | seconds for which it gives an address |
+| `CYW_NET_BLOCKS` | 32, 56 or 10 | with `CYW_NET_TIGHT`: blocks of 1600 bytes for all data that waits, see [tcpip.md](tcpip.md#one-pool-for-everything-that-waits). 32 with `CYW_NET_BARE`, 56 with TLS too, 10 with the vendor firmware |
+| `CYW_NET_TIME_SERVER` | `pool.ntp.org` | with TLS: the server that the chip asks for the time, which certificates need |
+
+The programs for the chip are built with `arm-none-eabi-gcc`, also for a Pico 2 W in RISC-V mode. If CMake does not find it, give its path
+with `-DCYW_GCC=...`.
 
 Not every combination fits into the chip; the build prints what the program needs. [Memory for sockets](#memory-for-sockets) tells how to make it smaller. TLS does not go together with Bluetooth, ESPHome or HomeKit.
 
 ## Memory for sockets
 
-Four CMake settings decide how much memory the sockets take in the chip, for example `cmake -DCYW_NET_SOCKETS=4 -DCYW_NET_RX_BYTES=4096 ...`. They apply to all sockets alike. HomeKit and ESPHome have smaller defaults, in brackets; with HomeKit over Bluetooth it is 3 sockets and 4 packets. With TLS the defaults are 3 sockets, 4096 bytes to receive and 8 packets.
+Four CMake settings decide how much memory the sockets take in the chip, for example `cmake -DCYW_NET_SOCKETS=4 -DCYW_NET_RX_BYTES=4096 ...`. They apply to all sockets alike. HomeKit and ESPHome have smaller defaults, in brackets; with HomeKit over Bluetooth it is 3 sockets and 4 packets. With TLS the defaults are 3 sockets, 4096 bytes to receive and 8 packets; with `CYW_NET_TIGHT` it stays 8 sockets.
 
 | Setting | Default | Allowed | |
 |---|---:|---|---|

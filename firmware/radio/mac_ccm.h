@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // CCMP, the AES of WPA2, for a frame in memory, with the ROM of the chip. The MAC does it for frames on
-// their way, see cyw_ccmp.h, but received ones only if they are for this device, not for everybody.
+// their way, see cyw_ccmp.h, but received ones only if they are for this device and longer than 512 bytes.
 // A frame that is encrypted: 24 bytes of header, 8 with its number, the content, 8 that prove it
 #pragma once
 #include <stdbool.h>
@@ -21,11 +21,11 @@ void mac_aes(const mac_aes_t *k, uint8_t *block);
 #include "rom.h"
 
 static inline void mac_aes_key(mac_aes_t *k, const uint8_t key[16]) {
-    k->rounds = CYW_ROM(ROM_AES_KEY_ENCRYPT, (uint32_t)k->schedule, (uint32_t)key, 128);
+    k->rounds = CYW_ROM(ROM_AES_KEY_ENCRYPT, (uintptr_t)k->schedule, key, 128);
 }
 
 static inline void mac_aes(const mac_aes_t *k, uint8_t *block) {
-    CYW_ROM(ROM_AES_ENCRYPT, (uint32_t)k->schedule, k->rounds, (uint32_t)block, (uint32_t)block);
+    CYW_ROM(ROM_AES_ENCRYPT, (uintptr_t)k->schedule, k->rounds, block, block);
 }
 #endif
 

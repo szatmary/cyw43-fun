@@ -1,13 +1,14 @@
 # Tests
 
 `tools/ci.sh pico_w` runs all tests that need no board and builds every variant. The programs for the boards are built together with the
-examples, with `-DCYW_GUARD=1`. Each Python file says at its top how to start it.
+examples, with `-DCYW_GUARD=1`: that adds `tests/guard.c`, which restarts a board after a crash or a hang, and the programs of `tests/`
+to the build of `examples/`. Each Python file says at its top how to start it.
 
 ## On a PC
 
 | | |
 |---|---|
-| `tests/offline.py` | generator, Python API and host tests with a simulated bus, using GCC and arm-none-eabi-gcc |
+| `tests/offline.py` | generator, Python API and host tests with a simulated bus, and the division of `firmware/base/div64.c`, using GCC and arm-none-eabi-gcc |
 | `tests/random_native.py` | the random numbers of `pico/random`, with oscillators that work and that do not. Needs a C compiler with sanitizers |
 | `tests/http_native.py` | HTTP of `pico/http` on a PC, with its sockets and with random input. Needs a C compiler with sanitizers |
 | `tests/mqtt_native.py` | MQTT client of `pico/mqtt` against a broker on the PC, and with random input. Also against Mosquitto if it is in `PATH` |
@@ -26,8 +27,9 @@ examples, with `-DCYW_GUARD=1`. Each Python file says at its top how to start it
 | `tests/hs_fuzz.py` | on the PC: random messages for the handshake of TLS 1.3, led by the coverage (libFuzzer). `FUZZ_CLANG` is a clang that has it, which that of Apple is not. Needs what `hs_native.py` needs |
 | `tests/hs_chip.py` | size of that handshake on the chip, and its instructions in an emulator. Needs `unicorn` too |
 | `tests/bt_pairing.py` | chip program of `addons/bluetooth` in an emulator, pairing with Bumble |
-| `tests/join_native.py` | joining a network with our own Wi-Fi client on a PC: frames that are short, in pieces, repeated, not encrypted or out of order, and random ones. Needs a C compiler with sanitizers |
+| `tests/join_native.py` | joining a network with our own Wi-Fi client on a PC: frames that are short, in pieces, repeated, not encrypted or out of order, and random ones. Then an access point that repeats, throws out, starts again, gives new keys and stops its beacons, while frames get lost: both sides must find back to each other, and no number of a frame may be used twice with one key. Needs a C compiler with sanitizers |
 | `tests/ccmp_native.py`, `tests/wpa_native.py` | encryption and keys of our own Wi-Fi client on a PC. Need the Python package `cryptography` |
+| `tests/virtual_native.py` | the access point and the network for [virtual boards](#virtual-boards), with our own Wi-Fi client and TCP/IP as the station. Needs `PICO_SDK_PATH` and the Python package `cryptography` |
 
 ## With a board
 
@@ -44,14 +46,118 @@ examples, with `-DCYW_GUARD=1`. Each Python file says at its top how to start it
 | `tests/firmware.py` | starts of the Wi-Fi firmware and of two large programs, which the chip or the Pico unpacks: packed, damaged and with too little heap; with `tests/firmware` on the board |
 | `tests/beside.py` | test of the `WIFI` mode, with `tests/beside` on the board |
 | `tests/tls.py` | TLS for the sockets, with `tests/tls` on the board; the PC makes certificates, good and bad ones, and is the server |
+| `tests/stream.py` | TCP next to Bluetooth LE in all its states, bytes both ways as fast as they go, with `tests/stream` on the board and for Bluetooth a second one with `tests/homekit/radio` |
 | `tests/net.py` | sockets, with `tests/net` on the board and the PC as the peer; `--native` checks the tests with the sockets of a Mac |
 | `tests/ap.py` | access point of `addons/ap` between two boards with `tests/net` |
 | `tests/rekey.py` | new WPA2 keys while connections are open, between two boards with `tests/net`, built with `-DCYW_NET_AP=ON -DCYW_NET_REKEY=ON` |
 | `tests/api`, `tests/host_log` | host–chip communication tests; `host_log` prints the result on USB |
 | `tests/bt_bus` | passive BLE reception interleaved with RAM transfers. Build with `-DCYW_GUARD=1` and open USB serial to run |
 | `tests/bt_ram.py` | how much RAM the vendor Bluetooth firmware leaves free, with a board running the monitor. Does not work with this firmware: it refuses the command to read its RAM (status 0x12) for every address and length |
-| `tests/wifi_bt` | `addons/bluetooth` on a board; `pair.py` pairs it with a second one that runs `peer` |
+| `tests/wifi_bt` | `addons/bluetooth` on a board; `pair.py` pairs it with a second one that runs `peer`. `-DALONE=ON` builds it without Wi-Fi and TCP/IP, and then `-DCYW_BT_CLASSIC=ON` adds classic Bluetooth |
 | `tests/bt_mac.py` | pairs a Mac with `tests/wifi_bt`. Not run yet |
 | `tests/bt.py` | connects from a Windows PC to `tests/bt_echo` |
 
 `tests/net.py` and `tests/tls.py` answer names themselves on port 53 of the PC. Only one of them can have it, the other waits.
+
+## Virtual boards
+
+A virtual board is a program of this PC with the code of the chip and of the Pico. `tests/virtual/air.py` gives it an access point and a
+network, and runs the tests for a board with it. They need no change. For example:
+
+    python tests/virtual/build.py
+    python tests/virtual/air.py --trouble lost_to=10 --trouble drop=1 -- tests/net.py PORT tcp_client udp_address
+
+`tests/virtual/full_queue.py` is a test of its own, run the same way: many pings while all places for frames to send are taken. It fails
+until answers that nobody repeats wait for a place.
+
+Without a command the boards run until Ctrl-C, and `tests/virtual/control.py` gives commands: trouble, new keys, the access point goes
+away and comes back. `air.py --help` and `control.py` list everything. `--capture FILE` keeps
+the packets of the network for `tcpdump -r` and Wireshark. On a Mac `tools/ci.sh` runs some cases
+of `tests/net.py` this way.
+
+- **The access point** (`access_point.py`, `cipher.py`): WPA2, and with `--mixed` WPA/WPA2 with TKIP for the frames to everybody. Written from
+  the standard, not from our code.
+- **The network** (`network.py`): 192.0.2.0/24 with a router (.1: DHCP, DNS, time), the PC (.2) and the boards (from .10). Nothing leaves the PC:
+  there is no way from there to real devices, and names of the internet are unknown.
+- **The sockets** (`sockets.py`, `gateway.c`): TCP of the board ends at lwIP, and goes on through a socket of 127.0.0.1. The PC's Python programs
+  get sockets that know 192.0.2.0/24, so the board sees the right addresses and ports, and so do they. Other programs (`curl`) get a SOCKS proxy.
+  Each test has a home folder of its own, with a made-up name and password, so the real ones cannot be used.
+- **Trouble** (`radio.py`): on the air (lost, not acknowledged, forged, out of order, no beacons), in the receiver of a board (cut off, a wrong bit, not brought by the
+  DMA), and behind the access point (lost, double, swapped, late). The same
+  `--seed` makes the same decisions. `tests/net.py --udp-trouble PERCENT` says how many datagrams are lost or doubled on purpose, for the
+  cases `latency`, `udp_echo`, `udp_ring` and `udp_sizes`; the other cases with datagrams need each one.
+
+### What stops the traffic
+
+`python tests/virtual/air.py -- tests/virtual/stalls.py PORT [case ...]` makes one trouble after the other while a board returns small messages,
+and shows the longest gap and what the board's command `radio` has counted. To find out which of them a stall on a real board was:
+
+| trouble | UDP | TCP | the line `radio` |
+|---|---|---|---|
+| repeated frames come after the next one (`behind`) | each is lost for good, no gap | 0.6 s | `old` grows by one for each, and nothing else |
+| the access point does not hear our acknowledgements | nothing lost, no gap | no gap | `again` |
+| we do not hear its acknowledgements | nothing lost, no gap | no gap | `lost`, and `sent` far above `answered` |
+| we hear nothing for 1 or 3 s | that time | 1.6 or 4.0 s: the PC repeats later and later | nothing grows. Afterwards only the missing frames show it; during it `ours_ms` and `beacon_ms` are both large |
+| nobody hears us for 1 s | that time | that time | `lost`, `no_send` |
+| new keys, 20 in 1 s, for ours or for everybody | no gap | no gap | nothing |
+| new keys for ours, and our last message about them got lost | 1 s: the access point repeats after that time. 6 s before we kept the old key | the same | nothing |
+| the access point believes that we sleep (`asleep`) | until we send something, whatever it is | the same | nothing grows, `ours_ms` is large and `beacon_ms` small |
+| no beacons for 1 or 3 s | no gap | no gap | nothing, only `beacon_ms` during it |
+| no beacons for 7 s | no gap. Before packets counted, too: 3.8 s, as we left after 5 s and joined again | no gap, before 4 to 10 s | `beacon_ms` |
+| nothing at all for more than 5 s | until about 3 s after it: we leave and join again. New connections fail, too | longer, the PC repeats later and later | nothing afterwards. Only the log of the chip has "the network is gone", with the times of the last beacon and packet |
+
+`no_send` counts each new try of a frame for which the queue has no room, not frames. The times of TCP are those of lwIP on the PC's side.
+
+### The board
+
+`tests/virtual/build.py` makes `build/virtual/board`, with `CYW_NET_BARE`, `CYW_NET_TIGHT` and `tests/net` as its program. `-DCYW_NET_HTTP=1` adds
+HTTP, `--tls` makes one with TLS and `tests/tls`, for `air.py --board`. Needs clang on a Mac.
+
+- **Real code:** of the chip `wmac.c`, `cyw_rx.c` and `cyw_ccmp.c` of `firmware/radio` and everything from `firmware/wifi` up (joining, keys,
+  encryption, TCP/IP, sockets, TLS), of the Pico everything from `pico/bus/cyw_host.c` up. In place of the rest are `chip/main.c` (start, main
+  loop, the functions of the ROM), `chip/radio.c` (tuning), `mac.c` (the hardware of the MAC), `bus.c` (bus, registers, mailbox) and
+  `pico/sdk.c` (pico-sdk).
+- **The MAC** (`mac.c`) has its registers, shared memory, sample memory, the DMA for received frames, AES, and one channel. A frame takes its time
+  there, and the signal, the bytes, `ON_AIR` and the acknowledgement come as long before or after its end as on a board, as far as that was measured. So
+  `wmac.c` can be too late here, or not see an acknowledgement: with its version of 8e2c140 `lengths` of `tests/net.py` fails for every fifth
+  length, as on a board, and for one more. A frame that begins with a wiped key, with a wrong length, or while the way to the DMA is open ends the board.
+- **Time** is that of what the code does: 20 ns for each access to memory and each block of code, 150 ns more for a register of the MAC. Chip and Pico have a clock each,
+  and the clock of the PC only holds them back. They stand still while the air decides if a frame was heard.
+- **Both halves run in turns** in one thread. The compiler puts a call before every access to memory and into every block of code, and after a
+  random number of them the other half goes on, or an interrupt comes. So the Pico can see the memory of the chip between any two accesses. A
+  transfer on the bus is single words of 32 bits, as on the real one, and the chip goes on between them. `--seed` changes the order.
+- **Every failure can be repeated:** `air.py --record FOLDER` keeps what the boards got from outside, and
+  `build/virtual/board 0 0 SOME_FOLDER --replay FOLDER/board0` does exactly the same again, without a network, as often as you like and under
+  `lldb`. It ends with an error if the board sends anything else than before, so it needs the same build. The same seed alone does not give the
+  same run, as the PC is never equally fast.
+- **Mistakes end the board** with a list of functions: undefined behaviour in C, a transaction that the real bus would not take, an address outside
+  the chip's memory. A hang ends in a restart by the watchdog, as on a board.
+
+**64 bits:** the chip's code keeps pointers in variables of its own only, so they may be larger. Where the Pico reads an address from the chip's
+memory, or gives one, it has 32 bits and is the place in the chip's memory: `CYW_WIFI_ADDRESS()` makes it, and here it is the distance from the
+start of the program's variables. What both sides share has types of fixed size. `long` has 64 bits here, so `printf()` of the Pico's half reads
+`%lu` as `%u`.
+
+It shows mistakes in the logic, in the protocols, and in what chip and Pico do at the same time. It does not show:
+
+- **The radio:** signals, tuning, `cyw_radio.c`, and everything about the MAC that `mac.c` does not know or only assumes, such as what happens to a
+  frame that begins before the last one was dropped. It has no RTS, no aggregates, no other devices on the channel.
+- **Exact time:** whether something takes 8 or 12 us in reality must be measured on a board. Code of BearSSL and of the ROM takes no time at all.
+  Nor power, nor sleep.
+- **ARM with 32 bits:** the compiler for the chip, accesses that are not aligned, the order in which a write on the bus becomes visible, memory
+  that is too small, and the depth of the stack. The stack and heap numbers of `memory` are made up.
+- **Starting the chip:** the program is not loaded over the bus. The PIO program and DMA are not there, and a transfer is over when it has begun.
+- **The vendor firmware**, and the builds with lwIP.
+
+### The network
+
+What it cannot show:
+
+- **The TCP of the PC is lwIP's**, not that of a Mac: no timestamps, no window scaling, and it repeats data without SACK. The sizes of segments that a
+  program makes with many small `send()` calls may change, as they pass two sockets.
+- **Windows:** a Mac keeps up to about 400 KB on a connection with 127.0.0.1, whatever `SO_RCVBUF` says. So a reader that stops stops the board later.
+  Only a Python server that sets `SO_RCVBUF` after `bind()` gets a small window, of about 64 KB and that size.
+- **RST** comes through in both directions, but data that waits for the other side is lost with it. What matters is when: a program of the PC sees a
+  connection as soon as the board asks for it, before the handshake is over.
+- **Time:** the PC is not real time. Speeds and the time on air say nothing about a board.
+- Datagrams of more than 1472 bytes from the PC, pieces of IP packets, and datagrams of the PC to everybody.

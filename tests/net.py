@@ -45,6 +45,8 @@ Reply = collections.namedtuple("Reply", "ok us words")
 class Device:
     """Runs the commands of tests/net/ops.h. Remembers the sockets a case opened, to close them after it"""
 
+    udp_trouble = 0  # percent of the datagrams in each direction that the network loses or doubles on purpose
+
     def __init__(d):
         d.fds, d.peers, d.command, d.buffer = set(), [], None, b""
 
@@ -169,6 +171,38 @@ class Device:
         s = d.peer(socket.SOCK_DGRAM)
         s.bind((d.pc, 0))
         return s
+
+    def echo(d, fd, count, silent_ms, limit):
+        """Starts udp_echo for so many datagrams, or until none comes. With trouble only the last ends it: some come twice, and
+        several in a row may not come at all"""
+        if d.udp_trouble:
+            count, silent_ms = 10 * count, 5000
+        d.start("udp_echo %d %d %d" % (fd, count, silent_ms), limit)
+
+    def may_miss(d, count, usual):
+        """Of so many round trips. With trouble: what is likely, and three standard deviations"""
+        p = 1 - (1 - d.udp_trouble / 100) ** 2
+        return usual + count * p + 3 * (count * p * (1 - p)) ** 0.5
+
+    def echoed(d, came=None):
+        """A datagram socket of the device, and a peer that sends everything back until the case is over. came: gets them too"""
+        s, fd = d.udp_peer(), d.open("udp")
+        d.do("connect %d %s %d" % (fd, *s.getsockname()))
+
+        def echo():
+            s.settimeout(0.2)  # closing it does not end a recvfrom()
+            while True:
+                try:
+                    data, address = s.recvfrom(2000)
+                    if came is not None:
+                        came.append(data)
+                    s.sendto(data, address)
+                except TimeoutError:
+                    pass
+                except OSError:  # closed
+                    return
+        go(echo)
+        return fd
 
     def taken(d, server):
         s, _ = server.accept()
@@ -482,17 +516,6 @@ def latency(d):
         while r := s.recv(65536):
             s.sendall(r)
 
-    def echo_udp(s):  # until the device is ready, as some may not come
-        came = 0
-        s.settimeout(0.1)
-        while not ready.is_set():
-            try:
-                data, address = s.recvfrom(2000)
-            except TimeoutError:
-                continue
-            came += 1
-            s.sendto(data, address)
-        return came
     for size in (1, 64, 1460):
         fd, s = d.incoming()
         s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -520,18 +543,32 @@ def latency(d):
         d.close(fd)
         done.result()
         ok("TCP %d bytes, from the device, us" % size, True, *r.words)
-    udp, fd = d.udp_peer(), d.open("udp")
-    d.do("connect %d %s %d" % (fd, *udp.getsockname()))
-    ready = threading.Event()
-    done = go(echo_udp, udp)
-    try:
-        v = d.values("udp_ping %d 50 64 2000" % fd, 110)
-    finally:
-        ready.set()
-    ok("UDP 64 bytes, from the device, us", v["lost"] == "0", *("%s=%s" % x for x in v.items()),
-       "%d of 50 came to the PC" % done.result())
-    if v["lost"] != "0":
+    came = []
+    v = d.values("udp_ping %d 50 64 2000" % d.echoed(came), 110)
+    lost = int(v["lost"]) > d.may_miss(50, 0)
+    ok("UDP 64 bytes, from the device, us", not lost, *("%s=%s" % x for x in v.items()),
+       "%d of 50 came to the PC" % len(came))
+    if lost:
         d.show_radio()
+
+
+@case
+def lengths(d):
+    """Our own radio: how often a frame goes on air must not depend on its length. At 24 Mb/s it grows by 4 us with each 12
+    bytes, so ten in a row meet our looks at the radio, one in 10 us, in every way"""
+    if not d.call("radio").ok:
+        return note("only with our own radio")
+
+    def sent():
+        return int(d.values("radio")["sent"])
+    fd, rounds, tries = d.echoed(), 20, collections.defaultdict(list)
+    for _ in range(3):
+        for symbols in [*range(8, 18), *range(115, 125)]:
+            before = sent()
+            d.do("udp_ping %d %d %d 1000" % (fd, rounds, 12 * symbols - 89), 60)  # the headers and the proof have 76 bytes
+            tries[symbols].append((sent() - before) / rounds)
+    for symbols, t in tries.items():
+        ok("%d symbols" % symbols, min(t) < 2.5, "on air per frame:", *t)
 
 
 @case
@@ -776,8 +813,8 @@ class Echo:
 
     def __init__(e, s, address, limit):
         e.s, e.address, e.limit = s, address, limit
-        e.good = e.wrong = e.late = 0
-        e.missing = []
+        e.good = e.wrong = e.late = e.again = 0
+        e.missing, e.answers = [], set()
 
     def ask(e, data):
         e.s.sendto(data, e.address)
@@ -790,31 +827,33 @@ class Echo:
                 break
             if address == e.address and reply == data:
                 e.good += 1
+                e.answers.add(reply)
                 return
             if address == e.address and reply in e.missing:
                 e.missing.remove(reply)
                 e.late += 1
+            elif address == e.address and reply in e.answers:
+                e.again += 1
             else:
                 e.wrong += 1
         e.missing.append(data)
 
     def result(e):
-        return "%d good, %d wrong, %d late, %d lost" % (e.good, e.wrong, e.late, len(e.missing))
+        return "%d good, %d wrong, %d late, %d twice, %d lost" % (e.good, e.wrong, e.late, e.again, len(e.missing))
 
 
 @case
 def udp_echo(d):
     """Datagrams of each size there and back"""
     fd, port = d.bound("udp")
-    s = d.udp_peer()
     rounds = 50
     for size in (0, 1, 2, 100, 1471, 1472):
-        d.start("udp_echo %d %d 1500" % (fd, rounds), 90)
-        e = Echo(s, (d.ip, port), 1)
+        d.echo(fd, rounds, 1500, 90)
+        e = Echo(d.udp_peer(), (d.ip, port), 1)  # its own, for what comes after the last round
         for i in range(rounds):
             e.ask(pattern(i, size))
         d.good()
-        ok("%d bytes" % size, e.good >= rounds - 1 and not e.wrong, e.result())
+        ok("%d bytes" % size, rounds - e.good <= d.may_miss(rounds, 1) and not e.wrong, e.result())
 
 
 @case
@@ -824,21 +863,21 @@ def udp_ring(d):
     s = d.udp_peer()
     s.settimeout(0.5)
     rounds, good, silent = 1600, 0, 0  # 12 bytes each in the rings of 4096 and 8192 bytes
-    d.start("udp_echo %d %d 3000" % (fd, rounds), 60)
+    d.echo(fd, rounds, 3000, 60)
     for first in range(0, rounds, 4):
         want = {pattern(i, 4) for i in range(first, first + 4)}
         for data in want:
             s.sendto(data, (d.ip, port))
         with contextlib.suppress(TimeoutError):
             while want:
-                want.remove(s.recv(2000))
+                want.discard(s.recv(2000))
         good += 4 - len(want)
         silent = silent + 1 if len(want) == 4 else 0  # a pause of the radio ends by itself, a stuck ring does not
         if silent == 4:
             break
     d.good()
     ok("the ring goes on", silent < 4)
-    ok("returned and right", good >= rounds * 0.98, good, "of", rounds)
+    ok("returned and right", rounds - good <= d.may_miss(rounds, rounds * 0.02), good, "of", rounds)
 
 
 @case
@@ -855,13 +894,13 @@ def udp_sizes(d):
     udp, port = d.bound("udp")
     ok("the same place", udp == fd, udp)
     sizes, e = range(1473), Echo(d.udp_peer(), (d.ip, port), 0.5)
-    d.start("udp_echo %d %d 3000" % (udp, len(sizes)), 90)
+    d.echo(udp, len(sizes), 3000, 90)
     for size in sizes:
         e.ask(pattern(size, size))
         if size > 50 and not e.good:
             break
     d.good()
-    ok("0 to 1472 bytes", e.good >= len(sizes) * 0.98 and not e.wrong, e.result())
+    ok("0 to 1472 bytes", len(sizes) - e.good <= d.may_miss(len(sizes), len(sizes) * 0.02) and not e.wrong, e.result())
 
 
 @case
@@ -1394,6 +1433,18 @@ def dns_silent(d):
 
 
 @case(board=True)
+def leaves(d):
+    """Leaving while frames wait to be sent: with a virtual board one that goes out without a key ends the board"""
+    for i in range(8):
+        fd, _ = d.connect(d.server())
+        d.do("push %d 20000 %d 20000" % (fd, i))  # returns with much still to send
+        d.do("leave")
+        d.join()
+        d.clean()
+    tcp_client(d)
+
+
+@case(board=True)
 def joins(d):
     """Joining fails with the right errno, and works again"""
     d.do("leave")
@@ -1466,6 +1517,8 @@ def main():
     p.add_argument("--list", action="store_true", help="show the cases")
     p.add_argument("--wifi", metavar="FILE", help="in place of ~/.cyw43-test-wifi. With --native only tests the way of it")
     p.add_argument("--name", default="example.com", help="name for the case names, default %(default)s")
+    p.add_argument("--udp-trouble", type=float, default=0, metavar="PERCENT", help="of the datagrams that the network loses or doubles in "
+                   "each direction on purpose, as tests/virtual/air.py can")
     p.add_argument("--soak", type=int, metavar="SECONDS", help="random transfers after the cases; alone if none are given")
     a = p.parse_args()
     if a.list:
@@ -1478,7 +1531,7 @@ def main():
     if unknown := set(wanted) - set(cases):
         p.error("unknown cases: " + " ".join(sorted(unknown)))
     d = Native(a.wifi) if a.native else Board(a.arguments[0], a.wifi or "~/.cyw43-test-wifi")
-    d.name = a.name
+    d.name, d.udp_trouble = a.name, a.udp_trouble
     for name in wanted or (() if a.soak else cases):
         if cases[name].board and d.native:
             print("--", name, "needs the board", flush=True)

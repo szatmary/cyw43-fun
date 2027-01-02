@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Vectors, start, crash handler and the main loop of a chip program.
 #include "cyw_chip.h"
+#include "div64.h"
 
 extern uint32_t _sbss[], _ebss[], _etext[];
 #ifdef CYW_WIFI
@@ -281,7 +282,7 @@ void cyw_timer(uint32_t us, void (*handler)(void)) {
     if (!us)
         return;
     timer_handler = handler;
-    uint32_t cycles = us * (uint64_t)CYW_CYCLES_5US / 5;
+    uint32_t cycles = cyw_div64(us * (uint64_t)CYW_CYCLES_5US, 5, NULL);
     timer_left = timer_parts = 1 + ((cycles - 1) >> 24);  // SysTick has a 24-bit reload
     uint32_t was = cyw_lock();
     SCB_SHPR3 |= 0xffu << 24;           // the last in line
@@ -414,6 +415,26 @@ __attribute__((noreturn)) static void start(void) {
 }
 #endif
 
+#define UNUSED 0x5354414bu
+
+#if !defined CYW_WIFI && !defined CYW_BT
+#define SURE (CYW_RAM_TOP - 4096)  // as in chip.ld
+
+void cyw_stack_mark(void) {
+    uint32_t sp;
+    __asm volatile("mov %0, sp" : "=r"(sp));
+    for (volatile uint32_t *p = (uint32_t *)SURE; (uint32_t)p < sp - 256; p++)
+        *p = UNUSED;
+}
+
+uint32_t cyw_stack_left(void) {
+    const volatile uint32_t *p = (uint32_t *)SURE;
+    while (*p == UNUSED)
+        p++;
+    return (uint32_t)p - SURE;
+}
+#endif
+
 #ifdef CYW_WIFI
 // The loader calls start(). The program has a stack of its own (PSP), the interrupts of the firmware
 // stay on the old one (MSP). It ends when the host changes the state, or after a crash.
@@ -480,7 +501,6 @@ bool cyw_wifi_send_packet(const void *frame, uint32_t bytes) {
     return !e;
 }
 
-#define UNUSED 0x5354414bu
 uint32_t cyw_stack_left(void) {
     const volatile uint32_t *p = (uint32_t *)STACK_BOTTOM + 64;  // not where the watchpoint is
     while (*p == UNUSED)

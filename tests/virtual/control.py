@@ -1,0 +1,49 @@
+"""Commands for a running air of virtual boards:  python tests/virtual/control.py FOLDER command [name=value ...]
+
+    set lost_to=5 lost_from=5 ...   trouble, see Trouble in radio.py
+    status                          what was counted
+    group_keys, pair_keys           new keys for the frames to everybody, or for each board
+    off, on                         the access point goes away without a word, and comes back
+    throw_out reason=2              all boards, with a message
+    asleep                          the access point believes it of all boards, until the next frame from one
+    ping to=192.0.2.10              a board
+    mac to=192.0.2.10               its hardware address, or "no entry"""
+import json, os, socket, sys
+
+
+class Control:
+    """A connection with the air. What it has bound is free again when it closes"""
+
+    def __init__(c, folder):
+        c.s = socket.socket(socket.AF_UNIX)
+        c.s.settimeout(30)
+        c.s.connect(os.path.join(folder, "control"))
+        c.lines = c.s.makefile("rw")
+
+    def ask(c, command, **values):
+        c.lines.write(json.dumps(dict(values, command=command)) + "\n")
+        c.lines.flush()
+        answer = json.loads(c.lines.readline())
+        if "error" in answer:
+            raise ValueError(answer["error"])
+        return answer
+
+    def close(c):
+        c.lines.close()
+        c.s.close()
+
+
+def main():
+    if len(sys.argv) < 3 or any("=" not in a for a in sys.argv[3:]):
+        sys.exit(__doc__)
+    try:
+        answer = Control(sys.argv[1]).ask(sys.argv[2], **dict(a.split("=", 1) for a in sys.argv[3:]))
+    except ValueError as e:
+        sys.exit(str(e))
+    for name, value in answer.items():
+        print("%-40s %s" % (name, value))
+    sys.exit(None in answer.values())
+
+
+if __name__ == "__main__":
+    main()

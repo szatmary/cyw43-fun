@@ -1,0 +1,226 @@
+"""The air between virtual boards and their access point, in the format of air.h, and the trouble on it."""
+import collections, errno, os, random, socket, struct, time
+from dataclasses import dataclass, field, fields
+
+MAGIC, TUNE, FRAME, ANSWER = 0x31524941, 1, 2, 3
+HEADER = struct.Struct("<IBBbBQIHBB6s")  # air_t
+BUFFER, MOST = 1 << 20, 1552
+FAULTS = {"cut": 1, "damaged": 2, "no_dma": 3}  # of air_t
+AGAIN, HIDDEN, TRIES, DBM, MBIT = 8, 0x40, 7, -40, 24
+
+
+@dataclass
+class Trouble:
+    """In percent, if nothing else is said. Each kind and direction has random numbers of its own, so that the same seed
+    makes the same decisions for the same frames, whatever else happens"""
+    seed: int = 1
+    lost_to: float = 0      # tries to a board that it does not hear
+    lost_from: float = 0    # tries of a board that nobody hears
+    unheard_to: float = 0   # a board acknowledged, and it was not heard: the frame comes twice
+    unheard_from: float = 0  # the same for the frames of a board
+    behind: float = 0       # the first try is not heard, and the next frame goes out before the second: then its packet number is old
+    no_beacon: float = 0    # beacons that the access point does not send
+    cut: float = 0          # tries to a board whose signal ends in the middle
+    damaged: float = 0      # tries to a board with a wrong bit
+    no_dma: float = 0       # long or encrypted frames that a board acknowledges, and the DMA does not bring them into its RAM
+    no_message_4: float = 0  # the last messages about keys of a station that do not get to the access point, though acknowledged
+    forged: float = 0       # before a frame comes a copy of it with a wrong tag
+    drop: float = 0         # packets between the access point and the network, which nobody sends again
+    double: float = 0       # packets there that come twice
+    swap: float = 0         # packets there that the next one overtakes
+    delay_ms: float = 0     # each packet there
+    jitter_ms: float = 0    # at most so much more, by chance. Keeps the order
+    late_ms: float = 0      # the access point answers so much later: requests to join, keys
+    random: dict = field(default_factory=dict, repr=False)
+
+    def draw(t, kind, who=b""):
+        if (kind, who) not in t.random:
+            t.random[kind, who] = random.Random("%d %s %s" % (t.seed, kind, who.hex()))
+        return t.random[kind, who].random()
+
+    def hits(t, kind, who=b""):
+        percent = getattr(t, kind)
+        return percent > 0 and t.draw(kind, who) * 100 < percent
+
+    def set(t, name, value):
+        kinds = {f.name: f.type for f in fields(t) if f.name != "random"}
+        if name not in kinds:
+            raise ValueError("no such trouble: %s. There are %s" % (name, ", ".join(kinds)))
+        value = kinds[name](value)
+        if value < 0 and name != "seed":
+            raise ValueError("%s is below 0" % name)
+        setattr(t, name, value)
+        if name == "seed":
+            t.random.clear()
+
+
+class Board:
+    def __init__(b, path):
+        b.path, b.address, b.channel = path, bytes(6), 0
+        b.messages = collections.deque()  # for its socket
+        b.retune()
+
+    def retune(b):
+        b.frames = collections.deque()  # for it alone
+        b.waits = None                  # number of the frame that has no answer yet
+        b.unheard = False               # its answer will not be heard
+        b.behind = None                 # the frame that the next one overtakes
+
+
+class Waiting:
+    """A frame for one board"""
+
+    def __init__(f, make):
+        f.make, f.tries, f.frame, f.forged = make, 0, None, False
+
+    def prepare(f, forged):
+        """False = there is no such frame any more"""
+        if f.frame is None:
+            f.frame = f.make()
+            f.forged = forged and bool(f.frame) and bool(f.frame[1] & HIDDEN)
+        return f.frame
+
+
+class Air:
+    """Gives the frames of boards to the access point, which sets `access_point`"""
+
+    def __init__(a, loop, path, trouble, log):
+        a.loop, a.path, a.trouble, a.log = loop, path, trouble, log
+        a.boards, a.number, a.access_point = {}, 0, None
+        a.count = collections.Counter()
+        a.s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        for option in socket.SO_RCVBUF, socket.SO_SNDBUF:
+            a.s.setsockopt(socket.SOL_SOCKET, option, BUFFER)
+        a.s.setblocking(False)
+        a.s.bind(path)
+        loop.add_reader(a.s, a.receive)
+
+    def close(a):
+        a.loop.remove_reader(a.s)
+        a.s.close()
+        os.unlink(a.path)
+
+    # ---- messages
+
+    def put(a, b, kind, data=b"", number=0, acknowledged=0, fault=0):
+        us = time.clock_gettime_ns(time.CLOCK_MONOTONIC) // 1000
+        b.messages.append(HEADER.pack(MAGIC, kind, b.channel, DBM, MBIT, us, number, len(data), acknowledged, fault,
+                                      a.access_point.address) + data)
+        if len(b.messages) == 1:
+            a.flush(b)
+
+    def flush(a, b):
+        while b.messages:
+            try:
+                a.s.sendto(b.messages[0], b.path)
+            except BlockingIOError:
+                a.loop.call_later(0.001, a.flush, b)
+                return
+            except (ConnectionRefusedError, FileNotFoundError):
+                a.log("board %s has gone" % b.address.hex(":"))
+                b.messages.clear()
+                a.boards.pop(b.path, None)
+                return
+            except OSError as e:
+                if e.errno != errno.ENOBUFS:  # the socket of the board is full
+                    raise
+                a.loop.call_later(0.001, a.flush, b)
+                return
+            b.messages.popleft()
+
+    def receive(a):
+        for _ in range(64):  # then something else gets its turn
+            try:
+                message, path = a.s.recvfrom(4096)
+            except BlockingIOError:
+                return
+            magic, kind, channel, _, _, _, number, size, acknowledged, _, address = HEADER.unpack_from(message)
+            data = message[HEADER.size:]
+            if magic != MAGIC or size != len(data):
+                raise ValueError("a message that is not as in air.h, from %s" % path)
+            if kind == TUNE:
+                a.tuned(path, address, channel)
+            elif b := a.boards.get(path):
+                if kind == FRAME:
+                    a.heard(b, number, data)
+                elif kind == ANSWER and number == b.waits:
+                    a.answered(b, acknowledged and not b.unheard)
+
+    def tuned(a, path, address, channel):
+        if not channel:
+            a.boards.pop(path, None)
+            return
+        b = a.boards.setdefault(path, Board(path))
+        b.address, b.channel = address, channel
+        b.retune()
+
+    # ---- frames
+
+    def heard(a, b, number, frame):
+        to = frame[4:10]
+        group = to[0] & 1
+        ours = a.access_point.on and b.channel == a.access_point.channel and (group or to == a.access_point.address)
+        a.count["from boards"] += 1
+        a.count["from boards again"] += bool(frame[1] & AGAIN)
+        taken = ours and not a.trouble.hits("lost_from", b.address)
+        if not group:
+            a.put(b, ANSWER, number=number, acknowledged=taken and not a.trouble.hits("unheard_from", b.address))
+        if taken:
+            a.access_point.receive(frame)
+
+    def send(a, to, make):
+        """make() gives the frame when its turn comes"""
+        for b in a.boards.values():
+            if b.address == to and b.channel == a.access_point.channel:
+                b.frames.append(Waiting(make))
+                a.next(b)
+                return
+        a.count["for nobody"] += 1
+
+    def send_all(a, frame):
+        for b in list(a.boards.values()):
+            if b.channel == a.access_point.channel and not a.trouble.hits("lost_to", b.address):
+                a.number += 1
+                a.put(b, FRAME, frame, a.number)
+
+    def next(a, b):
+        while b.waits is None and b.frames:
+            f = b.frames[0]
+            if not f.tries and not b.behind and a.trouble.hits("behind", b.address) and f.prepare(False):
+                f.tries = 1
+                b.behind = b.frames.popleft()
+                a.count["behind"] += 1
+                a.loop.call_later(0.05, a.catch_up, b, f)  # if there is no next one
+                continue
+            if b.behind and b.behind is not f:
+                b.frames.insert(1, b.behind)
+                b.behind = None
+            if f.tries == TRIES or not f.tries and not f.prepare(a.trouble.hits("forged", b.address)):
+                a.count["given up"] += f.tries == TRIES
+                b.frames.popleft()
+                continue
+            if f.forged:  # somebody else sends it, once
+                f.forged, frame = False, f.frame[:-1] + bytes([f.frame[-1] ^ 1])
+                a.count["forged"] += 1
+            else:
+                frame = f.frame if not f.tries else f.frame[:1] + bytes([f.frame[1] | AGAIN]) + f.frame[2:]
+                f.tries += 1
+                a.count["to boards"] += 1
+                a.count["to boards again"] += f.tries > 1
+                if a.trouble.hits("lost_to", b.address):
+                    continue
+            a.number += 1
+            b.waits, b.unheard = a.number, not f.tries or a.trouble.hits("unheard_to", b.address)
+            a.put(b, FRAME, frame, a.number, fault=next((n for kind, n in FAULTS.items() if a.trouble.hits(kind, b.address)), 0))
+
+    def catch_up(a, b, f):
+        if b.behind is f:
+            b.behind = None
+            b.frames.appendleft(f)
+            a.next(b)
+
+    def answered(a, b, acknowledged):
+        b.waits = None
+        if acknowledged:
+            b.frames.popleft()
+        a.next(b)

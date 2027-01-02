@@ -24,19 +24,19 @@ static inline void hmac(const uint8_t *key, uint32_t n, const uint8_t *p, uint32
     for (int outer = 0; outer < 2; outer++) {
         for (uint32_t i = 0; i < sizeof pad; i++)
             pad[i] = (i < n ? key[i] : 0) ^ (outer ? 0x5c : 0x36);
-        CYW_ROM(ROM_SHA1_INIT, (uint32_t)context);
-        CYW_ROM(ROM_SHA1_UPDATE, (uint32_t)context, (uint32_t)pad, sizeof pad);
-        CYW_ROM(ROM_SHA1_UPDATE, (uint32_t)context, outer ? (uint32_t)digest : (uint32_t)p, outer ? sizeof digest : bytes);
-        CYW_ROM(ROM_SHA1_FINAL, (uint32_t)context, (uint32_t)digest);
+        CYW_ROM(ROM_SHA1_INIT, (uintptr_t)context);
+        CYW_ROM(ROM_SHA1_UPDATE, (uintptr_t)context, pad, sizeof pad);
+        CYW_ROM(ROM_SHA1_UPDATE, (uintptr_t)context, outer ? (const uint8_t *)digest : p, outer ? sizeof digest : bytes);
+        CYW_ROM(ROM_SHA1_FINAL, (uintptr_t)context, digest);
     }
     memcpy(out, digest, sizeof digest);
 }
 
 static inline void back_begin(back_t *b, const uint8_t key[16]) {
-    b->rounds = CYW_ROM(ROM_AES_KEY_DECRYPT, (uint32_t)b->schedule, (uint32_t)key, 128);
+    b->rounds = CYW_ROM(ROM_AES_KEY_DECRYPT, (uintptr_t)b->schedule, key, 128);
 }
 
 static inline void back(back_t *b, uint8_t block[16]) {
-    CYW_ROM(ROM_AES_DECRYPT, (uint32_t)b->schedule, b->rounds, (uint32_t)block, (uint32_t)block);
+    CYW_ROM(ROM_AES_DECRYPT, (uintptr_t)b->schedule, b->rounds, block, block);
 }
 #endif

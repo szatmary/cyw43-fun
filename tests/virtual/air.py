@@ -1,0 +1,256 @@
+"""Access point and network for virtual boards, which are programs of this PC:
+
+    python tests/virtual/air.py [options] -- tests/net.py PORT tcp_client     one board, and a test with it
+    python tests/virtual/air.py --boards 2                                    boards to play with, until Ctrl-C
+
+PORT in the command is the serial port of the first board, PORT2 that of the second. The sockets of a Python program are in the
+network of the boards (sockets.py), and its home folder has the made-up name and password of this network. Nothing reaches a real
+network. Needs PICO_SDK_PATH, and the Python packages cryptography and, for the tests, pyserial. control.py gives commands while it runs."""
+import argparse, asyncio, errno, json, os, pathlib, random, resource, shutil, signal, socket, struct, sys, tempfile, time
+from access_point import AccessPoint
+from network import LOOPBACK, Network, build
+from radio import Air, Trouble
+
+HERE = pathlib.Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+NAME, PASSWORD = "virtual air", "made-up password"
+
+
+class World:
+    """Air, access point and network in one event loop, with a folder for their sockets: air, control"""
+
+    def __init__(w, loop, folder, trouble, log, **options):
+        w.loop, w.folder, w.trouble, w.log = loop, folder, trouble, log
+        numbers = random.Random("%d keys" % trouble.seed)
+        w.air = Air(loop, os.path.join(folder, "air"), trouble, log)
+        w.network = Network(loop, trouble, lambda packet: w.point.send_packet(packet), numbers, log, options.pop("lease_s", 86400),
+                            options.pop("capture", None))
+        w.point = AccessPoint(loop, w.air, numbers, NAME.encode(), PASSWORD.encode(), w.network.receive, log, **options)
+        w.tasks = set()
+
+    async def start(w, library):
+        w.network.gateway.start(library)
+        w.control = await asyncio.start_unix_server(w.commands, os.path.join(w.folder, "control"))
+        w.proxy = socket.create_server((LOOPBACK, 0), backlog=128)
+        w.proxy.setblocking(False)
+        w.keep(w.proxy_accepts())
+        w.point.switch_on()
+
+    def keep(w, work):
+        task = w.loop.create_task(work)
+        w.tasks.add(task)
+        task.add_done_callback(w.done)
+
+    def done(w, task):
+        w.tasks.discard(task)
+        if not task.cancelled() and (e := task.exception()):
+            raise e
+
+    def close(w):
+        if w.point.on:
+            w.point.switch_off()
+        w.network.gateway.close()
+        w.air.close()
+        w.control.close()
+        for task in w.tasks:
+            task.cancel()
+        w.proxy.close()
+
+    # ---- SOCKS 5 (RFC 1928), for curl too
+
+    async def proxy_accepts(w):
+        while True:
+            s, _ = await w.loop.sock_accept(w.proxy)
+            w.keep(w.proxy_serves(s))
+
+    async def proxy_serves(w, s):
+        async def read(n):
+            data = b""
+            while len(data) < n:
+                part = await w.loop.sock_recv(s, n - len(data))
+                if not part:
+                    raise ConnectionResetError
+                data += part
+            return data
+        try:
+            await read((await read(2))[1])
+            await w.loop.sock_sendall(s, b"\5\0")
+            _, what, _, kind = await read(4)
+            host = socket.inet_ntoa(await read(4)) if kind == 1 else (await read((await read(1))[0])).decode() if kind == 3 else ""
+            port, = struct.unpack(">H", await read(2))
+            try:
+                socket.inet_aton(host)
+            except OSError:
+                what = 0
+            e = await w.network.gateway.connect(s, (host, port)) if what == 1 else errno.EOPNOTSUPP
+            answer = {0: 0, errno.ECONNREFUSED: 5, errno.EHOSTUNREACH: 4, errno.EOPNOTSUPP: 7}.get(e, 1)
+            await w.loop.sock_sendall(s, bytes([5, answer, 0, 1]) + bytes(6))
+        except OSError:
+            s.close()
+            return
+        if e:
+            s.close()
+        else:
+            w.network.gateway.go(s)
+
+    # ---- commands
+
+    async def commands(w, reader, writer):
+        bound = []
+        while line := await reader.readline():
+            values = json.loads(line)
+            try:
+                answer = w.command(bound, **values)
+                if asyncio.iscoroutine(answer):
+                    answer = await answer
+            except (ValueError, TypeError) as e:
+                answer = {"error": str(e)}
+            writer.write(json.dumps(answer or {}).encode() + b"\n")
+            await writer.drain()
+        for kind, port in bound:
+            w.network.gateway.unbind(kind, port)
+        writer.close()
+
+    def command(w, bound, command, **v):
+        g, p = w.network.gateway, w.point
+        if command == "set":
+            for name, value in v.items():
+                w.trouble.set(name, value)
+        elif command == "status":
+            return dict(w.air.count | p.count | w.network.count, stations=sum(s.up for s in p.stations.values()))
+        elif command == "group_keys":
+            p.change_group_key()
+        elif command == "pair_keys":
+            p.new_pair_keys()
+        elif command == "off" and p.on:
+            p.switch_off()
+        elif command == "on" and not p.on:
+            p.switch_on()
+        elif command == "throw_out":
+            for s in list(p.stations.values()):
+                p.throw_out(s, int(v.get("reason", 2)))
+        elif command == "asleep":
+            for s in p.stations.values():
+                p.sleeps(s, True)
+        elif command == "ping":
+            return w.ping(**v)
+        elif command == "mac":
+            return {"mac": mac.hex(":") if (mac := w.network.macs.get(v["to"])) else "no entry"}
+        elif command == "proxy":
+            return {"port": w.proxy.getsockname()[1]}
+        elif command == "who":
+            return {"board": g.sources.get((v["kind"], v["port"]))}
+        elif command == "window":
+            g.window(v["port"], v["bytes"])
+        elif command == "read":
+            g.was_read(tuple(v["board"]), v["bytes"])
+        elif command == "port":
+            return {"real": g.datagram_flow(v["ip"], v["port"], v["pc_port"]).real_port}
+        elif command == "bind":
+            free = g.bind(v["kind"], v["port"], v["real"])
+            if free:
+                bound.append((v["kind"], v["port"]))
+            return {"free": free}
+        else:
+            raise ValueError("not possible now: " + command)
+
+    async def ping(w, to, size=56, limit_s=1):
+        seconds = await w.network.ping(to, int(size), float(limit_s))
+        return {"ms": None if seconds is None else round(seconds * 1000, 3)}
+
+
+def open_folder(folder):
+    """With what programs look for in their home: see tests/net.py"""
+    pathlib.Path(folder, ".cyw43-test-wifi").write_text("%s\n%s\n" % (NAME, PASSWORD))
+
+
+def environment(folder, proxy):
+    """Of a program in the network of the boards"""
+    return dict(os.environ, CYW_AIR=folder, HOME=folder, ALL_PROXY="socks5h://%s:%d" % (LOOPBACK, proxy), NO_PROXY=LOOPBACK + ",localhost",
+                PATH="%s:%s" % (HERE / "bin", os.environ["PATH"]))
+
+
+async def run(a, folder):
+    loop = asyncio.get_running_loop()
+    began = time.monotonic()
+
+    def log(text):
+        if a.verbose:
+            print("air %8.3f  %s" % (time.monotonic() - began, text), file=sys.stderr, flush=True)
+    failed = loop.create_future()
+
+    def wrong(loop, context):  # nothing may go on after a mistake here
+        loop.default_exception_handler(context)
+        if not failed.done():
+            failed.set_result(1)
+    loop.set_exception_handler(wrong)
+    trouble = Trouble()
+    trouble.set("seed", a.seed)
+    for one in a.trouble:
+        trouble.set(*one.split("=", 1))
+    w = World(loop, folder, trouble, log, channel=a.channel, mixed=a.mixed, lease_s=a.lease, capture=a.capture)
+    await w.start(build(folder))
+    processes, ports = [], []
+    try:
+        for n in range(a.boards):
+            state = os.path.join(folder, "board%d" % n)
+            os.mkdir(state)
+            tape = ["--record", os.path.join(a.record, "board%d" % n)] if a.record else []
+            b = await asyncio.create_subprocess_exec(a.board, w.air.path, str(n), state, "--seed", str(a.seed), *tape,
+                                                     stdout=asyncio.subprocess.PIPE,
+                                                     stderr=None if a.verbose else asyncio.subprocess.DEVNULL)
+            processes.append(b)
+            ports.append((await asyncio.wait_for(b.stdout.readline(), 20)).decode().strip())
+        if a.command:
+            names = {"PORT" + (str(n + 1) if n else ""): port for n, port in enumerate(ports)}
+            command = [names.get(c, c) for c in a.command]
+            if command[0].endswith(".py"):
+                command = [sys.executable, str(HERE / "sockets.py"), *command]
+            p = await asyncio.create_subprocess_exec(*command, env=environment(folder, w.proxy.getsockname()[1]))
+            processes.append(p)
+            over = loop.create_task(p.wait())
+        else:
+            print("folder for control.py: %s\nboards: %s" % (folder, " ".join(ports)), flush=True)
+            over = loop.create_future()
+            loop.add_signal_handler(signal.SIGINT, over.set_result, 0)
+        await asyncio.wait([over, failed], return_when=asyncio.FIRST_COMPLETED)
+        return failed.result() if failed.done() else over.result()
+    finally:
+        for p in processes:
+            if p.returncode is None:
+                p.terminate()
+                await p.wait()
+        if a.status:
+            for name, value in sorted(w.command([], "status").items()):
+                print("air  %-40s %s" % (name, value))
+        w.close()
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("command", nargs="*", help="after --, a program and its arguments. Without: until Ctrl-C")
+    p.add_argument("--boards", type=int, default=1)
+    p.add_argument("--board", default=str(ROOT / "build/virtual/board"), metavar="PROGRAM", help="made by tests/virtual/build.py")
+    p.add_argument("--channel", type=int, default=6)
+    p.add_argument("--mixed", action="store_true", help="WPA and WPA2, with TKIP for the frames to everybody")
+    p.add_argument("--lease", type=int, default=86400, metavar="SECONDS", help="of DHCP")
+    p.add_argument("--seed", type=int, default=1, help="of keys, trouble and the order in the boards")
+    p.add_argument("--capture", metavar="FILE", help="the packets of the network, for tcpdump -r and Wireshark")
+    p.add_argument("--record", metavar="FOLDER", help="what the boards get, for board --replay FOLDER/board0")
+    p.add_argument("--trouble", action="append", default=[], metavar="NAME=VALUE", help="see Trouble in radio.py, like lost_to=5")
+    p.add_argument("--status", action="store_true", help="at the end: what was counted")
+    p.add_argument("--verbose", action="store_true", help="what air and boards say")
+    a = p.parse_args()
+    _, most = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (min(8192, most), most))
+    folder = tempfile.mkdtemp(prefix="air")
+    try:
+        open_folder(folder)
+        code = asyncio.run(run(a, folder))
+    finally:
+        shutil.rmtree(folder)
+    sys.exit(code)
+
+
+if __name__ == "__main__":
+    main()

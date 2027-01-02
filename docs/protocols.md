@@ -187,7 +187,7 @@ with the ring of 4096, did not help enough to be an option.
 ## TLS
 
 `firmware/lwip/tls.c` sits between TCP and everything above it. `net.c` calls `net_writable()`, `net_write()` and
-`net_flush()` the same with and without it, and the Pico only gets plain text. The API is in `tls/cyw_tls.h`.
+`net_flush()` the same with and without it, and the Pico only gets plain text. The API is in `pico/tls/cyw_tls.h`.
 
 - **Sending.** Without TLS, bytes go from the send ring to TCP without a copy. A record of up to 1 KB is encrypted in a
   buffer of the connection and copied by lwIP. The layer remembers where each record ends, and reports its plain bytes as
@@ -197,7 +197,7 @@ with the ring of 4096, did not help enough to be an option.
   goes on, without headers, nonces and tags and without gaps, and each packet is free when its bytes are used.
 - **Text that may be forged** goes through the receive ring at once, up to `rx_ahead`. `rx_in` follows when the tag was
   right. The application never gets more than that: every read and `POLLIN` go by `rx_in`. So that a long record does
-  not fill the ring, the Pico collects its text in a holding buffer (`tls/tls.c`) in every call that looks at the socket.
+  not fill the ring, the Pico collects its text in a holding buffer (`pico/tls/tls.c`) in every call that looks at the socket.
   Genuine text makes room as soon as it is read, and short records do not go through this buffer at all. If the tag is
   wrong, the connection is over with `EBADMSG`, and the application has got nothing of that record.
 - **The holding buffer** has 16 KB less the receive ring, because the last part of a record can wait in the ring. Each
@@ -268,7 +268,7 @@ chip together with Bluetooth, ESPHome or HomeKit; CMake refuses that.
   the board, and broadcasts.
 - The driver of pico-sdk takes events of the access point for its own connection, for example a device that leaves.
   `wifi_vendor.c` keeps them from it.
-- `ap/ap.c` gives the access point a MAC of its own, that of the station with other bits in the first byte. The driver of
+- `addons/ap/ap.c` gives the access point a MAC of its own, that of the station with other bits in the first byte. The driver of
   pico-sdk leaves both the same one. That works until the board joins a network; from then on the chip reports no more
   when a device of the access point falls asleep or wakes up (the register with these reports, 0x18001140, does not
   change any more), and the firmware keeps what it knew last. A device that was asleep gets nothing: its packets wait in
@@ -326,8 +326,8 @@ The firmware of our access point never renews a key, and no command for it was f
 ## HomeKit
 
 - `hk_pair.c` (pairing) and `hk_values.c` (the accessory's values) know no transport. `hk_ip.c` puts them on HTTP with
-  HomeKit's own encryption, with the HTTP engine of `http/`; `hk_ble.c` and `hk_ble_air.c` put them into GATT values and
-  the advertisement. All of it without sockets and clock; `chip/homekit.c` connects it to lwIP, and
+  HomeKit's own encryption, with the HTTP engine of `pico/http`; `hk_ble.c` and `hk_ble_air.c` put them into GATT values and
+  the advertisement. All of it without sockets and clock; `addons/homekit/chip/homekit.c` connects it to lwIP, and
   `addons/bluetooth/chip/homekit.c` to the GATT server.
 - Over Bluetooth, the state number of the advertisement must never go back, also not after a restart. It is
   also the nonce of the broadcasts. The store has a limit, 96 ahead when it is set, and the number starts there after a
@@ -338,7 +338,7 @@ The firmware of our access point never renews a key, and no command for it was f
   of the accessory and the pairings.
 - No calculation runs longer than a few ms at a time: pair-setup needs seconds of big-number arithmetic (SRP with 3072
   bits), done in slices by `hk_work()`, partly before a phone asks. X25519 and Ed25519 are in slices too, see
-  `crypto/crypto_slices.h`. Only the check of a signature, which has no secrets, takes a time that depends on the data.
+  `firmware/crypto/crypto_slices.h`. Only the check of a signature, which has no secrets, takes a time that depends on the data.
 - The pairings are in the Pico's flash, and the chip only uses what is saved there: a change is prepared next to the
   ones in use (`hk_change_t`) and counts when the Pico reports success. So nothing has to be undone after an error.
   After 5 s without an answer it has failed too. The Pico may still save it then, so the chip has the store without
@@ -349,7 +349,7 @@ program in an emulator, `tests/homekit_board.py` and `tests/homekit_ble_board.py
 
 ## Multicast DNS
 
-- `mdns/mdns.c` works on lwIP's UDP and IGMP. lwIP has a responder of its own; with it the program grows by 21.6 KB,
+- `addons/mdns/mdns.c` works on lwIP's UDP and IGMP. lwIP has a responder of its own; with it the program grows by 21.6 KB,
   with this one by 10.6 KB, and lwIP's has no goodbye. This one sends a packet for the host and one for each service.
 - `cyw_resolve()` asks for names with `.local` with lwIP's DNS client. That works without the option.
 - The Wi-Fi firmware only passes on multicast frames whose address the driver has set. Measured with the filter set and

@@ -15,50 +15,82 @@ static void prepare(cipher_t *c, const uint8_t k[16]) {
     mac_aes_key(c, k);
 }
 
-static bool open(cipher_t *c, uint8_t *f, uint32_t n) {
-    return mac_ccm(c, f, n, false);
+static bool open(cipher_t *c, uint8_t *f, uint32_t n) {  // with a wrong proof the frame is as before, for another key
+    uint8_t proof[CCMP_PROOF], *at = f + HEAD + CCMP_HEAD + n;
+    memcpy(proof, at, sizeof proof);
+    if (mac_ccm(c, f, n, false))
+        return true;
+    mac_ccm(c, f, n, true);
+    memcpy(at, proof, sizeof proof);
+    return false;
 }
 
-static void tell_mac(const uint8_t k[16], uint32_t number) {
-    key(k, number);
-}
+enum { BEFORE = CCMP_KEYS, PLACES };  // the key of CCMP_PAIR before this one, while the access point may still use it
 
 static struct {
     cipher_t cipher;
     uint8_t key[TKIP_KEY], bytes;
     uint8_t forged;  // frames with TKIP that somebody has changed
-    uint64_t last;   // number of the last frame
+    uint64_t last, sent;  // number of the last frame, and of ours
+    uint8_t number;       // of this key in the MAC
     bool on;
-} keys[CCMP_KEYS];
-static uint64_t sent;       // number of our last frame
-static uint8_t mac_number;  // of the key the MAC has
+} keys[PLACES];
+static uint8_t number;       // the last one
+static uint32_t used, seals;  // CCMP_PAIR or BEFORE: has opened the last frame for us, and ccmp_seal() takes it
 uint32_t ccmp_wrong, ccmp_old;
 
+static void tell_mac(uint32_t i) {
+    key(i == BEFORE ? KEY_BEFORE : KEY, keys[i].key, keys[i].number);
+}
+
+static void forget_before(void) {
+    wipe(&keys[BEFORE], sizeof keys[BEFORE]);
+    used = CCMP_PAIR;
+    tell_mac(BEFORE);
+}
+
 void ccmp_forget(void) {
-    static const uint8_t none[16];
     wipe(keys, sizeof keys);
-    tell_mac(none, 0);
+    tell_mac(CCMP_PAIR);
+    forget_before();
+}
+
+static bool is_key(uint32_t i, const uint8_t *k, uint32_t bytes) {
+    return keys[i].on && keys[i].bytes == bytes && !memcmp(keys[i].key, k, bytes);
 }
 
 void ccmp_key(uint32_t i, const uint8_t *k, uint32_t bytes, uint64_t last) {
     if (bytes != 16 && (bytes != TKIP_KEY || i == CCMP_PAIR))
         return;
-    if (keys[i].on && keys[i].bytes == bytes && !memcmp(keys[i].key, k, bytes))  // the same once more must not start the numbers again
+    if (is_key(i, k, bytes) || (i == CCMP_PAIR && is_key(BEFORE, k, bytes)))  // the same once more must not start the numbers again
         return;
+    if (i == CCMP_PAIR && keys[i].on && !keys[BEFORE].on) {  // else the access point has not used the last one yet
+        keys[BEFORE] = keys[i];
+        used = BEFORE;
+        tell_mac(BEFORE);
+    }
     if (bytes == 16)
         prepare(&keys[i].cipher, k);
     memcpy(keys[i].key, k, bytes);
-    keys[i].bytes = bytes, keys[i].forged = 0, keys[i].last = last, keys[i].on = true;
+    keys[i].bytes = bytes, keys[i].forged = 0, keys[i].last = last, keys[i].sent = 0, keys[i].on = true;
     if (i == CCMP_PAIR) {
-        sent = 0;
-        mac_number = mac_number % 255 + 1;
-        tell_mac(k, mac_number);
+        keys[i].number = number = number % 255 + 1;
+        tell_mac(i);
     }
+}
+
+bool ccmp_heard(void) {
+    return keys[CCMP_PAIR].last || keys[BEFORE].on;
+}
+
+void ccmp_answer(bool on) {
+    seals = on ? used : CCMP_PAIR;
+    key_to_send(seals == BEFORE ? KEY_BEFORE : KEY);
 }
 
 uint32_t ccmp_seal(uint8_t *f, uint32_t n) {
     uint8_t *h = f + HEAD;
-    sent++;
+    uint64_t sent = ++keys[seals].sent;
     f[1] |= 0x40;
     h[0] = sent, h[1] = sent >> 8, h[2] = 0, h[3] = 0x20;
     for (int i = 0; i < 4; i++)
@@ -67,13 +99,8 @@ uint32_t ccmp_seal(uint8_t *f, uint32_t n) {
     return HEAD + CCMP_HEAD + n + CCMP_PROOF;
 }
 
-int ccmp_open(uint8_t *f, uint32_t bytes, uint32_t opened) {
+static int open_with(uint32_t i, uint8_t *f, uint32_t bytes, bool opened) {
     uint8_t *h = f + HEAD;
-    if (bytes < HEAD + CCMP_HEAD || !(h[3] & 0x20))
-        return -1;
-    if (opened && opened != mac_number)  // it waited while the key was changed
-        return -1;
-    uint32_t i = f[4] & 1 ? CCMP_GROUP + (h[3] >> 6) : CCMP_PAIR;
     bool tkip = keys[i].bytes == TKIP_KEY;
     int n = bytes - HEAD - CCMP_HEAD - (tkip ? TKIP_PROOF : CCMP_PROOF);
     uint64_t number = (tkip ? h[2] | h[0] << 8 : h[0] | h[1] << 8) | (uint64_t)(h[4] | h[5] << 8 | h[6] << 16 | (uint32_t)h[7] << 24) << 16;
@@ -96,4 +123,27 @@ int ccmp_open(uint8_t *f, uint32_t bytes, uint32_t opened) {
     }
     keys[i].last = number;
     return n;
+}
+
+static int open_ours(uint8_t *f, uint32_t bytes, uint32_t opened) {
+    bool both = !opened && keys[BEFORE].on;  // the MAC has not opened it, so it is acknowledged already and will not come again
+    uint32_t wrong = ccmp_wrong;
+    used = opened && opened == keys[BEFORE].number ? BEFORE : CCMP_PAIR;
+    if (opened && opened != keys[used].number)  // it waited while the key was changed
+        return -1;
+    int n = open_with(used, f, bytes, opened);
+    if (n < 0 && both) {
+        used = BEFORE, ccmp_wrong = wrong;
+        n = open_with(used, f, bytes, false);
+    }
+    if (n >= 0 && used == CCMP_PAIR && keys[BEFORE].on)
+        forget_before();
+    return n;
+}
+
+int ccmp_open(uint8_t *f, uint32_t bytes, uint32_t opened) {
+    const uint8_t *h = f + HEAD;
+    if (bytes < HEAD + CCMP_HEAD || !(h[3] & 0x20))
+        return -1;
+    return f[4] & 1 ? open_with(CCMP_GROUP + (h[3] >> 6), f, bytes, opened) : open_ours(f, bytes, opened);
 }

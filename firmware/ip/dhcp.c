@@ -36,14 +36,15 @@ static uint8_t *put(uint8_t *to, uint32_t option, const void *data, uint32_t byt
     return to + bytes;
 }
 
-static void ask(uint32_t type, uint32_t to) {
+// False: it could not be sent now, as there was no room or the address of the server has to be asked for
+static bool ask(uint32_t type, uint32_t to) {
     static const uint8_t wanted[] = {O_MASK, O_ROUTER, O_DNS, O_TIME, O_RENEW, O_REBIND};
-    bool has = dhcp.state == RENEWS;
+    bool has = dhcp.state >= HAS;
     tip_ends_t e = {.ip = has ? dhcp.lease.ip : 0, .to_ip = to, .port = CLIENT, .to_port = SERVER};
     tip_sent_t why;
     dhcp_t *h = (dhcp_t *)tip_datagram_new(&e, sizeof *h + OPTIONS, &why);
     if (!h)
-        return;  // in the next round
+        return false;
     memset(h, 0, sizeof *h + OPTIONS);
     *h = (dhcp_t){.what = 1, .hardware = 1, .mac_bytes = 6, .id = dhcp.id, .ours = e.ip, .cookie = swap32(COOKIE)};
     memcpy(h->mac, tip.nets[0].mac, 6);
@@ -59,6 +60,7 @@ static void ask(uint32_t type, uint32_t to) {
     tip_datagram_go(&e, sizeof *h + OPTIONS, 64);
     dhcp.at = tip.now;
     dhcp.tries++;
+    return true;
 }
 
 static void discover(void) {
@@ -94,17 +96,16 @@ void tip_dhcp_round(void) {
             bool anybody = age >= dhcp.rebind;
             if (dhcp.state == HAS)
                 dhcp.id = net_random();
-            dhcp.state = RENEWS;
-            dhcp.wait = most(((anybody ? dhcp.end : dhcp.rebind) - age) / 2, LEAST_RENEW_MS);
-            ask(REQUEST, anybody ? BROADCAST : dhcp.server);
+            if (ask(REQUEST, anybody ? BROADCAST : dhcp.server)) {  // else in the next round, not after the wait
+                dhcp.state = RENEWS;
+                dhcp.wait = most(((anybody ? dhcp.end : dhcp.rebind) - age) / 2, LEAST_RENEW_MS);
+            }
         }
     } else if (!dhcp.tries || waited >= dhcp.wait) {
-        if (dhcp.tries)
-            dhcp.wait = least(2 * dhcp.wait, MOST_MS) + net_random() % 256;
         if (dhcp.state == WANTS && dhcp.tries >= REQUESTS)
             discover();
-        else
-            ask(dhcp.state == WANTS ? REQUEST : DISCOVER, BROADCAST);
+        else if (ask(dhcp.state == WANTS ? REQUEST : DISCOVER, BROADCAST) && dhcp.tries > 1)
+            dhcp.wait = least(2 * dhcp.wait, MOST_MS) + net_random() % 256;
     }
 }
 

@@ -9,6 +9,7 @@ pip install unicorn bumble, then
 """
 
 import asyncio
+from errno import EINVAL
 import os
 from pathlib import Path
 import re
@@ -476,6 +477,36 @@ async def data(w):
     chip.stop()
 
 
+async def wrong_values(w):
+    """From the Pico, which never sends them: they must not lead out of the memory for them"""
+    chip = Chip(w.folder, w.link)
+    setup = lambda name, io: struct.pack("<32sI6s3B3x", name, 0xFFFFFFFF, bytes(6), io, 0, 0)
+    for name, io in ((32 * b"x", NOTHING), (30 * b"x", NOTHING), (b"x", KEYBOARD + 1)):
+        assert chip.call("bt_begin", setup(name, io)) == -EINVAL, (name, io)
+    chip.controller.link.remove_controller(chip.controller)
+    chip, d = await w.chip(NOTHING), await w.peer()
+    for service, uuid in ((17, 16), (255, 16), (16, 0), (2, 200)):
+        assert chip.call("bt_gatt_add", struct.pack("<16s16s2B3H", b"s", b"u", service, uuid, READ, 20, 64)) == -EINVAL
+    c = await d.connect(hci.Address(ADDRESS, hci.Address.PUBLIC_DEVICE_ADDRESS), timeout=5)
+    peer = Peer(c)
+    await peer.discover_services()
+    await peer.discover_characteristics()
+    get = peer.get_characteristics_by_uuid(UUID(SERVICE.replace("0001", "0003", 1)))[0]
+    slot = chip.slots[1]
+    control, status = chip.at["bt_control"] + 8 * slot + 4, chip.at["bt_status"] + 48 * slot
+    for i, (says, there) in enumerate(((201, 208), (500, 504), (0xFFFFFFFF, 8), (100, 8), (4, 4))):
+        count = chip.r32(control)
+        for k, x in enumerate(struct.pack("<I", says)):
+            chip.cpu.mem_write(chip.r32(status + 20) + (count + k) % chip.r32(status + 24), bytes([x]))
+        chip.w32(control, count + there)
+        await asyncio.sleep(0.05)
+        assert chip.r32(status + 36) == i + 1 and chip.r32(status + 8) == count + there, (says, there)
+        chip.send(slot, b"right %d" % i)
+        await asyncio.sleep(0.05)
+        assert await get.read_value() == b"right %d" % i
+    chip.stop()
+
+
 async def in_the_chip(w):
     """tests/wifi_bt/gatt_chip.c: characteristics that code in the chip answers for"""
     chip, d = await w.chip(NOTHING, program="bt_gatt_test"), await w.peer()
@@ -573,6 +604,7 @@ CASES = {
     "chip asks": chip_asks,
     "gone in the middle": gone_in_the_middle,
     "data": data,
+    "wrong values": wrong_values,
     "in the chip": in_the_chip,
 }
 

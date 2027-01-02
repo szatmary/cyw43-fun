@@ -1,4 +1,4 @@
-"""802.11n frames between two boards that run examples/monitor, without firmware: python tests/ht.py SENDER RECEIVER
+"""802.11n frames between two boards that run tools/monitor, without firmware: python tests/ht.py SENDER RECEIVER
 Needs tests/ht.c: python tools/chip_build.py --out build --radio PICO_SDK_PATH --include firmware/radio --header tests/ht_frames.h tests/ht.c
 The network whose channel is used is in the file ~/.cyw43-test-wifi, its first line is the name. See docs/80211n.md"""
 
@@ -75,6 +75,10 @@ def heard(p):
     return [dict(zip(k, struct.unpack("<I4H6s?b96s", x[:116]))) for x in p.pop("heard")]
 
 
+def ours(p):  # frames from the other board, each number once
+    return list({x["head"][22:24]: x for x in heard(p) if x["head"][10:16] == ME}.values())
+
+
 def element(d, kind):  # of a beacon
     d = d[36:]
     while len(d) >= 2 + (d[1] if len(d) > 1 else 0):
@@ -118,7 +122,7 @@ def singles(a, b):
             heard(b)
         n, lo, hi = send(a, w, rate, ofdm, lsig)
         got = heard(b) if b else []
-        h = [x for x in got if x["head"][10:16] == ME]
+        h = list({x["head"][22:24]: x for x in got if x["head"][10:16] == ME}.values())
         x = h[0] if h else None
         print("  %-16s %3d  %6.1f to %6.1f (%5.1f)  %3d" % (name, n, lo, hi, us, len(h)),
               "kind %04x part %04x end %04x bytes %d plcp %s %d dBm" % (x["kind"], x["part"], x["status"], x["bytes"], x["plcp"].hex(), x["dbm"]) if x else "", flush=True)
@@ -143,17 +147,19 @@ def legacy(mbps, f):
 
 
 def power(a, b):  # only downwards
-    print("1500 bytes, good of 50, by the transmit power")
-    for dbm in (8, 5, 2, -1):
-        a.power(dbm)
-        line, f = "", mpdu(1, 1500)
+    for size in (480, 1500):  # the short ones come without DMA
+        print("%d bytes, good of 50, by the transmit power" % size)
+        f = mpdu(1, size)
         what = [("%d Mb/s" % r, legacy(r, f), 0x41, 2 | LEGACY[r][1] << 8, 0) for r in (24, 36, 48, 54)]
-        what += [("MCS %d" % m, ht_sig(m, 0, 1504, 0) + f, 0x42, 2 | CODING[m] << 8, l_sig(m, 0, 1504)) for m in (3, 4, 5, 6, 7)]
-        for name, *w in what:
-            heard(b)
-            send(a, *w)
-            line += "  %s %2d" % (name, sum(x["head"][10:16] == ME for x in heard(b)))
-        print("  %d dBm:%s" % (dbm, line), flush=True)
+        what += [("MCS %d" % m, ht_sig(m, 0, size + 4, 0) + f, 0x42, 2 | CODING[m] << 8, l_sig(m, 0, size + 4)) for m in (4, 5, 6, 7)]
+        for dbm in (8, 5, 2, -1):
+            a.power(dbm)
+            line = ""
+            for name, *w in what:
+                heard(b)
+                send(a, *w)
+                line += "  %s %2d" % (name, len(ours(b)))
+            print("  %2d dBm:%s" % (dbm, line), flush=True)
     a.power(DBM)
 
 

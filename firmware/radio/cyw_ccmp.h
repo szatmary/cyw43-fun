@@ -5,8 +5,8 @@
 // with the packet number and key ID. The MAC reads the packet number from there, but neither
 // detects replays nor increments it. Never send two frames with the same packet number and key.
 //
-// Receiving requires cyw_rx.h, and cyw_ccmp_go_on() must be called before the end of the frame, so the
-// shortest ones are left out. Tested from 100 bytes on, with the PLCP header:
+// Receiving requires cyw_rx.h, and cyw_ccmp_go_on() must be called before the end of the frame. Use it only
+// for frames longer than 512 bytes: with shorter ones a link went deaf, see docs/own-firmware.md.
 //
 //     ... a frame for this device, its first 24 bytes are in shared memory
 //     cyw_ccmp_go_on(key, ofdm, room, sizeof room);  // instead of cyw_rx_go_on()
