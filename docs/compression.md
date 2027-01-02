@@ -155,7 +155,7 @@ The choices what to copy still come from liblzma. `tools/thumb_lzma.py` reads th
 
 **Branches.** Short branches (`B`, `Bcc`, `CBZ`) get worse with absolute targets for every image, by 20 to 1,600 bytes. Long conditional ones help our code and harm the vendor firmware, so the packer tries both and says which in the first packed byte, which was always 0 before.
 
-**Cost.** The unpacker of the chip has 1,936 bytes instead of 1,780, and works in 8,520 bytes instead of 8,448. The one of the Pico has 190 to 280 bytes more and takes 13,240 bytes of heap instead of 13,012. Counted in an emulator of the Cortex-M3, the chip runs 0 to 2.4 % more instructions (17.0 instead of 16.8 million for our firmware with TLS, 34.0 instead of 33.2 for the vendor firmware), so by calculation the firmware starts 0.01 s later and a program less than that. Not measured on a board. The real unpacker with its job ran in the emulator with three of these images and moved the 777 words of one; the move itself is also tested on the PC.
+**Cost.** The unpacker of the chip has 1,936 bytes instead of 1,780, and works in 8,520 bytes instead of 8,448. The one of the Pico has 190 to 280 bytes more and takes 13,240 bytes of heap instead of 13,012. Counted in an emulator of the Cortex-M3, the chip runs 0 to 2.4 % more instructions (17.0 instead of 16.8 million for our firmware with TLS, 34.0 instead of 33.2 for the vendor firmware), so by calculation the firmware starts 0.01 s later and a program less than that. Measured on a Pico W, old and new in turns on the same board: unpacking the vendor firmware takes 491.4 instead of 474.7 ms (3.5 % more; its whole start 1,217.7 instead of 1,208.1 ms), and `cyw_net_start()` of our own firmware with TLS 393.1 instead of 389.3 ms (1.0 % more). The real unpacker with its job ran in the emulator with three of these images and moved the 777 words of one; the move itself is also tested on the PC.
 
 Measured for this and not built:
 
@@ -218,6 +218,12 @@ needs one byte. In practice a server uses all 32 KB for every body longer than t
 **Damage.** A body is given to the program while it comes, and the checksum stands at its end. So `cyw_recv()` returns 0 only
 after a right checksum and length, and `EPROTO` otherwise, and the bytes before an `EPROTO` may be wrong. Bytes after the end of
 the packed body, and a second packed body after the first, are `EPROTO` too, as in curl.
+
+**Time.** A packed body can be megabytes that unpack to nothing (empty blocks), and each of its bytes costs far more time
+than a byte that is only copied. So `cyw_recv()` looks at the clock after every 256 packed bytes: when the time limit of the
+call (`SO_RCVTIMEO`) is over and no byte has come out, it returns `EAGAIN`, as it does when nothing comes from the network, and
+the next call goes on where this one stopped. A call that does not wait (`O_NONBLOCK`, `MSG_DONTWAIT`) unpacks at most 256
+packed bytes that give nothing. Without a time limit the call works until a byte comes out or the body ends.
 
 Short codes are found with a table of 512 entries, longer ones bit by bit. Without the table the state is 1.1 KB and the code
 0.5 KB smaller, and a chip program took 255 instead of 174 instructions for each byte (both with `-Os`).
