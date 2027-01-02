@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // A small TCP/IP for the Wi-Fi chip, in place of lwIP. No heap, no callbacks into the protocols above: they look at
 // their socket in every round of the main loop. All of it runs in the main loop, nothing in an interrupt.
-//   ip.c    Ethernet, ARP, IPv4, ICMP echo, UDP
+//   ip.c    Ethernet, ARP, IPv4, ICMP echo both ways, UDP
 //   tcp.c   TCP
 //   dhcp.c  asks for an address
 //   dns.c   asks for the address of a name
@@ -224,6 +224,15 @@ typedef struct {
     uint32_t at, used;    // the answer or the last question; the last packet to it
 } tip_arp_t;
 
+enum { TIP_ECHO_NONE, TIP_ECHO_WAITS, TIP_ECHO_ANSWERED, TIP_ECHO_NO_ANSWER, TIP_ECHO_NO_HOST };
+typedef struct {  // a ping of our own, see tip_echo_ask()
+    uint32_t ip, token;
+    uint32_t until;   // ms: no answer by then is none
+    uint32_t at, us;  // when it went out, and how long the answer took
+    uint8_t state;    // TIP_ECHO_...
+    bool sent;
+} tip_echo_t;
+
 typedef struct {
     tip_socket_t sockets[TIP_SOCKETS];
     tip_half_t half[TIP_HALF_OPEN];
@@ -244,6 +253,7 @@ typedef struct {
     uint32_t cookie_at;       // the last one
     bool cookies;             // there can be connections that only know of them
     uint16_t ip_id;
+    tip_echo_t echo;
     uint8_t held;
     uint8_t copies;           // of them, in our blocks with TIP_LENT
 #if TIP_RECORD
@@ -319,6 +329,11 @@ uint8_t *tip_datagram_new(const tip_ends_t *e, uint32_t bytes, tip_sent_t *why);
 uint8_t *tip_datagram_to(const uint8_t mac[6], uint32_t bytes);  // the same to who has no address yet
 bool tip_datagram_go(const tip_ends_t *e, uint32_t bytes, uint32_t ttl);
 
+// Pings this address, one at a time: a new question ends the last one. tip.echo.state says how it went, and tip.echo.us has
+// the time from the moment the question went to the radio until its answer was read. The time for asking who has the
+// address is not in it, but counts for the limit. TIP_ECHO_NO_HOST: nobody in the network has the address, or we have none
+void tip_echo_ask(uint32_t ip, uint32_t limit_ms);
+
 // ---- Services (dhcp.c, dns.c, time.c) ------------------------------------------------------------
 
 typedef struct {
@@ -373,6 +388,7 @@ void tip_packet_free(void *packet);
 uint32_t tip_lock(void);                  // no interrupt may call tip_block_take() until tip_unlock()
 void tip_unlock(uint32_t was);
 uint32_t net_random(void);
+uint32_t tip_us(void);                    // a clock in microseconds, for tip_echo_ask()
 uint32_t net_hash(const uint32_t x[4]);   // with a secret, that nobody else can calculate. For RFC 6528
 // A socket for a new connection to this listener, or NULL. tip_wants() says before how many it would get
 tip_socket_t *tip_accepts(tip_socket_t *listener);

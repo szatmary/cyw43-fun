@@ -419,6 +419,23 @@ TCP/IP: with TLS from the first address on, as certificates need the time, else 
 Board, at home with `pool.ntp.org`, `time.cloudflare.com` and an address of `time.apple.com`: 2 to 11 ms from the clock of the PC in 7
 answers, with bounds of 12 to 63 ms (`clock` of `tests/net.py`).
 
+## Pings of our own
+
+`cyw_ping()` pings a host and gives the time until its answer in microseconds, or says that none came
+([cyw_net.h](../pico/sockets/cyw_net.h)). POSIX has no call for it. A "ping socket" as in Linux would have measured on the Pico,
+with the bus and its wake-up in the number.
+
+**All in the chip** (`firmware/ip/ip.c`): the Pico gives the address and a limit, and reads the result. The chip finds the host or the
+router (ARP), sends an echo request with 32 bytes of data and a random number in place of id and sequence, and takes the answer only
+from that address with that number. The time runs from the moment the frame goes to the radio until the main loop reads the answer:
+the wait for the channel, the air both ways and the other side are in it, ARP is not. One ping at a time, and a new one ends the last.
+No answer within the limit is `ETIMEDOUT`; nobody with that address after four questions (3.7 s) is `EHOSTUNREACH`.
+
+Measured on a board at home (channel 11, -36 dBm), 20 pings each, one right after the other (`icmp` of `tests/net.py`): the router
+3.0 to 72 ms, median 4.3; the Mac, which is on another channel of the same router, 4.7 to 27 ms, median 8.9. The whole call on the
+Pico took 0.6 and 2.5 ms longer (medians). All 40 were answered. A single ping after a quiet time was not measured: the receiver
+sleeps between beacons then, so its answer can wait for the next beacon.
+
 ## Encryption
 
 | | by | |
@@ -585,7 +602,7 @@ firmware.
 | | open networks, roaming | missing |
 | pool | received packets and data to send | board: all blocks came back. Never without a free one |
 | | TLS records of 16 KB | PC: random tests. Board: one connection, and two at once with 300 KB each way. Three or more at once: PC only |
-| TCP/IP | TCP, UDP, DHCP, DNS, ping | board: all with the pool, DNS before it. 1 MB at 240 to 590 KB/s from the board and 57 to 904 to it, in 36 transfers with three boards; most of those to it above 400. Open: the slow ones to it, 5 of the 18 took below 300, see [Next](#next-from-the-bottom-up). Before the receiver took all frames it was 195 to 410 each way, and 190 to 290 with lwIP in one run. PC ([virtual board](tests.md#virtual-boards)): a DHCP lease of 60 s is renewed at half of its time, 100 s of transfers. Before, each lease below 120 s ran out and was asked for again from the start |
+| TCP/IP | TCP, UDP, DHCP, DNS, ping (answers, and [pings of our own](#pings-of-our-own)) | board: all with the pool, DNS before it. 1 MB at 240 to 590 KB/s from the board and 57 to 904 to it, in 36 transfers with three boards; most of those to it above 400. Open: the slow ones to it, 5 of the 18 took below 300, see [Next](#next-from-the-bottom-up). Before the receiver took all frames it was 195 to 410 each way, and 190 to 290 with lwIP in one run. PC ([virtual board](tests.md#virtual-boards)): a DHCP lease of 60 s is renewed at half of its time, 100 s of transfers. Before, each lease below 120 s ran out and was asked for again from the start |
 | sockets | as with the vendor firmware | board: 7 cases of `tests/net.py` with the pool, more before it. PC: all of `tests/net.py` with a [virtual board](tests.md#virtual-boards), which has the real `wmac.c` on a model of the MAC |
 | TLS | client 1.2, up to three connections | board: all of `tests/tls.py`, and the program that decides about a server (`verify`). 1 MB at 250 to 530 KB/s each way with ChaCha20, 109 in one run, and 155 to 290 with AES-GCM, a handshake in 0.33 s, 0.07 s with an old session. A long record is decrypted one packet at a time, and after 5 ms others get a turn. For 1 MB the CPU works 1.7 to 2.1 s with ChaCha20, which we ask for first, and 3.7 to 3.9 s with AES-GCM (4.4 to 4.6 before GHASH had a table) |
 | | client 1.3 | PC: the handshake alone, [tls13.md](tls13.md) |
@@ -661,12 +678,6 @@ ask the client for a certificate, and AWS IoT and many MQTT brokers accept nothi
 - **Load.** A call that takes them in PEM or DER at run time, and a tool that puts them on a board.
 
 A TLS server on the board, which does not exist yet either, needs the same storage and the same signature.
-
-### To do: sending a ping
-
-The chip answers pings by itself. A program cannot send one. Wanted: a call that pings a host and gives the time until the answer,
-or says that none came. The chip has the parts: it builds and reads these packets already. All in the chip, with the time measured
-there, so that the bus and the Pico's wake-up are not in the number.
 
 ### Goals for later: TLS 1.3 and what builds on it
 

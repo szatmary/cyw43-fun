@@ -14,6 +14,10 @@ uint32_t net_random(void) {
     return random_state = random_state * 1664525u + 1013904223u;
 }
 
+uint32_t tip_us(void) {
+    return tip.now * 1000;
+}
+
 uint32_t net_hash(const uint32_t x[4]) {
     if (host.first_number && !x[3])  // not a cookie
         return host.first_number;

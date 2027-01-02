@@ -257,6 +257,18 @@ while (cyw_net_time(&now, &wrong_ms) && errno == ETIME)  // the first answer tak
 printf("%s, wrong by %lu ms at most\n", ctime(&now.tv_sec), wrong_ms);
 ```
 
+Ping a host, with `CYW_NET_TIGHT`. The chip sends the ping and measures the time itself, so the bus and the Pico are not in it:
+
+```c
+cyw_net_info_t info;
+uint32_t us;
+cyw_net_info(&info);
+if (cyw_ping(info.gateway, 1000, &us) == 0)  // the address in network byte order, at most 1000 ms
+    printf("the router answers after %lu us\n", (unsigned long)us);
+else
+    printf("%s\n", errno == ETIMEDOUT ? "no answer" : strerror(errno));  // EHOSTUNREACH: nobody has this address
+```
+
 Complete programs: [web_server](../examples/web_server), [tls](../examples/tls), [wifi_setup](../examples/wifi_setup), [esphome](../examples/esphome) and [homekit](../examples/homekit).
 
 ## Power saving and broadcasts
@@ -370,6 +382,7 @@ Network, from [cyw_net.h](../pico/sockets/cyw_net.h):
 | `cyw_net_time()` | the time since 1970 as a `struct timespec`, and by how many ms it can be wrong at most. `ETIME` = the chip does not know it yet. Only with `CYW_NET_TIGHT` |
 | `cyw_clock_gettime()`, `cyw_time()` | the same with the arguments of `clock_gettime(CLOCK_REALTIME, ...)` and `time()` |
 | `cyw_net_time_server()` | the time server, a name or an address, at run time; `NULL` = `CYW_NET_TIME_SERVER` again. Its second argument: first ask the server that DHCP names. `EINVAL` = no name |
+| `cyw_ping()` | pings an address (network byte order) and gives the time until the answer in microseconds, measured in the chip. `ETIMEDOUT` = no answer within the limit, `EHOSTUNREACH` = nobody in the network has the address, or the router is gone. One at a time. Only with `CYW_NET_TIGHT` |
 | `cyw_resolve()` | IPv4 address of a name, in network byte order; names with `.local` are asked from the devices in the network. `ENOENT` = no such name, `ETIMEDOUT` = no answer |
 | `inet_pton()` | an address as text to 4 bytes. Returns 1, or 0 if the text is no address; `AF_INET` only |
 | `inet_ntop()` | 4 bytes to an address as text. Returns the text, or `NULL` if the buffer has less than `INET_ADDRSTRLEN` bytes |

@@ -1618,6 +1618,33 @@ def clock_of(d, answers=0, limit=15):
 
 
 @case(board=True)
+def icmp(d):
+    """Pings of our own, with the time that the chip measures: the router, this PC, nobody. Needs a program with CYW_NET_TIGHT"""
+    info = d.values("info")
+    for name, address in ("the router", info["gateway"]), ("this PC", d.pc):
+        times, whole = [], []
+        for _ in range(20):
+            r = d.call("icmp %s 1000" % address)
+            if r.ok:
+                times.append(int(r.words[0].split("=")[1]) / 1000)
+                whole.append(r.us / 1000)
+        ok("%s answers 20 of 20" % name, len(times) == 20, len(times))
+        if times:
+            note("ms: %.2f lowest, %.2f median, %.2f highest. The whole call: %.1f median"
+                 % (min(times), statistics.median(times), max(times), statistics.median(whole)))
+    net = ipaddress.ip_network("%s/%s" % (info["ip"], info["mask"]), strict=False)
+    for nobody in reversed(list(net.hosts())):  # the highest address that does not answer this PC
+        if str(nobody) not in (info["ip"], info["gateway"], d.pc) and (d.ip.startswith("192.0.2.") or subprocess.run(
+                ["ping", "-c", "1", "-t", "1", str(nobody)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode):
+            break
+    r = d.fails("icmp %s 300" % nobody, "ETIMEDOUT")
+    ok("after its limit", 0.3e6 <= r.us < 0.6e6, "%.0f ms" % (r.us / 1000))
+    r = d.fails("icmp %s 20000" % nobody, "EHOSTUNREACH")
+    ok("nobody has the address: known after 4 questions", 3e6 < r.us < 8e6, "%.1f s" % (r.us / 1e6))
+    ok("the router still answers", d.call("icmp %s 1000" % info["gateway"]).ok)
+
+
+@case(board=True)
 def clock(d):
     """The time of day for programs, and which server the chip asks. Needs a program with CYW_NET_TIGHT"""
     virtual = d.ip.startswith("192.0.2.")
