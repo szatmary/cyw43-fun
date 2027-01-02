@@ -151,6 +151,19 @@ int net_mqtt_round(int first, int count, const net_status_t *s) {
     return 0;
 }
 
+// Until the chip has all that may go out. A program that does something else for minutes after its call must not leave the
+// rest here, and a ping cannot follow half a packet
+static int hand_over(const broker_t *b, int fd, net_wait_t *w) {
+    while (!net_fds[fd].nonblocking && b->used && !b->over && mqtt_conn_left(&b->conn)) {
+        net_status_t s;
+        if (net_wait_more(w, EAGAIN))
+            return errno == EAGAIN ? 0 : -1;  // later calls go on with it
+        if (net_look(fd, &s))
+            return -1;
+    }
+    return 0;
+}
+
 // ---- Calls of cyw_net.h for these sockets -------------------------------------------------------
 
 int net_mqtt_close(int fd) {
@@ -161,7 +174,8 @@ int net_mqtt_close(int fd) {
     net_fds[fd].records = NET_MQTT_ENDS;
     mqtt_conn_app(&b->conn, b->rx_out, b->tx_in);
     mqtt_conn_close(&b->conn);
-    return net_look(fd, &s);
+    net_wait_t w = net_wait_begin(net_fds[fd].tx_timeout_ms);
+    return net_look(fd, &s) ? -1 : hand_over(b, fd, &w);
 }
 
 static uint32_t room_of(broker_t *b, int fd, const net_status_t *s) {
@@ -282,6 +296,7 @@ static int connect_again(broker_t *b, int fd) {
     if (net_outcome(cyw_net_chip_again(fd, b->ip, b->port, &r), r) < 0 ||
         cyw_setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on))
         return -1;
+    net_places_begin(fd);
     b->rx_out = b->conn.in.out;
     net_fds[fd].whole = net_fds[fd].tx_in;
     b->started = b->pings = b->over = false;
@@ -324,7 +339,7 @@ static int send_record(broker_t *b, int fd, mqtt_record_t r, const char *topic, 
             put(b, &r, sizeof r);
             put(b, topic, topic_bytes);
             put(b, data, data_bytes);
-            return go_on(b, fd, &s);
+            return go_on(b, fd, &s) ? -1 : hand_over(b, fd, &w);
         }
         if (net_fds[fd].nonblocking)
             return net_fail(EAGAIN);

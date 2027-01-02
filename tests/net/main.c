@@ -188,17 +188,21 @@ static void do_radio(char **a, int n) {
     else
         ops_fail("CHIP", "");
 }
-#else
+#endif
+
 // The Pico does nothing for the chip meanwhile, as if it were asleep
 static void do_hold(char **a, int n) {  // ms
     uint32_t ms = strtoul(a[0], NULL, 0);
     platform_limit(ms / 1000 + IDLE_LIMIT);
+#if CYW_NET_BARE
+    sleep_ms(ms);
+#else
     cyw43_arch_lwip_begin();  // the driver works in the background otherwise
     sleep_ms(ms);
     cyw43_arch_lwip_end();
+#endif
     ops_ok("");
 }
-#endif
 
 #if CYW_NET_HTTP
 static void do_http_serve(char **a, int n) {  // port requests: answers each with its path
@@ -340,9 +344,8 @@ const command_t platform_commands[] = {
 #endif
 #if CYW_NET_BARE
     {"radio", 0, do_radio},
-#else
-    {"hold", 1, do_hold},
 #endif
+    {"hold", 1, do_hold},
     {"memory", 0, do_memory},
     {"on_ready", 3, do_on_ready},
     {"frames", 0, do_frames},

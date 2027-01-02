@@ -98,7 +98,7 @@ typedef struct {
     uint32_t local_ip, remote_ip;
     uint16_t local_port, remote_port;  // host byte order
     uint32_t rx_start;         // an accepted socket is read from here
-    uint32_t lost;             // UDP datagrams that did not fit
+    uint32_t lost;             // UDP: datagrams that did not fit. CYW_NET_TIGHT, a listener: clients that wait for a socket
     uint32_t head;             // ESPHome: clients that get the states
                                // HomeKit: bits HOMEKIT_HAS_...
     uint32_t reply;            // HomeKit: 1 = paired

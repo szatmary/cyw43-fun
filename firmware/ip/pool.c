@@ -44,6 +44,17 @@ void tip_block_give(void *block) {
     tip_unlock(was);
 }
 
+void tip_give_back(void *packet) {
+#if TIP_LENT
+    if ((tip_block_t *)packet < tip_blocks || (tip_block_t *)packet >= tip_blocks + TIP_BLOCKS) {
+        tip_packet_free(packet);
+        return;
+    }
+    tip.copies--;
+#endif
+    tip_block_give(packet);
+}
+
 // ---- Records -------------------------------------------------------------------------------------
 // A record has blocks of its own, next to the share of its socket. TIP_RECORD of them are always kept, and `owner` has them
 // until its record was read. More records at once take from the rest. The last block of a record can have the beginning of
@@ -121,7 +132,7 @@ static int32_t missing_parts(void) {
 
 // What is there without the radio's, those in use to send, and what is kept for records
 static int32_t there(void) {
-    return TIP_BLOCKS - TIP_RADIO - (int32_t)tip.out - for_records();
+    return TIP_BLOCKS - TIP_RADIO - (int32_t)tip.out - for_records() - (TIP_LENT ? tip.copies : tip.answers_waiting);
 }
 
 // And without what these shares need
@@ -155,7 +166,11 @@ static int32_t to_receive(const tip_socket_t *me, bool promises) {
 }
 
 static int32_t spare_packets(const tip_socket_t *s, bool promises) {
-    return (TIP_LENT ? TIP_LENT : to_share()) - to_receive(s, promises);
+    return (TIP_LENT ? TIP_LENT - tip.answers_waiting : to_share()) - to_receive(s, promises);
+}
+
+bool tip_may_wait(void) {
+    return spare_packets(NULL, true) > 0;
 }
 
 uint32_t tip_may_promise(const tip_socket_t *s) {
@@ -184,10 +199,24 @@ bool tip_may_hold(const tip_socket_t *s, uint32_t seq) {
 }
 
 tip_piece_t *tip_keep(tip_socket_t *s, tip_in_t *in) {
+#if TIP_LENT
+    // Where the memory of a lent packet ends is not known, so the next segments could not fill up a short one
+    tip_block_t *b = in->bytes < TIP_MSS && tip.copies < TIP_WINDOW && to_share() > 0 ? tip_block_take() : NULL;
+    if (b) {
+        tip_piece_t *p = (tip_piece_t *)b;
+        *p = (tip_piece_t){.packet = b, .start = sizeof *p, .bytes = in->bytes, .room = TIP_BLOCK_BYTES - sizeof *p - in->bytes};
+        memcpy(p + 1, in->data, in->bytes);
+        tip.copies++;
+        s->held++;
+        tip.held++;
+        return p;
+    }
+#endif
     _Static_assert(sizeof(tip_piece_t) + _Alignof(tip_piece_t) - 2 <= TIP_UDP_HEADERS, "it must fit over the headers");
     uintptr_t at = ((uintptr_t)in->frame + _Alignof(tip_piece_t) - 1) & ~(uintptr_t)(_Alignof(tip_piece_t) - 1);
     tip_piece_t *p = (tip_piece_t *)at;
     *p = (tip_piece_t){.packet = in->packet, .start = in->data - (uint8_t *)at, .bytes = in->bytes, .room = in->room};
+    in->kept = true;
     s->held++;
     tip.held++;
     return p;
@@ -217,9 +246,11 @@ static void fill(tip_piece_t *last, tip_piece_t *p, uint32_t bytes) {
 
 void tip_join(tip_socket_t *s, tip_piece_t *p) {
     tip_piece_t *last = tip_last(s);
+    // Each one is filled with at least a full segment, so what the window allows has its memory, whatever the size of the
+    // segments. A record has to fill them to their end
     uint32_t record = tip_record_end(s) - s->rcv_nxt;
-    if (last && record) {  // fills each block, so that it does not need more of them if it comes in small segments
-        fill(last, p, record);
+    if (last && s->state != TIP_DATAGRAMS && (record || last->bytes < TIP_MSS)) {
+        fill(last, p, most(record, TIP_MSS - least(last->bytes, TIP_MSS)));
         if (!p->bytes) {
             tip_drop(s, p);
             return;
@@ -251,11 +282,7 @@ void tip_drop(tip_socket_t *s, tip_piece_t *p) {
         return;
     s->held--;
     tip.held--;
-#if TIP_LENT
-    tip_packet_free(p->packet);
-#else
-    tip_block_give(p->packet);
-#endif
+    tip_give_back(p->packet);
 }
 
 // The one that is the last to be needed makes room for data that can be used now

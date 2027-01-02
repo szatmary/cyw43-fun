@@ -1,8 +1,9 @@
 """Builds the virtual board, see docs/tests.md:  python3 tests/virtual/build.py [--out FOLDER] [-DNAME=VALUE ...]
 
 With -D go the options of cmake/net.cmake that are numbers, such as -DCYW_NET_SOCKETS=4 and -DCYW_NET_BLOCKS=40, and
--DCYW_NET_HTTP=1. --tls makes a board with TLS and the program tests/tls, and needs BEARSSL_PATH and MICRO_ECC_PATH. The result is the program `board` in FOLDER, build/virtual without --out, with its two halves chip.bundle and
-pico.bundle next to it. Needs clang on a Mac."""
+-DCYW_NET_HTTP=1, -DCYW_NET_MQTT=1 and -DCYW_NET_TLS=1. --tls makes a board with TLS and the program tests/tls instead of tests/net.
+TLS needs BEARSSL_PATH and MICRO_ECC_PATH. The result is the program `board` in FOLDER, build/virtual without --out, with its two
+halves chip.bundle and pico.bundle next to it. Needs clang on a Mac."""
 
 import argparse, concurrent.futures, os, pathlib, re, subprocess, sys
 
@@ -89,13 +90,14 @@ def bearssl(made):
     return [bear / "inc", bear / "src", ecc], made / "tls.a"
 
 
-def build(out, options, tls):
+def build(out, options, tests_tls):
     made = out / "made"
     for name in SDK:
         header = made / "sdk" / (name + ".h")
         header.parent.mkdir(parents=True, exist_ok=True)
         header.write_text('#pragma once\n#include "%s"\n' % (HERE / "pico/sdk.h"))
-    known = {"CYW_NET_BARE": "1", "CYW_NET_TIGHT": "1", "CYW_NET_SIGNALS": "1", "CYW_NET_SOCKETS": "8"} | ({"CYW_NET_TLS": "1"} if tls else {}) | options
+    known = {"CYW_NET_BARE": "1", "CYW_NET_TIGHT": "1", "CYW_NET_SIGNALS": "1", "CYW_NET_SOCKETS": "8"} | ({"CYW_NET_TLS": "1"} if tests_tls else {}) | options
+    tls, mqtt = ("CYW_NET_" + n in known for n in ("TLS", "MQTT"))
     define = ["-D%s=%s" % x for x in known.items()]
     define_chip = [*define, "-DTIP_SOCKETS=" + known["CYW_NET_SOCKETS"], "-DCYW_PRINTF_NO_FLOAT"]
     if "CYW_NET_BLOCKS" in known:
@@ -119,6 +121,7 @@ def build(out, options, tls):
                     *(F / f"tls/{n}.c" for n in ("tls_client", "tls_record", "rom_crypto")),
                     *(F / f"crypto/{n}.c" for n in ("sha256", "sha256_rom", "monocypher"))]
         library = [library]
+    sources += [F / "sockets/ping.c"] if mqtt else []
     flags = [*HALF, *define_chip, *include, *("-I" + str(d) for d in (HERE / "chip", F / "base", F / "radio", F / "crypto")),
              "-include", HERE / "chip/cyw_chip.h", "-Wno-asm-operand-widths"]
     calls, shared = scan(flags, sources)
@@ -136,10 +139,14 @@ def build(out, options, tls):
     (made / (name + ".c")).write_text(chip_build.c_source(name, False, {}, nothing, None, calls, shared, address))
     sources = [*(P / f"sockets/{n}.c" for n in ("socket", "wifi", "signal", "places")),
                *(P / f"bus/{n}.c" for n in ("cyw_host", "cyw_program", "cyw_log")), P / "random/random.c", F / "crypto/monocypher.c", HERE / "pico/sdk.c", made / (name + ".c")]
-    sources += [ROOT / "tests/tls/main.c", P / "tls/tls.c", P / "tls/tls_put.c"] if tls else [ROOT / "tests/net/main.c", ROOT / "tests/net/ops.c"]
+    sources += [ROOT / "tests/tls/main.c"] if tests_tls else [ROOT / "tests/net/main.c", ROOT / "tests/net/ops.c"]
+    sources += [P / "tls/tls.c", P / "tls/tls_put.c"] if tls else []
     if "CYW_NET_HTTP" in known:
         sources += [P / f"http/{n}.c" for n in ("http", "http_args", "http_conn", "http_helpers", "http_in")]
-    flags = [*HALF, *define, *include, *("-I" + str(d) for d in (made, made / "sdk", HERE / "pico", P / "http", P / "tls", P / "random")), "-Dmain=pico_main", "-Wno-return-type", "-Wno-macro-redefined",
+    if mqtt:
+        sources += [P / f"mqtt/{n}.c" for n in ("mqtt", "mqtt_args", "mqtt_conn", "mqtt_in")]
+        sources += [] if tests_tls else [ROOT / "tests/net/mqtt_ops.c"]
+    flags = [*HALF, *define, *include, *("-I" + str(d) for d in (made, made / "sdk", HERE / "pico", P / "http", P / "mqtt", P / "tls", P / "random")), "-Dmain=pico_main", "-Wno-return-type", "-Wno-macro-redefined", "-Wno-deprecated-declarations",
              "-include", HERE / "pico/sdk.h"]
     objects = compile_all(made, [*flags, *SWITCH], sources)
     # As --wrap=net_others of the linker for the Pico, which the one of a Mac does not have

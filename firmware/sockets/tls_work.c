@@ -163,7 +163,7 @@ CYW_CALL(void, tls_root, uint32_t number, uint32_t bytes, const uint8_t key[NET_
     if (number != question.number || !work.waits || question.kind != NET_ASKS_ROOT)
         return;
     memcpy(inside.key, key, NET_KEY_BYTES);
-    inside.key_bytes = bytes;
+    inside.key_bytes = bytes <= NET_KEY_BYTES ? bytes : 0;
     work.waits = false;
 }
 
