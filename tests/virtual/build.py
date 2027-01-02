@@ -143,16 +143,18 @@ def build(out, options, tests_tls, sanitize):
     sources += [ROOT / "tests/tls/main.c"] if tests_tls else [ROOT / "tests/net/main.c", ROOT / "tests/net/ops.c"]
     sources += [P / "tls/tls.c", P / "tls/tls_put.c"] if tls else []
     if "CYW_NET_HTTP" in known:
-        sources += [P / f"http/{n}.c" for n in ("http", "http_args", "http_conn", "http_helpers", "http_in")]
+        sources += [P / f"http/{n}.c" for n in ("http_args", "http_conn", "http_helpers", "http_in")]
     if mqtt:
         sources += [P / f"mqtt/{n}.c" for n in ("mqtt", "mqtt_args", "mqtt_conn", "mqtt_in")]
         sources += [] if tests_tls else [ROOT / "tests/net/mqtt_ops.c"]
     flags = [*HALF, *more, *define, *include, *("-I" + str(d) for d in (made, made / "sdk", HERE / "pico", P / "http", P / "mqtt", P / "tls", P / "random")), "-Dmain=pico_main", "-Wno-return-type", "-Wno-macro-redefined", "-Wno-deprecated-declarations",
              "-include", HERE / "pico/sdk.h"]
     objects = compile_all(made, [*flags, *SWITCH], sources)
-    # As --wrap=net_others of the linker for the Pico, which the one of a Mac does not have
+    # As --wrap=net_others and --wrap=net_look_at of the linker for the Pico, which the one of a Mac does not have
     objects += compile_all(made, [*flags, *SWITCH, "-Dnet_others=__real_net_others"], [P / "sockets/others.c"])
-    objects += compile_all(made, [*flags, *SWITCH, "-D__wrap_net_others=net_others"], [ROOT / "tests/limit.c"])
+    objects += compile_all(made, [*flags, *SWITCH, "-D__wrap_net_others=net_others", "-D__real_net_look_at=net_look_at"], [ROOT / "tests/limit.c"])
+    if "CYW_NET_HTTP" in known:
+        objects += compile_all(made, [*flags, *SWITCH, "-Dnet_look_at=__wrap_net_look_at"], [P / "http/http.c"])
     run(*link, *objects, "-o", out / "pico.bundle")
 
 

@@ -861,6 +861,7 @@ def http_crowd(d):
     ok("%d requests of %d clients" % (count * each, count), not bad, *("%d %s" % (n, r) for r, n in collections.Counter(bad).items()),
        "median %.2f s, longest %.2f s" % (waits[len(waits) // 2], waits[-1]))
     if bad:  # the server still waits for the rest
+        note("who has its address:", subprocess.run(["arp", "-n", d.ip], capture_output=True, text=True).stdout.strip())
         raise Failed("requests are missing")
     d.good()
 
