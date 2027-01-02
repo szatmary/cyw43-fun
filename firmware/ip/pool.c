@@ -24,12 +24,18 @@ static uint32_t more(int32_t have, int32_t share, int32_t spare) {
 
 // ---- Blocks --------------------------------------------------------------------------------------
 
+// A virtual board (tests/virtual) ends when somebody uses memory that was given back
+#ifndef TIP_UNUSED
+#define TIP_UNUSED(memory, bytes, unused) (void)0
+#endif
+
 void *tip_block_take(void) {
     uint32_t was = tip_lock();
     tip_block_t *b = tip.free_list;
     if (b) {
         tip.free_list = b->next;
         tip.free--;
+        TIP_UNUSED(b, sizeof *b, false);
     }
     tip_unlock(was);
     return b;
@@ -38,6 +44,8 @@ void *tip_block_take(void) {
 void tip_block_give(void *block) {
     tip_block_t *b = block;
     uint32_t was = tip_lock();
+    TIP_UNUSED(b, sizeof *b, true);
+    TIP_UNUSED(&b->next, sizeof b->next, false);
     b->next = tip.free_list;
     tip.free_list = b;
     tip.free++;
@@ -192,10 +200,9 @@ bool tip_may_hold(const tip_socket_t *s, uint32_t seq) {
         if (seq != s->rcv_nxt || !s->rx || tip_last(s)->room < s->record_end - seq)
             return false;
     }
-#else
-    (void)seq;
 #endif
-    return own_held(s) < TIP_SHARE_PACKETS || spare_packets(s, false) > 0;
+    // After a gap each one can be a byte alone. In order they fill their blocks, so there the window is the limit
+    return own_held(s) < TIP_SHARE_PACKETS || ((seq == s->rcv_nxt || own_held(s) < TIP_WINDOW) && spare_packets(s, false) > 0);
 }
 
 tip_piece_t *tip_keep(tip_socket_t *s, tip_in_t *in) {
@@ -450,6 +457,7 @@ static tip_out_t *new_part(void) {
         tip.free_parts = TIP_PARTS;
         i = (tip_block_t *)b - tip_blocks;
         tip.used_parts[i] = CUT;
+        TIP_UNUSED(b, sizeof(tip_block_t), true);
     } else
         while (!(tip.used_parts[i] & CUT) || tip.used_parts[i] == (CUT | ALL))
             i++;
@@ -457,6 +465,7 @@ static tip_out_t *new_part(void) {
         k++;
     tip.used_parts[i] |= 1 << k;
     tip.free_parts--;
+    TIP_UNUSED(tip_blocks[i].bytes + k * TIP_PART_BYTES, TIP_PART_BYTES, false);
     return (tip_out_t *)(tip_blocks[i].bytes + k * TIP_PART_BYTES);
 }
 
@@ -464,6 +473,7 @@ static void free_out(tip_out_t *b) {
     uint32_t at = (uint8_t *)b - tip_blocks[0].bytes, i = at / TIP_BLOCK_BYTES;
     if (b->size == TIP_PART) {
         tip.used_parts[i] &= ~(1 << at % TIP_BLOCK_BYTES / TIP_PART_BYTES);
+        TIP_UNUSED(b, TIP_PART_BYTES, true);
         tip.free_parts++;
         if (tip.used_parts[i] & ALL)
             return;

@@ -107,7 +107,7 @@ of `tests/net.py` and `tests/virtual/full_queue.py` this way.
   get sockets that know 192.0.2.0/24, so the board sees the right addresses and ports, and so do they. Other programs (`curl`) get a SOCKS proxy.
   Each test has a home folder of its own, with a made-up name and password, so the real ones cannot be used.
 - **Trouble** (`radio.py`): on the air (lost, not acknowledged, forged, out of order, no beacons), in the receiver of a board (cut off, a wrong bit, not brought by the
-  DMA), and behind the access point (lost, double, swapped, late). The same
+  DMA, a forged frame with a number far ahead that the AES calls right: `trusted`), and behind the access point (lost, double, swapped, late). The same
   `--seed` makes the same decisions. `tests/net.py --udp-trouble PERCENT` says how many datagrams are lost or doubled on purpose, for the
   cases `latency`, `udp_echo`, `udp_ring` and `udp_sizes`; the other cases with datagrams need each one.
 
@@ -157,6 +157,11 @@ to `air.py --board`. Needs clang on a Mac. The broker of `tests/mqtt.py` is a re
   same run, as the PC is never equally fast.
 - **Mistakes end the board** with a list of functions: undefined behaviour in C, a transaction that the real bus would not take, an address outside
   the chip's memory. A hang ends in a restart by the watchdog, as on a board.
+- **Memory that nobody has:** a block of the pool that is given back, and a part of one that is not in use, are filled with `a8 54` here, so
+  whoever reads them afterwards gets nonsense. With `build.py --sanitize` (AddressSanitizer, also in BearSSL) the board ends at the first
+  access to such memory, and at one between two variables or behind a variable on the stack, by the chip, the Pico over the bus or the
+  DMA. `air.py --verbose` shows what it says. It does not see a write that lands inside another variable, nor one from a field of a
+  structure into the next field. The time of the board is the same with and without it.
 
 **64 bits:** the chip's code keeps pointers in variables of its own only, so they may be larger. Where the Pico reads an address from the chip's
 memory, or gives one, it has 32 bits and is the place in the chip's memory: `CYW_WIFI_ADDRESS()` makes it, and here it is the distance from the

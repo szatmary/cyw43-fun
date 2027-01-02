@@ -28,5 +28,6 @@ void work_begin(const void *owner, const tls_peer_t *peer, uint8_t *out, uint32_
 void work_run(void (*what)(br_ssl_engine_context *, size_t), size_t bytes);  // next: br_ssl_engine_..._ack()
 bool work_round(void);      // goes on with it. True = it needs more rounds
 void work_end(void);        // also erases all secrets
+uint32_t work_question(void);  // another number for each question to the Pico
 int work_failed(void);      // the error for the Pico, 0 = none
 int work_error(int error);  // BR_ERR_... for the Pico. Keeps it in health

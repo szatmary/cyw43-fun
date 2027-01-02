@@ -40,6 +40,7 @@ static inline uint64_t time_us_64(void) { return vb_us(); }
 static inline uint32_t time_us_32(void) { return vb_us(); }
 static inline absolute_time_t get_absolute_time(void) { return vb_us(); }
 static inline absolute_time_t from_us_since_boot(uint64_t us) { return us; }
+static inline uint64_t to_us_since_boot(absolute_time_t t) { return t; }
 static inline uint32_t to_ms_since_boot(absolute_time_t t) { return t / 1000; }
 static inline absolute_time_t make_timeout_time_ms(uint32_t ms) { return vb_us() + ms * 1000ull; }
 static inline bool time_reached(absolute_time_t t) { return vb_us() >= t; }
@@ -52,6 +53,7 @@ bool add_repeating_timer_ms(int32_t ms, bool (*call)(repeating_timer_t *), void 
 bool stdio_init_all(void);
 void stdio_flush(void);
 int getchar_timeout_us(uint32_t us);
+void stdio_set_chars_available_callback(void (*f)(void *), void *argument);
 
 // ---- pico/rand.h, pico/unique_id.h, pico/bootrom.h, hardware/watchdog.h, hardware/sync.h, malloc.h -----
 
@@ -63,7 +65,7 @@ void watchdog_enable(uint32_t ms, bool pause);
 void watchdog_update(void);
 static inline bool watchdog_enable_caused_reboot(void) { return vb_was_reset(); }
 static inline void __sev(void) { vb_pico_set_event(); }
-static inline bool best_effort_wfe_or_timeout(absolute_time_t t) { return !vb_pico_event(t); }
+bool best_effort_wfe_or_timeout(absolute_time_t t);
 struct mallinfo { int uordblks; };
 static inline struct mallinfo mallinfo(void) { return (struct mallinfo){0}; }  // not known here
 
