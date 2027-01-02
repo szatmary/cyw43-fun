@@ -73,9 +73,10 @@ enum {
     TIP_SHARE_SENDING = (TIP_SOCKETS * TIP_SHARE_PARTS + TIP_PARTS - 1) / TIP_PARTS,  // blocks for the shares of all
     TIP_TO_RECEIVE = TIP_LENT ? TIP_LENT : TIP_BLOCKS - TIP_RADIO - TIP_SHARE_SENDING - TIP_RECORD,
     TIP_SHARE_PACKETS = TIP_TO_RECEIVE >= 3 * TIP_SOCKETS ? 2 : 1,
+    // The fewest blocks: all shares, and one more
+    TIP_BLOCKS_LEAST = TIP_RADIO + TIP_SHARE_SENDING + TIP_RECORD + (TIP_LENT ? 0 : TIP_SOCKETS * TIP_SHARE_PACKETS) + 1,
 };
-_Static_assert(TIP_BLOCKS > TIP_RADIO + TIP_SHARE_SENDING + TIP_RECORD + (TIP_LENT ? 0 : TIP_SOCKETS * TIP_SHARE_PACKETS) &&
-               (!TIP_LENT || TIP_LENT >= TIP_SOCKETS), "there must be a share for each socket, and one block more");
+_Static_assert(TIP_BLOCKS >= TIP_BLOCKS_LEAST && (!TIP_LENT || TIP_LENT >= TIP_SOCKETS), "there must be a share for each socket");
 _Static_assert(TIP_WINDOW >= 2 && TIP_WINDOW <= 44 && TIP_SENDING >= TIP_SHARE_PARTS, "");
 
 // Addresses are in network byte order, ports in that of the host. Differences of sequence numbers and times are signed
@@ -191,6 +192,7 @@ typedef struct {
 #if TIP_RECORD
     uint32_t turn, asked_at;     // it waits for memory for a record since then. 0 = it does not
     uint8_t record;              // blocks it may have for one, 0 = none
+    bool owns;                   // they are one of the sets that are kept for records
     bool proved;
     uint32_t record_end;
     uint32_t granted_at, new_at;  // new_at: the last new byte
@@ -257,7 +259,7 @@ typedef struct {
     uint8_t held;
     uint8_t copies;           // of them, in our blocks with TIP_LENT
 #if TIP_RECORD
-    const tip_socket_t *owner;  // who has the blocks that are kept for a record
+    uint32_t owners;            // how many have blocks that are kept for a record
     uint32_t turns;
 #endif
 } tip_t;
@@ -304,6 +306,7 @@ void tip_proved(tip_socket_t *s);         // the record is complete and may be r
 // It has memory, others wait for that, and for 5 s nothing has come or after 20 s the record is not complete: end it
 bool tip_stalls(const tip_socket_t *s);
 bool tip_starves(const tip_socket_t *s);  // it waits, and only records that the program does not read have the memory
+uint32_t tip_records(void);               // so many records always have memory at the same time
 #endif
 
 // Data to send: where the next bytes go, and how many fit there. Before, *bytes says how many there are. 0 = not now
@@ -367,8 +370,11 @@ bool tip_time_in(const tip_ends_t *e, const uint8_t *data, uint32_t bytes);
 void tip_leased(const tip_lease_t *lease);  // by tip_dhcp_round() and tip_dhcp_in(). ip 0 = it is not ours any more
 
 // By tip_time_in(): the Unix time now, and the answer was `way_ms` on its way there and back, so that is wrong by half of it
-// at most. Returns the ms until the next question
+// at most. Returns the ms until the next question, 0 = this answer took too long to be good: another try, as if none had come
 uint32_t tip_time_is(uint32_t seconds, uint32_t ms, uint32_t way_ms);
+// An answer with the time is on its way, or no longer. A radio that sleeps meanwhile gets it only with the next beacon, up to
+// 100 ms later: then the way back is longer than the way there, and the time is wrong by half of that
+void tip_time_waits(bool on);
 
 typedef struct {  // the packet in work
     uint8_t *frame;

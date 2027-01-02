@@ -79,6 +79,10 @@ uint32_t tip_time_is(uint32_t seconds, uint32_t ms, uint32_t way_ms) {
     return 3600000;
 }
 
+void tip_time_waits(bool on) {
+    (void)on;
+}
+
 static void start(const host_t *h) {
     host = *h;
     random_state = h->seed;

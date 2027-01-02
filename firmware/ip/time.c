@@ -7,6 +7,7 @@
 
 enum { PORT = 123, VERSION = 4, CLIENT = 3, SERVER = 4, LONGEST_STRATUM = 15 };
 enum { FIRST_MS = 2000, LONGEST_MS = 128000, TRIES_FOR_A_NAME = 3 };
+enum { LISTEN_MS = 500 };  // an answer that takes longer says too little about the time to stay awake for it
 _Static_assert(TIP_ASKERS > 1, "it has questions of its own");
 #define UNIX_START 2208988800u  // in seconds since 1900. Both counts start again in time
 
@@ -19,6 +20,7 @@ typedef struct __attribute__((packed)) {
 static struct {
     const char *name;   // of the server. NULL = nobody has asked
     bool has_ip, sent;  // sent: an answer may come
+    bool listens;       // tip_time_waits() was told so
     bool answered;      // the wait is the one until the next question, which begins with FIRST_MS again
     uint8_t tries;      // with this ip
     uint16_t port;
@@ -28,7 +30,14 @@ static struct {
     uint32_t asked;      // when the last one went out
 } clock;
 
+static void awaits(bool on) {
+    if (clock.listens != on)
+        tip_time_waits(on);
+    clock.listens = on;
+}
+
 void tip_time_ask(const char *server, uint32_t ip) {
+    awaits(false);
     memset(&clock, 0, sizeof clock);
     clock.name = server;
     clock.at = tip.now;
@@ -39,6 +48,7 @@ void tip_time_ask(const char *server, uint32_t ip) {
 }
 
 void tip_time_stop(void) {
+    awaits(false);
     clock.name = NULL;
 }
 
@@ -64,6 +74,7 @@ static void ask(void) {
     *h = (sntp_t){.mode = VERSION << 3 | CLIENT, .sent = {clock.number[0], clock.number[1]}};
     tip_datagram_go(&e, sizeof *h, 64);
     clock.sent = true;
+    awaits(true);
 }
 
 typedef struct {
@@ -78,6 +89,8 @@ static moment_t moment(const void *time) {  // of the message, where nothing is 
 }
 
 void tip_time_round(void) {
+    if (clock.listens && tip.now - clock.asked >= LISTEN_MS)
+        awaits(false);
     if (!clock.name || tip.now - clock.at < clock.wait)
         return;
     if (!clock.has_ip) {
@@ -114,9 +127,13 @@ bool tip_time_in(const tip_ends_t *e, const uint8_t *data, uint32_t bytes) {
     uint32_t away = tip.now - clock.asked, there = (sent.seconds - got.seconds) * 1000 + sent.ms - got.ms;
     uint32_t way = there < away ? away - there : 0, ms = sent.ms + way / 2;
     clock.sent = false;
+    awaits(false);
+    uint32_t wait = tip_time_is(sent.seconds - UNIX_START + ms / 1000, ms % 1000, way);
+    if (!wait)  // too long on the way. The next question is due as after none, and the third asks for the name again:
+        return true;  // a pool gives another server then
     clock.answered = true;
     clock.tries = 0;
     clock.at = tip.now;
-    clock.wait = tip_time_is(sent.seconds - UNIX_START + ms / 1000, ms % 1000, way);
+    clock.wait = wait;
     return true;
 }

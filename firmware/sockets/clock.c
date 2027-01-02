@@ -9,7 +9,7 @@ enum {
     // What programs are told: the time is wrong by less than this, as long as a server answers
     GOOD_MS = CYW_NET_TIME_GOOD_MS,
     DRIFT_PPM = 40,     // the most that the clock of the chip goes wrong, see "The time of day" in docs/own-firmware.md
-    SOONEST_MS = 64000, // a server is not asked more often, also when its answers take too long for GOOD_MS
+    SOONEST_MS = 64000, // a server with good answers is not asked more often
     UNSURE_MS = 1000,   // of a time that came in whole seconds
 };
 
@@ -38,7 +38,9 @@ static bool set(uint32_t seconds, uint32_t ms, uint32_t wrong_ms) {
 
 uint32_t clock_set_exact(uint32_t seconds, uint32_t ms, uint32_t wrong_ms) {
     clock.answers += set(seconds, ms, wrong_ms);
-    uint32_t spare = wrong_ms < GOOD_MS ? GOOD_MS - wrong_ms : 0, wait = spare * (1000000 / DRIFT_PPM);
+    if (wrong_ms >= GOOD_MS)
+        return 0;
+    uint32_t wait = (GOOD_MS - wrong_ms) * (1000000 / DRIFT_PPM);
     return wait > SOONEST_MS ? wait : SOONEST_MS;
 }
 

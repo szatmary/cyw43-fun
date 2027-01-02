@@ -145,12 +145,17 @@ A ping of our own, for `cyw_ping()`, is one frame from `tip_echo_ask()`: [own-fi
 Nobody may read a TLS record of up to 16 KB before its tag at the end was right. So all of it waits in blocks, and two
 connections that each hold a half would wait for each other for ever. `tip_expect()` in `pool.c` prevents that, with
 `CYW_NET_BARE` only. `tls_tight.c` asks for the rest of a record when its header is there and the Pico has read everything before
-it. On a board one connection at a time has received such records. Two that compete for the blocks, and what follows from it below,
-are only tested on the PC (`tests/tcpip/pool.c`, `tests/tls_pieces.c`).
+it. On a board four connections at once have run with one kept set (`tests/tls.py four`). Two and four that compete for the blocks, four
+that each have a set, and what follows from it below, are tested on the PC (`tests/tcpip/pool.c`, `tests/tls_pieces.c`).
 
-- **`TIP_RECORD` blocks are always kept for one record**: 13, as a record in full segments needs 12, and the first may have only
-  a byte of it. They are not lent for a window in the meantime, because a window is never taken back. More records at
-  once take from the rest. With 56 blocks, the default then, two of the largest fit.
+- **`TIP_RECORD` blocks are always kept for a record**: 13, as a record in full segments needs 12, and the first may have only
+  a byte of it. They are not lent for a window in the meantime, because a window is never taken back.
+- **As many such sets as the memory has room for**, `tip_records()`: one, and one more for every 26 blocks that the pool has
+  beyond the fewest it can work with, up to one for each socket. That many connections never wait for the memory of each
+  other, whatever their programs do. The number is not a setting: it follows from the blocks. Only every second block
+  goes to these sets, as what they keep is missing in the windows: a virtual board with 56 blocks that kept two sets
+  had 4 blocks left to share instead of 17, and four connections with 60 KB each way took 15 s instead of 0.9 s. More
+  records at once than there are sets take from the rest, and then the next points are about them.
 - **All or nothing, first come first served.** `tip_expect()` is asked in each round until it is true. Only then the window grows
   to the end of the record. It may only be asked when everything before the record was read: to save
   blocks it moves what is there, and the Pico may still have addresses of text that it was given.

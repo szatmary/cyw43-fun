@@ -17,3 +17,4 @@ void link_free(void *packet);  // only with TIP_LENT
 uint8_t *link_frame(uint32_t bytes);  // place for a frame to send, one at a time. NULL = not now
 bool link_send(void);   // that one. False = it got lost
 bool link_back(uint8_t *frame, uint32_t bytes);  // a received frame that was changed, not longer. False = not now
+void link_awake(bool on);  // no sleep between beacons meanwhile: an answer comes whose time on the way matters
