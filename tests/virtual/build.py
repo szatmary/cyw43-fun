@@ -126,7 +126,7 @@ def build(out, options, tls):
     room = chip_build.place(calls)
     (made / "calls.c").write_text(chip_calls(headers, calls, room))
     objects = compile_all(made, [*flags, *SWITCH], [*sources, *(F / f"radio/{n}.c" for n in ("wmac", "cyw_rx", "cyw_ccmp")), F / "base/printf.c",
-                                                   HERE / "chip/main.c", HERE / "chip/radio.c", made / "calls.c"])
+                                                   F / "base/div64.c", HERE / "chip/main.c", HERE / "chip/radio.c", made / "calls.c"])
     run(*link, *objects, *library, "-o", out / "chip.bundle")
 
     # The Pico, with the calls that chip_build.py makes from those of the chip

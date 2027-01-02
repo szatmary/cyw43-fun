@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Vectors, start, crash handler and the main loop of a chip program.
 #include "cyw_chip.h"
+#include "div64.h"
 
 extern uint32_t _sbss[], _ebss[], _etext[];
 #ifdef CYW_WIFI
@@ -281,7 +282,7 @@ void cyw_timer(uint32_t us, void (*handler)(void)) {
     if (!us)
         return;
     timer_handler = handler;
-    uint32_t cycles = us * (uint64_t)CYW_CYCLES_5US / 5;
+    uint32_t cycles = cyw_div64(us * (uint64_t)CYW_CYCLES_5US, 5, NULL);
     timer_left = timer_parts = 1 + ((cycles - 1) >> 24);  // SysTick has a 24-bit reload
     uint32_t was = cyw_lock();
     SCB_SHPR3 |= 0xffu << 24;           // the last in line

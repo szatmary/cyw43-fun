@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "cyw_radio.h"
+#include "../base/div64.h"
 extern const uint16_t cyw_chan_tab[14][33];  // from the firmware in pico-sdk, see tools/chan_tab.py
 uint32_t cyw_phy[0x400] __attribute__((aligned(16)));  // structures the ROM wants, mostly zeros
 static uint32_t lcn[0x400] __attribute__((aligned(16))), shared[0x80] __attribute__((aligned(16)));
@@ -171,12 +172,12 @@ int cyw_radio_tune_hz(uint32_t hz) {
                                     0x5d, 0x5a, 0x5b, 0x63, 0x56, 0x59, 0x61, 0x55,
                                     0x5f, 0x52, 0x4e, 0x4f, 0x4d, 0x4c, 0x4a, 0x4b,
                                     0x48, 0x49, 0x45, 0x46, 0x18, 0x3c, 0x86};
-    uint32_t f = (hz + 500000ull) / 1000000, k = f <= 2412 ? 0 : (f - 2412 + 2) / 5;
+    uint32_t f = cyw_div64(hz + 500000ull, 1000000, NULL), k = f <= 2412 ? 0 : (f - 2412 + 2) / 5;
     tuned = hz;
     if (k > 12)
         k = 12;
     const uint16_t *row = cyw_chan_tab[k];  // the nearest channel, only the divider differs
-    uint32_t div = (hz * 15728640ull + 374000000) / 748000000;  // 2^20 / 49.8667 per MHz
+    uint32_t div = cyw_div64(hz * 15728640ull + 374000000, 748000000, NULL);  // 2^20 / 49.8667 per MHz
     for (int i = 0; i < 31; i++)
         radio_w(col[i], col[i] == RADIO_LO_MHZ       ? f
                         : col[i] == RADIO_LO_HI      ? div >> 16
@@ -211,11 +212,11 @@ int cyw_radio_tune_hz(uint32_t hz) {
     radio_m(RADIO_VCO_CAL, 0x100, 0);
     // The sample clock is made from the carrier: tell the PHY the ratio, or the sample rate is off
     // by f / 2437.
-    uint32_t g = 1, q = ((245760000000ull << 16) + hz / 2) / hz, d5 = f % 5 ? 1 : 5;
+    uint32_t g = 1, q = cyw_div64((245760000000ull << 16) + hz / 2, hz, NULL), d5 = f % 5 ? 1 : 5;
     while (!(f & g) && g < 256)
         g <<= 1;
     phy_w(PHY_SFO_A, (hz / 1000 * 4 + 5000) / 10000);
-    phy_w(PHY_SFO_B, (2621440000000ull + hz / 2) / hz);
+    phy_w(PHY_SFO_B, cyw_div64(2621440000000ull + hz / 2, hz, NULL));
     phy_w(PHY_RESAMPLE_A_HI, q >> 16);
     phy_w(PHY_RESAMPLE_A_LO, q & 0xffff);
     phy_w(PHY_RESAMPLE_B_HI, q >> 16);
@@ -223,7 +224,7 @@ int cyw_radio_tune_hz(uint32_t hz) {
     phy_w(PHY_RATIO_F, f / (g > 128 ? 128 : g) / (f % 3 ? 1 : 3) / d5);
     phy_w(PHY_RATIO_1280, 1280 / g / d5);
     phy_w(PHY_RATE, 0x1800 | hz / 5000000);
-    phy_w(PHY_RATE_FRACTION, (hz % 5000000 * 8192ull + 312500) / 625000);
+    phy_w(PHY_RATE_FRACTION, cyw_div64(hz % 5000000 * 8192ull + 312500, 625000, NULL));
     // This correction is made for whole MHz. Above 2560 MHz it adds half a sample per period
     // instead, up to 1.5 %
     phy_m(PHY_GAIN_DIG, PHY_GAIN_DIG_DRIFT_M, f > 2560 || hz % 1000000 ? 0 : PHY_GAIN_DIG_DRIFT_M);
@@ -369,7 +370,7 @@ uint32_t cyw_radio_level(uint32_t count) {
     if (!(phy_r(PHY_POWER) & 1)) {
         uint32_t a = phy_r(PHY_POWER_II_HI) << 16 | phy_r(PHY_POWER_II_LO),
                  b = phy_r(PHY_POWER_QQ_HI) << 16 | phy_r(PHY_POWER_QQ_LO);
-        level = ((uint64_t)a + b) * 16 / count;
+        level = cyw_div64(((uint64_t)a + b) * 16, count, NULL);
     }
     REG32(MAC_WRAP + AI_IOCTRL) = clock;
     return level;
