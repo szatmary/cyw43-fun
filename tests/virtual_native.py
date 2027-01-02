@@ -133,7 +133,6 @@ class Joining(Tests):
     async def test_goes_and_comes_back(t):
         async with world() as w:
             s, = w.stations
-            await asyncio.sleep(0.3)  # until it has heard a beacon: before that it does not notice a new start
             w.point.switch_off()
             await asyncio.sleep(1)
             w.point.switch_on()
@@ -149,7 +148,7 @@ class Joining(Tests):
 
 
 class Faults(Tests):
-    """Known ones of firmware/wifi. Who mends one takes its mark away"""
+    """That firmware/wifi had"""
 
     async def test_message_4_lost(t):
         """The access point did not get the last message about keys, and repeats message 3, not encrypted as the first time: it has no
@@ -167,9 +166,8 @@ class Faults(Tests):
             t.assertEqual(w.stations[0].joins, 1)
             await t.exchange(w, w.stations[0], 20000)
 
-    @unittest.expectedFailure
     async def test_new_start_before_a_beacon(t):
-        """The access point starts again before the station, just joined, has heard a beacon: it does not notice"""
+        """The access point starts again before the station, just joined, has heard a beacon: it has only that of its search"""
         async with world(wait=False) as w:
             s, = w.stations
             authenticate = w.point.authenticate

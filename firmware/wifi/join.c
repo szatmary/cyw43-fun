@@ -134,7 +134,9 @@ static void beacon(const wmac_frame_t *m) {
     if (state != SEARCH && memcmp(m->data + 10, home, 6))  // still from the search
         return;
     bool now = m->data[HEAD + 11] & 4, anew = state == UP && clock < last_clock;
-    last_beacon = radio_us(), last_clock = clock;
+    last_beacon = radio_us();
+    if (state != SEARCH)
+        last_clock = clock;
     static int short_slots = -1;
     if (state != SEARCH && now != short_slots) {
         short_slots = now;
@@ -163,7 +165,7 @@ static void beacon(const wmac_frame_t *m) {
             printf("the network is there, but not with a password, WPA2 and AES\n");
         told = true;
     } else if (m->dbm > join_dbm) {
-        join_dbm = m->dbm, join_channel = channel, basic = rates;
+        join_dbm = m->dbm, join_channel = channel, basic = rates, last_clock = clock;
         memcpy(home, m->data + 10, 6), memcpy(offer, security, 2 + security[1]);
     }
 }
@@ -180,7 +182,7 @@ void join_step(void) {
             radio_join(home, basic);
             uint8_t *f = frame(AUTH);
             memset(f + HEAD, 0, 6), f[HEAD + 2] = 1;  // open, first message
-            go(WAIT_AUTH), last_clock = 0;
+            go(WAIT_AUTH);
             radio_send(f, HEAD + 6, false);
         } else
             radio_tune(channel);

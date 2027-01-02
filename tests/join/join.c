@@ -343,6 +343,19 @@ static void answer_lost(void) {  // the access point did not get message 4: it h
     MUST(!sent_bytes && join_up());
 }
 
+static void new_start(void) {  // of the access point, seen from its clock: also if the last beacon was the one of the search
+    uint8_t f[WMAC_MOST];
+    for (int heard = 0; heard < 2; heard++) {
+        go_to(UP);
+        if (heard)
+            give(f, make_beacon(f, 1001));
+        MUST(join_up());
+        give(f, make_beacon(f, 999));
+        MUST(!join_up());
+        climb(UP);
+    }
+}
+
 static void out_of_order(void) {
     uint8_t m[512];
     for (int state = SEARCH; state <= KEYS_1; state++) {  // without the message 1 of this try
@@ -423,6 +436,7 @@ int main(int n, char **a) {
     only_encrypted();
     same_key_again();
     answer_lost();
+    new_start();
     out_of_order();
     short_frames();
     random_frames(n > 1 ? atoi(a[1]) : 100000);
