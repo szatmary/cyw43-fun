@@ -490,17 +490,20 @@ own one sent back to us: anybody can send it, and the right one may still come.
 ## Memory
 
 RAM of the chip for our program: about 505 KB, with a stack of 4 KB at the end. `tests/net` with 8 sockets,
-builds of 2027-01-01:
+builds of 2027-01-01, and of 2027-01-02 with our own firmware:
 
 | | program | free |
 |---|---:|---:|
 | vendor firmware, lwIP | 172 KB | about 20 KB |
 | vendor firmware, our TCP/IP | 47 KB | about 145 KB |
-| own firmware, lwIP | 217 KB | about 288 KB |
-| **own firmware, our TCP/IP** | **114 KB** | **about 391 KB** |
+| own firmware, lwIP | 246 KB | about 259 KB |
+| **own firmware, our TCP/IP** | **147 KB** | **about 358 KB** |
 
-The pool has 50 KB of the 114, and code and constants 38 KB. With TLS it is 218 KB (`tests/tls`): 88 KB for the pool of 56 blocks, 87 KB of
+The pool has 50 KB of the 147, and code and constants 61 KB. With TLS it is 246 KB (`tests/tls`): 88 KB for the pool of 56 blocks, 104 KB of
 code and constants.
+
+WPA3 is in every build of our firmware, and costs 15.3 KB of code and constants and 7.5 KB of variables (3 KB of them are the stack for the curve). With TLS,
+which has the curve and SHA-256 already, it is 9.1 KB and 7.5 KB. Both by the program of 2027-01-02 with and without it.
 
 AES-GCM has one key ready for use, in 508 bytes of RAM (`ready` in `firmware/tls/tls_record.c`): 256 for the table of GHASH and the rest for AES. They
 are there once for all connections, for the direction used last. The table is made from the key, so it cannot be in flash. Each change of the key
@@ -553,7 +556,7 @@ firmware.
 | | new keys for ours while we send at full speed | board: in 10 of 10 runs of `pair` in `tests/rekey.py`, 526 new keys, the data went on and we never had to join again. Before, 6 of 6 failed. In the 2 that recorded the numbers the access point had begun with the old ones, and 2 more runs showed this for 4 of 108 keys. An answer that waits for the queue, and joining again when the keys do not fit: PC (`tests/join_native.py`, `tests/virtual_native.py`) |
 | | a network that is silent | PC (there, too): we leave after 5 s without a beacon and without a good packet. Before, beacons alone counted: if they did not come, all stood still for 4 to 8 s, and up to 10 s for TCP |
 | main loop | a round should be short | board: at most 2 to 6 ms in all runs without TLS, up to 190 ms before. The CPU had waited in the interrupt for each frame. With TLS only measured without this change: up to 270 ms in 12 transfers and handshakes. The two over 100 ms, 205 and 270 ms, were spent in `link_round()`, which goes on until no received frame is left, and not in TLS. A handshake alone makes rounds of up to 71 ms |
-| | WPA3, both ways to the point, tokens, lost frames, protected management frames, no step down to WPA2 | PC: against an access point in Python that shares no code with ours (`tests/virtual_native.py`), on a [virtual board](tests.md#virtual-boards), and 300,000 random frames with a sanitizer (`tests/join_native.py`). Board, against the access point of the vendor firmware: WPA3 only 4 of 4 joins in 2.4 to 2.9 s, WPA2 and WPA3 4 of 4 in 2.5 to 4.5 s, each time with WPA3 and with TCP after it; a wrong password and a finished key are refused. New keys and long transfers with WPA3 are not tested on a board yet |
+| | WPA3, both ways to the point, tokens, lost frames, protected management frames, no step down to WPA2 | PC: against an access point in Python that shares no code with ours (`tests/virtual_native.py`), on a [virtual board](tests.md#virtual-boards), and 300,000 random frames with a sanitizer (`tests/join_native.py`). Board, against the access point of the vendor firmware: WPA3 only 4 of 4 joins in 2.4 to 2.9 s, WPA2 and WPA3 4 of 4 in 2.5 to 4.5 s, each time with WPA3 and with TCP after it; a wrong password and a finished key are refused. 10 new keys for everybody and 10 for the two of us, none without an answer, 8 transfers of 1 MB at 343 to 570 KB/s, and back 2 to 3 s after the access point started again. By hunting only on a PC, and no other access point than that one was tried |
 | | open networks, roaming | missing |
 | pool | received packets and data to send | board: all blocks came back. Never without a free one |
 | | TLS records of 16 KB | PC: random tests. Board: one connection, and two at once with 300 KB each way. Three or more at once: PC only |
