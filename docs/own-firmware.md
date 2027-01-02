@@ -137,7 +137,7 @@ The access point may change the key for our frames at any time, with the same fo
   before it. The new key is for the frames behind it in the queue, so none of them leaves before the answer.
 - **The old key still opens frames** until the first one comes with the new one.
 - **If our answer gets lost**, the access point repeats the third message with the old key and a higher counter, after about 1 s. We answer
-  with the key of the question, and the new key stays as it is. Until then it cannot read our data, as the standard has it.
+  with the key of the question, also if the answer has to wait, and the new key stays as it is. Until then it cannot read our data, as the standard has it.
 - **No number is used twice with a key.** A key that is there already is never set again, so its count never starts again. The tests check
   this for each frame that they see (`tests/join/join.c`).
 - **An access point may begin with the old numbers.** The vendor firmware does, if it changes the key while it sends: the first frame has the
@@ -150,6 +150,7 @@ The access point may change the key for our frames at any time, with the same fo
 - **A forged first message changes nothing.** It has no proof, so anybody can send one before we have keys. The third message carries the
   access point's random number itself: if it is another one, the keys are made from it, and they count only if its proof is right.
 - **Keys that do not fit.** If frames for us come for 5 s and none opens with the newest key, we join again. Beacons do not show this.
+  A stranger in range can force it with two forged short frames 5 s apart. That gives him nothing new: one forged goodbye of the access point does it at once.
 
 ## Sleep between beacons
 

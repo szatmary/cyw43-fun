@@ -39,6 +39,7 @@ static struct {  // to a message about keys. It waits until the queue has a plac
     uint8_t content[SNAP + 2 + 256];
     uint32_t bytes;  // 0 = there is none
     bool hidden, new_keys;
+    bool before;     // the question came with the key before the newest, and so does the answer
 } answer = {.content = {0xaa, 0xaa, 3, 0, 0, 0, 0x88, 0x8e}};
 
 static void go(int s) {
@@ -106,7 +107,10 @@ static void ask_to_join(void) {
 static void send_answer(void) {
     if (!answer.bytes)
         return;
-    ccmp_answer(true);
+    if (!ccmp_answer(answer.before)) {  // the access point has the newest key, so it needs no answer any more
+        answer.bytes = 0;
+        return;
+    }
     bool sent = send_data(home, answer.content, answer.bytes, answer.hidden, false);  // as it asked: without encryption it may have no keys yet
     ccmp_answer(false);
     if (!sent)
@@ -131,6 +135,7 @@ static void about_keys(const uint8_t *in, uint32_t bytes, bool hidden) {
     if (!n)
         return;
     answer.bytes = SNAP + 2 + n, answer.hidden = hidden, answer.new_keys = new_keys;
+    answer.before = hidden && ccmp_before();
     misfit = false;  // it is at work on the keys
     send_answer();
 }

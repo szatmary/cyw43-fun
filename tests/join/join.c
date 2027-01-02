@@ -526,6 +526,31 @@ static void queue_full(void) {  // when message 3 comes: the answer goes first a
     MUST(join_up() && mac_numbers[KEY]);
 }
 
+static void key_of_the_question(void) {  // has to be the one of an answer that waits, whatever comes meanwhile
+    for (int kind = 0; kind < 3; kind++) {
+        uint8_t f[WMAC_MOST];
+        go_to(UP);
+        renew();
+        give_message_3();
+        full = true;
+        give_message_3();  // with the old key again: our answer got lost
+        sent_bytes = 0;
+        if (kind == 1) {  // a stranger's, with another number for the key
+            head(f, 8, me);
+            uint32_t n = make_data(f, llc, "hello", 5);
+            f[HEAD + 3] = 0x60;
+            MUST(!taken(f, n));
+        } else if (kind == 2) {  // the access point did get it, and uses the new key
+            memcpy(frame_key, ptk + 32, 16), number = 0;
+            MUST(data_comes());
+        }
+        full = false;
+        join_step();
+        MUST(kind == 2 ? !sent_bytes : sent_bytes == HEAD + 8 + 8 + KEYS + 8 && sent_with == KEY_BEFORE);
+        MUST(join_send(ap, llc, 8) && sent_with == KEY && data_comes());
+    }
+}
+
 static void numbers_go_on(void) {  // the access point uses the new key with the count of the old one at first, and then starts at 1
     for (int late = 0; late < 3; late++) {
         uint8_t first[WMAC_MOST], second[WMAC_MOST];
@@ -999,6 +1024,7 @@ int main(int n, char **a) {
     answer_lost();
     forged_message_1();
     queue_full();
+    key_of_the_question();
     numbers_go_on();
     held_back();
     keys_differ();

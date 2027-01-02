@@ -37,7 +37,7 @@ static struct {
     bool on;
 } keys[PLACES];
 static uint8_t number;       // the last one
-static uint32_t used, seals;  // CCMP_PAIR or BEFORE: has opened the last frame for us, and ccmp_seal() takes it
+static uint32_t used, seals;  // CCMP_PAIR or BEFORE: was tried last for a frame for us, and ccmp_seal() takes it
 uint32_t ccmp_wrong, ccmp_old, ccmp_new;
 
 static void tell_mac(uint32_t i) {
@@ -90,9 +90,12 @@ bool ccmp_before(void) {
     return used == BEFORE;
 }
 
-void ccmp_answer(bool on) {
-    seals = on ? used : CCMP_PAIR;
-    key_to_send(seals == BEFORE ? KEY_BEFORE : KEY);
+bool ccmp_answer(bool before) {
+    if (before && !keys[BEFORE].on)
+        return false;
+    seals = before ? BEFORE : CCMP_PAIR;
+    key_to_send(before ? KEY_BEFORE : KEY);
+    return true;
 }
 
 uint32_t ccmp_seal(uint8_t *f, uint32_t n) {
