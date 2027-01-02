@@ -358,7 +358,8 @@ firmware.
    - the PC's own Wi-Fi is not the reason. A datagram there and back takes 9 to 10 ms to the PC, which has another channel, and 22 to 24 ms
      between two boards (medians of 300);
    - the vendor firmware with the same TCP is not clearly faster: 214, 367 and 147 KB/s on three boards, ours 246, 336 and 393 (medians of 16
-     each, in turns), better in 7 of 12 rounds. On the third one the vendor firmware had 255 and ours 190 on the day before, so one board at one time proves nothing here;
+     each, in turns), better in 7 of 12 rounds. On the third one the vendor firmware had 255 and ours 190
+     about five hours earlier, so one board at one time proves nothing here;
    - a window of 16 packets and not 6 helps: 291, 395 and 474 KB/s in the same runs, better in 11 of 12 rounds. Not built in, as 16 packets are
      more than a third of the pool for one connection: first TLS and many clients have to be measured with it.
 5. Frames to us over 500 bytes that are not encrypted: the CPU cannot read them, and the MAC decrypts nothing there. We say "no answer" if the
