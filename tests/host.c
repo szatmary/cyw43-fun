@@ -157,8 +157,23 @@ static void queues(void) {
     assert(cyw_pop_items(&p, 0x400, 4, 3, v, 2) == 1 && v[0] == 22);
 }
 
+// Each call ends with the error, also one without a time limit, and each again until cyw_up()
+static void stuck(void) {
+    const cyw_program_t p = {.wifi = true};
+    cyw_box_init(CYW_WIFI_CPU, 96, &p);
+    cyw_begin(&p, 1, 0, 0, 0, 0);
+    assert(!cyw_ready(&p));
+    cyw_bus_stuck = true;
+    assert(cyw_ready(&p));
+    for (int i = 0; i < 2; i++)
+        assert(cyw_wait(&p, 0) == CYW_E_STUCK && cyw_bus_error() == CYW_E_STUCK);
+    cyw_bus_stuck = false;
+    assert(cyw_bus_error() == CYW_OK);
+}
+
 int main(void) {
     bluetooth();
     queues();
+    stuck();
     puts("Host tests passed");
 }

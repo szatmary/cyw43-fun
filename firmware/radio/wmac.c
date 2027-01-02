@@ -173,12 +173,15 @@ static int give(const uint8_t *f, uint32_t bytes, bool ours, uint8_t opened, int
         return HEARD;  // the last: our own, to everybody
     if (ours) {
         static uint8_t last[2];
+        count.ours_at = cyw_time_us();
         if (f[1] & AGAIN && !memcmp(f + 22, last, 2)) {  // our answer got lost
             count.again++;
             return HEARD;
         }
         memcpy(last, f + 22, 2);
     }
+    if (f[0] == 0x80 && !searching())
+        count.beacon_at = cyw_time_us();
     if (!have_place())
         return HEARD;
     if (f != next->data)
@@ -370,6 +373,10 @@ static void settled(void) {  // everything before this is written before what fo
 
 bool mac_full(void) {
     return waiting_in - waiting_out == PLACES;
+}
+
+uint32_t mac_waiting(void) {
+    return waiting_in - waiting_out;
 }
 
 // f: from the frame control on, without the checksum. If it says that it is encrypted, the MAC does that with the key

@@ -60,8 +60,11 @@ int cyw_wait_state(int cpu, uint32_t want) {
 // cyw_bus_error(): the caller's own cyw_r32() or cyw_read() before it may have been the one.
 
 static bool untold;
+bool cyw_bus_stuck;
 
 int cyw_bus_result(int e) {
+    if (cyw_bus_stuck)
+        return CYW_E_STUCK;
     if (!cyw_bus_failed() && !(e && cyw_chip_reset()))
         return e;
     untold = true;
@@ -241,7 +244,7 @@ void cyw_begin(const cyw_program_t *p, uint32_t command, uint32_t a, uint32_t b,
 
 bool cyw_ready(const cyw_program_t *p) {
     int cpu = p->bt;
-    return !runs(p) || done(cpu) || cyw_r32(BOX(cpu, state)) == CYW_FAULT || cyw_chip_reset();
+    return !runs(p) || done(cpu) || cyw_bus_stuck || cyw_r32(BOX(cpu, state)) == CYW_FAULT || cyw_chip_reset();
 }
 
 static int wait(const cyw_program_t *p, uint32_t ms) {
@@ -254,6 +257,8 @@ static int wait(const cyw_program_t *p, uint32_t ms) {
         bool late = ms && now - start > ms * 1000ull;
         if (late || now - looked > 500) {
             looked = now;
+            if (cyw_bus_stuck)
+                return CYW_E_STUCK;
             if (cyw_r32(BOX(cpu, state)) == CYW_FAULT)
                 return CYW_E_FAULT;
             if (cyw_chip_reset())
@@ -383,8 +388,9 @@ const char *cyw_strerror(int e) {
                                     "the packed program or Wi-Fi firmware in flash is damaged",
                                     "the heap of the Pico has no 13 KB to unpack the program",
                                     "the oscillator of the Pico gives no random numbers",
+                                    "a transfer on the bus to the chip did not end, call cyw_up()",
     };
-    enum { LAST = CYW_E_RANDOM };
+    enum { LAST = CYW_E_STUCK };
     _Static_assert(sizeof s / sizeof *s == 1 - LAST, "one text for each cyw_err_t");
     return e <= 0 && e >= LAST ? s[-e] : "unknown";
 }
