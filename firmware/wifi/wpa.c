@@ -7,47 +7,57 @@
 #include "wpa_crypto.h"
 #include "wpa_parts.h"
 
-static uint8_t pmk[32], ptk[WPA_KEYS], wanted[16], ap[6], me[6], rsn[22], offer[2 + 255], mine[32], theirs[32],
-    counter[8];
-static bool counted, made;  // made: ptk is from message 1 of this try, not old and not zeros
-bool wpa_ready;
+// What we have with one access point. There are two sets, as in ccmp.h
+static struct {
+    uint8_t pmk[32], ptk[WPA_KEYS], wanted[16], ap[6], me[6], rsn[22], offer[2 + 255], mine[32], theirs[32], counter[8];
+    bool counted, made;  // made: ptk is from message 1 of this try, not old and not zeros
+    bool ready;
+} sets[CCMP_SETS], *set = sets;
+
+void wpa_select(uint32_t which) {
+    set = &sets[which];
+    ccmp_select(which);
+}
 
 void wpa_pmk(const uint8_t key[32]) {
-    memcpy(pmk, key, 32);
+    memcpy(set->pmk, key, 32);
+}
+
+bool wpa_ready(void) {
+    return set->ready;
 }
 
 void wpa_forget(void) {
-    wipe(pmk, sizeof pmk), wipe(ptk, sizeof ptk), wipe(wanted, sizeof wanted);
-    wpa_ready = made = false;
+    wipe(set, sizeof *set);
     ccmp_forget();
 }
 
 void wpa_begin(const uint8_t a[6], const uint8_t m[6], const uint8_t r[22], const uint8_t *o) {
-    memcpy(ap, a, 6), memcpy(me, m, 6), memcpy(rsn, r, sizeof rsn), memcpy(offer, o, 2 + o[1]);
-    wpa_ready = counted = made = false;
-    memset(ptk, 0, sizeof ptk);
+    memcpy(set->ap, a, 6), memcpy(set->me, m, 6), memcpy(set->rsn, r, sizeof set->rsn), memcpy(set->offer, o, 2 + o[1]);
+    set->ready = set->counted = set->made = false;
+    memset(set->ptk, 0, sizeof set->ptk);
     ccmp_forget();
-    wpa_random(mine);  // the same until the keys are there: message 1 may come twice
+    wpa_random(set->mine);  // the same until the keys are there: message 1 may come twice
 }
 
 // nonce: the random number of the access point
 static void make_keys(const uint8_t nonce[32], uint8_t keys[WPA_KEYS]) {
-    wpa_pair_keys(pmk, ap, me, nonce, mine, keys);
+    wpa_pair_keys(set->pmk, set->ap, set->me, nonce, set->mine, keys);
 }
 
 // Anybody can send a message 1, and then ptk is from his number. So message 3 says itself whose number it is about, and its proof
 // shows whether that is true. Only then ptk changes
 static bool proved(const uint8_t *in, uint32_t bytes, bool third) {
-    uint8_t keys[sizeof ptk];
-    if (third && memcmp(in + NONCE, theirs, 32))
+    uint8_t keys[sizeof set->ptk];
+    if (third && memcmp(in + NONCE, set->theirs, 32))
         make_keys(in + NONCE, keys);
     else
-        memcpy(keys, ptk, sizeof keys);
+        memcpy(keys, set->ptk, sizeof keys);
     bool good = wpa_proved(keys, in, bytes);
     if (good) {
-        memcpy(ptk, keys, sizeof ptk);
+        memcpy(set->ptk, keys, sizeof set->ptk);
         if (third)
-            memcpy(theirs, in + NONCE, 32);
+            memcpy(set->theirs, in + NONCE, 32);
     }
     wipe(keys, sizeof keys);
     return good;
@@ -59,7 +69,7 @@ static bool unwrap(const uint8_t *in, uint32_t n, uint8_t *out) {
     uint8_t block[16] __attribute__((aligned(4)));
     uint32_t parts = n / 8 - 1;
     back_t b;
-    back_begin(&b, ptk + 16);
+    back_begin(&b, set->ptk + 16);
     memcpy(block, in, 8), memcpy(out, in + 8, n - 8);
     for (uint32_t step = 6 * parts; step; step--) {
         uint8_t *part = out + (step - 1) % parts * 8;
@@ -75,12 +85,12 @@ static bool unwrap(const uint8_t *in, uint32_t n, uint8_t *out) {
 // d: the encrypted part of the message `in`, opened. first: it is the one that also has to repeat the offer
 static bool take_group_key(const uint8_t *in, const uint8_t *d, uint32_t bytes, bool first) {
     static const uint8_t type[4] = {0, 0x0f, 0xac, 1};
-    uint32_t key_bytes = rsn[GROUP_CIPHER] == TKIP ? TKIP_KEY : 16;
+    uint32_t key_bytes = set->rsn[GROUP_CIPHER] == TKIP ? TKIP_KEY : 16;
     const uint8_t *key = NULL;
     bool repeated = !first;
     for (uint32_t i = 0; i + 2 <= bytes && i + 2 + d[i + 1] <= bytes && d[i + 1]; i += 2 + d[i + 1])
-        if (d[i] == offer[0])
-            repeated |= d[i + 1] == offer[1] && !memcmp(d + i, offer, 2 + offer[1]);
+        if (d[i] == set->offer[0])
+            repeated |= d[i + 1] == set->offer[1] && !memcmp(d + i, set->offer, 2 + set->offer[1]);
         else if (d[i] == 0xdd && d[i + 1] == 6 + key_bytes && !memcmp(d + i + 2, type, 4))
             key = d + i + 6;
     if (!key || !repeated)
@@ -105,7 +115,7 @@ static bool group_key(const uint8_t *in, uint32_t n, bool first) {
 // frame with the new key it has them
 static bool answer_lost(uint32_t info) {
     const uint32_t third = MIC | PAIR | INSTALL;
-    return (info & third) == third && !ccmp_heard() && wpa_same(wanted, ptk + 32, sizeof wanted);
+    return (info & third) == third && !ccmp_heard() && wpa_same(set->wanted, set->ptk + 32, sizeof set->wanted);
 }
 
 int wpa_message(const uint8_t *in, uint32_t bytes, bool hidden, uint8_t *out, bool *new_keys) {
@@ -115,25 +125,25 @@ int wpa_message(const uint8_t *in, uint32_t bytes, bool hidden, uint8_t *out, bo
     uint32_t info = in[INFO] << 8 | in[INFO + 1], n = in[LENGTH] << 8 | in[LENGTH + 1], all = 4 + (in[2] << 8 | in[3]);
     if ((info & 7) != 2 || !(info & ACK) || KEY_DATA + n > all || all > bytes || all > WPA_MESSAGE)
         return 0;
-    if (wpa_ready && !hidden && !answer_lost(info))
+    if (set->ready && !hidden && !answer_lost(info))
         return 0;
-    if (counted && memcmp(in + COUNTER, counter, 8) <= 0)  // an old one
+    if (set->counted && memcmp(in + COUNTER, set->counter, 8) <= 0)  // an old one
         return 0;
     if (info & MIC) {
-        if (!made || !proved(in, all, info & PAIR))  // without `made` anybody could prove that he has the password
+        if (!set->made || !proved(in, all, info & PAIR))  // without `made` anybody could prove that he has the password
             return 0;
-        memcpy(counter, in + COUNTER, 8), counted = true;
+        memcpy(set->counter, in + COUNTER, 8), set->counted = true;
     }
     uint32_t answer, more = 0;
     if (info & PAIR && !(info & MIC)) {  // 1 of 4
-        memcpy(theirs, in + NONCE, 32);
-        make_keys(theirs, ptk);
-        made = true;
-        answer = MIC | PAIR | 2, more = sizeof rsn;
+        memcpy(set->theirs, in + NONCE, 32);
+        make_keys(set->theirs, set->ptk);
+        set->made = true;
+        answer = MIC | PAIR | 2, more = sizeof set->rsn;
     } else if (info & PAIR && info & INSTALL && info & ENCRYPTED) {  // 3 of 4
         if (!group_key(in, n, true))
             return 0;
-        memcpy(wanted, ptk + 32, 16);
+        memcpy(set->wanted, set->ptk + 32, 16);
         answer = MIC | SECURE | PAIR | 2, *new_keys = true;
     } else if (!(info & PAIR) && info & MIC && info & ENCRYPTED) {  // a new key for the frames to everybody
         if (!group_key(in, n, false))
@@ -146,15 +156,15 @@ int wpa_message(const uint8_t *in, uint32_t bytes, bool hidden, uint8_t *out, bo
     out[4] = 2, out[INFO] = answer >> 8, out[INFO + 1] = answer;
     memcpy(out + COUNTER, in + COUNTER, 8);
     if (more) {
-        memcpy(out + NONCE, mine, 32), memcpy(out + KEY_DATA, rsn, more);
+        memcpy(out + NONCE, set->mine, 32), memcpy(out + KEY_DATA, set->rsn, more);
         out[LENGTH + 1] = more;
     }
-    wpa_sign(ptk, out, KEY_DATA + more);
+    wpa_sign(set->ptk, out, KEY_DATA + more);
     return KEY_DATA + more;
 }
 
 void wpa_install(void) {
-    ccmp_key(CCMP_PAIR, wanted, sizeof wanted, 0);
-    wpa_ready = true;
-    wpa_random(mine);
+    ccmp_key(CCMP_PAIR, set->wanted, sizeof set->wanted, 0);
+    set->ready = true;
+    wpa_random(set->mine);
 }

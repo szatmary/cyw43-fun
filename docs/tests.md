@@ -102,6 +102,10 @@ answers must wait for one, and what does not go out must be counted. `tests/virt
 came from the access point. `tests/virtual/new_keys.py` is the third: new pairwise keys while data goes
 both ways, also if frames or the last message about the keys get lost, or the access point goes on with its old numbers.
 
+`air.py --point CHANNEL:DBM` adds an access point with the same name, password and network on another channel, as often as it is given, and says
+how strong the boards hear it. `tests/virtual/roam.py` is the test for a board between two of them: what it does when the one in use
+goes away, and how long no answer comes then.
+
 Without a command the boards run until Ctrl-C, and `tests/virtual/control.py` gives commands: trouble, new keys, the access point goes
 away and comes back. `air.py --help` and `control.py` list everything. `--capture FILE` keeps
 the packets of the network for `tcpdump -r` and Wireshark. On a Mac `tools/ci.sh` runs some cases
