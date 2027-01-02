@@ -140,7 +140,7 @@ static bool send_next(tip_socket_t *s, bool force) {
     if (!n && !end)
         return false;
     // RFC 1122, 4.2.3.4: a full segment, the last data and nothing on its way (Nagle), or half of the largest window
-    if (!force && n < s->mss && !end && !(last && (s->nodelay || s->nxt == s->una)) && n < s->wnd_max / 2u)
+    if (!force && n < s->mss && !end && !(last && (s->nodelay || s->hurries || s->nxt == s->una)) && n < s->wnd_max / 2u)
         return false;
     if (!send(s, s->nxt, n, (last && n ? PSH : 0) | (end ? FIN : 0)))
         return false;

@@ -128,7 +128,7 @@ int tls_shake(net_tls_t *l, tip_socket_t *s) {
     if (l->stage == CONNECTS) {
         l->stage = WAITS;
         l->begun = now;
-        s->nodelay = true;
+        s->hurries = true;
     }
     if (l->stage == WAITS) {
         if (!clock_now())
@@ -145,6 +145,7 @@ int tls_shake(net_tls_t *l, tip_socket_t *s) {
         tls_client_remember(&work.client, &l->peer);
         tls_record_keys(&l->reader, &l->writer, &work.client.eng);
         work_end();
+        s->hurries = false;  // the program's small records may share a segment
         l->stage = READY;
         return 1;
     }

@@ -804,12 +804,20 @@ static void nagle(void) {
     GIVES_NOTHING();
     send_segment(in(HIS + 1, isn + 547, A, 0));
     GIVES(A, isn + 547, HIS + 1, 4);
+    one->hurries = true;
+    put(one, 1);
+    GIVES(A, isn + 551, HIS + 1, 1);
+    one->hurries = false;
+    put(one, 2);
+    GIVES_NOTHING();
     one->nodelay = true;
+    rounds();
+    GIVES(A, isn + 552, HIS + 1, 2);
     put(one, 3);
-    GIVES(A, isn + 551, HIS + 1, 3);
+    GIVES(A, isn + 554, HIS + 1, 3);
     put(one, 20);
     tip_end(one);
-    GIVES(F | A, isn + 554, HIS + 1, 20);
+    GIVES(F | A, isn + 557, HIS + 1, 20);
 }
 
 static uint32_t full_flight(uint32_t n) {  // n segments of 536 bytes are on their way

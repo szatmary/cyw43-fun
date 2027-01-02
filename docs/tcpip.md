@@ -301,6 +301,7 @@ It follows RFC 9293 with 5681 and 6582 (congestion), 3042 and 5827 (few segments
 | The congestion window is never halved below the first flight of a new connection (RFC 3390) | a new connection could send as much at once |
 | `connect()` gives up after 18 s, not 3 minutes | as before |
 | A connection ends after 100 s without progress. Window probes are at most 10 s apart | 100 s is the least that is allowed |
+| With TLS the handshake goes out without Nagle's wait. After it the program decides, with `TCP_NODELAY` | the server would wait for the end of our answer until its delayed ACK |
 | ACKs wait for at most 40 ms | 500 ms are allowed; small windows need them soon |
 | Data in a SYN is ignored, and comes again | nobody sends it without TCP Fast Open |
 | The ACK in a segment that is completely old is still used, if it is at most 64 KB old and the ACK is valid | RFC 9293 drops it. See the last error below |
