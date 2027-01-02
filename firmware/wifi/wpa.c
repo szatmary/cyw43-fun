@@ -54,20 +54,41 @@ void wpa_begin(const uint8_t a[6], const uint8_t m[6], const uint8_t r[22], cons
     draw();
 }
 
-static void make_keys(void) {  // KCK, KEK and the key for the frames, 16 bytes each
+// KCK, KEK and the key for the frames, 16 bytes each. nonce: the random number of the access point
+static void make_keys(const uint8_t nonce[32], uint8_t keys[60]) {
     static const char name[] = "Pairwise key expansion";
     uint8_t b[sizeof name + 76 + 1], *p = b + sizeof name, out[20];
     memcpy(b, name, sizeof name);  // with the zero at its end
     bool less = memcmp(ap, me, 6) < 0;
     memcpy(p, less ? ap : me, 6), memcpy(p + 6, less ? me : ap, 6);
-    less = memcmp(theirs, mine, 32) < 0;
-    memcpy(p + 12, less ? theirs : mine, 32), memcpy(p + 44, less ? mine : theirs, 32);
+    less = memcmp(nonce, mine, 32) < 0;
+    memcpy(p + 12, less ? nonce : mine, 32), memcpy(p + 44, less ? mine : nonce, 32);
     for (int i = 0; i < 3; i++) {
         p[76] = i;
         hmac(pmk, 32, b, sizeof b, out);
-        memcpy(ptk + 20 * i, out, 20);
+        memcpy(keys + 20 * i, out, 20);
     }
-    made = true;
+}
+
+// Anybody can send a message 1, and then ptk is from his number. So message 3 says itself whose number it is about, and its proof
+// shows whether that is true. Only then ptk changes
+static bool proved(const uint8_t *in, uint32_t bytes, bool third) {
+    static uint8_t copy[512];
+    uint8_t keys[sizeof ptk], proof[20];
+    if (third && memcmp(in + NONCE, theirs, 32))
+        make_keys(in + NONCE, keys);
+    else
+        memcpy(keys, ptk, sizeof keys);
+    memcpy(copy, in, bytes), memset(copy + PROOF_AT, 0, 16);
+    hmac(keys, 16, copy, bytes, proof);
+    bool good = same(proof, in + PROOF_AT, 16);
+    if (good) {
+        memcpy(ptk, keys, sizeof ptk);
+        if (third)
+            memcpy(theirs, in + NONCE, 32);
+    }
+    wipe(keys, sizeof keys);
+    return good;
 }
 
 // The key wrap of AES (RFC 3394) with the second part of ptk, backwards. Gives n - 8 bytes, or false if somebody changed it
@@ -137,23 +158,18 @@ int wpa_message(const uint8_t *in, uint32_t bytes, bool hidden, uint8_t *out, bo
     if (counted && memcmp(in + COUNTER, counter, 8) <= 0)  // an old one
         return 0;
     if (info & MIC) {
-        if (!made)  // else anybody could prove that he has the password
-            return 0;
-        static uint8_t copy[512];
-        uint8_t proof[20];
-        memcpy(copy, in, all), memset(copy + PROOF_AT, 0, 16);
-        hmac(ptk, 16, copy, all, proof);
-        if (!same(proof, in + PROOF_AT, 16))
+        if (!made || !proved(in, all, info & PAIR))  // without `made` anybody could prove that he has the password
             return 0;
         memcpy(counter, in + COUNTER, 8), counted = true;
     }
     uint32_t answer, more = 0;
     if (info & PAIR && !(info & MIC)) {  // 1 of 4
         memcpy(theirs, in + NONCE, 32);
-        make_keys();
+        make_keys(theirs, ptk);
+        made = true;
         answer = MIC | PAIR | 2, more = sizeof rsn;
     } else if (info & PAIR && info & INSTALL && info & ENCRYPTED) {  // 3 of 4
-        if (memcmp(in + NONCE, theirs, 32) || !group_key(in, n, true))
+        if (!group_key(in, n, true))
             return 0;
         memcpy(wanted, ptk + 32, 16);
         answer = MIC | SECURE | PAIR | 2, *new_keys = true;

@@ -425,6 +425,26 @@ static void answer_lost(void) {  // the access point did not get message 4: it h
     MUST(!sent_bytes && join_up());
 }
 
+static void forged_message_1(void) {  // anybody can send one while we wait for message 3, with any counter, and a message 3 without a right proof
+    uint8_t m[512];
+    for (int kind = 0; kind < 3; kind++) {
+        go_to(KEYS_3);
+        uint32_t n = make_message(m, ACK | PAIR, NULL, 0);
+        memset(m + 9, 255, 8), memset(m + 17, 33, 32);
+        give_plain(m, n);
+        if (kind) {
+            n = message_3(m);
+            memset(m + 17, kind == 1 ? 33 : 34, 32);  // the number of his message 1, or one more
+            give_plain(m, n);
+            MUST(!join_up());
+        }
+        give_plain(m, message_3(m));
+        MUST(join_up() && !memcmp(mac_keys[KEY], ptk + 32, 16));
+        give_plain(m, message_3(m));  // the access point did not get our answer
+        MUST(sent_bytes == MESSAGE + KEYS && !memcmp(sent + MESSAGE + 9, counter, 8));
+    }
+}
+
 static void new_keys_answer_lost(void) {  // the access point still has the old keys, and repeats message 3 with them
     uint8_t f[WMAC_MOST], m[512], old[16];
     go_to(UP);
@@ -977,6 +997,7 @@ int main(int n, char **a) {
     only_encrypted();
     same_key_again();
     answer_lost();
+    forged_message_1();
     queue_full();
     numbers_go_on();
     held_back();

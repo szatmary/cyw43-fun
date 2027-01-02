@@ -147,6 +147,8 @@ The access point may change the key for our frames at any time, with the same fo
   key. Each number still counts only once. This is less strict than the standard: somebody who holds back the first frames of a new key
   can make a correct access point look like that, and bring such a frame behind 16 others at most, but not twice. If the vendor firmware ever sends
   more than 16 frames with the old numbers, the rule below joins again.
+- **A forged first message changes nothing.** It has no proof, so anybody can send one before we have keys. The third message carries the
+  access point's random number itself: if it is another one, the keys are made from it, and they count only if its proof is right.
 - **Keys that do not fit.** If frames for us come for 5 s and none opens with the newest key, we join again. Beacons do not show this.
 
 ## Sleep between beacons
