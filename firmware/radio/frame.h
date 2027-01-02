@@ -15,7 +15,8 @@ typedef struct {     // the DMA puts a long frame here itself, see cyw_rx.h
     uint8_t checksum[4];
 } __attribute__((aligned(16))) wmac_frame_t;
 
-enum { SLEEPS = 0x10 };  // in the second byte of a frame: after it we sleep
+enum { BEACON = 0x80, SEARCHES = 0x40 };  // the first byte of a frame: of an access point, and who asks which ones there are
+enum { SLEEPS = 0x10, FOLLOWS = 0x20 };  // in the second one: after it its sender sleeps, and more is kept for who gets it
 // What an empty frame should tell the access point: nothing now, that we sleep, or that we are awake as something waits
 typedef enum { DOZE_NOTHING, DOZE_SLEEP, DOZE_AWAKE } doze_wish_t;
 
@@ -35,4 +36,6 @@ typedef struct {
     uint32_t rts, cts;      // somebody asked if it may send to us, and we answered
     uint32_t rts_bad;       // answered, as that cannot wait for the checksum, and it was wrong
     uint32_t rts_again;     // asked once more, as no data began after the last time
+    uint32_t beacons;       // of our own access point
+    uint32_t beacons_us, beacon_most;  // they were so late, all together and the worst
 } wmac_count_t;

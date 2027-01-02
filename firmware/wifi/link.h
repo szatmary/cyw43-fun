@@ -14,6 +14,10 @@ typedef struct {
 } link_network_t;
 
 typedef struct {
+    uint8_t address[4][6];  // STATIONS of mac.h
+} link_stations_t;
+
+typedef struct {
     bool up;          // in the network, with or without an IP address
     int8_t channel;   // of the access point, 0 = not found since radio_enter()
     int8_t dbm;

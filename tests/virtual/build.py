@@ -1,7 +1,7 @@
 """Builds the virtual board, see docs/tests.md:  python3 tests/virtual/build.py [--out FOLDER] [-DNAME=VALUE ...]
 
 With -D go the options of cmake/net.cmake that are numbers, such as -DCYW_NET_SOCKETS=4 and -DCYW_NET_BLOCKS=40, and
--DCYW_NET_HTTP=1, -DCYW_NET_MQTT=1 and -DCYW_NET_TLS=1. --tls makes a board with TLS and the program tests/tls instead of tests/net.
+-DCYW_NET_HTTP=1, -DCYW_NET_MQTT=1, -DCYW_NET_AP=1 and -DCYW_NET_TLS=1. --tls makes a board with TLS and the program tests/tls instead of tests/net.
 TLS needs BEARSSL_PATH and MICRO_ECC_PATH. --sanitize: the board ends when memory is used that belongs to nobody, see docs/tests.md. The result is the program `board` in FOLDER, build/virtual without --out, with its two
 halves chip.bundle and pico.bundle next to it. Needs clang on a Mac."""
 
@@ -103,7 +103,7 @@ def build(out, options, tests_tls, sanitize):
     define_chip = [*define, "-DTIP_SOCKETS=" + known["CYW_NET_SOCKETS"], "-DCYW_PRINTF_NO_FLOAT"]
     if "CYW_NET_BLOCKS" in known:
         define_chip.append("-DTIP_BLOCKS=" + known["CYW_NET_BLOCKS"])
-    include = ["-I" + str(ROOT / d) for d in ("include", "pico/sockets", "firmware/wifi")]
+    include = ["-I" + str(ROOT / d) for d in ("include", "pico/sockets", "firmware/wifi", "addons/ap")]
     library = []
 
     run(*FLAGS, *more, *include, *("-I" + str(F / d) for d in ("radio", "base")),
@@ -123,13 +123,15 @@ def build(out, options, tests_tls, sanitize):
                     *(F / f"crypto/{n}.c" for n in ("sha256", "sha256_rom", "monocypher"))]
         library = [library]
     sources += [F / "sockets/ping.c"] if mqtt else []
+    if "CYW_NET_AP" in known:
+        sources += [F / "wifi/ap.c", F / "wifi/wpa_ap.c", *(ROOT / f"addons/ap/{n}.c" for n in ("chip/ap_tight", "dhcp_server", "dns_server"))]
     flags = [*HALF, *more, *define_chip, *include, *("-I" + str(d) for d in (HERE / "chip", F / "base", F / "radio", F / "crypto")),
              "-include", HERE / "chip/cyw_chip.h", "-Wno-asm-operand-widths"]
     calls, shared = scan(flags, sources)
     measure(made, [*FLAGS, *define, *include], headers, [v for c in calls for v in c[2] if v.pointer] + shared)
     room = chip_build.place(calls)
     (made / "calls.c").write_text(chip_calls(headers, calls, room))
-    objects = compile_all(made, [*flags, *SWITCH], [*sources, *(F / f"radio/{n}.c" for n in ("wmac", "doze", "cyw_rx", "cyw_ccmp")), F / "base/printf.c",
+    objects = compile_all(made, [*flags, *SWITCH], [*sources, *(F / f"radio/{n}.c" for n in ("wmac", "doze", "queue", "cyw_rx", "cyw_ccmp")), F / "base/printf.c",
                                                    F / "base/div64.c", HERE / "chip/main.c", HERE / "chip/radio.c", made / "calls.c"])
     run(*link, *objects, *library, "-o", out / "chip.bundle")
 
@@ -144,6 +146,8 @@ def build(out, options, tests_tls, sanitize):
     sources += [P / "tls/tls.c", P / "tls/tls_put.c"] if tls else []
     if "CYW_NET_HTTP" in known:
         sources += [P / f"http/{n}.c" for n in ("http_args", "http_conn", "http_helpers", "http_in")]
+    if "CYW_NET_AP" in known:
+        sources += [ROOT / "addons/ap/ap.c", ROOT / "addons/ap/ap_bare.c"]
     if mqtt:
         sources += [P / f"mqtt/{n}.c" for n in ("mqtt", "mqtt_args", "mqtt_conn", "mqtt_in")]
         sources += [] if tests_tls else [ROOT / "tests/net/mqtt_ops.c"]

@@ -320,6 +320,10 @@ void join_network(const char *n) {
     go(SEARCH);
 }
 
+bool join_wanted(void) {
+    return state != OFF;
+}
+
 bool join_up(void) {
     return state == UP;
 }
