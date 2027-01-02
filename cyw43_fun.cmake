@@ -51,7 +51,7 @@ if(CYW_FIRMWARE_COMPRESSED)
   set(CYW_PACK_DEFINITION CYW_FIRMWARE_COMPRESSED=1)
   set(CYW_PACK_SOURCE ${CYW_ROOT}/pico/bus/cyw_packed.c ${CYW_ROOT}/pico/bus/cyw_unpack.c)
 endif()
-set(CYW_PACK_FILES ${CYW_ROOT}/tools/pack.py ${CYW_ROOT}/firmware/base/unpack.h ${CYW_ROOT}/firmware/base/unpack.c ${CYW_ROOT}/firmware/base/unpack.ld
+set(CYW_PACK_FILES ${CYW_ROOT}/tools/pack.py ${CYW_ROOT}/tools/thumb_lzma.py ${CYW_ROOT}/firmware/base/unpack.h ${CYW_ROOT}/firmware/base/unpack.c ${CYW_ROOT}/firmware/base/unpack.ld
   ${CYW_ROOT}/firmware/base/unpack_boot.S)
 
 add_library(cyw_host INTERFACE)

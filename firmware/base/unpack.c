@@ -1,27 +1,28 @@
 // SPDX-License-Identifier: MIT
 // Unpacks LZMA, undoes the filter for code of tools/pack.py and checks the CRC. No constants in memory and no absolute
-// addresses, so that it runs anywhere. The format: LZMA specification of Igor Pavlov, public domain.
+// addresses, so that it runs anywhere. The format: LZMA specification of Igor Pavlov, public domain, with two changes that
+// tools/thumb_lzma.py makes: the contexts are the kind of a byte in Thumb code and not its address, and no end mark.
 // pico/bus/cyw_unpack.c includes this file and defines UNPACK_ON_HOST: the output is a ring there and goes on in parts.
 #include <stdbool.h>
 #include <stddef.h>
 #include "unpack.h"
 
-enum { POS_STATES = 1 << UNPACK_PB, STATES = 12, LITERAL = 0x300 };
+enum { STATES = 12, LITERAL = 0x300 };
 enum { LEN_LOW = 8, LEN_MID = 8, LEN_HIGH = 256, MIN_MATCH = 2 };
 enum { SLOTS = 64, FIRST_MODEL_SLOT = 4, END_MODEL_SLOT = 14, FULL_DISTANCES = 1 << (END_MODEL_SLOT / 2), ALIGN = 4 };
 
 typedef uint16_t prob_t;
 
 typedef struct {
-    prob_t choice[2], low[POS_STATES][LEN_LOW], mid[POS_STATES][LEN_MID], high[LEN_HIGH];
+    prob_t choice[2], low[UNPACK_KINDS][LEN_LOW], mid[UNPACK_KINDS][LEN_MID], high[LEN_HIGH];
 } lengths_t;
 
 typedef struct {
-    prob_t match[STATES][POS_STATES], rep[STATES], rep0[STATES], rep1[STATES], rep2[STATES];
-    prob_t rep0_long[STATES][POS_STATES];
+    prob_t match[STATES][UNPACK_KINDS], rep[STATES], rep0[STATES], rep1[STATES], rep2[STATES];
+    prob_t rep0_long[STATES][UNPACK_KINDS];
     prob_t slot[4][SLOTS], special[FULL_DISTANCES], align[1 << ALIGN];
     lengths_t match_len, rep_len;
-    prob_t literal[1 << (UNPACK_LC + UNPACK_LP)][LITERAL];
+    prob_t literal[UNPACK_KINDS][LITERAL];
 } probs_t;
 _Static_assert(sizeof(probs_t) <= UNPACK_WORK && 256 * 4 <= UNPACK_WORK, "UNPACK_WORK is too small");
 
@@ -91,11 +92,11 @@ static __attribute__((noinline)) uint32_t reverse_tree(prob_t *p, uint32_t bits)
     return v;
 }
 
-static __attribute__((noinline)) uint32_t length(lengths_t *l, uint32_t pos_state) {
+static __attribute__((noinline)) uint32_t length(lengths_t *l, uint32_t kind) {
     if (!bit(&l->choice[0]))
-        return MIN_MATCH + tree(l->low[pos_state], 3);
+        return MIN_MATCH + tree(l->low[kind], 3);
     if (!bit(&l->choice[1]))
-        return MIN_MATCH + LEN_LOW + tree(l->mid[pos_state], 3);
+        return MIN_MATCH + LEN_LOW + tree(l->mid[kind], 3);
     return MIN_MATCH + LEN_LOW + LEN_MID + tree(l->high, 8);
 }
 
@@ -130,28 +131,32 @@ static __attribute__((noinline)) uint32_t literal(prob_t *p, uint32_t matched, b
     return s;
 }
 
+// The kind of the byte after `byte`. A halfword from 0xe800 on begins an instruction of 32 bits; data is taken for code
+static inline uint32_t kind_after(uint32_t kind, uint32_t byte) {
+    return kind & 1 ? (kind == 1 && byte >= 0xe8) << 1 : kind | 1;
+}
+
 // True if exactly `bytes` came out of the packed ones. Never reads or writes outside of the two. `packed`: what lies at
 // `from`, at least the first 5 bytes
 static bool unpack_lzma(const uint8_t *from, uint32_t packed, uint8_t *out, uint32_t bytes, probs_t *p) {
     for (uint32_t i = 0; i < sizeof *p / sizeof(prob_t); i++)
         ((prob_t *)p)[i] = 1024;
-    if (packed < 5 || from[0])
+    if (packed < 5 || from[0] > UNPACK_CONDITIONAL)
         return false;
     range = ~0u;
     code = (uint32_t)from[1] << 24 | from[2] << 16 | from[3] << 8 | from[4];
     in = from + 5;
     end = from + packed;
-    uint32_t state = 0, d0 = 0, d1 = 0, d2 = 0, d3 = 0;  // distances - 1
+    uint32_t state = 0, kind = 0, d0 = 0, d1 = 0, d2 = 0, d3 = 0;  // distances - 1
     for (uint32_t at = 0; at < bytes;) {
-        uint32_t pos_state = at & (POS_STATES - 1);
         came_out(at);
         if (in > end)
             return false;
-        if (!bit(&p->match[state][pos_state])) {
-            uint32_t before = at ? out[OUT(at - 1)] : 0;
-            uint32_t context = (at & ((1 << UNPACK_LP) - 1)) << UNPACK_LC | before >> (8 - UNPACK_LC);
+        if (!bit(&p->match[state][kind])) {
             bool after_match = state >= 7;
-            out[OUT(at)] = literal(p->literal[context], after_match ? out[OUT(at - d0 - 1)] : 0, after_match);
+            uint32_t byte = literal(p->literal[kind], after_match ? out[OUT(at - d0 - 1)] : 0, after_match) & 0xff;
+            out[OUT(at)] = byte;
+            kind = kind_after(kind, byte);
             at++;
             state = state < 4 ? 0 : state < 10 ? state - 3 : state - 6;
             continue;
@@ -161,13 +166,13 @@ static bool unpack_lzma(const uint8_t *from, uint32_t packed, uint8_t *out, uint
             d3 = d2;
             d2 = d1;
             d1 = d0;
-            len = length(&p->match_len, pos_state);
+            len = length(&p->match_len, kind);
             d0 = distance(p, len);
             state = state < 7 ? 7 : 10;
         } else {
             bool one = false;
             if (!bit(&p->rep0[state])) {
-                one = !bit(&p->rep0_long[state][pos_state]);
+                one = !bit(&p->rep0_long[state][kind]);
             } else {
                 uint32_t d = d1;
                 if (bit(&p->rep1[state])) {
@@ -181,26 +186,31 @@ static bool unpack_lzma(const uint8_t *from, uint32_t packed, uint8_t *out, uint
                 d1 = d0;
                 d0 = d;
             }
-            len = one ? 1 : length(&p->rep_len, pos_state);
+            len = one ? 1 : length(&p->rep_len, kind);
             state = one ? (state < 7 ? 9 : 11) : state < 7 ? 8 : 11;
         }
         if (d0 >= at || d0 >= REACH || len > bytes - at)
             return false;
-        for (uint32_t to = at + len; at < to; at++)
-            out[OUT(at)] = out[OUT(at - d0 - 1)];
+        for (uint32_t to = at + len; at < to; at++) {
+            uint32_t byte = out[OUT(at - d0 - 1)];
+            out[OUT(at)] = byte;
+            kind = kind_after(kind, byte);
+        }
     }
     return in <= end;
 }
 
-// Undoes filter_code() of tools/pack.py, which makes code easier to pack: targets of calls (BL) are absolute there, and a
-// load from the literal pool (LDR Rt, [pc, #n]) has the distance from the next unused literal. Words that are known to be
-// literals are left alone.
+// Undoes filter_code() of tools/pack.py, which makes code easier to pack: targets of calls and long branches (BL, B.W) are
+// absolute there, those of long conditional branches too with UNPACK_CONDITIONAL, and a load from the literal pool
+// (LDR Rt, [pc, #n]) has the distance from the next unused literal. Words that are known to be literals are left alone.
 typedef struct {
     uint32_t at, next;     // the halfword to go on with; number of the word after the last literal
+    uint32_t flags;        // the first packed byte
     uint32_t literal[16];  // one bit for each of the next 512 words of the image; a load reaches 256
 } code_t;
 
-static void restore_start(code_t *c) {
+static void restore_start(code_t *c, uint32_t flags) {
+    c->flags = flags;
     c->at = c->next = 0;
     for (uint32_t i = 0; i < 16; i++)
         c->literal[i] = 0;
@@ -225,11 +235,16 @@ static inline void restore_code(code_t *c, uint16_t *h, uint32_t first, uint32_t
             i++;
         } else {  // 32 bits long
             uint32_t b = i + 1 < all ? h[i + 1] : 0;
-            if ((a & 0xf800) == 0xf000 && (b & 0xd000) == 0xd000) {
+            if ((a & 0xf800) == 0xf000 && (b & 0x9000) == 0x9000) {  // BL, B.W
                 uint32_t to = (a >> 10 & 1) << 23 | (b >> 13 & 1) << 22 | (b >> 11 & 1) << 21 | (a & 0x3ff) << 11 | (b & 0x7ff);
                 uint32_t d = to - (i + 2), s = d >> 23 & 1;
                 h[i] = 0xf000 | s << 10 | (d >> 11 & 0x3ff);
-                h[i + 1] = 0xd000 | (~(d >> 22 ^ s) & 1) << 13 | (~(d >> 21 ^ s) & 1) << 11 | (d & 0x7ff);
+                h[i + 1] = (b & 0xd000) | (~(d >> 22 ^ s) & 1) << 13 | (~(d >> 21 ^ s) & 1) << 11 | (d & 0x7ff);
+            } else if ((a & 0xf800) == 0xf000 && (b & 0xd000) == 0x8000 && (a & 0x380) != 0x380 && c->flags) {  // Bcc.W
+                uint32_t to = (a >> 10 & 1) << 19 | (b >> 11 & 1) << 18 | (b >> 13 & 1) << 17 | (a & 0x3f) << 11 | (b & 0x7ff);
+                uint32_t d = to - (i + 2);
+                h[i] = (a & 0xfbc0) | (d >> 19 & 1) << 10 | (d >> 11 & 0x3f);
+                h[i + 1] = (b & 0xd000) | (d >> 17 & 1) << 13 | (d >> 18 & 1) << 11 | (d & 0x7ff);
             }
             i += 2;
         }
@@ -252,11 +267,21 @@ static uint32_t crc32(const uint8_t *p, uint32_t bytes, uint32_t *table) {
     return ~v;
 }
 
+// Adds `base` to the words of `out` that `list` names: each of its bytes says how many words after the last one, 255 =
+// go on by 255 words only. As moved[] in cyw/program.h
+static void move_words(uint32_t *out, const uint8_t *list, uint32_t bytes, uint32_t base) {
+    for (uint32_t i = 0, at = 0; i < bytes; i++) {
+        at += list[i];
+        if (list[i] != 255)
+            out[at] += base;
+    }
+}
+
 // `out` and `work`: multiples of 4
 static uint32_t unpack(const uint8_t *from, uint32_t packed, uint8_t *out, uint32_t bytes, uint32_t crc, void *work) {
     if (!unpack_lzma(from, packed, out, bytes, work))
         return UNPACK_BAD_DATA;
-    restore_start(work);
+    restore_start(work, from[0]);
     restore_code(work, (uint16_t *)out, 0, bytes / 2, bytes / 2);
     return crc32(out, bytes, work) == crc ? UNPACK_OK : UNPACK_BAD_CRC;
 }
@@ -274,11 +299,8 @@ __attribute__((used, noinline)) static uint32_t run(unpack_job_t *job) {
     }
     uint32_t result = unpack((const uint8_t *)(job + 1), job->packed_bytes, (uint8_t *)out, job->bytes, job->crc,
                              (void *)job->work);
-    if (result == UNPACK_OK) {
-        const uint16_t *move = (const uint16_t *)(job->out + job->bytes) - job->moves;
-        for (uint32_t i = 0; i < job->moves; i++)
-            out[move[i]] += job->out;
-    }
+    if (result == UNPACK_OK)
+        move_words(out, (const uint8_t *)(job->out + job->bytes) - job->moves, job->moves, job->out);
     job->result = result;
     __asm volatile("dsb");
     if (job->then == UNPACK_RETURN)

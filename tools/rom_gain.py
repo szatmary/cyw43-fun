@@ -63,7 +63,7 @@ def measure(firmware, rom):
     """-> sizes, all with one setting of the encoder. now: what pack.py packs; rom: the ROM as it is; rom_calls: with the filter for code applied to it too, which
     the unpacker would have to do while it copies; trained: if the unpacker also learned its probabilities from the ROM"""
     plain = pack.filter_code(firmware, True)
-    filtered = pack.filter_code(rom, True, rom_dump.START)
+    filtered = pack.filter_code(rom, True, base=rom_dump.START)
     lzma1 = lambda d: len(lzma.compress(d, lzma.FORMAT_RAW, filters=[ENCODER]))
     r = {"now": lzma1(plain), "trained": lzma1(filtered + plain) - lzma1(filtered)}
     lib = library()

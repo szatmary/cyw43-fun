@@ -232,9 +232,9 @@ def pack_moved(moved):
 
 
 def pack_image(image, moved, room):
-    """-> the packed image, the image with its list of moved words as the CRC-32 covers it, and who unpacks it: "chip", or
-    "pico" if the chip has no room. None: not worth it"""
-    plain = image + struct.pack(f"<{len(moved)}H", *moved)
+    """moved: the list as pack_moved() made it. -> the packed image, the image with the list as the CRC-32 covers it, and who
+    unpacks it: "chip", which gets the list packed too, or "pico" if the chip has no room. None: not worth it"""
+    plain = image + moved
     packed = pack.pack(plain)
     packed += bytes(-len(packed) % 4)
     need = len(plain) + len(packed) + pack.CODE + pack.JOB + pack.WORK
@@ -242,7 +242,7 @@ def pack_image(image, moved, room):
         return (packed, plain, "chip") if len(packed) < len(plain) else None
     packed = pack.pack(image, pack.WINDOW)
     packed += bytes(-len(packed) % 4)
-    return (packed, image + pack_moved(moved), "pico") if len(packed) + PICO_UNPACKER <= len(image) else None
+    return (packed, plain, "pico") if len(packed) + PICO_UNPACKER <= len(image) else None
 
 
 def c_source(name, bt, wifi, image, packed, calls, shared, address):
@@ -259,11 +259,10 @@ def c_source(name, bt, wifi, image, packed, calls, shared, address):
         "static uint32_t timeout_ms = 1000;",
     ]
     if wifi:
-        moved = wifi.pop("moved")
+        moved = pack_moved(wifi.pop("moved"))
         list_apart = not packed or packed[2] == "pico"
         if list_apart:
-            o.append("static const uint8_t moved[] = {%s};" % ",".join(map(str, pack_moved(moved))))
-            moved = pack_moved(moved)
+            o.append("static const uint8_t moved[] = {%s};" % ",".join(map(str, moved)))
     o += ["", f"const cyw_program_t {name} = {{"]
     o.append(
         f'    .image = image, .len = {len(image)}, .bt = {"true" if bt else "false"}, .name = "{name}",'
@@ -564,7 +563,7 @@ def main():
         for old in out.glob(f"{name}.*.packed"):
             old.unlink()
         if a.pack and not a.bt:
-            packed = pack_image(image, wifi.get("moved", []), wifi["total"] if a.wifi else HOST_ROOM)
+            packed = pack_image(image, pack_moved(wifi.get("moved", [])), wifi["total"] if a.wifi else HOST_ROOM)
             print(f"{name}: {len(image)} bytes, " + (f"packed {len(packed[0])}" + ", the Pico unpacks it" * (packed[2] == "pico") if packed else "not packed, it would not save enough"))
             if packed:
                 pack.keep(out / f"{name}.{packed[2]}.packed", packed[0], packed[1])

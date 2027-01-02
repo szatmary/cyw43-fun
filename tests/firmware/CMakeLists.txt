@@ -13,7 +13,7 @@ foreach(wifi cyw_wifi cyw_wifi_bt)
   add_custom_command(OUTPUT ${plain}/plain.h
     COMMAND ${Python3_EXECUTABLE} ${CYW_ROOT}/tools/wifi_firmware.py ${PICO_CYW43_DRIVER_PATH}/firmware/${from}
       ${plain}/plain.h --gcc ${CYW_GCC}
-    DEPENDS ${CYW_ROOT}/tools/wifi_firmware.py ${CYW_ROOT}/tools/pack.py VERBATIM)
+    DEPENDS ${CYW_ROOT}/tools/wifi_firmware.py ${CYW_ROOT}/tools/pack.py ${CYW_ROOT}/tools/thumb_lzma.py VERBATIM)
   add_executable(${name} main.c plain.c programs.c ${plain}/plain.h)
   target_include_directories(${name} PRIVATE ${plain} ${CYW_ROOT}/pico/bus)
   target_link_libraries(${name} ${wifi} pico_cyw43_arch_none hardware_watchdog firmware_echo large_chip large_pico)

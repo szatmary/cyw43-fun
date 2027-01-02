@@ -74,7 +74,6 @@ int cyw_unpack(const cyw_program_t *p, cyw_part_t *write) {
     u->failed = false;
     u->program = p;
     u->write = write;
-    restore_start(&u->code);
     const uint8_t *from = p->image;
     uint32_t bytes = p->packed_len;
     u->left = 0;
@@ -84,6 +83,7 @@ int cyw_unpack(const cyw_program_t *p, cyw_part_t *write) {
         from = in;
         bytes = end - in;
     }
+    restore_start(&u->code, bytes ? from[0] : 0);
     bool good = !u->failed && unpack_lzma(from, bytes, u->ring, p->len, &u->probs);
     if (good) {
         came_out(p->len);
