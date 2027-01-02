@@ -78,6 +78,7 @@ static void step(uint32_t ms) {
         tip_dhcp_round();
         tip_dns_round();
         tip_time_round();
+        invariants();
     }
 }
 
