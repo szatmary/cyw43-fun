@@ -404,6 +404,7 @@ with much to do may ask for a token: the same commit goes out again with it. Wit
 | sends its confirm right behind its commit, and not again before we repeat ours | keep a confirm that comes while we calculate, and check it after ours went out |
 | refuses a station that can protect management frames but does not insist on it (status 45) | insist on it, when we join with WPA3 |
 | with WPA2 and WPA3 together does not take our encrypted goodbye. To the next commit it answers as if it was a join without SAE | give up this try at once, say goodbye without encryption, and search again. The join then takes 2 s more |
+| sends a new key for everybody with the version 3 in its message, where the standard says 0 for WPA3. Both mean AES-CMAC and the same key wrap | take both there, and answer with the same |
 
 **Which way:** if any access point of that name offers WPA3 in the search, only those are candidates, also if one with WPA2 is stronger. A network with both
 ("transition mode") is joined with WPA3. Once we have been in a network with WPA3, no access point of that name is joined with WPA2
