@@ -117,7 +117,7 @@ static void put_extensions(const hs_t *h, writer_t *w, const uint8_t *public, co
     put_number(w, 0x0101, 2);  // a list of one: with a new key exchange
     put_end(w, e, 2);
     if (h->offers) {  // the last one
-        uint32_t size = hash_bytes(suite_hash(h->ticket.suite));
+        uint32_t size = suite_hash(h->ticket.suite);
         e = extension(w, PRE_SHARED_KEY);
         list = put_begin(w, 2);
         put_number(w, h->ticket.bytes, 2);
@@ -133,8 +133,8 @@ static void put_extensions(const hs_t *h, writer_t *w, const uint8_t *public, co
 
 // Proves that we have the secret of the ticket, with a MAC over all of the message before the list with this MAC
 static void sign_hello(hs_t *h, uint32_t n) {
-    const br_hash_class *hash = suite_hash(h->ticket.suite);
-    uint32_t size = hash_bytes(hash);
+    hash_t hash = suite_hash(h->ticket.suite);
+    uint32_t size = hash;
     uint8_t key[HASH_MAX], mac[HASH_MAX];
     transcript_t t;
     schedule_t s;
@@ -391,7 +391,7 @@ static void take_verify(hs_t *h, reader_t r) {
 }
 
 static void finish(hs_t *h, later_t *l) {
-    const br_hash_class *hash = suite_hash(h->suite);
+    hash_t hash = suite_hash(h->suite);
     *l = (later_t){.carrier = h->setup.carrier, .to = h->setup.to, .suite = h->suite};
     schedule_next(&h->schedule, NULL, 0);
     schedule_derive(&h->schedule, "c ap traffic", &h->transcript, l->ours);
@@ -400,12 +400,12 @@ static void finish(hs_t *h, later_t *l) {
         static const uint8_t none[] = {CERTIFICATE, 0, 0, 4, 0, 0, 0, 0};
         send(h, HS_HANDSHAKE, none, sizeof none);
     }
-    uint8_t finished[4 + HASH_MAX] = {FINISHED, 0, 0, hash_bytes(hash)};
+    uint8_t finished[4 + HASH_MAX] = {FINISHED, 0, 0, hash};
     finished_mac(hash, h->ours, &h->transcript, finished + 4);
-    send(h, HS_HANDSHAKE, finished, 4 + hash_bytes(hash));
+    send(h, HS_HANDSHAKE, finished, 4 + hash);
     uint8_t resumption[HASH_MAX];
     schedule_derive(&h->schedule, "res master", &h->transcript, resumption);
-    l->session = session_begin(h->setup.peer, h->suite, resumption, h->resumed ? &h->ticket.verdict : certificates_verdict());
+    l->session = session_begin(h->setup.peer, h->suite, resumption, h->resumed ? &h->ticket.verdict : chain_verdict());
     crypto_wipe(resumption, sizeof resumption);
     h->level = HS_APPLICATION;
     h->setup.carrier->secret(h->setup.to, HS_APPLICATION, false, h->suite, l->theirs);
@@ -415,7 +415,7 @@ static void finish(hs_t *h, later_t *l) {
 
 static void take_finished(hs_t *h, reader_t r, later_t *l) {
     uint8_t mac[HASH_MAX];
-    uint32_t n = hash_bytes(suite_hash(h->suite)), different = 0;
+    uint32_t n = suite_hash(h->suite), different = 0;
     const uint8_t *theirs = read_bytes(&r, n);
     if (!read_all(&r))
         return fail(h, DECODE_ERROR, HS_PROTOCOL);

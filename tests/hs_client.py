@@ -31,8 +31,9 @@ def build(folder, main="hs_native.c", without=(), fuzz=None):
         ours.append("-fsanitize=fuzzer-no-link")
     # What the ROM of the chip does is BearSSL's here
     library = [(f, theirs) for f in (bear / "src").rglob("*.c") if f.name != "sysrng.c"]
-    jobs = [(f, []) for f in (ROOT / "firmware/crypto/ecc.c", ROOT / "firmware/crypto/monocypher.c")]
-    jobs += [(f, ours) for f in (tls / "certificates.c", tls / "ec.c", tls / "rsa.c", ROOT / "tests" / main)]
+    jobs = [(ROOT / "firmware/crypto" / f, []) for f in ("ecc.c", "monocypher.c", "monocypher-ed25519.c")]
+    jobs += [(f, ours) for f in (tls / "certificates.c", tls / "key.c", tls / "rsa.c", ROOT / "firmware/crypto/hash.c",
+                                 ROOT / "firmware/crypto/sha256.c", ROOT / "tests/sha256_blocks.c", ROOT / "tests" / main)]
     jobs += [(f, ours) for f in (tls / "hs").glob("*.c") if f.name not in without]
 
     def compile(job):

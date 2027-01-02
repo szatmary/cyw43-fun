@@ -32,7 +32,7 @@ static uint32_t find(const uint8_t name[32], uint32_t index, uint8_t key[TLS_KEY
     return root_bytes;
 }
 
-static bool decide(const uint8_t key_hash[32], int fault) {
+static bool decide(const uint8_t key_hash[32], hs_error_t fault) {
     size_t n = strlen(told);
     n += snprintf(told + n, sizeof told - n, " %d ", fault);
     for (int i = 0; i < 32; i++)

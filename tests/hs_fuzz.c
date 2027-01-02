@@ -43,7 +43,7 @@ hs_fault_t chain_end(void) {
 
 hs_fault_t chain_signature(uint16_t scheme, const transcript_t *t, const uint8_t *signature, uint32_t n) {
     hs_fault_t fault = {0, HS_FINE};
-    if (!lax || certificates_verdict()->known)  // without a key there is nothing to check with
+    if (!lax || chain_verdict()->known)  // without a key there is nothing to check with
         fault = real_chain_signature(scheme, t, signature, n);
     if (lax)
         fault = (hs_fault_t){0, HS_FINE};
@@ -73,7 +73,7 @@ static uint32_t find_root(const uint8_t name[32], uint32_t index, uint8_t key[TL
     return root_bytes;
 }
 
-static bool decide(const uint8_t key_hash[32], int fault) {
+static bool decide(const uint8_t key_hash[32], hs_error_t fault) {
     return true;
 }
 
@@ -90,8 +90,8 @@ static void finished(void) {
     uint8_t message[4 + HASH_MAX] = {20, 0, 0};
     if (h.level != HS_HANDSHAKE || h.fault.alert || h.done)
         return;
-    const br_hash_class *hash = suite_hash(h.suite);
-    message[3] = hash_bytes(hash);
+    hash_t hash = suite_hash(h.suite);
+    message[3] = hash;
     finished_mac(hash, h.theirs, &h.transcript, message + 4);
     hs_take(&h, &later, HS_HANDSHAKE, message, 4 + message[3]);
 }

@@ -3,8 +3,8 @@
 #include <string.h>
 #include "session.h"
 
-const br_hash_class *suite_hash(uint16_t suite) {
-    return suite == AES_256_GCM ? &br_sha384_vtable : &br_sha256_vtable;
+hash_t suite_hash(uint16_t suite) {
+    return suite == AES_256_GCM ? HASH_SHA384 : HASH_SHA256;
 }
 
 uint32_t suite_key_bytes(uint16_t suite) {
@@ -17,9 +17,9 @@ void traffic_keys(uint16_t suite, const uint8_t *secret, uint8_t key[32], uint8_
 }
 
 static void update(later_t *l, bool ours) {
-    const br_hash_class *hash = suite_hash(l->suite);
+    hash_t hash = suite_hash(l->suite);
     uint8_t *secret = ours ? l->ours : l->theirs;
-    expand_label(hash, secret, "traffic upd", NULL, 0, secret, hash_bytes(hash));
+    expand_label(hash, secret, "traffic upd", NULL, 0, secret, hash);
     l->carrier->secret(l->to, HS_APPLICATION, ours, l->suite, secret);
 }
 
