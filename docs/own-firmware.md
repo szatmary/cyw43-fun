@@ -77,7 +77,7 @@ for the last 20 us it stays. So the main loop goes on while a frame is on air, a
 
 **What needs its checksum from the CPU is answered about 5 us late** (measured). The MAC gives the last 40 or so bytes of a frame at
 24 Mb/s only in the 10 us after the signal has gone. Then the CPU knows the checksum 12 us after the end, but the transmitter must be told
-within 7. So 4 to 17 % of these answers never got on air, as somebody else had begun. Encrypted frames over 512 bytes do not wait for it: the MAC has
+within 7. So 4 to 17 % of these answers never got on air, as somebody else had begun. Encrypted frames over 500 bytes do not wait for it: the MAC has
 checked their proof in time.
 
 They exchange only addresses of blocks in a queue, and counters with one writer each.
@@ -87,10 +87,11 @@ They exchange only addresses of blocks in a queue, and counters with one writer 
 1. The interrupt sees a frame and reads its first 24 bytes. Is it for somebody else, or is there no block? Then it does not care for it.
 2. It loads the acknowledgement into the transmitter. The answer to RTS is CTS: an access point on a full channel asks with RTS
    before it sends.
-3. **Encrypted, for us and more than 512 bytes:** the block goes into the descriptor of the DMA. The MAC decrypts the frame on its way, and the DMA writes
+3. **Encrypted, for us and more than 500 bytes:** the block goes into the descriptor of the DMA. The MAC decrypts the frame on its way, and the DMA writes
    it into the block. The MAC tells if it is genuine, and only then the acknowledgement goes out.
    **All others:** the CPU reads the frame word by word and checks it, and the main loop decrypts it. Frames to everybody that are longer
-   than 512 bytes come by the DMA too.
+   come by the DMA too. The limit is 500 bytes on air. The MAC has room for 504 there, but if a frame ends within the last 4 it does not write
+   them (measured). We took 504 as the limit at first, and frames of 501 to 503 bytes were always thrown away: UDP with 421 to 423 bytes of data.
 4. The address of the block goes into the queue. The interrupt is done with it.
 5. The main loop checks the number of the packet (none may come twice), turns the Wi-Fi header into an Ethernet header in place, and
    calls `tip_input()`.
@@ -189,7 +190,7 @@ The other way there is no signal: the interrupt each 10 us wakes the chip, and i
 
 | | by | |
 |---|---|---|
-| Wi-Fi, all that is sent, and received frames for us over 512 bytes | MAC | no time of the CPU |
+| Wi-Fi, all that is sent, and received frames for us over 500 bytes | MAC | no time of the CPU |
 | Wi-Fi, short received frames and those to everybody | CPU, AES of the ROM | 171 us for 88 bytes: 124 for ten blocks of AES, 18 for the bytes, and about 29 for the looks in between (measured) |
 | Wi-Fi, frames to everybody in mixed WPA/WPA2 networks | CPU, TKIP | only for reading |
 | keys of the network | CPU, SHA-1 and AES of the ROM | joining, and new group keys |

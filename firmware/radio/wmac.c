@@ -9,6 +9,7 @@
 enum {
     BUFFER = 0x100,  // in the shared memory, in 16-bit words
     ROOM = 512,      // bytes there, the MAC puts no more. The rest of a long frame needs the DMA
+    WHOLE = ROOM - 4,  // measured: of a frame that ends within the last word the MAC does not write that word. It is never there
     ASK = 6,         // words, then it is known who gets it
     HEAD = 8,        // 2 bytes nobody needs and the PLCP header
     ACK_AT = 0,      // in the sample memory, in bytes
@@ -157,13 +158,13 @@ static void load_answer(const uint8_t *in) {
     mac_ready(ACK_AT, 6 + ACK_BYTES, r.ofdm, r.ofdm);
 }
 
-// What to do with a frame. Up to ROOM the CPU reads and checks it word by word. Longer ones come by the DMA: ours are opened by
+// What to do with a frame. Up to WHOLE the CPU reads and checks it word by word. Longer ones come by the DMA: ours are opened by
 // the MAC, so it is known at their end if they are good, in time for the answer, and those for everybody are checked later.
 // The MAC could open short ones too, see the state in docs/own-firmware.md
 enum { READ, OPEN, CHECK };
 static int way_of(const uint8_t *b, uint32_t bytes, bool ours) {
     const uint8_t *f = b + HEAD;
-    if (bytes <= ROOM || bytes > HEAD + WMAC_MOST + 4 || !(searching() || same(f + 10, home)))
+    if (bytes <= WHOLE || bytes > HEAD + WMAC_MOST + 4 || !(searching() || same(f + 10, home)))
         return READ;
     if (ours)
         return keys[KEY].number && f[1] & HIDDEN ? OPEN : READ;

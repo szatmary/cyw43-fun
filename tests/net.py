@@ -919,6 +919,11 @@ class Echo:
         e.good = e.wrong = e.late = e.again = 0
         e.missing, e.answers = [], set()
 
+    def came(e, data):
+        before = e.good
+        e.ask(data)
+        return e.good > before
+
     def ask(e, data):
         e.s.sendto(data, e.address)
         end = time.monotonic() + e.limit
@@ -997,13 +1002,19 @@ def udp_sizes(d):
     udp, port = d.bound("udp")
     ok("the same place", udp == fd, udp)
     sizes, e = range(1473), Echo(d.udp_peer(), (d.ip, port), 0.5)
-    d.echo(udp, len(sizes), 3000, 90)
+    d.echo(udp, 2 * len(sizes), 3000, 90)
     for size in sizes:
         e.ask(pattern(size, size))
         if size > 50 and not e.good:
             break
+    good, result, again = e.good, e.result(), list(e.missing)
+    if good:  # the air takes some by chance, but never all tries of the same size
+        for _ in range(0 if d.udp_trouble else 3):
+            again = [data for data in again if not e.came(data)]
     d.good()
-    ok("0 to 1472 bytes", len(sizes) - e.good <= d.may_miss(len(sizes), len(sizes) * 0.02) and not e.wrong, e.result())
+    ok("0 to 1472 bytes", len(sizes) - good <= d.may_miss(len(sizes), len(sizes) * 0.02) and not e.wrong, result)
+    if not d.udp_trouble:
+        ok("no size is always lost", not again, *(len(data) for data in again))
 
 
 @case
@@ -1483,6 +1494,25 @@ def loss5_both_ways(d):
     """1 MB each way at once with 5 % lost"""
     with losses(d, 5):
         both_ways(d, 300)
+
+
+@case(board=True)
+def sizes_to_all(d):
+    """From the PC to everybody, each size around 512 bytes on air: there the chip changes from one way to receive to another"""
+    info = d.values("info")
+    everybody = str(ipaddress.ip_network("%(ip)s/%(mask)s" % info, strict=False).broadcast_address)
+    fd, port = d.bound("udp")
+    s, never = d.udp_peer(), []
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    for size in range(400, 436):  # the headers and the proof have 80 or 84 bytes, and the chip adds 8
+        for _ in range(8):  # nobody sends a broadcast again
+            d.start("udp_echo %d 1 400" % fd)
+            s.sendto(pattern(size, size), (everybody, port))
+            if d.good().words == ["1"]:
+                break
+        else:
+            never.append(size)
+    ok("each size comes", not never, *never)
 
 
 @case(board=True)

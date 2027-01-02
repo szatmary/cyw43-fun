@@ -207,16 +207,19 @@ static uint32_t received(uint64_t now) {  // bytes, from the PLCP header
     return now <= rx.ends ? n : n + (now - rx.ends) * (rx.bytes - n) / (rx.full - rx.ends);  // what is left comes quickly
 }
 
+// Measured on a board: if a frame ends within the last word before the limit, that word is not written, and the number of bytes says the limit
+enum { WORD = 4 };
+
 static uint32_t rx_bytes(uint64_t now) {  // as MAC_RX_BYTES says
     uint32_t n = received(now), most = *reg16(MAC_RX_MOST) - 2;
-    return !rx.stored ? n < 2 ? n : 2 : rx.streams || n < most ? n : most;
+    return !rx.stored ? n < 2 ? n : 2 : rx.streams || n + WORD <= most ? n : most;
 }
 
 static void store(uint64_t now) {  // what has come until now, in the shared memory
     uint32_t at = *reg16(MAC_RX_TO) * 2 + 2, most = *reg16(MAC_RX_MOST) - 2, n = received(now);
     if (!rx.stored)
         return;
-    n = n < most ? n : most;
+    n = rx.bytes < most && rx.bytes + WORD > most ? n < most - WORD ? n : most - WORD : n < most ? n : most;
     if (at + n > SHARED)
         vb_fail("the receiver writes behind the shared memory");
     if (n > rx.there)
