@@ -9,7 +9,7 @@ import serial
 NOT_RUNNING, DAMAGED, NO_MEMORY = -13, -23, -24
 CHIP, PICO = 0, 1  # the two large programs, by who unpacks them
 
-port = serial.Serial(sys.argv[1], 115200, timeout=20)
+port = serial.Serial(sys.argv[1], 115200, exclusive=True, timeout=20)
 starts = int(sys.argv[2]) if len(sys.argv) > 2 else 50
 bad = 0
 

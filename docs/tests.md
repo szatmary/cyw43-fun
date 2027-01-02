@@ -100,6 +100,10 @@ away and comes back. `air.py --help` and `control.py` list everything. `--captur
 the packets of the network for `tcpdump -r` and Wireshark. On a Mac `tools/ci.sh` runs some cases
 of `tests/net.py` and `tests/virtual/full_queue.py` this way.
 
+Many runs can go on at the same moment. The port of a board is a `/dev/ttys...` of the system, and when it closes the next board of any run may
+get the same name. So a run ends when one of its boards ends, and the board and the command end with their `air.py`, even if that is killed. Our
+tests open a port only for themselves: a second one gets "Could not exclusively lock port". `tests/virtual/at_once.py` tests this.
+
 - **The access point** (`access_point.py`, `cipher.py`): WPA2, and with `--mixed` WPA/WPA2 with TKIP for the frames to everybody. Written from
   the standard, not from our code.
 - **The network** (`network.py`): 192.0.2.0/24 with a router (.1: DHCP, DNS, time), the PC (.2) and the boards (from .10). Nothing leaves the PC:

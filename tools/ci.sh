@@ -102,6 +102,7 @@ if [ "$(uname)" = Darwin ]; then
   python3 "$root/tests/virtual/air.py" --board "$board_of_pc" -- "$root/tests/net.py" PORT tcp_client tcp_server bulk lengths many udp_ring poll dns
   python3 "$root/tests/virtual/air.py" --board "$board_of_pc" --trouble ahead=5 -- "$root/tests/net.py" PORT bulk
   python3 "$root/tests/virtual/air.py" --board "$board_of_pc" -- "$root/tests/virtual/full_queue.py" PORT
+  python3 "$root/tests/virtual/at_once.py" --board "$board_of_pc" --rounds 1 --end board
 else
   left_out "tests/net.py and tests/virtual/full_queue.py with a virtual board" "tests/virtual/build.py needs a Mac"
 fi

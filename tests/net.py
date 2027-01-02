@@ -51,7 +51,7 @@ class Device:
         d.fds, d.peers, d.command, d.buffer = set(), [], None, b""
 
     def open_port(d, path):
-        d.s = serial.Serial(path, 115200, timeout=0.02, write_timeout=5)
+        d.s = serial.Serial(path, 115200, exclusive=True, timeout=0.02, write_timeout=5)
         d.buffer, d.command = b"", None
         token = "%08x" % random.getrandbits(32)
         d.s.write(b"\ntext %s\n" % token.encode())

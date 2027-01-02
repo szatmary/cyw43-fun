@@ -14,6 +14,7 @@ from radio import Air, Trouble
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 NAME, PASSWORD = "virtual air", "made-up password"
+END_S = 10  # so long a program has to end by itself
 
 
 class World:
@@ -170,27 +171,54 @@ def environment(folder, proxy):
                 PATH="%s:%s" % (HERE / "bin", os.environ["PATH"]))
 
 
+async def stop(process):
+    """Comes back when it has ended"""
+    if process.returncode is None:
+        process.terminate()
+    try:
+        await asyncio.wait_for(process.wait(), END_S)
+    except TimeoutError:
+        process.kill()
+        await process.wait()
+
+
 async def run(a, folder):
+    """Nothing it has started outlives it. A program that looked for its board after that could find the board of another run: its
+    port has a name of the system, /dev/ttys..., and the next one gets the same"""
     loop = asyncio.get_running_loop()
     began = time.monotonic()
 
     def log(text):
         if a.verbose:
             print("air %8.3f  %s" % (time.monotonic() - began, text), file=sys.stderr, flush=True)
-    failed = loop.create_future()
+    over = loop.create_future()
+
+    def end(code):
+        if not over.done():
+            over.set_result(code)
 
     def wrong(loop, context):  # nothing may go on after a mistake here
         loop.default_exception_handler(context)
-        if not failed.done():
-            failed.set_result(1)
+        end(1)
     loop.set_exception_handler(wrong)
+    for s in signal.SIGINT, signal.SIGTERM, signal.SIGHUP:
+        loop.add_signal_handler(s, end, 0 if s == signal.SIGINT and not a.command else 128 + s)
+
+    async def watch_board(n, board):
+        code = await board.wait()
+        if not over.done():
+            print("board %d has ended with %d, --verbose shows why" % (n, code), file=sys.stderr, flush=True)
+            end(1)
+
+    async def watch_command(command):
+        end(await command.wait())
     trouble = Trouble()
     trouble.set("seed", a.seed)
     for one in a.trouble:
         trouble.set(*one.split("=", 1))
     w = World(loop, folder, trouble, log, channel=a.channel, mixed=a.mixed, lease_s=a.lease, capture=a.capture)
     await w.start(build(folder))
-    processes, ports = [], []
+    processes, ports, held = [], [], []
     try:
         for n in range(a.boards):
             state = os.path.join(folder, "board%d" % n)
@@ -200,7 +228,13 @@ async def run(a, folder):
                                                      stdout=asyncio.subprocess.PIPE,
                                                      stderr=None if a.verbose else asyncio.subprocess.DEVNULL)
             processes.append(b)
-            ports.append((await asyncio.wait_for(b.stdout.readline(), 20)).decode().strip())
+            port = (await asyncio.wait_for(b.stdout.readline(), 20)).decode().strip()
+            if not port:
+                sys.exit("board %d does not start, --verbose shows why" % n)
+            ports.append(port)
+            # While this is open no other board gets the name, even if this one is killed
+            held.append(os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK))
+            w.keep(watch_board(n, b))
         if a.command:
             names = {"PORT" + (str(n + 1) if n else ""): port for n, port in enumerate(ports)}
             command = [names.get(c, c) for c in a.command]
@@ -208,18 +242,16 @@ async def run(a, folder):
                 command = [sys.executable, str(HERE / "sockets.py"), *command]
             p = await asyncio.create_subprocess_exec(*command, env=environment(folder, w.proxy.getsockname()[1]))
             processes.append(p)
-            over = loop.create_task(p.wait())
+            w.keep(watch_command(p))
         else:
             print("folder for control.py: %s\nboards: %s" % (folder, " ".join(ports)), flush=True)
-            over = loop.create_future()
-            loop.add_signal_handler(signal.SIGINT, over.set_result, 0)
-        await asyncio.wait([over, failed], return_when=asyncio.FIRST_COMPLETED)
-        return failed.result() if failed.done() else over.result()
+        return await over
     finally:
-        for p in processes:
-            if p.returncode is None:
-                p.terminate()
-                await p.wait()
+        end(1)
+        for p in reversed(processes):  # first the command, which may wait for its board
+            await stop(p)
+        for f in held:
+            os.close(f)
         if a.status:
             for name, value in sorted(w.command([], "status").items()):
                 print("air  %-40s %s" % (name, value))
