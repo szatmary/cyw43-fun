@@ -63,6 +63,10 @@ bytes for the choice of the interface. On the Pico, `socket.h` is the inside of 
 - Nothing is copied for sending: the engine says what comes next, and it goes straight into the send ring of the chip. A
   chunk only begins when all of it has room there, so its end never depends on what the program does next. The head of
   a reply with a body waits in the ring for the first bytes of the body, to be in one packet with them.
+- **Packed replies** (`CYW_NET_HTTP_GZIP`): `http_in.c` notes `Content-Encoding`, and `http_unpack.c` puts `pico/inflate` between
+  the ring and `cyw_recv()`. It works from the ring into the window that the program gave, and from there into the buffer of
+  the call, so no packed or unpacked byte waits anywhere else. There is one window, and the request that has it is the only one
+  that asks for gzip. See [compression.md](compression.md#gzip-for-http).
 - **Time limits** only count time in which the program makes calls: pauses between two looks count as at most a second
   (`net_watched_ms()`), and what has come is handled first. The other side did nothing wrong in a pause, its bytes wait.
 - **Idle connections** must not keep new clients away while the program is busy. The library marks those without a

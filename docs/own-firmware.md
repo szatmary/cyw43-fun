@@ -232,6 +232,7 @@ firmware.
 | sockets | as with the vendor firmware | board: 7 cases of `tests/net.py` with the pool, more before it. PC: all of `tests/net.py` with a [virtual board](tests.md#virtual-boards) |
 | TLS | client 1.2, up to three connections | board: all of `tests/tls.py` but MQTT, and the program that decides about a server (`verify`). 1 MB at 110 to 290 KB/s each way in two runs, a handshake in 0.33 s, 0.07 s with an old session. A long record is decrypted one packet at a time, and after 5 ms others get a turn |
 | HTTP | client, also over TLS, and server | board. Open: of 160 requests by 20 clients at once that keep their connections, 155 or 156 got an answer, with lwIP and the vendor firmware 138 |
+| | replies packed with gzip (`CYW_NET_HTTP_GZIP`) | PC: unpacker and client, compared with zlib. Not on a board yet |
 | MQTT | | not yet with our TCP/IP |
 | waiting | signal to the Pico | board: `on_ready`, 300 of 300 signals came |
 | | chip sleeps until the next timer | planned. Of no use before the radio has an interrupt for each frame: today one each 10 us wakes it |
@@ -293,5 +294,6 @@ OpenSSL, and random damaged input before it is used.
 | a look each 10 us, no microcode of our own | works, and was quick to build. It costs CPU time and sleep, see "Later" |
 | the MAC gets what needs microseconds or is the same for each frame, the CPU keeps what is a decision | planned as experiments: a program of a few instructions in the PSM that wakes the CPU for a frame, and the AES of the MAC also for short frames. Retries, ping and TCP stay with the CPU. See [stock-gaps.md](stock-gaps.md) |
 | the standard headers stay | `stdint.h`, `stdbool.h` and `stddef.h` contain no code. Of the C library about 1 KB is in the program (measured: `strcmp()`, `memmove()`, `memcmp()` and smaller ones), and `memcpy()`, `memset()`, `printf()` and the division of 64 bits (`firmware/base/div64.c`) are our own |
+| the program for the chip stays packed with LZMA, not DEFLATE | DEFLATE is 5.3 KB larger for the firmware with TLS and needs heap of the Pico; it would start 0.1 s sooner. Measured in [compression.md](compression.md#deflate-for-our-own-firmware-measured-lzma-stays). The unpacker made for it serves HTTP |
 | no update over the air | not wanted |
 | Zigbee, Thread with Matter, SDR, and LoRa at 2.4 GHz later, each as a firmware of its own | wanted back, not now. They need the radio, but neither Wi-Fi nor our TCP/IP, so `firmware/radio` must stay usable alone. Their code is in the history, last in commit 284eb92 |
