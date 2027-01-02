@@ -5,6 +5,7 @@
 # it, see cyw_net_types.h, and HTTP_HEAD_MAX that of HTTP headers, see pico/http/http_config.h. CYW_NET_TLS needs BEARSSL_PATH
 # and MICRO_ECC_PATH, see firmware/tls/tls.cmake.
 # CYW_NET_AP_LEASES and CYW_NET_AP_LEASE_S are in addons/ap/ap_config.h.
+# ESPHOME_ENTITIES is in addons/esphome/esphome_types.h, HK_SERVICES and HK_CHARACTERISTICS are in addons/homekit/hk_types.h.
 # CYW_NET_BLOCKS: memory for waiting data with CYW_NET_TIGHT, in blocks of 1600 bytes, see docs/tcpip.md.
 include_guard(GLOBAL)
 option(CYW_NET_BLUETOOTH "Bluetooth LE in the chip too, see addons/bluetooth/cyw_bt.h" OFF)
@@ -207,7 +208,7 @@ if(CYW_NET_ESPNOW)
 endif()
 
 foreach(v CYW_NET_SOCKETS CYW_NET_RX_BYTES CYW_NET_TX_BYTES CYW_NET_PACKETS CYW_NET_MDNS_SERVICES CYW_NET_TLS_CONNECTIONS CYW_NET_ESPHOME_CLIENTS
-    HTTP_HEAD_MAX CYW_NET_AP_LEASES CYW_NET_AP_LEASE_S)
+    HTTP_HEAD_MAX CYW_NET_AP_LEASES CYW_NET_AP_LEASE_S ESPHOME_ENTITIES HK_SERVICES HK_CHARACTERISTICS)
   if(${v})
     list(APPEND definitions ${v}=${${v}})
   endif()
