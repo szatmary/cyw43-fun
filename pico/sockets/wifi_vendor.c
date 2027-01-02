@@ -105,8 +105,8 @@ void __wrap_cyw43_cb_process_async_event(void *self, const cyw43_async_event_t *
         key_refused = failed && event->reason == WPA3_REFUSED;
         key_failed = key_refused || (failed && event->reason == WPA3_SILENT);
     }
-    if (event->event_type != CYW43_EV_PSK_SUP)
-        return;
+    if (wpa3 || event->event_type != CYW43_EV_PSK_SUP)
+        return;  // WPA3 has proven the password before these keys, so their end says nothing about it
     key_failed = event->status != 6;  // 6 = done. Some access points say nothing to a wrong password
     if (cyw43_wifi_link_status(&cyw43_state, CYW43_ITF_STA) == CYW43_LINK_BADAUTH)
         key_refused = true;
@@ -229,16 +229,26 @@ static void remember(const char *name) {
 
 static int request(const char *ssid, const char *secret, bool with_wpa3, const found_t *to) {
     uint32_t auth = with_wpa3 ? CYW43_AUTH_WPA3_SAE_AES_PSK : open_network ? CYW43_AUTH_OPEN : CYW43_AUTH_WPA2_MIXED_PSK;
-    // Without this the firmware itself goes down to WPA2 where an access point has no WPA3, see docs/protocols.md
-    static const char name[] = "sae_transition_mode";
-    uint8_t off[sizeof name + 4] = {0};
-    memcpy(off, name, sizeof name);
-    if (cyw43_ioctl(&cyw43_state, CYW43_IOCTL_SET_VAR, sizeof off, off, CYW43_ITF_STA))
+    // Without the first the firmware itself goes down to WPA2 where an access point has no WPA3. The second is no password,
+    // the driver sets that. A change of it makes the firmware forget its sessions: with one that the access point no longer
+    // knows, it asks again without proving the password, and gets no keys. See docs/protocols.md
+    static const uint32_t off = 0;
+    static const struct { uint16_t bytes; char text[2]; } other = {1, "-"};
+    if (set_variable("sae_transition_mode", &off, sizeof off) ||
+        (with_wpa3 && set_variable("sae_password", &other, sizeof other)))
         return -1;
     wpa3 = with_wpa3;
     return cyw43_wifi_join(&cyw43_state, strlen(ssid), (const uint8_t *)ssid, strlen(secret), (const uint8_t *)secret,
                            auth, to->bssid, to->channel);
 }
+static int set_variable(const char *name, const void *value, size_t bytes) {
+    uint8_t data[32] = {0};
+    size_t head = strlen(name) + 1;
+    memcpy(data, name, head);
+    memcpy(data + head, value, bytes);
+    return cyw43_ioctl(&cyw43_state, CYW43_IOCTL_SET_VAR, head + bytes, data, CYW43_ITF_STA);
+}
+
 
 static int join(const char *ssid, const char *password, char key[65], absolute_time_t end) {
     int secret = net_secret(ssid, password);
