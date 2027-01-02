@@ -459,6 +459,16 @@ class Build(unittest.TestCase):
                            cwd=ROOT, check=True)
             subprocess.run([exe], check=True)
 
+    def test_store(self):
+        """The store in the flash of the Pico with a power cut at every byte of a write, and HomeKit and the keys of Bluetooth on it"""
+        with tempfile.TemporaryDirectory() as t:
+            exe = Path(t) / "store"
+            flags = "-std=gnu11 -g -O1 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-sign-compare -fsanitize=address,undefined".split()
+            folders = ["tests/store/mock", "tests/mock", "pico/store", "addons/homekit", "addons/bluetooth"]
+            files = ["tests/store/flash.c", "pico/store/store.c", "addons/homekit/homekit_flash.c", "addons/bluetooth/keys.c"]
+            subprocess.run(["cc", *flags, "-fno-sanitize-recover=all", *("-I" + f for f in folders), *files, "-o", exe], cwd=ROOT, check=True)
+            subprocess.run([exe], check=True)
+
 
 def like_code(size):
     """Bytes like a program: repeated parts, calls and noise"""

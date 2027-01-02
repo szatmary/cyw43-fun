@@ -15,7 +15,7 @@ the 4343 design reused in the combo, separate from the Wi-Fi side's 7.95.x.
 The patch is a small Intel-HEX-style binary: a length-prefixed version string, a record count, then records of
 `[bytes][16-bit address][type][data]` with type 0 = write, 4 = set the high 16 bits of the address, 1 = end (the format
 read by pico-sdk's `cybt_fw_download`, which the project mirrors in `tools/bt_loader.py` / `firmware/base/bt_loader.S`). Parsing the
-whole file (private tool `bt_parse.py`) gives **30 write records, 6 746 bytes**, into five ranges of the Bluetooth CPU's
+whole file (with a script that walks its records as that loader does, not in the repository) gives **30 write records, 6 746 bytes**, into five ranges of the Bluetooth CPU's
 address space (code; host/Wi-Fi add 0x19000000):
 
 | range (BT CPU) | size | what it is |
@@ -79,7 +79,7 @@ not been worked out.
 ## The ROM at the CPU level: start, interrupts, scheduler, idle
 
 The Bluetooth ROM was read over the bus window (0–0x8ffff, identical in four reads — **measured**; the
-private tool is `btdump.py`, the bytes stay out of the repository) and disassembled (`arm-none-eabi-objdump`, Thumb-2). It
+script for it is not in the repository, and neither are the bytes) and disassembled (`arm-none-eabi-objdump`, Thumb-2). It
 has almost no log strings, so everything here is read from the **code**; addresses are Bluetooth-CPU ROM.
 
 - **CPU and vector table.** A standard ARM **Cortex-M**. The vector table is at ROM 0x0: initial **SP = 0x00200400** (top

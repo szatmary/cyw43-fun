@@ -22,6 +22,7 @@
 #endif
 #include "pico/stdlib.h"
 #include "cyw_bt.h"
+#include "cyw_store.h"
 #include "keys.h"
 #include "program.h"
 
@@ -249,9 +250,9 @@ static void change_key(void) {
 
 static void cut(void) {
     static uint8_t page[FLASH_PAGE_SIZE];
-    const uint32_t *a = (const uint32_t *)(XIP_BASE + CYW_BT_KEYS_AT), *b = a + FLASH_SECTOR_SIZE / 4;
+    const uint32_t *a = (const uint32_t *)(XIP_BASE + CYW_STORE_AT), *b = a + FLASH_SECTOR_SIZE / 4;
     bool second = a[0] != b[0] ? b[0] != ~0u : (int32_t)(b[1] - a[1]) > 0;  // magic, then number
-    uint32_t at = CYW_BT_KEYS_AT + second * FLASH_SECTOR_SIZE;
+    uint32_t at = CYW_STORE_AT + second * FLASH_SECTOR_SIZE;
     memcpy(page, second ? b : a, sizeof page);
     uint32_t was = save_and_disable_interrupts();
     flash_range_erase(at, FLASH_SECTOR_SIZE);

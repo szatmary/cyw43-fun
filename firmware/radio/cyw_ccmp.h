@@ -5,13 +5,12 @@
 // with the packet number and key ID. The MAC reads the packet number from there, but neither
 // detects replays nor increments it. Never send two frames with the same packet number and key.
 //
-// Receiving requires cyw_rx.h, and cyw_ccmp_go_on() must be called before the end of the frame. Use it only
-// for frames longer than 512 bytes: with shorter ones a link went deaf, see docs/own-firmware.md.
+// Receiving requires cyw_rx.h, and cyw_ccmp_go_on() must be called before the end of the frame.
 //
 //     ... a frame for this device, its first 24 bytes are in shared memory
 //     cyw_ccmp_go_on(key, ofdm, room, sizeof room);  // instead of cyw_rx_go_on()
 //     ... the acknowledgement is loaded, MAC_RX_STATUS reports the end of the frame
-//     good = cyw_ccmp_end(MAC_TX_CONTROL_START_M | MAC_TX_CONTROL_CHECKSUM_M);  // sends it if valid
+//     good = cyw_ccmp_end(length, MAC_TX_CONTROL_START_M | MAC_TX_CONTROL_CHECKSUM_M);  // sends it if valid
 //     while (!cyw_rx_there()) ...            // up to 60 us; on timeout call cyw_rx_start() again
 //     cyw_ccmp_stop();
 //
@@ -29,8 +28,8 @@
 
 // key: 16 bytes in their original order. ofdm: true for 6 to 54 Mb/s, false for 1 to 11 Mb/s
 void cyw_ccmp_go_on(const uint16_t key[8], bool ofdm, void *room, uint32_t bytes);
-// answer: value written to MAC_TX_CONTROL if the MIC is valid, 0 = no acknowledgement. Returns
-// false if the MIC is invalid (wrong key or modified frame).
-bool cyw_ccmp_end(uint32_t answer);
+// bytes: of the frame with its checksum, as its PLCP header says. answer: value written to MAC_TX_CONTROL if the MIC is valid, 0 = no acknowledgement. Returns
+// false if the MIC is invalid (wrong key, damaged or modified frame), or not all of the frame came.
+bool cyw_ccmp_end(uint32_t bytes, uint32_t answer);
 void cyw_ccmp_send(const uint16_t key[8], bool ofdm);
 void cyw_ccmp_stop(void);

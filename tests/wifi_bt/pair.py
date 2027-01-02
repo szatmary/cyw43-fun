@@ -18,7 +18,7 @@ class Board:
         self.open()
 
     def open(self):
-        self.s = serial.Serial(self.port, 115200, timeout=0.02)
+        self.s = serial.Serial(self.port, 115200, exclusive=True, timeout=0.02)
         self.s.dtr = True
 
     def restart(self):

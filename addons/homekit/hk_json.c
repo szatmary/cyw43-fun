@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "hk_json.h"
 #include <string.h>
+#include "div64.h"
 
 // ---- Reading ------------------------------------------------------------------------------------
 
@@ -239,9 +240,10 @@ bool json_to_uint(const json_value_t *v, uint64_t *n) {
     if ((v->kind != JSON_NUMBER && v->kind != JSON_BOOL) || (v->negative && x))
         return false;
     for (int p = v->power; x && p < 0; p++) {  // 50.0
-        if (x % 10)
+        uint32_t rest;
+        x = cyw_div64(x, 10, &rest);  // not the compiler's division, which is 0.9 KB
+        if (rest)
             return false;
-        x /= 10;
     }
     for (int p = v->power; x && p > 0; p--) {
         if (x > UINT64_MAX / 10)

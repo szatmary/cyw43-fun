@@ -57,7 +57,7 @@ fuzz_clang() {
 }
 
 need aioesphomeapi "30 cases of tests/esphome_native.py" "needs aioesphomeapi" package aioesphomeapi
-need unicorn "tests/emulate.py, tests/bt_pairing.py and tests/homekit_ble.py" "" package unicorn
+need unicorn "tests/emulate.py, tests/hs_chip.py, tests/bt_pairing.py and tests/homekit_ble.py" "" package unicorn
 need bumble "tests/bt_pairing.py and tests/homekit_ble.py" "" package bumble
 need mosquitto "the cases of tests/mqtt_native.py against Mosquitto" "mosquitto is not in PATH" command -v mosquitto
 need tls "tests/tls_native.py, tests/tls_client_native.py, tests/hs_native.py, tests/wycheproof.py, tests/hs_fuzz.py and all builds with TLS, which want BEARSSL_PATH and MICRO_ECC_PATH," "" tls_paths
@@ -101,7 +101,9 @@ unit virtual_native.py
 if [ "$(uname)" = Darwin ]; then
   board_of_pc=$(python3 "$root/tests/virtual/build.py" --out "$out/virtual")
   python3 "$root/tests/virtual/air.py" --board "$board_of_pc" -- "$root/tests/net.py" PORT tcp_client tcp_server bulk lengths many udp_ring poll dns
+  python3 "$root/tests/virtual/air.py" --board "$board_of_pc" --trouble ahead=5 -- "$root/tests/net.py" PORT bulk
   python3 "$root/tests/virtual/air.py" --board "$board_of_pc" -- "$root/tests/virtual/full_queue.py" PORT
+  python3 "$root/tests/virtual/at_once.py" --board "$board_of_pc" --rounds 1 --end board
 else
   left_out "tests/net.py and tests/virtual/full_queue.py with a virtual board" "tests/virtual/build.py needs a Mac"
 fi
@@ -115,6 +117,9 @@ if wanted tls; then
   unit tls_native.py
   unit tls_client_native.py
   unit hs_native.py
+  if wanted unicorn; then
+    python3 "$root/tests/hs_chip.py"
+  fi
   if wanted wycheproof; then
     unit wycheproof.py
   fi

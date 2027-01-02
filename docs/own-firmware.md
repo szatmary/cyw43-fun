@@ -219,7 +219,8 @@ firmware.
 | radio | start, channel, receive, send at 1, 6, 24 Mb/s | board |
 | | time that we reserve, and the rate of our answers | board: as the standard says, before it was 314 us for each frame instead of 44. Fewer repeats are not proved: 937 transmissions for 1 MB before, 917 now, which is within the scatter |
 | | answer to RTS | board: 400 of 400 datagrams on a full channel, 46 of 200 before |
-| | AES of the MAC for short frames | taken out again. With it 2, 0, 1 and 0 frames for each MB sent came twice, without it 22, 27, 77 and 41. But links went deaf after some MB: each packet for us was acknowledged and then dropped as an old one. Why is open |
+| | AES of the MAC for short frames | taken out again. With it 2, 0, 1 and 0 frames for each MB sent came twice, without it 22, 27, 77 and 41. But links went deaf after some MB. The cause is found (next line), so it can come back |
+| | the verdict of the AES of the MAC | `WRONG` is valid only when `AES_STATE` is 0. We read `WRONG` first, and the unit could finish between the two: a damaged frame was acknowledged and given on, and its number, which was garbage, made every later one an old one. Board, both orders in turn: of short frames with a wrong key 381 of 6505 were called good before, 0 of 6498 now; of whole ones 30 of 46366 were thrown away before, 0 of 44686 now. Long frames had the fault too, 2 of 2206. Nearly all at 24 Mb/s |
 | | queue for sending | board. No gain in speed proved |
 | | DMA straight into the block | board: 1 MB and UDP in both directions at home, no frame missing |
 | | choice of the rate | tried, no gain, not built in: 24 Mb/s stays, see [the numbers](net-without-firmware.md#a-choice-of-the-rate-that-was-not-worth-it) |

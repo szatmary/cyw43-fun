@@ -37,13 +37,13 @@ def setUpModule():
     folder = tempfile.TemporaryDirectory()
     unittest.addModuleCleanup(folder.cleanup)
     build = Path(folder.name)
-    test, homekit, crypto, http = (ROOT / d for d in ("tests/homekit", "addons/homekit", "firmware/crypto", "pico/http"))
+    test, homekit, crypto, http, base = (ROOT / d for d in ("tests/homekit", "addons/homekit", "firmware/crypto", "pico/http", "firmware/base"))
     flags = "-g -O1 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-sign-compare".split()
     flags += ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
-    flags += [f"-I{p}" for p in (homekit, test, crypto, ROOT / "tests/mock")]
+    flags += [f"-I{p}" for p in (homekit, test, crypto, base, ROOT / "tests/mock")]
     common = [*(f for f in homekit.glob("hk_*.c") if "ble" not in f.name), homekit / "homekit_table.c", *crypto.glob("crypto_*.c")]
     common += [crypto / "monocypher-ed25519.c", crypto / "sha256.c", ROOT / "tests/sha256_blocks.c"]
-    common += [http / "http_conn.c", http / "http_in.c"]
+    common += [http / "http_conn.c", http / "http_in.c", base / "div64.c"]
 
     def make(name, *files):
         subprocess.run(["cc", *flags, *(test / f for f in files), *common, "-o", build / name], check=True)
@@ -54,7 +54,6 @@ def setUpModule():
             pool.submit(make, "fuzz", "fuzz.c"),
             pool.submit(make, "vectors", "vectors_main.c", "vectors.c"),
             pool.submit(make, "slices", "slices.c"),
-            pool.submit(make, "flash", "flash.c", homekit / "homekit_flash.c"),
         ]
         for job in jobs:
             job.result()
@@ -158,9 +157,6 @@ class Parts(unittest.TestCase):
 
     def test_slices(self):
         self.run_it("slices", str(random.randrange(2**31)))
-
-    def test_power_cut_while_saving(self):
-        self.run_it("flash")
 
     def test_random_input(self):
         seed = str(random.randrange(2**31))

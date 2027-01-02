@@ -232,7 +232,7 @@ class Dns:
 
 class Board:
     def __init__(b, path):
-        b.s = serial.Serial(path, 115200, timeout=0.1)
+        b.s = serial.Serial(path, 115200, exclusive=True, timeout=0.1)
         b.hidden = []
         time.sleep(0.3)
         b.s.reset_input_buffer()
