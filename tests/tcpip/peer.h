@@ -98,6 +98,8 @@ static void rounds(void) {
 static void begin_test(void) {
     for (tip_socket_t *s = tip.sockets; s < tip.sockets + TIP_SOCKETS; s++)
         tip_forget(s);
+    for (tip_half_t *p = tip.half; p < tip.half + TIP_HALF_OPEN; p++)
+        tip_drop_request(p->request);
     MUST(!tip.held && !tip.out);
     uint32_t now = tip.now;
     tip_start();

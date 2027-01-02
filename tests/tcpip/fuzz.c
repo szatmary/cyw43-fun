@@ -97,7 +97,7 @@ static void call(void) {
     tip_socket_t *s = &tip.sockets[chance(TIP_SOCKETS)];
     bool stream = s->state >= TIP_CONNECTS && s->state <= TIP_OPEN;
     uint32_t n;
-    switch (chance(12)) {
+    switch (chance(13)) {
     case 0:
         if (s->state == TIP_FREE && tip_reserve(s, one_of(3) ? US : 0, one_of(2) ? 0 : 60 + chance(10), one_of(3), one_of(2)) &&
             s->state == TIP_RESERVED) {
@@ -144,6 +144,9 @@ static void call(void) {
     case 9:
         if (one_of(200))
             tip_address(0, one_of(2) ? US : one_of(2) ? US + (1 << 24) : 0, MASK, GATEWAY);
+        break;
+    case 10:
+        tip_line_up(s);
         break;
     default:
         if (s->state == TIP_DATAGRAMS && s->rx)

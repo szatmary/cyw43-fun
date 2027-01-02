@@ -656,7 +656,7 @@ static void answer_half(tip_half_t *p) {
     const tip_socket_t *listener = listener_of(&p->ends);
     segment_t g = {p->iss, p->irs + 1, SYN | ACK, listener ? window_of_request(listener, requests(listener, false) - 1) : 0};
     p->closed |= !g.window;
-    if (transmit(&p->ends, p->mac, &g)) {
+    if (transmit(&p->ends, p->mac, &g) && !p->complete) {  // who waits for a socket gets no more time by asking again
         p->at = tip.now;
         p->tries += p->tries < HALF_TRIES;  // also when he asks again
     }
@@ -666,9 +666,14 @@ static uint32_t next_of(const tip_half_t *p) {
     return p->irs + 1 + (p->request ? p->request->bytes : 0);
 }
 
-static void leave_line(tip_half_t *p) {
+// The only way to write a whole place, as it can own a packet
+static void set_place(tip_half_t *p, tip_half_t now) {
     tip_drop_request(p->request);
-    *p = (tip_half_t){0};
+    *p = now;
+}
+
+static void leave_line(tip_half_t *p) {
+    set_place(p, (tip_half_t){0});
 }
 
 // It may believe that it is connected. Without a reset it would try again later and later
@@ -762,7 +767,7 @@ static void request_in(const tip_ends_t *e, const tcp_t *h, uint32_t header_byte
         return;
     }
     if (!p->ends.to_port || p->irs != irs) {  // else our answer got lost
-        *p = (tip_half_t){.ends = *e, .mss = mss, .irs = irs, .iss = first_number(e)};
+        set_place(p, (tip_half_t){.ends = *e, .mss = mss, .irs = irs, .iss = first_number(e)});
         memcpy(p->mac, mac, 6);
     }
     answer_half(p);
@@ -792,7 +797,8 @@ static tip_socket_t *gets_socket(tip_half_t *p, tip_socket_t *listener) {
     s->unused = !p->request;
     s->rx = p->request;
     s->held = !!p->request;
-    *p = (tip_half_t){0};
+    p->request = NULL;
+    leave_line(p);
     return s;
 }
 
@@ -802,8 +808,8 @@ bool tip_line_up(tip_socket_t *s) {
         return false;
     for (tip_half_t *p = tip.half; p < tip.half + TIP_HALF_OPEN; p++)
         if (!p->ends.to_port) {
-            *p = (tip_half_t){.ends = s->ends, .mss = s->mss, .window = s->wnd, .iss = s->una - 1, .irs = s->rcv_nxt - 1,
-                              .at = tip.now, .complete = true, .closed = true, .quiet = true};
+            set_place(p, (tip_half_t){.ends = s->ends, .mss = s->mss, .window = s->wnd, .iss = s->una - 1, .irs = s->rcv_nxt - 1,
+                                      .at = tip.now, .complete = true, .closed = true, .quiet = true});
             memcpy(p->mac, mac, 6);
             tip_forget(s);
             return true;
@@ -873,7 +879,7 @@ static tip_socket_t *half_in(const tip_ends_t *e, const tcp_t *h, uint32_t lengt
             }
             if (p->ends.to_port)
                 refuse(p);
-            *p = (tip_half_t){.ends = *e, .mss = cookie_mss[iss & 3], .irs = seq - 1, .iss = iss, .closed = true};
+            set_place(p, (tip_half_t){.ends = *e, .mss = cookie_mss[iss & 3], .irs = seq - 1, .iss = iss, .closed = true});
             memcpy(p->mac, mac, 6);
             return completes(p, h, length, in);
         }
@@ -1058,7 +1064,7 @@ void tcp_rounds(void) {
         if (!p->ends.to_port || p->complete || after(tip.now, p->at) < RTO_FIRST_MS << p->tries >> 1)
             continue;
         if (p->tries == HALF_TRIES)
-            p->ends.to_port = 0;
+            leave_line(p);
         else
             answer_half(p);
     }
