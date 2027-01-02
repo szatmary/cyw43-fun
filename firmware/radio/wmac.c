@@ -101,6 +101,11 @@ static rate_t answer_rate(bool ofdm, uint32_t mbit) {
     return !ofdm ? rate_1 : mbit >= 24 && known & 4 ? rate_24 : mbit >= 12 && known & 2 ? rate_12 : rate_6;
 }
 
+// In the order of wmac_count_t
+static uint32_t rate_number(const uint8_t *p) {  // p: the PLCP header
+    return mac_is_ofdm(p) ? p[0] & 7 : p[0] == 10 ? 8 : p[0] == 20 ? 9 : p[0] == 55 ? 10 : 11;
+}
+
 // For how long a frame keeps the channel for its answer, with the pause. After OFDM it is 6 us longer
 static uint32_t answer_us(rate_t r) {
     return (r.ofdm ? 16 : 10) + air_us(ACK_BYTES, r);
@@ -213,7 +218,10 @@ static bool foreign(const uint8_t *f, bool ours) {  // nobody here wants it
 
 // The frame that comes in. Between two looks the CPU does something else, and it stays only for the last STAY us
 // before something has to be done: an answer must begin 10 us after the end
-enum { STAY = 20, LAG = 6, LONGEST_US = 25000, MHZ = 96 };  // LAG: bytes, MAC_RX_BYTES is about 4 behind
+enum { STAY = 20, LONGEST_US = 25000, MHZ = 96 };
+// So many bytes MAC_RX_BYTES is behind. Measured with OFDM: up to 27 at 6 to 24 Mb/s. With 6 of them the end was expected 28 us
+// too late at 6 Mb/s, so no look was there for it, and nearly no frame was answered
+enum { LAG = 6, LAG_OFDM = 24 };
 enum { REST_US = 20 };  // after the signal the last bytes still come, with OFDM for about 10 us
 static struct {
     enum { QUIET, SKIPPED, COMES } is;
@@ -227,7 +235,7 @@ static struct {
 } in;
 
 static void due_after(const uint8_t *b, uint32_t bytes) {  // that many, with the 2 before the PLCP header
-    int32_t left = bytes - 2 - LAG - REG16(MAC_RX_BYTES);
+    int32_t left = bytes - 2 - (mac_is_ofdm(b + 2) ? LAG_OFDM : LAG) - REG16(MAC_RX_BYTES);
     left = left > 0 ? left * 80 / bits_per_10us(b + 2) : 0;
     in.due = cyw_time_us() + (left < LONGEST_US ? left : LONGEST_US);
 }
@@ -308,6 +316,7 @@ static int hear(void) {  // one look
                 load_answer(b);
             due_after(b, in.bytes);
             in.way = way_of(b, in.bytes, in.ours);
+            count.rates[rate_number(b + 2)] += in.ours && (f[0] & 0x0c) == 8;
             if (in.way == OPEN) {
                 in.opened = keys[opens].number;
                 if (!cyw_ccmp_go_on(keys[opens].key, mac_is_ofdm(b + 2), next, sizeof *next))

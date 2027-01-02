@@ -6,7 +6,7 @@ MAGIC, TUNE, FRAME, ANSWER = 0x31524941, 1, 2, 3
 HEADER = struct.Struct("<IBBbBQIHBB6s")  # air_t
 BUFFER, MOST = 1 << 20, 1552
 FAULTS = {"cut": 1, "damaged": 2, "no_dma": 3, "shifted": 4}  # of air_t
-AGAIN, HIDDEN, TRIES, DBM, MBIT = 8, 0x40, 7, -40, 24
+AGAIN, HIDDEN, TRIES, DBM, MBIT, MBIT_SLOW = 8, 0x40, 7, -40, 24, 6
 NUMBER_END = 32  # of the packet number in a frame
 
 
@@ -21,6 +21,7 @@ class Trouble:
     unheard_from: float = 0  # the same for the frames of a board
     behind: float = 0       # the first try is not heard, and the next frame goes out before the second: then its packet number is old
     no_beacon: float = 0    # beacons that the access point does not send
+    slow: float = 0         # tries to a board at 6 Mb/s
     cut: float = 0          # tries to a board whose signal ends somewhere in them
     damaged: float = 0      # tries to a board with a wrong bit
     no_dma: float = 0       # long or encrypted frames that a board acknowledges, and the DMA does not bring them into its RAM
@@ -105,9 +106,9 @@ class Air:
 
     # ---- messages
 
-    def put(a, b, kind, data=b"", number=0, acknowledged=0, fault=0):
+    def put(a, b, kind, data=b"", number=0, acknowledged=0, fault=0, mbit=MBIT):
         us = time.clock_gettime_ns(time.CLOCK_MONOTONIC) // 1000
-        b.messages.append(HEADER.pack(MAGIC, kind, b.channel, DBM, MBIT, us, number, len(data), acknowledged, fault,
+        b.messages.append(HEADER.pack(MAGIC, kind, b.channel, DBM, mbit, us, number, len(data), acknowledged, fault,
                                       a.access_point.address) + data)
         if len(b.messages) == 1:
             a.flush(b)
@@ -217,7 +218,8 @@ class Air:
                     continue
             a.number += 1
             b.waits, b.unheard = a.number, not f.tries or a.trouble.hits("unheard_to", b.address)
-            a.put(b, FRAME, frame, a.number, fault=next((n for kind, n in FAULTS.items() if a.trouble.hits(kind, b.address)), 0))
+            a.put(b, FRAME, frame, a.number, fault=next((n for kind, n in FAULTS.items() if a.trouble.hits(kind, b.address)), 0),
+                      mbit=MBIT_SLOW if a.trouble.hits("slow", b.address) else MBIT)
 
     def catch_up(a, b, f):
         if b.behind is f:

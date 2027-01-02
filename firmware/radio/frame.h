@@ -25,4 +25,5 @@ typedef struct {
     uint32_t lost;          // not sent, or nobody acknowledged it
     uint32_t beacon_at;     // us, the last one of our access point
     uint32_t ours_at;       // us, the last good frame for us, not counting acknowledgements
+    uint32_t rates[12];     // data for us that began, good or not, at 48, 24, 12, 6, 54, 36, 18, 9, 1, 2, 5.5, 11 Mb/s
 } wmac_count_t;

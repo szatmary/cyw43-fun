@@ -6,7 +6,8 @@ enum { TO_AIR = 0x100, OPEN_TO_DMA = 0x8770, SEAL_TO_AIR = 0x1170 };  // MAC_CRY
 // of eight on a busy channel. The reason is not known, and no register shows when it is ready
 enum { BEFORE_AIR = 5 };  // us
 // Measured at 24 Mb/s: the unit is through with a frame between 0.9 us before and 0.9 us after the signal ends. A look takes
-// about 0.2 us, and the answer begins 10 us after the signal.
+// about 0.2 us, and the answer begins 10 us after the signal. At the other rates from 1 to 54 Mb/s, from another board, the
+// first or the second look was enough
 enum { LOOKS = 10 };
 enum { GO = 0x305, STOP = 0x309, IDLE = 0x300 };                      // MAC_AES_CONTROL
 

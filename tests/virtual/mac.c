@@ -26,6 +26,7 @@ enum {
     LIMIT_US = 5000000,             // the air must answer in this time
     TO_AIR = 0x100, TO_DMA = 0x8300, OPEN_TO_DMA = 0x8770, SEAL_TO_AIR = 0x1170,  // MAC_CRYPTO
     NUMBER_AT = HEAD + MAC_HEAD, CCMP = 0x110, AES_ON = 0x305, AES_MISSED = 3,
+    BEHIND = 27,                    // bytes, MAC_RX_BYTES with OFDM
     DMA_FROM = 54, AES_MOST = 182,  // bytes that are there when the DMA is told of a frame, and when the AES begins: see docs/registers.md
     SAMPLES = 32768, SHARED = 4096, WAITING = 256,
 };
@@ -54,6 +55,7 @@ static struct {  // the last frame that came
     int8_t dbm;
     uint64_t begins, ends;
     uint64_t shows, hides;   // MAC_RX_STATUS
+    uint32_t mbit;
     uint64_t content, full;  // the first byte after the header, the last one
     uint64_t proved;         // the AES is through with it
     bool asks;               // for an acknowledgement, and there was none yet
@@ -198,8 +200,11 @@ static bool run_aes(uint8_t *f, uint32_t bytes, bool encrypt) {
 static uint32_t received(uint64_t now) {  // bytes, from the PLCP header
     if (rx.dropped || now < rx.content)
         return rx.dropped || now < rx.shows + 1 US ? 0 : HEAD;
-    uint32_t n = now >= rx.full ? rx.bytes : HEAD + (now - rx.content) * (rx.bytes - HEAD) / (rx.full - rx.content);
-    return n;
+    if (now >= rx.full)
+        return rx.bytes;
+    uint32_t n = HEAD + ((now < rx.ends ? now : rx.ends) - rx.content) * rx.mbit / 8000;  // at the speed of the air, and behind it
+    n = n < rx.bytes ? n : rx.bytes;
+    return now <= rx.ends ? n : n + (now - rx.ends) * (rx.bytes - n) / (rx.full - rx.ends);  // what is left comes quickly
 }
 
 static uint32_t rx_bytes(uint64_t now) {  // as MAC_RX_BYTES says
@@ -239,7 +244,9 @@ static void begin_rx(plcp_t h, uint64_t begins) {
     rx.begins = begins, rx.ends = ends;
     rx.shows = begins + (ofdm ? h.mbit == 6 ? 30 US : 26 US : 144 US);
     rx.hides = ends + (ofdm ? 5500 : 2 US);
-    rx.content = begins + (ofdm ? 29 US : 192 US), rx.full = ends + (ofdm ? 9 US : 1 US);
+    rx.mbit = h.mbit;
+    rx.content = begins + (ofdm ? 20 US + BEHIND * 8000ull / h.mbit : 192 US), rx.full = ends + (ofdm ? 9 US : 1 US);
+    rx.content = rx.content < ends ? rx.content : ends;
     rx.proved = rx.hides - 900 + vb_dice() % 1800;
     occupy(begins, ends);
 }

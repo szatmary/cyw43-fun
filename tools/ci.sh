@@ -104,6 +104,7 @@ if [ "$(uname)" = Darwin ]; then
   # frames that break off, and the board stops if the DMA writes where it must not
   python3 "$root/tests/virtual/air.py" --board "$(python3 "$root/tests/virtual/build.py" --sanitize --out "$out/virtual_sanitize")" \
     --trouble cut=20 -- "$root/tests/net.py" PORT bulk
+  python3 "$root/tests/virtual/air.py" --board "$board_of_pc" --trouble slow=100 -- "$root/tests/net.py" PORT bulk  # all at 6 Mb/s
   python3 "$root/tests/virtual/air.py" --board "$board_of_pc" -- "$root/tests/virtual/full_queue.py" PORT
   python3 "$root/tests/virtual/at_once.py" --board "$board_of_pc" --rounds 1 --end board
 else

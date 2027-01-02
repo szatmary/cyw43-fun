@@ -41,7 +41,7 @@ void limit_tell(void) {
     printf("%ld ms before the limit\n", (long)left(limit_ms));
     cyw_print_log();
 #if CYW_NET_BARE
-    char text[400];
+    char text[600];
     if (radio_line(text, sizeof text))
         puts(text);
 #endif

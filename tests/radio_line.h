@@ -1,6 +1,7 @@
 // What our own radio has counted, as one line for tests/net and tests/tls
 #pragma once
 #include <stdio.h>
+#include <string.h>
 #include "pico/time.h"
 #include "cyw_net_chip.h"
 
@@ -23,5 +24,9 @@ static inline bool radio_line(char *text, size_t size) {
              "no_send=%lu waiting=%lu beacon_ms=%lu ours_ms=%lu", us / 1000, (uint32_t)(c.cycles / 96ull * 100 / us),
              c.deaf / 96, c.full, j.up, j.dbm, w->good, w->bad, w->acknowledged, w->again, w->missing, w->strange, w->sent, w->lost,
              f.old, f.wrong, h.no_send, f.waiting, f.beacon_ms, f.ours_ms);
+    static const char *const rate[] = {"48", "24", "12", "6", "54", "36", "18", "9", "1", "2", "5.5", "11"};
+    for (int i = 0; i < 12; i++)  // at so many Mb/s: if they are few, the access point loses frames
+        if (w->rates[i])
+            snprintf(text + strlen(text), size - strlen(text), " at_%s=%lu", rate[i], w->rates[i]);
     return true;
 }
