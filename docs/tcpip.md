@@ -466,9 +466,10 @@ tells neither tries nor rates, so there is no such number for it.
 | AES-GCM, echo | 84 to 129 | 154, 154 | 890 + 1540 to 1680 | 1130 | 650 + 880 | 580 + 540 | 5700 |
 
 - **The access point asks less often.** An RTS came before up to two thirds of its frames, 270 to 820 for 1 MB and most at 1 Mb/s, 0.55 ms each with our
-  answer: a third to a half of the air for what came in, and nearly all when the board only sent. Now it is 10 to 100, 0.1 ms each. It likely asked because
+  answer: a third to a half of the air for what came in, and four fifths when the board only sent. Now it is 10 to 100, 0.1 ms each. It likely asked because
   it had lost so many frames to us.
 - The PC sent at most 4 packets again for 1 MB, before and now, but for one run with 7.
+- This was a good hour of the channel. Other runs of the same program took longer, see [own-firmware.md](own-firmware.md).
 - With AES-GCM the echo now brings more frames: the test writes 1000 bytes at a time, and a Mac that keeps up answers each record with a frame.
 - **Small records** made the echo with ChaCha20 slower than with AES-GCM, 61 to 139 KB/s, and it took 2400 frames from the PC in place of 970. A program that
   sends 1000 bytes without waiting got 512 of room, the rest it still wanted fitted into the next 512, and so on: each was a record of its own, and the PC
