@@ -245,6 +245,7 @@ static bool too_early(void) {
 }
 
 static int hear(void) {  // one look
+    static bool asked;  // and no data since then
     static uint32_t w[ROOM / 4 + 1];
     const uint8_t *b = (const uint8_t *)w, *f = b + HEAD;
     uint32_t s = REG16(MAC_RX_STATUS), bytes;
@@ -316,7 +317,8 @@ static int hear(void) {  // one look
                 load_answer(b);
             due_after(b, in.bytes);
             in.way = way_of(b, in.bytes, in.ours);
-            count.rates[rate_number(b + 2)] += in.ours && (f[0] & 0x0c) == 8;
+            if (in.ours && (f[0] & 0x0c) == 8)
+                count.rates[rate_number(b + 2)]++, asked = false;
             if (in.way == OPEN) {
                 in.opened = keys[opens].number;
                 if (!cyw_ccmp_go_on(keys[opens].key, mac_is_ofdm(b + 2), next, sizeof *next))
@@ -370,6 +372,8 @@ static int hear(void) {  // one look
     }
     count.good++;
     count.acknowledged += answers;
+    if (in.ours && f[0] == RTS)
+        count.rts++, count.cts += answers, count.rts_again += asked, asked = true;
     for (uint32_t t = cyw_time_us(); mac_sends() && cyw_time_us() - t < 1000;) {
     }
     return give(f, bytes - HEAD - 4, in.ours, in.opened, dbm);
