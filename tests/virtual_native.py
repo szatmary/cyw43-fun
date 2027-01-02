@@ -1,13 +1,16 @@
 """The access point and the network for virtual boards (tests/virtual) on this PC:  python tests/virtual_native.py [-v] [name ...]
 The station is firmware/wifi and firmware/ip compiled for the PC, see virtual/station.py. Needs PICO_SDK_PATH and the package
 cryptography."""
-import asyncio, contextlib, errno, os, pathlib, random, shutil, socket, struct, sys, tempfile, time, unittest
+import asyncio, contextlib, ctypes, errno, os, pathlib, random, shutil, socket, struct, sys, tempfile, time, unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "virtual"))
 import network, station
+from access_point import AccessPoint, network_key
 from air import NAME, PASSWORD, World
 from network import PC
+from cipher import HIDDEN
 from radio import Trouble
+import radio
 
 DATA = random.Random(1).randbytes(300000)
 verbose = "-v" in sys.argv
@@ -19,7 +22,7 @@ def log(text):
 
 
 @contextlib.asynccontextmanager
-async def world(stations=1, password=PASSWORD, seed=1, wait=True, trouble={}, **options):
+async def world(stations=1, password=PASSWORD, seed=1, wait=True, trouble={}, finished=None, **options):
     with tempfile.TemporaryDirectory(prefix="air") as folder:
         loop = asyncio.get_running_loop()
         t = Trouble(seed=seed)
@@ -27,7 +30,8 @@ async def world(stations=1, password=PASSWORD, seed=1, wait=True, trouble={}, **
             t.set(name, value)
         w = World(loop, folder, t, log, **options)
         await w.start(shutil.copy(gateway, folder))
-        w.stations = [station.Station(loop, folder, library, i, NAME.encode(), password.encode()) for i in range(stations)]
+        w.stations = [station.Station(loop, folder, library, i, NAME.encode(), password.encode(),
+                                      "security" not in options if finished is None else finished) for i in range(stations)]
         os.environ["CYW_AIR"] = folder
         try:
             if wait:  # also for the access point: it has the keys a moment after the station, with message 4
@@ -158,6 +162,207 @@ class Joining(Tests):
     async def test_several(t):
         async with world(stations=3) as w:
             await asyncio.gather(*(t.exchange(w, s) for s in w.stations))
+
+
+class Wpa3(Tests):
+    async def joined(t, w, s, joins):
+        await s.until(lambda: s.joins == joins and s.up and any(x.up for x in w.point.stations.values()), 20)
+        t.assertIsNotNone(await w.network.ping(s.ip))
+
+    async def test_joins(t):
+        """Both ways from the password to a point, alone and next to WPA2, with a token and without"""
+        for options in (dict(security="wpa3"), dict(security="both"), dict(security="wpa3", by_hash=False),
+                        dict(security="both", by_hash=False, mixed=False), dict(security="wpa3", wants_token=True), dict(security="wpa3", as_vendor=True),
+                        dict(security="wpa3", by_hash=False, wants_token=True)):
+            with t.subTest(**options):
+                async with world(**options) as w:
+                    s, = w.stations
+                    t.assertIsNotNone(await w.network.ping(s.ip))
+                    await t.exchange(w, s, 50000)
+                    t.assertTrue(all(x.wpa3 for x in w.point.stations.values()))
+                    count = w.point.count
+                    t.assertEqual(count["commits by hash"] > 0, options.get("by_hash", True))
+                    t.assertEqual(count["commits by hunting"] > 0, not options.get("by_hash", True))
+                    t.assertEqual(count["tokens"], options.get("wants_token", False))
+                    t.assertEqual(count["wrong"] + count["not protected"], 0)
+
+    async def test_wpa2_with_the_password(t):
+        async with world(finished=False) as w:
+            t.assertIsNotNone(await w.network.ping(w.stations[0].ip))
+
+    async def test_wrong_password_wpa3(t):
+        for by_hash in True, False:
+            async with world(password="not this one", wait=False, security="wpa3", by_hash=by_hash) as w:
+                await asyncio.sleep(6)
+                t.assertFalse(w.stations[0].up)
+                t.assertGreater(w.point.count["wrong passwords"], 0)
+                t.assertEqual(w.point.count["pair keys"], 0)
+
+    async def test_new_keys(t):
+        """For data and for protected frames to everybody, which the access point uses for a real goodbye at the end"""
+        for as_vendor in False, True:
+            with t.subTest(as_vendor=as_vendor):
+                async with world(security="wpa3", as_vendor=as_vendor) as w:
+                    s, = w.stations
+                    for _ in range(4):
+                        w.point.change_group_key()
+                        await s.until(lambda: not w.point.old_group)
+                        had = w.point.count["pair keys"]
+                        w.point.new_pair_keys()
+                        await s.until(lambda: w.point.count["pair keys"] == had + 1)
+                        w.network.macs.clear()
+                        t.assertIsNotNone(await w.network.ping(s.ip))
+                    t.assertEqual((s.joins, w.point.count["wrong"]), (1, 0))
+                    w.point.manage_all(0xc0, b"\2\0")
+                    await s.until(lambda: not s.up, 1)
+
+    async def test_forged_goodbye(t):
+        """Without protection: it asks the access point and stays. To everybody with a wrong proof, or an old one: nothing happens"""
+        async with world(security="wpa3") as w:
+            s, = w.stations
+            for n in range(3):
+                w.point.forge_goodbye()
+                await s.until(lambda: w.point.count["queries of stations"] == n + 1, 1)
+                await asyncio.sleep(0.05)
+            w.point.manage_all(0xc0, b"\2\0", key=bytes(16))
+            w.point.manage_all(0xd0, b"\x05\0")
+            w.point.manage_all(0xc0, b"\2\0", number=1)
+            w.air.send_all(w.point, w.point.head(0xc0, b"\xff" * 6) + b"\2\0")
+            await asyncio.sleep(1.5)
+            t.assertEqual((s.up, s.joins, w.point.count["queries of stations"]), (True, 1, 3))
+            t.assertEqual(w.point.count["wrong"], 0)
+            kept = []
+            send_all = w.air.send_all
+            w.air.send_all = lambda point, frame, dbm=None: (frame[0] == 0xd0 and kept.append(frame), send_all(point, frame, dbm))
+            w.point.manage_all(0xd0, b"\x05\0")
+            await asyncio.sleep(0.1)
+            send_all(w.point, b"\xc0" + kept[0][1:])  # another kind of frame with the proof of that one
+            await asyncio.sleep(0.2)
+            t.assertTrue(s.up)
+
+    async def test_real_goodbye(t):
+        async with world(security="wpa3") as w:
+            s, = w.stations
+            w.point.throw_out(next(iter(w.point.stations.values())), 5)
+            await s.until(lambda: not s.up, 1)
+            await t.joined(w, s, 2)
+            s.start_again(NAME.encode(), PASSWORD.encode())  # leaves, with protection too
+            await t.joined(w, s, 3)
+            t.assertEqual(w.point.count["not protected"] + w.point.count["queries"], 0)
+
+    async def test_access_point_starts_again(t):
+        """Then it has no keys, and says so without protection"""
+        async with world(security="wpa3") as w:
+            s, = w.stations
+            w.point.switch_off()
+            w.point.switch_on()
+            await t.joined(w, s, 2)
+
+    async def test_forged_beacon(t):
+        """Of an access point that seems to have just started"""
+        async with world(security="wpa3") as w:
+            s, = w.stations
+            clock, w.point.clock = w.point.clock, lambda: 1
+            w.air.send_all(w.point, w.point.head(0x80, b"\xff" * 6) + w.point.about() + w.point.more())
+            w.point.clock = clock
+            await s.until(lambda: w.point.count["queries of stations"] == 1, 1)
+            await asyncio.sleep(1.5)
+            t.assertEqual((s.up, s.joins), (True, 1))
+
+    async def test_as_vendor(t):
+        """In its mixed mode it does not believe our encrypted goodbye. Then it says nothing useful until one without encryption comes"""
+        async with world(security="both", as_vendor=True) as w:
+            s, = w.stations
+            take = w.point.take
+
+            def goodbye(f):
+                if f[0] != 0xa0:
+                    take(f)
+                elif not f[1] & HIDDEN and f[10:16] in w.point.stations:
+                    w.point.forget(w.point.stations[f[10:16]])
+            w.point.take = goodbye
+            s.start_again(NAME.encode(), PASSWORD.encode())
+            await t.joined(w, s, 2)
+
+    async def test_station_starts_again(t):
+        """Without a goodbye: the access point asks it whether it is still there, and lets it in when nobody answers"""
+        async with world(security="wpa3") as w:
+            s, = w.stations
+            w.trouble.set("lost_from", 100)
+            s.start_again(NAME.encode(), PASSWORD.encode())
+            await asyncio.sleep(0.05)
+            w.trouble.set("lost_from", 0)
+            await t.joined(w, s, 2)
+            t.assertEqual((w.point.count["queries"], w.point.count["queries answered"]), (1, 0))
+
+    async def test_somebody_joins_with_our_address(t):
+        """Who has no password but our address, or asks to join without SAE, does not throw us out: we still have our keys"""
+        async with world(security="wpa3") as w:
+            s, = w.stations
+            s.message(radio.FRAME, b"\0\0\0\0" + w.point.address + s.address + w.point.address + b"\0\0" + b"\x11\4\x0a\0", 1)
+            await s.until(lambda: w.point.count["queries answered"] == 1, 1)
+            await asyncio.sleep(0.6)
+            t.assertIsNotNone(await w.network.ping(s.ip))
+            t.assertEqual(s.joins, 1)
+
+    async def test_our_commit_comes_back(t):
+        """Somebody sends it back to us before the access point answers, and a second time a commit that is on no curve"""
+        async with world(security="wpa3", wait=False) as w:
+            s, = w.stations
+            meet, sent = w.point.meet, []
+
+            def with_mirror(sender, step, status, data):
+                if step == 1 and not sent:
+                    w.point.manage(0xb0, sender, struct.pack("<HHH", 3, 1, status) + data)
+                sent.append(step)
+                meet(sender, step, status, data)
+            w.point.meet = with_mirror
+            await t.joined(w, s, 1)
+            t.assertEqual(w.point.count["wrong passwords"], 0)
+
+    async def test_frames_of_the_join_get_lost(t):
+        for seed in range(3):
+            async with world(security="both", seed=seed, trouble=dict(lost_to=30, lost_from=30, unheard_to=20, late_ms=300)) as w:
+                w.trouble.set("lost_to", 0), w.trouble.set("lost_from", 0)  # a broadcast is sent only once
+                t.assertIsNotNone(await w.network.ping(w.stations[0].ip))
+
+    async def test_no_step_down(t):
+        """A network that we know with WPA3 is not joined with WPA2 any more. With the finished key it is, as the user wants that"""
+        def another(security):
+            w.point.switch_off()
+            return AccessPoint(w.loop, w.air, random.Random(2), NAME.encode(), PASSWORD.encode(), w.network.receive, log, security=security)
+        async with world(security="both") as w:
+            s, = w.stations
+            t.assertTrue(all(x.wpa3 for x in w.point.stations.values()))
+            old, w.point = w.point, another("wpa2")
+            w.points.append(w.point)
+            w.point.switch_on()
+            await s.until(lambda: not s.up, 15)
+            await asyncio.sleep(6)
+            t.assertFalse(s.up)
+            s.start_again(NAME.encode(), PASSWORD.encode())
+            await asyncio.sleep(6)
+            t.assertEqual((s.up, w.point.stations), (False, {}))
+            t.assertTrue(ctypes.c_bool.in_dll(s.c, "join_unfit"))
+            s.start_again(NAME.encode(), network_key(NAME.encode(), PASSWORD.encode()).hex().encode())
+            await t.joined(w, s, 2)
+
+    async def test_finished_key(t):
+        """It is for WPA2 only"""
+        async with world(security="both", finished=True) as w:
+            t.assertFalse(any(x.wpa3 for x in w.point.stations.values()))
+        async with world(security="wpa3", finished=True, wait=False) as w:
+            await asyncio.sleep(5)
+            t.assertEqual(w.point.stations, {})
+
+    async def test_wpa3_before_a_stronger_wpa2(t):
+        async with world(security="wpa3", dbm=-70, wait=False) as w:
+            other = AccessPoint(w.loop, w.air, random.Random(2), NAME.encode(), PASSWORD.encode(), w.network.receive, log, channel=3,
+                                address=bytes.fromhex("021a11000009"), dbm=-30)
+            other.switch_on()
+            await t.joined(w, w.stations[0], 1)
+            t.assertEqual(other.stations, {})
+            other.switch_off()
 
 
 class Faults(Tests):

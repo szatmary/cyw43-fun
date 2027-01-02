@@ -680,6 +680,11 @@ def connect_timeout(d):
 def many(d):
     """All sockets in use"""
     count, why = d.room()
+    for _ in range(25):  # what the case before has closed still says goodbye for a moment, and is a socket until then
+        time.sleep(0.2)
+        before, (count, why) = count, d.room()
+        if count == before:
+            break
     ok("sockets at once", count >= 4 and why in ("EMFILE", "ENFILE", "ENOBUFS", "ENOMEM"), count, why)
     server = d.server()
     pairs = [d.connect(server) for _ in range(count)]
@@ -1601,6 +1606,85 @@ def dns_server(d, server):
             d.do("static 0.0.0.0 0.0.0.0 0.0.0.0 0.0.0.0")
             d.join()
             d.ip = d.values("info")["ip"]
+
+
+def clock_of(d, answers=0, limit=15):
+    """The time of the board once it has had more than so many answers of servers, how far that is from the PC's, and its count"""
+    end = time.time() + limit
+    while True:
+        before = time.time()
+        v = {k: int(x) for k, x in d.values("clock").items()}
+        pc = (before + time.time()) / 2
+        if v["known"] and v["answers"] > answers:
+            return v, v["seconds"] + v["ns"] / 1e9 - pc
+        if time.time() > end:
+            raise Failed("no answer of a time server: %s" % v)
+        time.sleep(0.2)
+
+
+@case(board=True)
+def icmp(d):
+    """Pings of our own, with the time that the chip measures: the router, this PC, nobody. Needs a program with CYW_NET_TIGHT"""
+    info = d.values("info")
+    for name, address in ("the router", info["gateway"]), ("this PC", d.pc):
+        times, whole = [], []
+        for _ in range(20):
+            r = d.call("icmp %s 1000" % address)
+            if r.ok:
+                times.append(int(r.words[0].split("=")[1]) / 1000)
+                whole.append(r.us / 1000)
+        ok("%s answers 20 of 20" % name, len(times) == 20, len(times))
+        if times:
+            note("ms: %.2f lowest, %.2f median, %.2f highest. The whole call: %.1f median"
+                 % (min(times), statistics.median(times), max(times), statistics.median(whole)))
+    net = ipaddress.ip_network("%s/%s" % (info["ip"], info["mask"]), strict=False)
+    for nobody in reversed(list(net.hosts())):  # the highest address that does not answer this PC
+        if str(nobody) not in (info["ip"], info["gateway"], d.pc) and (d.ip.startswith("192.0.2.") or subprocess.run(
+                ["ping", "-c", "1", "-t", "1", str(nobody)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode):
+            break
+    r = d.fails("icmp %s 300" % nobody, "ETIMEDOUT")
+    ok("after its limit", 0.3e6 <= r.us < 0.6e6, "%.0f ms" % (r.us / 1000))
+    r = d.fails("icmp %s 20000" % nobody, "EHOSTUNREACH")
+    ok("nobody has the address: known after 4 questions", 3e6 < r.us < 8e6, "%.1f s" % (r.us / 1e6))
+    ok("the router still answers", d.call("icmp %s 1000" % info["gateway"]).ok)
+
+
+@case(board=True)
+def clock(d):
+    """The time of day for programs, and which server the chip asks. Needs a program with CYW_NET_TIGHT"""
+    virtual = d.ip.startswith("192.0.2.")
+    slack = 0.3 if virtual else 0.05  # the clock of this PC, and the way of the command. A virtual board runs in steps
+
+    def asks(name, server, first_of_network, ahead=0):
+        before = clock_of(d)[0]["answers"]
+        d.do("time_server %s %d" % (server, first_of_network))
+        v, off = clock_of(d, before)
+        ok(name, abs(off - ahead) <= v["wrong_ms"] / 1000 + slack, "%+.0f ms, wrong by %d at most" % ((off - ahead) * 1000, v["wrong_ms"]))
+
+    v, off = clock_of(d)
+    ok("the time of day", abs(off) <= v["wrong_ms"] / 1000 + slack, "%+.0f ms from the PC, wrong by %d at most" % (off * 1000, v["wrong_ms"]))
+    first, more = v["wrong_ms"], 0
+    while v["wrong_ms"] > 100 and more < 3:  # after an answer that was too long on its way the chip asks again after 2, 4 and 8 s
+        v, more = clock_of(d, v["answers"], 10)[0], more + 1
+    ok("it is as good as promised", v["wrong_ms"] <= 100, "%d ms, the first answer %d, %d more waited for" % (v["wrong_ms"], first, more))
+    if virtual:  # its network has a server that is 1000 s ahead, and DHCP names that one
+        asks("a server by its name", "ahead.test", 0, 1000)
+        asks("the one of the build again", "-", 0)
+        asks("a server by its address", "192.0.2.3", 0, 1000)
+        asks("the one of the build, but first the one that the network names", "-", 1, 1000)
+        asks("and without it", "-", 0)
+    else:
+        asks("a server by its name", "time.cloudflare.com", 0)
+        asks("a server by its address", socket.gethostbyname("time.apple.com"), 0)
+        asks("the one that the network names, or the one of the build", "-", 1)
+        asks("the one of the build", "-", 0)
+    d.fails("time_server %s.test 0" % ("x" * 64), "EINVAL")
+    before = clock_of(d)[0]["answers"]
+    d.do("time_server nobody.invalid 0")
+    time.sleep(3)
+    v, off = clock_of(d)
+    ok("a server that is not there: the clock goes on", v["answers"] == before and abs(off) <= v["wrong_ms"] / 1000 + slack, "%+.0f ms" % (off * 1000))
+    d.do("time_server - 0")
 
 
 @case(board=True)

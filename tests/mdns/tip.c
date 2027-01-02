@@ -20,6 +20,10 @@ uint32_t net_hash(const uint32_t x[4]) {
     return x[0] ^ x[1] ^ x[2] ^ x[3];
 }
 
+uint32_t tip_us(void) {
+    return tip.now * 1000;
+}
+
 uint8_t *tip_frame_new(uint32_t bytes) {
     out_bytes = bytes;
     return out + BEFORE;

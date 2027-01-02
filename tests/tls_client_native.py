@@ -23,18 +23,19 @@ def setUpModule():
     folder = tempfile.TemporaryDirectory()
     at, bear, ecc, tls = Path(folder.name), Path(os.environ["BEARSSL_PATH"]), os.environ["MICRO_ECC_PATH"], ROOT / "firmware/tls"
     program = at / "tls_client"
-    flags = ["-g", "-O1", "-DBR_USE_UNIX_TIME=0", "-DBR_USE_URANDOM=0", f"-I{bear}/inc", f"-I{bear}/src", f"-I{ecc}", f"-I{tls}",
-             "-DuECC_SUPPORTS_secp384r1=1", "-DuECC_SUPPORTS_x25519=1"]
+    flags = ["-g", "-O1", "-DBR_USE_UNIX_TIME=0", "-DBR_USE_URANDOM=0", f"-I{bear}/inc", f"-I{bear}/src", f"-I{ecc}", f"-I{tls}", f"-I{ROOT}/firmware/crypto"]
     ours = ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-Wno-sign-compare",
             "-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
     # What the ROM of the chip does is BearSSL's here
     jobs = [(f, []) for f in (bear / "src").rglob("*.c") if f.name != "sysrng.c"]
-    jobs += [(tls / "ecc.c", []), *((tls / f, ours) for f in ("tls_client.c", "certificates.c", "ec.c", "rsa.c"))]
+    jobs += [(ROOT / "firmware/crypto/ecc.c", []), *((tls / f, ours) for f in ("tls_client.c", "certificates.c", "ec.c", "rsa.c", "key.c"))]
+    jobs += [(ROOT / f, ours) for f in ("firmware/crypto/hash.c", "firmware/crypto/sha256.c", "tests/sha256_blocks.c")]
+    jobs += [(ROOT / "firmware/crypto" / f, []) for f in ("monocypher.c", "monocypher-ed25519.c")]
     jobs += [(ROOT / "tests/tls_client.c", [*ours, "-o", at / "main.o"])]
 
     def compile(job):
         source, more = job
-        to = at / ("main.o" if source.parent == ROOT / "tests" else source.stem + ".o")
+        to = at / ("main.o" if source.name == "tls_client.c" and source.parent == ROOT / "tests" else source.stem + ".o")
         subprocess.run(["cc", *flags, *more, "-c", source, "-o", to], check=True)
         return to
 
@@ -49,6 +50,14 @@ def setUpModule():
 
 def tearDownModule():
     folder.cleanup()
+
+
+FAULTS = "connected", "PROTOCOL", "DAMAGED", "NAME", "DATE", "TRUST"  # hs_error_t: what the program is told
+
+
+def told(error):
+    """What the program hears of this error of BearSSL"""
+    return {"X509_EXPIRED": "DATE", "X509_NOT_TRUSTED": "TRUST", "X509_BAD_SERVER_NAME": "NAME"}.get(error, "DAMAGED")
 
 
 def drain(c, n):
@@ -79,7 +88,7 @@ class Client(unittest.TestCase):
     def open(self, server, how="strict", name=NAME):
         """Gives the result, and the fault and hash of each decision"""
         r = self.do("open %d %s %s" % (server.port, name, how))
-        return errors.get(int(r[0]), r[0]), [(errors.get(int(a), a), b) for a, b in zip(r[1::2], r[2::2])]
+        return errors.get(int(r[0]), r[0]), [(FAULTS[int(a)], b) for a, b in zip(r[1::2], r[2::2])]
 
     # ---- Our own check
 
@@ -135,7 +144,7 @@ class Client(unittest.TestCase):
                 self.assertEqual(result, strict)
                 self.assertLessEqual(len(asked), 1)
                 for fault, _ in asked:
-                    self.assertEqual(fault, "connected" if strict == "WRONG_KEY_USAGE" else strict)  # that is looked at later
+                    self.assertEqual(fault, "connected" if strict == "WRONG_KEY_USAGE" else told(strict))  # that is looked at later
 
     def test_damaged_certificates(self):
         """Random bytes of a good one are changed. The program sees the same as our own check, whatever it is"""
@@ -177,7 +186,7 @@ class Client(unittest.TestCase):
         for kind in "P-256", "P-384", "rsa2048":
             files = Authority.itself(self.at / kind, kind)
             pin = key_hash(files[0])
-            self.assertEqual(self.open(listen(files), "pin " + pin), ("connected", [("X509_NOT_TRUSTED", pin)]))
+            self.assertEqual(self.open(listen(files), "pin " + pin), ("connected", [("TRUST", pin)]))
             self.assertEqual(self.open(listen(files), "pin " + "00" * 32)[0], "X509_NOT_TRUSTED")
 
     def test_each_fault_can_be_allowed(self):
@@ -216,7 +225,7 @@ class Client(unittest.TestCase):
         files = Authority.itself(self.at / "a")
         server, pin = listen(files), key_hash(files[0])
         self.assertEqual(self.again(server, "pin " + pin, 0)[0], "connected")
-        self.assertEqual(self.again(server, "pin " + pin, 1), ("connected", [("X509_NOT_TRUSTED", pin)]))
+        self.assertEqual(self.again(server, "pin " + pin, 1), ("connected", [("TRUST", pin)]))
         self.assertEqual(self.again(server, "strict", 0), ("X509_NOT_TRUSTED", []))
         self.assertEqual(self.again(server, "first", 0)[0], "X509_NOT_TRUSTED")
 
@@ -225,7 +234,7 @@ class Client(unittest.TestCase):
             files = ca.server(start="19600101000000Z", end=end)
             server, pin = listen(files), key_hash(files[0])
             for _ in range(2):
-                self.assertEqual(self.again(server, "pin " + pin, 0), ("connected", [("X509_EXPIRED", pin)]))
+                self.assertEqual(self.again(server, "pin " + pin, 0), ("connected", [("DATE", pin)]))
 
     def test_new_key_and_new_hash_at_once(self):
         old, new = ca.server(), ca.server()

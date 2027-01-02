@@ -13,12 +13,12 @@ brcmsmac, **names** = only strings in the firmware, which prove little, **guess*
 |---|---|---|---|
 | 1 | [Rules of the air](#1-rules-of-the-air): the time we reserve, the time others reserve, the rate of our answers | **now** | 16 to 30 % of our data frames go out again (measured), we ignore reservations, and it is a few lines |
 | 2 | [Sleep between beacons](#2-sleep-between-beacons), first with the clocks on | **done**, with the clocks on | the largest saving of all, and it needs no PSM program |
-| 3 | [Calibration with the temperature](#3-calibration-with-the-temperature) | **now** | small, and without it nobody knows what happens after hours |
+| 3 | [Calibration with the temperature](#3-calibration-with-the-temperature) | **done** | small, and without it nobody knows what happens after hours |
 | 4 | [PSM wakes the CPU for a frame](#4-acknowledgement-in-the-psm), then the acknowledgement in the PSM | experiment now, the rest after 2 | helps only while data flows. The experiment is small and answers an open question |
-| 5a | [48 and 54 Mb/s without losses](#5-80211n-with-aggregation) | **in work** | our sender loses more of them than the vendor's, our receiver is good (measured). Half the time on air of 24 Mb/s, for old and new rates alike, so it comes before aggregation |
+| 5a | [48 and 54 Mb/s without losses](#5-80211n-with-aggregation) | **the sender is done** | it lacked the I/Q correction (measured). What is left is to use these rates. Half the time on air of 24 Mb/s, for old and new rates alike, so it comes before aggregation |
 | 5b | [802.11n with aggregation](#5-80211n-with-aggregation) | after 5a | another fifth to a quarter less time on air for bulk (calculated), much more for small packets |
 | 6 | Sleep with the clocks off | after 2 | saves more, but only 2 shows if it is worth it |
-| 7 | [Protected management frames, open networks, WPA3](#7-security-of-joining) | later | needed for networks with only WPA3, saves nothing |
+| 7 | [Protected management frames, WPA3](#7-security-of-joining) | **done** | open networks are still missing |
 | 8 | [Choice of the rate](#8-choice-of-the-rate) | later, at the edge of the range | tried near the access point, no gain (measured) |
 | 9 | [Roaming](#9-roaming) | later | only for devices that move, and it wants 2 first |
 | 10 | [Bluetooth next to Wi-Fi](#10-bluetooth-next-to-wi-fi) | **done** the easy way: Bluetooth has the antenna while Wi-Fi sleeps | giving way during transfers needs the signals between the radios |
@@ -150,22 +150,12 @@ more are missing than without sleep. If the strength falls or beacons are missin
 - A check at 0xFB12 asks for a new one when the temperature has changed by the limit since then. Without another value in the board's table, and that of pico-sdk has none,
   the limit is **20** (setting `phycal_tempdelta`), in the degrees that the sensor function gives, and there is none by time alone (`cal_period`, 0). What the chip's own memory (OTP) says was not looked at.
 - It also sends less when the chip is hot: a check in the watchdog (0x1208C) lowers the share of time for sending in steps (0x11F4A).
-- Power by feedback (TSSI): names.
+- Power by feedback of its detector (code, and measured).
 
-**We.** `cyw_radio_start()` calibrates the zero once, `cyw_radio_tune()` the oscillator when the channel changes. So after joining nothing happens any more.
-`cyw_radio_temperature()` exists and takes 0.13 ms, nobody calls it in `firmware/wifi`.
+**We: done**, in the same way: at 20 degrees since the last time the zero of the receiver, the I/Q correction and the power are measured again, see
+[own-firmware.md](own-firmware.md#transmit-power-and-calibration). It costs 0.13 ms each second, and about 5 ms when it happens.
 
-**Cost.** Not known. 3 h 50 min at room temperature went well (measured). Sending at full power heats the chip by 21 degrees in 2 s (measured), so 20 degrees are not rare.
-
-**Takes.** Read the sensor each 10 s in the main loop. At 20 degrees since the last time: tune to the same channel again and repeat the zero, under `take_radio()` as in
-`radio_tune()`. Tuning takes 43 us at 160 MHz and the whole start 10 ms (measured), so a few ms at most. About 20 lines. Risk: the sensor changes three PHY
-registers, which must not happen while a frame is on air. Values, power and limits stay as they are.
-
-**Recommendation: now**, but after the experiment has shown an effect. Else only the counter for the temperature.
-
-**Experiment.** One board next to the access point. Log temperature, damaged and repeated frames each 10 s for 10 minutes: cold start, then sending without pause. Then calibrate by
-command and go on for 2 minutes. If the share of repeated frames does not change by the command, calibration is not the cause. A hair dryer makes the range
-larger; that needs a person.
+**Open**: whether frames got lost before because of the temperature was not measured, and no run with a cold or a hot board was made. Ours does not send less when the chip is hot.
 
 ## 4. Acknowledgement in the PSM
 
@@ -252,22 +242,19 @@ On chip-sockets-11n; only the relation to the rest here.
 
 ## 7. Security of joining
 
-- **Stock** joins open networks, WPA2 and WPA3, with protected management frames (PMF). Read in its code only: on chip-sockets-wpa3 the joining with WPA3 is
-  written for the vendor firmware, but has not run on a board yet.
-- **We** (`fits()` in `join.c`): only WPA2 with a password and AES, and refuse networks that insist on PMF.
-- **Cost**: networks with only WPA3 stay closed. And anybody near can throw us out with a forged goodbye. No cost in air time.
-- **Takes**: PMF: AES-CMAC and keys by SHA-256 (the ROM has SHA-256 and AES), SA Query. WPA3: on top SAE on P-256 in constant time and in slices. `micro-ecc` and the slices of `firmware/crypto` are there for
-  TLS; whether they fit is open. Open networks: no keys, but frames without encryption must then be let in, and only there.
-- **Recommendation**: later, in the order PMF, WPA3. Open networks last or never: each exception from "never without encryption" is a risk.
-- **Experiment**: PMF on a PC in `tests/wpa_native.py`, then one access point of ours with PMF required.
+- **Stock** joins open networks, WPA2 and WPA3, with protected management frames (PMF). Read in its code.
+- **We** join WPA2 and WPA3, the latter always with PMF: see [own-firmware.md](own-firmware.md#wpa3). With WPA2 there is no PMF: a network that insists on it
+  there stays closed, and anybody near can throw us out of one with a forged goodbye.
+- **Open networks** are missing. No keys, but frames without encryption must then be let in, and only there.
+- **Recommendation**: open networks last or never: each exception from "never without encryption" is a risk.
 
 ## 8. Choice of the rate
 
 - **Stock** chooses for each station from what was acknowledged (module `ratesel`, called for each frame: code; its rules were not read).
 - **We**: 24 Mb/s for 4 tries, then 6, then 1 (`go()`).
 - **Cost**: near the access point none that could be measured: a choice was built on chip-sockets-bare and did not get better than the fixed rate. 54 Mb/s could halve the time on air (calculated),
-  but at 10 dBm no frame of 64 got through, at 8 dBm 51 of 66, and on the other board nearly none (measured). At the edge of the range each frame loses 4 tries.
-- **Takes**: the code exists as a patch. What is missing is the reason for the losses above 24 Mb/s.
+  and since the I/Q correction our frames at 54 Mb/s are as good as the vendor's (measured). At the edge of the range each frame loses 4 tries.
+- **Takes**: the code exists as a patch. The losses above 24 Mb/s that were in its way had their reason in our sender and are gone.
 - **Recommendation**: later. First point 1, because collisions look like a bad rate to every such choice. Then again at the edge of the range. Then the smallest
   version: begin where the last frames got through.
 - **Experiment**: one board where the access point is heard at -75 to -80 dBm, 1 MB each way, and count on which try each frame got through. If more than a third needs the 5th, it is worth it.
@@ -303,9 +290,8 @@ On chip-sockets-11n; only the relation to the rest here.
 
 ## Country limits and power
 
-- **Stock** has a table of channels and highest power for each country, held by measuring its own power (role from strings and public driver, not followed).
-- **We** send only on the channel where we heard the access point, with a fixed 10 dBm at most, and only listen while searching ([own-firmware.md](own-firmware.md#radio-limits)).
-- **Recommendation**: change nothing. Never raise the power to win range without somebody who measures it. 12 and 13 stay allowed only because the access point is heard there.
+- **Stock** has a table of channels and highest power for each country, held by measuring its own power (code).
+- **We: done**, with the same tables and the same loop ([own-firmware.md](own-firmware.md#radio-limits)).
 
 ## Counters
 

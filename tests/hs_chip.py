@@ -47,16 +47,15 @@ def compile_all(folder):
     bear, ecc, tls, crypto = Path(os.environ["BEARSSL_PATH"]), os.environ["MICRO_ECC_PATH"], ROOT / "firmware/tls", ROOT / "firmware/crypto"
     flags = [*CFLAGS, "-Os", "-w", f"-I{bear}/inc", f"-I{bear}/src", f"-I{ecc}", f"-I{tls}", f"-I{tls}/hs", f"-I{crypto}",
              f"-I{ROOT}/firmware/base", f"-I{ROOT}/include", "-DBR_USE_UNIX_TIME=0", "-DBR_USE_URANDOM=0"]
-    curves = [f"-DuECC_{x}" for x in ("OPTIMIZATION_LEVEL=2", "VERIFY_METHOD=0", "X25519_COMB=0", "SUPPORTS_secp384r1=1",
-              "SUPPORTS_x25519=1", "SUPPORTS_secp160r1=0", "SUPPORTS_secp192r1=0", "SUPPORTS_secp224r1=0", "SUPPORTS_secp256k1=0")]
     rom = "sysrng.c", "sha2small.c", "aes_common.c", "aes_big_enc.c"  # as in tls.cmake
     parts = {
         "BearSSL": [f for f in (bear / "src").rglob("*.c") if f.name not in rom],
-        "micro-ecc": [tls / "ecc.c"],
-        "Monocypher": [crypto / "monocypher.c"],
-        "both use": [*(tls / f for f in ("certificates.c", "ec.c", "rsa.c", "rom_crypto.c")), crypto / "sha256_rom.c"],
+        "micro-ecc": [crypto / "ecc.c"],
+        "Monocypher": [crypto / "monocypher.c", crypto / "monocypher-ed25519.c"],
+        "both use": [*(tls / f for f in ("certificates.c", "ec.c", "rsa.c", "key.c", "rom_crypto.c")),
+                     *(crypto / f for f in ("sha256_rom.c", "sha256.c", "hash.c"))],
         "tls_client.c": [tls / "tls_client.c"],
-        "tls_record.c": [tls / "tls_record.c"],
+        "tls_record.c": [tls / "tls_record.c", tls / "aead.c"],
         "hs": sorted((tls / "hs").glob("*.c")),
         "test": [ROOT / "tests/hs_chip.c"],
     }
@@ -64,7 +63,7 @@ def compile_all(folder):
     def compile(job):
         part, source = job
         to = folder / (part[:4] + source.stem + ".o")
-        run("arm-none-eabi-gcc", *flags, *curves, "-c", source, "-o", to)
+        run("arm-none-eabi-gcc", *flags, "-c", source, "-o", to)
         return part, to
 
     objects = collections.defaultdict(list)
@@ -161,7 +160,7 @@ class Chip:
             cpu.mem_write(state, struct.pack("<8I", *values))
             c.rom += blocks * SHA256_CYCLES
             c.slice += blocks * SHA256_CYCLES / CPI
-        elif address == c.at["tls_pause"]:
+        elif address == c.at["side_pause"]:
             c.longest, c.slice = max(c.longest, c.slice), 0
 
     def put(c, name, data):

@@ -2,16 +2,19 @@
 
     192.0.2.1     the router: DHCP, DNS for the names in NAMES, the time, ping
     192.0.2.2     the PC. Its TCP and UDP ports are those of 127.0.0.1 of the real PC, see Gateway
+    192.0.2.3     a time server whose clock is AHEAD_S ahead, so that a test sees who was asked. DHCP names it
     192.0.2.10 ...  the boards, in the order in which they come
 
 Nothing leaves the real PC: packets to other networks are refused by the router."""
 import asyncio, collections, ctypes, errno, os, pathlib, socket, struct, subprocess, time
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-ROUTER, PC, EVERYBODY, FIRST_BOARD = "192.0.2.1", "192.0.2.2", "255.255.255.255", 10
+ROUTER, PC, CLOCK, EVERYBODY, FIRST_BOARD = "192.0.2.1", "192.0.2.2", "192.0.2.3", "255.255.255.255", 10
+AHEAD_S = 1000
 PREFIX, MASK, BROADCAST = "192.0.2.", "255.255.255.0", "192.0.2.255"
-MACS = {ROUTER: bytes.fromhex("021a11000001"), PC: bytes.fromhex("021a11000002")}  # the router is the access point
-NAMES = {"router.test": ROUTER, "pc.test": PC, "example.com": PC, "pool.ntp.org": ROUTER}
+MACS = {ROUTER: bytes.fromhex("021a11000001"), PC: bytes.fromhex("021a11000002"),  # the router is the access point
+        CLOCK: bytes.fromhex("021a11000003")}
+NAMES = {"router.test": ROUTER, "pc.test": PC, "example.com": PC, "pool.ntp.org": ROUTER, "ahead.test": CLOCK}
 ALL = b"\xff" * 6
 ARP, IP, ICMP, TCP, UDP = b"\x08\x06", b"\x08\x00", 1, 6, 17
 FIN, SYN, RST, PUSH, ACKED = 1, 2, 4, 8, 16
@@ -144,7 +147,7 @@ class Network:
 
     def send_packet(n, source, to, packet, mac=None):
         rest = MACS[source] + IP + packet
-        mac = mac or n.macs.get(to)
+        mac = mac or (ALL if to in (EVERYBODY, BROADCAST) else n.macs.get(to))
         if mac:
             n.to_boards.send(mac + rest)
         elif to in n.waiting:
@@ -234,8 +237,8 @@ class Network:
             raise Bad("UDP from %s" % source)
         elif to == ROUTER and port == 53:
             n.send_udp(ROUTER, 53, source, from_port, n.dns(data))
-        elif to == ROUTER and port == 123:
-            n.send_udp(ROUTER, 123, source, from_port, n.time(data))
+        elif to in (ROUTER, CLOCK) and port == 123:
+            n.send_udp(to, 123, source, from_port, n.time(data, AHEAD_S if to == CLOCK else 0))
         elif 224 <= socket.inet_aton(to)[0] < 240:
             n.groups.append((source, from_port, to, port, data.hex()))
         elif to == PC or group and to in (EVERYBODY, BROADCAST):
@@ -266,8 +269,8 @@ class Network:
         head = struct.pack(">BBHHHBBH4s4s", 0x45, 0, 20 + len(d), 0, 0x4000, 64, UDP, 0, socket.inet_aton(to), socket.inet_aton(source))
         n.send_ip(source, to, ICMP, n.icmp(b"\3\3", bytes(4) + head[:10] + struct.pack(">H", checksum(head)) + head[12:] + d[:8]))
 
-    def time(n, request):
-        now = time.time() + 2208988800
+    def time(n, request, ahead_s):
+        now = time.time() + 2208988800 + ahead_s
         stamp = struct.pack(">II", int(now), int(now % 1 * 2 ** 32))
         return bytes([request[0] & 0x38 | 4, 1, 0, 0xec]) + bytes(8) + b"VIRT" + stamp + request[40:48] + stamp + stamp
 
@@ -308,7 +311,8 @@ class Network:
         content = bytes([53, 1, answer, 54, 4]) + socket.inet_aton(ROUTER)
         if answer != 6:
             content += bytes([1, 4]) + socket.inet_aton(MASK) + bytes([3, 4]) + socket.inet_aton(ROUTER) \
-                + bytes([6, 4]) + socket.inet_aton(ROUTER) + bytes([51, 4]) + struct.pack(">I", n.lease_s)
+                + bytes([6, 4]) + socket.inet_aton(ROUTER) + bytes([42, 4]) + socket.inet_aton(CLOCK) \
+                + bytes([51, 4]) + struct.pack(">I", n.lease_s)
         if answer == 5:
             n.macs[ip] = board
             n.log("%s has the address %s" % (board.hex(":"), ip))

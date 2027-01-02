@@ -5,7 +5,8 @@
 | | for |
 |---|---|
 | `PICO_SDK_PATH`, `arm-none-eabi-gcc`, CMake, Ninja, a C compiler with sanitizers | all of it |
-| `BEARSSL_PATH` and `MICRO_ECC_PATH` | TLS: its tests and builds (`tls`) |
+| `BEARSSL_PATH` | TLS: its tests and builds (`tls`) |
+| `MICRO_ECC_PATH` | TLS as well, and WPA3, which is in every build with `CYW_NET_BARE` and in every virtual board |
 | `WYCHEPROOF_PATH`, a copy of [Wycheproof](https://github.com/C2SP/wycheproof) | `tests/wycheproof.py` (`wycheproof`) |
 | `FUZZ_CLANG`, a clang with libFuzzer, which that of Apple is not | `tests/hs_fuzz.py` (`fuzz`) |
 | Python package `cryptography` | HomeKit, TLS, CCMP, WPA and the virtual boards |
@@ -30,9 +31,8 @@ to the build of `examples/`. Each Python file says at its top how to start it.
 |---|---|
 | `tests/offline.py` | generator, Python API and host tests with a simulated bus, the division of `firmware/base/div64.c`, and the store of `pico/store` on memory that behaves like flash, with a power cut at every byte of a write. Uses GCC, arm-none-eabi-gcc and a C compiler with sanitizers |
 | `tests/random_native.py` | the random numbers of `pico/random`, with oscillators that work and that do not. Needs a C compiler with sanitizers |
-| `tests/http_native.py` | HTTP of `pico/http` on a PC, with its sockets and with random input, also replies packed with gzip. Needs a C compiler with sanitizers |
+| `tests/http_native.py` | HTTP of `pico/http` on a PC, with its sockets and with random input. Needs a C compiler with sanitizers |
 | `tests/packed.py BUILD_FOLDER...` | every image that a build packed with `CYW_FIRMWARE_COMPRESSED`, unpacked on a PC by the code of the chip and of the Pico, whole, damaged and cut off. Needs a C compiler with sanitizers |
-| `tests/deflate_native.py` | the unpacker of `pico/inflate` on a PC, compared with zlib: all levels and strategies, every size of pieces, streams cut off, damaged and malformed, windows that are too small. `--fuzz MINUTES` runs libFuzzer, with the clang in `$CLANG` or of Homebrew. Needs a C compiler with sanitizers |
 | `tests/mqtt_native.py` | MQTT client of `pico/mqtt` against a broker on the PC, and with random input. Also against Mosquitto if it is in `PATH` |
 | `tests/ap_native.py` | DHCP and DNS server of the access point of `addons/ap` with clients of its own, and with random input. Needs a C compiler with sanitizers |
 | `tests/mdns_native.py` | multicast DNS of `addons/mdns` on a PC, each case with our own TCP/IP and with lwIP. Needs `PICO_SDK_PATH` |
@@ -52,8 +52,9 @@ to the build of `examples/`. Each Python file says at its top how to start it.
 | `tests/doze_native.py` | when our own Wi-Fi client switches its receiver off between beacons, on a PC: late and missing beacons, a wrong clock, waiting packets, broadcasts. Needs a C compiler with sanitizers |
 | `tests/queue_native.py` | which frame our own access point sends next, on a PC: stations that sleep, ask for a frame, wake up or go, and frames to everybody after a beacon. Needs a C compiler with sanitizers |
 | `tests/join_native.py` | joining a network with our own Wi-Fi client on a PC: frames that are short, in pieces, repeated, not encrypted or out of order, and random ones. Then an access point that repeats, throws out, starts again, gives new keys and stops its beacons, while frames get lost: both sides must find back to each other, and no number of a frame may be used twice with one key. Needs a C compiler with sanitizers |
-| `tests/ccmp_native.py`, `tests/wpa_native.py` | encryption and keys of our own Wi-Fi client on a PC. Need the Python package `cryptography` |
-| `tests/virtual_native.py` | the access point and the network for [virtual boards](#virtual-boards), with our own Wi-Fi client and TCP/IP as the station. Needs `PICO_SDK_PATH` and the Python package `cryptography` |
+| `tests/ccmp_native.py`, `tests/wpa_native.py` | encryption and keys of our own Wi-Fi client on a PC, with WPA2 and WPA3: messages that were changed or repeated, AES-CMAC of RFC 4493, proofs of protected frames. Need the Python package `cryptography` |
+| `tests/sae_native.py` | the handshake of WPA3 (`firmware/wifi/sae.c`) on a PC: the examples of IEEE 802.11 (annex J.10) and RFC 9380, a second implementation in Python (`tests/virtual/sae.py`), wrong passwords, tokens, our own commit sent back, points and numbers that are not allowed, and that each password takes as many multiplications. Needs a C compiler and `MICRO_ECC_PATH` |
+| `tests/virtual_native.py` | the access point and the network for [virtual boards](#virtual-boards), with our own Wi-Fi client and TCP/IP as the station. Its class `Wpa3`: both ways to the point, tokens, a wrong password, our commit sent back, lost frames, forged and real goodbyes, new keys, an access point or a board that starts again, no step down to WPA2. Needs `PICO_SDK_PATH`, `MICRO_ECC_PATH` and the Python package `cryptography` |
 
 ## With a board
 
@@ -67,13 +68,13 @@ to the build of `examples/`. Each Python file says at its top how to start it.
 | `tests/air.py` | radio test with two boards running the monitor |
 | `tests/psm.py` | tests of the assembler and, with a board running the monitor, the PSM |
 | `tests/rates.py` | frames at each rate from 1 to 54 Mb/s, good, with a wrong key and with a wrong checksum, from one board with the monitor to the receiver of our own firmware (`wmac.c`) on a second one |
-| `tests/ht.py` | 802.11n frames between two boards running the monitor, on the channel of our own access point |
+| `tests/ht.py` | frames of 802.11g and 802.11n between two boards running the monitor, on the channel of our own access point, with the power of the product, or less with `DBM=8`. Its last table, good frames of 50 for each rate and power, shows if the transmitter is clean |
 | `tests/rx.c` | receiving long Wi-Fi frames by DMA |
 | `tests/firmware.py` | starts of the Wi-Fi firmware and of two large programs, which the chip or the Pico unpacks: packed, damaged and with too little heap; with `tests/firmware` on the board |
 | `tests/beside.py` | test of the `WIFI` mode, with `tests/beside` on the board |
-| `tests/tls.py` | TLS for the sockets, with `tests/tls` on the board; the PC makes certificates, good and bad ones, and is the server |
+| `tests/tls.py` | TLS for the sockets, with `tests/tls` on the board; the PC makes certificates, good and bad ones, and is the server. Its case `four`, only when named and with `CYW_NET_TIGHT`: four connections that begin together, each with a server of its own so that all four have a full handshake, 300 KB each way at once, 300 KB in records of 16 KB to all four at once, and, if the pool keeps memory for four records, one connection that the program reads last |
 | `tests/stream.py` | TCP next to Bluetooth LE in all its states, bytes both ways as fast as they go, with `tests/stream` on the board and for Bluetooth a second one with `tests/homekit/radio` |
-| `tests/net.py` | sockets, with `tests/net` on the board and the PC as the peer; `--native` checks the tests with the sockets of a Mac. `http_crowd` allows no lost request. `second_computer` needs another board with `tests/net`: `--second PORT` |
+| `tests/net.py` | sockets, with `tests/net` on the board and the PC as the peer; `--native` checks the tests with the sockets of a Mac. `http_crowd` allows no lost request. `icmp` (programs with `CYW_NET_TIGHT`) pings the router, the PC and an address that nobody has. `clock` (programs with `CYW_NET_TIGHT`) compares the time of day with the PC's and names other time servers: real ones on a board, and on a virtual board one of its network that is 1000 s ahead. `second_computer` needs another board with `tests/net`: `--second PORT` |
 | `tests/mdns.py` | multicast DNS with `tests/net` on the board, built with `-DCYW_NET_MDNS=ON`, and the PC as the other device in the group 224.0.0.251: announcements, questions, a plain resolver, new texts, goodbye, a name that is taken. With our own firmware it ends with how long the receiver was off, without questions and with one each second; a board without the option does only that, for the comparison. Runs with a virtual board too, after `tests/virtual/build.py -DCYW_NET_MDNS=1` |
 | `tests/ap.py` | access point of `addons/ap` between two boards with `tests/net`, built with `-DCYW_NET_AP=ON -DCYW_NET_HTTP=ON`: addresses, transfers, broadcasts, a wrong password, a station that sleeps, leaves or vanishes, 64 digits as the key. Each of the two may have our own firmware; what that one cannot do is left out. `--third PORT` for two stations that talk to each other |
 | `tests/rekey.py` | new WPA2 keys while connections are open, between two boards with `tests/net`, built with `-DCYW_NET_AP=ON -DCYW_NET_REKEY=ON`. The second may have our own firmware instead |
@@ -102,6 +103,14 @@ network, and runs the tests for a board with it. They need no change. For exampl
 answers must wait for one, and what does not go out must be counted. `tests/virtual/stranger.py` is another: frames that only look as if they
 came from the access point. `tests/virtual/new_keys.py` is the third: new pairwise keys while data goes
 both ways, also if frames or the last message about the keys get lost, or the access point goes on with its old numbers.
+
+`air.py --security wpa3` or `both` gives the access points WPA3, `--hunting` without hash-to-element, as older ones are, and `--token` with a token for each join:
+
+    python tests/virtual/air.py --security wpa3 -- tests/net.py PORT tcp_client
+
+`air.py --point CHANNEL:DBM` adds an access point with the same name, password and network on another channel, as often as it is given, and says
+how strong the boards hear it. `tests/virtual/roam.py` is the test for a board between two of them: what it does when the one in use
+goes away, and how long no answer comes then.
 
 A board can also be the access point for others. `air.py` passes frames between boards on the same channel, and the one that gets
 it gives the answer. Two that send to each other at the same moment do not hear each other, as on air:
@@ -223,4 +232,5 @@ What it cannot show:
 - **RST** comes through in both directions, but data that waits for the other side is lost with it. What matters is when: a program of the PC sees a
   connection as soon as the board asks for it, before the handshake is over.
 - **Time:** the PC is not real time. Speeds and the time on air say nothing about a board.
-- Datagrams of more than 1472 bytes from the PC, pieces of IP packets, and datagrams of the PC to everybody.
+- Datagrams of more than 1472 bytes from the PC, pieces of IP packets, and datagrams of the PC to 255.255.255.255. Those to the
+  broadcast address of the network, 192.0.2.255, reach all boards.

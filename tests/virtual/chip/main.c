@@ -38,25 +38,30 @@ uint32_t cyw_stack_left(void) {
 
 void cyw_stack_mark(void) {}
 
-// ---- Second stack --------------------------------------------------------------------------------
+// ---- Second stacks -------------------------------------------------------------------------------
 
-static void *places[2];
-static bool on_second, fresh;
-static void (*second_work)(void);
+static struct stack {  // 0: the one of the main loop
+    uint32_t *top;     // of the one that the chip has in its place
+    void *at;
+    void (*work)(void);  // it has not begun yet
+} stacks[3], *stack = stacks;
 
 void change_stack(uint32_t **from, uint32_t *to) {
-    void **here = &places[on_second];
-    on_second = !on_second;
-    bool begins = on_second && fresh;
-    if (begins)
-        fresh = false;
-    vb_switch_stack(here, begins ? vb_chip_second_stack() : places[on_second], begins ? second_work : NULL);
+    void **here = &stack->at;
+    *from = (uint32_t *)stack;
+    stack = (struct stack *)to;
+    void (*work)(void) = stack->work;
+    stack->work = NULL;
+    vb_switch_stack(here, work ? vb_chip_side_stack(stack - stacks) : stack->at, work);
 }
 
 uint32_t *new_stack(uint32_t *top, void (*work)(void)) {
-    second_work = work;
-    fresh = true;
-    return top;
+    struct stack *s = stacks + 1;
+    while (s->top && s->top != top)
+        if (++s == stacks + 3)
+            vb_fail("more than two stacks next to the one of the main loop");
+    s->top = top, s->work = work;
+    return (uint32_t *)s;
 }
 
 // ---- C library -----------------------------------------------------------------------------------

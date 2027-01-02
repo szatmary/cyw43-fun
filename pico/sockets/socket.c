@@ -118,12 +118,19 @@ static int make_key(net_key_t *k) {  // in the chip
     return cyw_net_chip_key_wipe() ? net_fail(EIO) : 0;
 }
 
-int net_key(const char *name, const char *password, char key[65]) {
-    size_t name_bytes = strlen(name), bytes = password ? strlen(password) : 0, digits = 0;
+static bool password_fits(const char *name, const char *password) {
+    size_t name_bytes = strlen(name), bytes = strlen(password), digits = 0;
     while (digits < bytes && isxdigit((unsigned char)password[digits]))
         digits++;
-    if (!name_bytes || name_bytes > 32 || (bytes && bytes < 8) || bytes > 64 || (bytes == 64 && digits < 64))
+    return name_bytes && name_bytes <= 32 && (!bytes || bytes >= 8) && bytes <= 64 && (bytes < 64 || digits == 64);
+}
+
+int net_key(const char *name, const char *password, char key[65]) {
+    if (!password)
+        password = "";
+    if (!password_fits(name, password))
         return net_fail(EINVAL);
+    size_t name_bytes = strlen(name), bytes = strlen(password);
     if (bytes && bytes < 64) {
         net_key_t k = {name_bytes, bytes};
         memcpy(k.name, name, name_bytes);
@@ -134,18 +141,16 @@ int net_key(const char *name, const char *password, char key[65]) {
         crypto_wipe(&k, sizeof k);
         return r;
     }
-    memcpy(key, bytes ? password : "", bytes + 1);  // the key itself
+    memcpy(key, password, bytes + 1);  // the key itself
     return 0;
 }
 
 int cyw_net_join(const char *ssid, const char *password, uint32_t timeout_ms) {
     if (!started)
         return net_fail(ENETDOWN);
-    absolute_time_t end = make_timeout_time_ms(timeout_ms);
-    char key[65];
-    int r = net_key(ssid, password, key) ? -1 : net_wifi_join(ssid, key, end);
-    crypto_wipe(key, sizeof key);
-    return r;
+    if (!password)
+        password = "";
+    return password_fits(ssid, password) ? net_wifi_join(ssid, password, make_timeout_time_ms(timeout_ms)) : net_fail(EINVAL);
 }
 
 void cyw_net_leave(void) {
@@ -791,6 +796,59 @@ int cyw_resolve(const char *text, uint32_t *to) {
             return -1;
     }
 }
+
+#ifdef CYW_NET_TIGHT
+int cyw_net_time_server(const char *server, bool first_of_network) {
+    char padded[CYW_NET_NAME] = {0};
+    uint32_t ip = 0;
+    if (!started)
+        return net_fail(ENETDOWN);
+    if (server && inet_pton(AF_INET, server, &ip) != 1) {
+        if (strlen(server) >= sizeof padded)
+            return net_fail(ENAMETOOLONG);
+        strcpy(padded, server);
+    }
+    int r = 0, e = cyw_net_chip_time_server(padded, ip, first_of_network, &r);
+    return net_outcome(e, r);
+}
+
+int cyw_net_time(struct timespec *now, uint32_t *wrong_ms) {
+    net_clock_t c;
+    if (!started)
+        return net_fail(ENETDOWN);
+    int r = 0, e = cyw_net_chip_time_read(&c, &r);
+    if (net_outcome(e, r) < 0)
+        return -1;
+    *now = (struct timespec){c.seconds, c.nanoseconds};
+    if (wrong_ms)
+        *wrong_ms = c.wrong_ms;
+    return 0;
+}
+
+int cyw_ping(uint32_t address, uint32_t timeout_ms, uint32_t *us) {
+    enum { MORE_MS = 1000 };  // the chip has the limit. This one is for a chip that says nothing
+    net_echo_t p;
+    if (!started)
+        return net_fail(ENETDOWN);
+    int r = 0, e = cyw_net_chip_echo_ask(address, timeout_ms, &r);
+    if (net_outcome(e, r) < 0)
+        return -1;
+    for (net_wait_t w = net_wait_begin(timeout_ms + MORE_MS);;) {
+        if (cyw_net_chip_read_echo(&p))
+            return net_fail(EIO);
+        if (p.state == NET_ECHO_NO_ANSWER)
+            return net_fail(ETIMEDOUT);
+        if (p.state == NET_ECHO_NO_HOST)
+            return net_fail(EHOSTUNREACH);
+        if (p.state == NET_ECHO_ANSWERED) {
+            *us = p.us;
+            return 0;
+        }
+        if (net_tls_serve() || net_others() || net_wait_more(&w, EIO))
+            return -1;
+    }
+}
+#endif
 
 int inet_pton(int family, const char *text, void *address) {
     uint8_t *to = address;

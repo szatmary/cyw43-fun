@@ -20,3 +20,4 @@ bool link_back(uint8_t *frame, uint32_t bytes);  // a received frame that was ch
 // Nobody answers the frames that are sent from now on, like an announcement to a group: a station that sleeps between the beacons
 // need not wake up for them. Only our own firmware uses that; the vendor's decides by itself when it sleeps
 void link_calm(bool on);
+void link_awake(bool on);  // no sleep between beacons meanwhile: an answer comes whose time on the way matters

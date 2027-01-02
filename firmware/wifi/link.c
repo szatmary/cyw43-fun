@@ -33,6 +33,7 @@ CYW_SHARED(link_joined_t, joined);
 static wmac_frame_t *volatile queue[QUEUE];  // those that have come
 static volatile uint32_t queue_in, queue_out;
 _Static_assert((int)QUEUE >= (int)PACKETS, "");
+enum { CHECK_US = 1000000 };  // between looks at the temperature, 0.13 ms each
 static volatile bool busy;  // the main loop has the radio
 static uint32_t looked;     // cycles, end of the last look
 static uint8_t me[6];       // our address
@@ -111,6 +112,16 @@ void radio_tune(uint32_t channel) {
     give_radio();
     if (e)
         joined.error = e;
+}
+
+static void keep_calibrated(void) {
+    static uint32_t checked;
+    if (radio_us() - checked < CHECK_US)
+        return;
+    take_radio();
+    if (mac_calibrate())
+        checked = radio_us();
+    give_radio();
 }
 
 void radio_slot(bool is_short) {
@@ -261,13 +272,19 @@ void link_round(void) {
     ap_step();
 #endif
     join_step();
+    keep_calibrated();
     if (join_channel)  // after a try that failed it is searched again, and was found all the same
         joined.channel = join_channel, joined.dbm = join_dbm;
+    joined.unfit |= join_unfit;
     joined.up = join_up();
 }
 
 bool link_idle(void) {
-    return queue_in == queue_out;
+    return queue_in == queue_out && !join_busy();
+}
+
+void link_awake(bool on) {
+    join_awake(on);
 }
 
 uint32_t link_told(void) {
@@ -279,7 +296,7 @@ uint32_t link_told(void) {
 CYW_CALL(int, radio_start, const link_start_t *s) {
     cyw_stack_mark();
     packets_begin();
-    int e = start(s->address, WMAC_DBM);
+    int e = start(s->address);
     memcpy(me, s->address, 6);
     mac_rest(true);
     join_begin(me);
@@ -311,8 +328,7 @@ CYW_CALL(int, radio_enter, const link_network_t *n) {
     if (can) {
         radio_leave();
         mac_rest(false);
-        wpa_pmk(n->key);
-        join_network(n->name);
+        join_network(n->name, n->password);
     }
     wipe((void *)n, sizeof *n);  // the arguments stay until the next call that has some
     return can ? NET_OK : NET_E_STATE;
@@ -320,7 +336,7 @@ CYW_CALL(int, radio_enter, const link_network_t *n) {
 
 #if CYW_NET_AP
 // NET_E_STATE = we are in a network, or search one, or are an access point already. secret: with the key in n, else open to all
-CYW_CALL(int, radio_open, const link_network_t *n, uint32_t channel, bool secret) {
+CYW_CALL(int, radio_open, const link_open_t *n, uint32_t channel, bool secret) {
     bool can = !join_wanted() && !ap_on();
     int e = !can ? NET_E_STATE : ap_open(me, n->name, secret ? n->key : NULL, channel) ? NET_OK : NET_E_ARGUMENT;
     wipe((void *)n, sizeof *n);

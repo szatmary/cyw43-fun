@@ -10,6 +10,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/time.h>  // struct timeval
+#include <time.h>      // struct timespec
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -19,10 +20,12 @@ extern "C" {
 // Starts the chip and the stack. Returns 0, or an error of cyw_err_t (cyw_strerror() has its text).
 int cyw_net_start(void);
 // Joins a network and waits for an address from DHCP. password NULL or "" = open network. 64 hexadecimal digits are the
-// finished WPA2 key of the network (PBKDF2 of name and password).
+// finished WPA2 key of the network (PBKDF2 of name and password). With CYW_NET_BARE a network with WPA3 is joined with that, also if it
+// offers WPA2 as well. Not with a finished key, which is for WPA2 only.
 // Tries again until the time is over, except with a wrong password. Leaves the network before, also if it is the same.
 // 0, or -1 with errno EINVAL (a name has 1 to 32 bytes, a password 8 to 63 characters or those 64 digits),
-// EACCES (wrong password), ENOENT (no such network), ETIMEDOUT, EOPNOTSUPP (an open network with CYW_NET_BARE),
+// EACCES (wrong password), ENOENT (no such network), ETIMEDOUT, EOPNOTSUPP (only with CYW_NET_BARE: the network is open, has
+// only WPA3 and the key is a finished one, or offers only WPA2 after it was joined with WPA3),
 // ENETDOWN (before cyw_net_start())
 int cyw_net_join(const char *ssid, const char *password, uint32_t timeout_ms);
 void cyw_net_leave(void);
@@ -106,6 +109,54 @@ int cyw_net_on_ready(void (*f)(void *context), void *context);
 // IPv4 address of a name, in network byte order. Names with .local are asked from all devices in the network.
 // errno ENOENT = no such name, ETIMEDOUT = no answer from the server
 int cyw_resolve(const char *name, uint32_t *address);
+// Pings a host: address in network byte order, and *us gets the time until its answer came, in microseconds. The chip sends
+// the question, with 32 bytes of data, and measures by itself, so the bus and the Pico are not in the number; the time to find the
+// host in the network (ARP) is not in it either, but counts for timeout_ms. One at a time. Only with CYW_NET_TIGHT.
+// POSIX has no call for this. While the radio sleeps between beacons an answer waits for the next beacon, up to 0.1 s.
+//
+//   cyw_net_info_t info;
+//   uint32_t us;
+//   if (!cyw_net_info(&info) && !cyw_ping(info.gateway, 1000, &us))
+//       printf("the router answers after %lu us\n", (unsigned long)us);
+//
+// -1 and errno: ETIMEDOUT = no answer in time, EHOSTUNREACH = nobody in the network has the address (or the router is
+// not there, for an address outside), or we have none, ENETDOWN = before cyw_net_start()
+int cyw_ping(uint32_t address, uint32_t timeout_ms, uint32_t *us);
+// ---- The time of day, only with CYW_NET_TIGHT -----------------------------------------------------
+// The chip asks a time server (SNTP) and counts on by itself; the Pico only reads its clock. With CYW_NET_TLS it asks as soon
+// as there is a network, else from the first call of one of these on.
+//
+//   struct timespec now;
+//   while (cyw_clock_gettime(CLOCK_REALTIME, &now) && errno == ETIME)
+//       sleep_ms(100);                      // the first answer takes 50 ms to some seconds
+//
+// The time since 1970 (UTC). wrong_ms, if not NULL: it is wrong by this at most, if the server was right: half of the time
+// that its answer was on the way, and what the clock of the chip may have drifted since. The chip asks again before that is
+// more than CYW_NET_TIME_GOOD_MS (100): every 15 to 40 minutes, less often the nearer the server is.
+// -1 and errno: ETIME = the chip does not know the time yet, ENETDOWN = before cyw_net_start()
+int cyw_net_time(struct timespec *now, uint32_t *wrong_ms);
+// Whom the chip asks: a name or an address, as "time.example.com" or "192.168.1.1". NULL = the one of the build again, the
+// CMake option CYW_NET_TIME_SERVER, which is pool.ntp.org if nobody sets it. first_of_network: the server that the network
+// itself names (DHCP) is asked first, and this one only if there is none or it does not answer. After cyw_net_start(), at
+// any time; it is asked at once. Not kept over a restart.
+// -1 and errno: EINVAL = no such name can be, ENAMETOOLONG, ENETDOWN
+int cyw_net_time_server(const char *server, bool first_of_network);
+static inline int cyw_clock_gettime(clockid_t clock, struct timespec *now) {  // CLOCK_REALTIME only
+    if (clock != CLOCK_REALTIME) {
+        errno = EINVAL;
+        return -1;
+    }
+    return cyw_net_time(now, NULL);
+}
+static inline time_t cyw_time(time_t *to) {  // seconds, or -1
+    struct timespec now;
+    if (cyw_net_time(&now, NULL))
+        return -1;
+    if (to)
+        *to = now.tv_sec;
+    return now.tv_sec;
+}
+
 int inet_pton(int family, const char *text, void *address);
 const char *inet_ntop(int family, const void *address, char *text, socklen_t bytes);
 

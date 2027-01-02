@@ -1,8 +1,8 @@
 """Frames at each rate of 802.11b/g, as they are and encrypted, from one board to firmware/radio/wmac.c on another one:
 python tests/rates.py SENDER RECEIVER     both with tools/monitor. Needs the Python package cryptography, and these programs:
 
-    python tools/chip_build.py --out build --radio PICO_SDK_PATH --include firmware/radio --header tests/ht_frames.h tests/ht.c
-    python tools/chip_build.py --out build --radio PICO_SDK_PATH --include firmware/radio --header firmware/radio/frame.h tests/rates.c firmware/radio/wmac.c firmware/radio/doze.c
+    python tools/chip_build.py --out build --radio --include firmware/radio --header tests/ht_frames.h tests/ht.c
+    python tools/chip_build.py --out build --radio --include firmware/radio --header firmware/radio/frame.h tests/rates.c firmware/radio/wmac.c firmware/radio/doze.c
 
 It uses the channel of our own access point, see tests/ht.py. Two things must hold: nothing with a wrong proof is given on, its
 checksum may be right or wrong, and of the good frames not more than MOST_LOST percent are thrown away. Each length up to 400 bytes
@@ -50,7 +50,7 @@ def main(port_a, port_b):
     c = Chip(port_b)
     c.up(96)
     b = c.load(str(HERE.parent / "build/rates.bin") if len(sys.argv) < 4 else sys.argv[3])
-    for e in b.start(ht.YOU, ht.DBM), b.tune(channel):
+    for e in b.start(ht.YOU), b.tune(channel):
         if e:
             sys.exit("the radio does not start: %d" % e)
     b.join(ht.ME, 7)

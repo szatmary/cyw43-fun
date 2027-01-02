@@ -57,6 +57,8 @@ bool link_idle(void) {
     return queue_in == queue_out;
 }
 
+void link_awake(bool on) {}  // when the vendor firmware sleeps is its own matter
+
 void link_free(void *packet) {
     cyw_wifi_free_packet(packet);
 }
