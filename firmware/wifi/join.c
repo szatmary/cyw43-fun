@@ -242,7 +242,7 @@ static void approach(const point_t *p) {
         authenticate(kept->pmk);
     else if (home.way == WPA3) {
         go(WAIT_SAE);
-        sae_join_begin(name, password, by_hash(), me, home.address);
+        sae_join_begin(name, password, by_hash(), moving == MOVES, me, home.address);
     } else if (key_made)
         authenticate(key);
     else {

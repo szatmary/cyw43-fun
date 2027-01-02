@@ -7,8 +7,9 @@
 
 typedef enum { SAE_JOIN_ON, SAE_JOIN_DONE, SAE_JOIN_FAILED } sae_join_t;
 
-// password: 8 to 63 characters. by_hash: the access point knows hash-to-element. Another network: sae_work_forget() first
-void sae_join_begin(const char *name, const char *password, bool by_hash, const uint8_t ours[6], const uint8_t theirs[6]);
+// password: 8 to 63 characters. by_hash: the access point knows hash-to-element. moves: our old access point waits, so one that does not answer
+// the first message soon is given up. Another network: sae_work_forget() first
+void sae_join_begin(const char *name, const char *password, bool by_hash, bool moves, const uint8_t ours[6], const uint8_t theirs[6]);
 void sae_join_frame(const uint8_t *in, uint32_t bytes);  // an authentication frame of the access point, without its header
 sae_join_t sae_join_step(void);  // all the time. DONE: sae.pmk is the key, until sae_work_end()
 bool sae_join_busy(void);        // it calculates

@@ -240,8 +240,10 @@ teaches the switches our new place at once and shows that it is the same network
 in 4 s, the link goes down and up as after a new join, and DHCP asks again. With lwIP on the Pico it is one ARP frame about ourselves.
 Sockets are not told: for them the link was there all the time (`join_up()`).
 
-**With WPA3** the same way is taken, and `approach()` begins with SAE instead of the open authentication, which costs a move about
-0.24 s of CPU and two frames each way more (measured for a join, see "WPA3"). A network that we joined with WPA3 has no
+**With WPA3** the same way is taken. To an access point whose key we still have from before, `approach()` goes with that key and needs
+nothing more than with WPA2 (see "The next join with the same access point"). Else it begins with SAE instead of the open authentication, which costs a move about
+0.24 s of CPU and two frames each way more (measured for a join, see "WPA3"). On a move the other one has 600 ms to answer our first message of
+SAE, which is sent only once: it has to calculate for that, and the access point of the vendor firmware took up to 350 ms. After that answer the limits are those of a join. A network that we joined with WPA3 has no
 candidates with WPA2 only. A move between two access points with WPA3 runs on the PC (`air.py --security wpa3`).
 
 **Our own access point throws us out, or starts again.** We join it once more, without a search and without telling IP. A goodbye
@@ -256,7 +258,7 @@ protection leads to the same new join.
 |---|---|
 | weak beacons in the name of our access point | nothing: the strongest counts |
 | strong beacons in its name, while it is weak or gone | he hides the signs "weak" and "silent". The frames that get lost still start the search, and the access point that does not acknowledge that we sleep makes it a search for anything. If we send nothing, there is nothing to lose either, until 5 s without a good packet end the connection as before |
-| beacons of a strong access point with our name | one try of 200 ms every 60 s, then rarer: it cannot prove the password. We are back at ours, which kept our packets |
+| beacons of a strong access point with our name | one try of 200 ms, with WPA3 600 ms and about 0.13 s of calculation before, every 60 s, then rarer: it cannot prove the password. We are back at ours, which kept our packets |
 | a goodbye in the name of ours | one new join at the same access point, see above. He can repeat that: each one costs 4 frames of ours |
 
 Not built: a check that beacons come at the times that the clock of the access point says. It would tell a forged beacon from a
