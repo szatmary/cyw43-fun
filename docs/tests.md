@@ -73,7 +73,7 @@ to the build of `examples/`. Each Python file says at its top how to start it.
 | `tests/stream.py` | TCP next to Bluetooth LE in all its states, bytes both ways as fast as they go, with `tests/stream` on the board and for Bluetooth a second one with `tests/homekit/radio` |
 | `tests/net.py` | sockets, with `tests/net` on the board and the PC as the peer; `--native` checks the tests with the sockets of a Mac. `http_crowd` allows no lost request. `second_computer` needs another board with `tests/net`: `--second PORT` |
 | `tests/ap.py` | access point of `addons/ap` between two boards with `tests/net` |
-| `tests/rekey.py` | new WPA2 keys while connections are open, between two boards with `tests/net`, built with `-DCYW_NET_AP=ON -DCYW_NET_REKEY=ON` |
+| `tests/rekey.py` | new WPA2 keys while connections are open, between two boards with `tests/net`, built with `-DCYW_NET_AP=ON -DCYW_NET_REKEY=ON`. The second may have our own firmware instead |
 | `tests/api`, `tests/host_log` | host–chip communication tests; `host_log` prints the result on USB |
 | `tests/bt_bus` | passive BLE reception interleaved with RAM transfers. Build with `-DCYW_GUARD=1` and open USB serial to run |
 | `tests/bt_ram.py` | how much RAM the vendor Bluetooth firmware leaves free, with a board running the monitor. Does not work with this firmware: it refuses the command to read its RAM (status 0x12) for every address and length |
@@ -95,12 +95,13 @@ network, and runs the tests for a board with it. They need no change. For exampl
     python tests/virtual/air.py --trouble lost_to=10 --trouble drop=1 -- tests/net.py PORT tcp_client udp_address
 
 `tests/virtual/full_queue.py` is a test of its own, run the same way: many pings while all places for frames to send are taken. Their
-answers must wait for one, and what does not go out must be counted.
+answers must wait for one, and what does not go out must be counted. `tests/virtual/new_keys.py` is another one: new pairwise keys while
+data goes both ways, also if frames or the last message about the keys get lost, or the access point goes on with its old numbers.
 
 Without a command the boards run until Ctrl-C, and `tests/virtual/control.py` gives commands: trouble, new keys, the access point goes
 away and comes back. `air.py --help` and `control.py` list everything. `--capture FILE` keeps
 the packets of the network for `tcpdump -r` and Wireshark. On a Mac `tools/ci.sh` runs some cases
-of `tests/net.py` and `tests/virtual/full_queue.py` this way.
+of `tests/net.py`, `tests/virtual/full_queue.py` and `new_keys.py` this way.
 
 Many runs can go on at the same moment. The port of a board is a `/dev/ttys...` of the system, and when it closes the next board of any run may
 get the same name. So a run ends when one of its boards ends, and the board and the command end with their `air.py`, even if that is killed. Our
@@ -142,8 +143,8 @@ and shows the longest gap and what the board's command `radio` has counted. To f
 | we do not hear its acknowledgements | nothing lost, no gap | no gap | `lost`, and `sent` far above `answered` |
 | we hear nothing for 1 or 3 s | that time | 1.6 or 4.0 s: the PC repeats later and later | nothing grows. Afterwards only the missing frames show it; during it `ours_ms` and `beacon_ms` are both large |
 | nobody hears us for 1 s | that time | that time | `lost`, `no_send` |
-| new keys, 20 in 1 s, for ours or for everybody | no gap | no gap | nothing |
-| new keys for ours, and our last message about them got lost | 1 s: the access point repeats after that time. 6 s before we kept the old key | the same | nothing |
+| new keys, 20 in 1 s, for ours or for everybody | no gap | no gap | `keys` |
+| new keys for ours, and our last message about them got lost | 1 s: the access point repeats after that time. 6 s before we kept the old key | the same | `keys` |
 | the access point believes that we sleep (`asleep`) | until we send something, whatever it is | the same | nothing grows, `ours_ms` is large and `beacon_ms` small |
 | no beacons for 1 or 3 s | no gap | no gap | nothing, only `beacon_ms` during it |
 | no beacons for 7 s | no gap. Before packets counted, too: 3.8 s, as we left after 5 s and joined again | no gap, before 4 to 10 s | `beacon_ms` |

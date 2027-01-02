@@ -87,6 +87,7 @@ class Station:
         s.keys = s.next_keys = None      # (KCK, KEK, TK)
         s.nonce = None                   # ours of this handshake
         s.counter = s.number = s.heard = 0  # of messages about keys, of frames to it and from it
+        s.goes_on = 0                    # number for the next frame to it, as if the key were the old one. 0 = no
         s.sequence = None                # of its last frame
         s.waits = s.timer = None         # for which answer: "2", "4" or "group"
         s.later = collections.deque()    # packets while the keys change
@@ -317,6 +318,7 @@ class AccessPoint:
             if p.air.trouble.hits("no_message_4", s.address):
                 return
             p.stop_waiting(s)
+            s.goes_on = s.number + 1 if s.up and p.air.trouble.hits("numbers_go_on", s.address) else 0
             s.keys, s.next_keys, s.number, s.heard = s.next_keys, None, 0, 0
             p.log("%s has %s keys" % (s.address.hex(":"), "new" if s.up else "its"))
             p.count["pair keys"] += 1
@@ -408,8 +410,10 @@ class AccessPoint:
             head = p.head(DATA, s.address, FROM_NET, sender)
             if not s.keys:
                 return head + SNAP + content
-            s.number += 1
-            return ccmp_seal(s.keys[2], head, s.number, SNAP + content)
+            number, s.goes_on = s.goes_on, 0
+            if not number:
+                number = s.number = s.number + 1
+            return ccmp_seal(s.keys[2], head, number, SNAP + content)
         p.air.send(s.address, make)
 
     def to_all(p, *packet):

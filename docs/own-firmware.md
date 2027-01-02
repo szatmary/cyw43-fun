@@ -120,6 +120,24 @@ acknowledgement got lost is noticed by its number and dropped.
 
 Each place keeps the key with which it got its number, so new keys cannot be used with an old number.
 
+## New keys
+
+The access point may change the key for our frames at any time, with the same four messages as at the beginning.
+
+- **Our answer goes first.** The third message brings the new key. If the queue is full then, the answer waits, and no data goes
+  before it. The new key is for the frames behind it in the queue, so none of them leaves before the answer.
+- **The old key still opens frames** until the first one comes with the new one.
+- **If our answer gets lost**, the access point repeats the third message with the old key and a higher counter, after about 1 s. We answer
+  with the key of the question, and the new key stays as it is. Until then it cannot read our data, as the standard has it.
+- **No number is used twice with a key.** A key that is there already is never set again, so its count never starts again. The tests check
+  this for each frame that they see (`tests/join/join.c`).
+- **An access point may begin with the old numbers.** The vendor firmware does, if it changes the key while it sends: the first frame has the
+  new key and, for example, number 291, the next ones 1, 2, 3. By the rule of the standard, only higher numbers, all of them were old
+  for us, for good. So we allow it to start from the beginning once for each key, if its first number goes on where the old key stopped,
+  and only with numbers that were not there with this key. Each number still counts only once. This is less strict than the standard:
+  somebody who holds back one of those frames can bring it later, but not twice.
+- **Keys that do not fit.** If frames for us come for 5 s and none opens with the newest key, we join again. Beacons do not show this.
+
 ## The pool
 
 All that waits for something is in **one pool of blocks with 1600 bytes**: received packets and data to send, TCP and UDP.
@@ -257,7 +275,7 @@ firmware.
 | | the last of the four messages got lost | PC (`tests/virtual_native.py`): the access point has no keys then, and repeats the third without encryption. We answer it the same way, and install nothing again. Only until the first frame with the new key |
 | | an access point that starts again | PC (there, too): its clock goes back, also if the last beacon was the one of the search |
 | | new keys for ours, and the last message got lost | PC (there, too), not yet on a board: the access point repeats the third with the old key. That one stays until the first frame with the new one, and the answer goes with it: 1 s without traffic, 6 s before. While there are two, the MAC takes the other one after each frame that does not open, as that comes again, and the CPU tries both for the frames that it opens |
-| | open: new keys for ours while we send at full speed | board: in 3 of 3 runs of `pair` in `tests/rekey.py`, in two of them after 26 and 34 new keys, nothing got through any more after one that the access point counted as not answered. We still said that we are joined. New keys for everybody: all 82 fine, 41 of them during TCP and UDP |
+| | new keys for ours while we send at full speed | board: in 10 of 10 runs of `pair` in `tests/rekey.py`, 526 new keys, the data went on and we never had to join again. Before, 6 of 6 failed. In the 2 that recorded the numbers the access point had begun with the old ones, and 2 more runs showed this for 4 of 108 keys. An answer that waits for the queue, and joining again when the keys do not fit: PC (`tests/join_native.py`, `tests/virtual_native.py`) |
 | | a network that is silent | PC (there, too): we leave after 5 s without a beacon and without a good packet. Before, beacons alone counted: if they did not come, all stood still for 4 to 8 s, and up to 10 s for TCP |
 | main loop | a round should be short | board: at most 2 to 6 ms in all runs without TLS, up to 190 ms before. The CPU had waited in the interrupt for each frame. With TLS only measured without this change: up to 270 ms in 12 transfers and handshakes. The two over 100 ms, 205 and 270 ms, were spent in `link_round()`, which goes on until no received frame is left, and not in TLS. A handshake alone makes rounds of up to 71 ms |
 | | WPA3, open networks, roaming | missing |

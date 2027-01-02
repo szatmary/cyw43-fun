@@ -136,7 +136,7 @@ static uint8_t *const ethernet_out = out + HEAD + CCMP_HEAD + LLC - ETHERNET;  /
 static bool send_ethernet(uint8_t *ethernet, uint32_t bytes) {
     static const uint8_t llc[LLC] = {0xaa, 0xaa, 3};
     uint8_t to[6], *f = ethernet - (ethernet_out - out);
-    if (!join_up())
+    if (!join_ready())
         return false;
     memcpy(to, ethernet, 6);  // the places overlap
     join_head(f, to);
@@ -149,7 +149,7 @@ static uint32_t out_bytes;
 
 uint8_t *link_frame(uint32_t bytes) {
     out_bytes = bytes;
-    return mac_full() ? NULL : ethernet_out;
+    return mac_full() || !join_ready() ? NULL : ethernet_out;
 }
 
 bool link_send(void) {

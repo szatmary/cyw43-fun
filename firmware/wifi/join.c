@@ -23,14 +23,23 @@ uint32_t join_times;
 static enum { OFF, SEARCH, WAIT_AUTH, WAIT_JOIN, WAIT_KEYS, UP } state;
 static uint32_t since, last_beacon, last_packet;  // us. The packet was from the access point, with a good proof
 enum { GONE_US = 5000000 };          // without one of them for so long
+static bool misfit;                  // the last frame for us did not open, or only with the key before the newest
+static uint32_t misfit_since;        // us
 static uint64_t last_clock;          // of the access point, in its beacons
 static char name[33];
 static uint8_t me[6], home[6];  // home: the address of the access point
 static bool told;               // that the network is there, but not for us
 static uint32_t looked;         // when the last channel was set, us
 
+static struct {  // to a message about keys. It waits until the queue has a place for it
+    uint8_t content[SNAP + 2 + 256];
+    uint32_t bytes;  // 0 = there is none
+    bool hidden, new_keys;
+} answer = {.content = {0xaa, 0xaa, 3, 0, 0, 0, 0x88, 0x8e}};
+
 static void go(int s) {
     state = s, since = radio_us();
+    misfit = false;
 }
 
 // ---- sending -----------------------------------------------------------------------------------
@@ -68,6 +77,7 @@ static void search(void) {
     memset(home, 0, 6);
     radio_join(none, 0);
     join_channel = 0, join_dbm = -128, told = false;
+    answer.bytes = 0;
     go(SEARCH);
 }
 
@@ -87,24 +97,36 @@ static void ask_to_join(void) {
     radio_send(f, p - f, false);
 }
 
-static void about_keys(const uint8_t *in, uint32_t bytes, bool hidden) {
-    static uint8_t out[SNAP + 2 + 256] = {0xaa, 0xaa, 3, 0, 0, 0, 0x88, 0x8e};
-    bool new_keys;
-    int n = wpa_message(in, bytes, hidden, out + SNAP + 2, &new_keys);
-    if (!n)
+// The new key comes after it in the queue: until then the access point has only the one before
+static void send_answer(void) {
+    if (!answer.bytes)
         return;
     ccmp_answer(true);
-    send_data(home, out, SNAP + 2 + n, hidden, false);  // as it asked: without encryption it may have no keys yet
+    bool sent = send_data(home, answer.content, answer.bytes, answer.hidden, false);  // as it asked: without encryption it may have no keys yet
     ccmp_answer(false);
-    if (new_keys)
-        wpa_install();
-    if (new_keys && state == WAIT_KEYS) {
+    if (!sent)
+        return;
+    answer.bytes = 0;
+    if (!answer.new_keys)
+        return;
+    wpa_install();
+    if (state == WAIT_KEYS) {
         go(UP);
         last_packet = radio_us();
         join_times++;
         printf("joined on channel %d, %d dBm\n", join_channel, join_dbm);
         join_link(true);
     }
+}
+
+static void about_keys(const uint8_t *in, uint32_t bytes, bool hidden) {
+    bool new_keys;
+    int n = wpa_message(in, bytes, hidden, answer.content + SNAP + 2, &new_keys);
+    if (!n)
+        return;
+    answer.bytes = SNAP + 2 + n, answer.hidden = hidden, answer.new_keys = new_keys;
+    misfit = false;  // it is at work on the keys
+    send_answer();
 }
 
 // Does the network take what we want? It may offer more, and it must not insist on protected management frames
@@ -179,6 +201,7 @@ static void beacon(const wmac_frame_t *m) {
 void join_step(void) {
     static int channel;
     uint32_t us = radio_us() - since;
+    send_answer();
     if (state == SEARCH && radio_us() - looked > 150000) {
         looked = radio_us();
         bool all = channel == CHANNELS;
@@ -207,6 +230,19 @@ void join_step(void) {
 
 // ---- receiving ---------------------------------------------------------------------------------
 
+// A change of the keys can go wrong so that the two sides have different ones, and the beacons do not show it. Then frames still
+// come, but none that fits
+static void look_at_keys(bool fits_now) {
+    if (fits_now)
+        misfit = false;
+    else if (!misfit)
+        misfit = true, misfit_since = radio_us();
+    else if (radio_us() - misfit_since > GONE_US) {
+        printf("the keys do not fit any more\n");
+        search();
+    }
+}
+
 static bool got_data(wmac_frame_t *m) {
     uint8_t *f = m->data, *p = f + HEAD;
     bool hidden = f[1] & HIDDEN;
@@ -217,13 +253,16 @@ static bool got_data(wmac_frame_t *m) {
         n = ccmp_open(f, m->bytes, m->opened), p += CCMP_HEAD;
     if (hidden && n >= 0)
         last_packet = radio_us();
-    if (n < SNAP + 2 || memcmp(p, snap, SNAP))
-        return false;
-    if (p[6] == 0x88 && p[7] == 0x8e) {
-        if (!(f[4] & 1))
+    bool to_all = f[4] & 1, content = n >= SNAP + 2 && !memcmp(p, snap, SNAP);
+    if (content && p[6] == 0x88 && p[7] == 0x8e) {
+        if (!to_all)
             about_keys(p + SNAP + 2, n - SNAP - 2, hidden);
         return false;
     }
+    if (hidden && !to_all)
+        look_at_keys(n >= 0 && !ccmp_before());
+    if (!content)
+        return false;
     return state == UP && hidden && join_packet(m, p, n);
 }
 
@@ -255,8 +294,12 @@ void join_begin(const uint8_t address[6]) {
     memcpy(me, address, 6);
 }
 
+bool join_ready(void) {
+    return state == UP && !answer.bytes;
+}
+
 bool join_send(const uint8_t to[6], const uint8_t *content, uint32_t n) {
-    return state == UP && send_data(to, content, n, true, true);
+    return join_ready() && send_data(to, content, n, true, true);
 }
 
 void join_leave(void) {

@@ -26,6 +26,9 @@ static uint8_t mac_keys[MAC_KEYS][16];
 static uint32_t mac_numbers[MAC_KEYS], seals;  // seals: with which of them our frames go out
 static uint8_t frame_key[16];  // of the access point, for the frames to us
 static uint64_t number, group_number;  // of the last frame that the access point has encrypted for us, and for everybody
+static uint64_t old_number;            // the same with the key before, and
+static uint32_t late;                  // for so many more frames it goes on with that, see fresh() in ccmp.c
+static bool goes_back;                 // the last frame had such a number, which is higher than those of the next
 static uint32_t last_id[2];   // of the packets of the living access point, for us and for everybody
 
 static uint32_t dice(uint32_t n) {
@@ -106,8 +109,12 @@ static void check_number(const uint8_t *f) {
 
 static void fly(const uint8_t *f, uint32_t bytes);
 
+static bool full;  // the queue of the radio
+
 bool radio_send(uint8_t *f, uint32_t bytes, bool fast) {
     (void)fast;
+    if (full)
+        return false;
     MUST(bytes >= HEAD && bytes <= sizeof sent);
     memcpy(sent, f, sent_bytes = bytes), sent_with = seals;
     if (f[1] & 0x40)
@@ -184,7 +191,9 @@ static uint32_t make_data(uint8_t *f, const uint8_t *kind, const void *data, uin
     mac_aes_t k;
     uint8_t *h = f + HEAD, group[16];
     memset(group, 9, 16);
-    uint64_t n = f[4] & 1 ? ++group_number : ++number;
+    bool goes_on = late && !(f[4] & 1);
+    late -= goes_on, goes_back = goes_on;
+    uint64_t n = f[4] & 1 ? ++group_number : goes_on ? ++old_number : ++number;
     memcpy(h, (uint8_t[8]){n, n >> 8, 0, f[4] & 1 ? 0x60 : 0x20, n >> 16, n >> 24}, 8);
     f[1] |= 0x40;
     memcpy(h + 8, kind, 8), memcpy(h + 16, data, bytes);
@@ -420,7 +429,7 @@ static void new_keys_answer_lost(void) {  // the access point still has the old 
         sent_bytes = 0;
         give(f, make_data(f, llc_keys, m, n));
         MUST(sent_bytes == HEAD + 8 + 8 + KEYS + 8 && sent[HEAD] == 5 + i && sent_with == (i ? KEY_BEFORE : KEY));
-        MUST(mac_numbers[KEY] == had + 1 && !memcmp(mac_keys[KEY], ptk + 32, 16));
+        MUST(mac_numbers[KEY] == had % 255 + 1 && !memcmp(mac_keys[KEY], ptk + 32, 16));
         join_send(ap, llc, 8);
         MUST(sent[HEAD] == 1 + i && sent_with == KEY);  // KRACK: no number starts again
     }
@@ -432,6 +441,117 @@ static void new_keys_answer_lost(void) {  // the access point still has the old 
     head(f, 8, me);
     MUST(!taken(f, make_data(f, llc, "hello", 5)));  // the old one is over
     MUST(join_up() && links == joined);
+}
+
+static void renew(void) {  // the first three messages for new keys. Afterwards our answer is in the queue, or waits for it
+    uint8_t f[WMAC_MOST], m[512];
+    uint32_t n = make_message(m, ACK | PAIR, NULL, 0);
+    head(f, 8, me);
+    give(f, make_data(f, llc_keys, m, n));
+    derive(sent + HEAD + 16 + 17);
+}
+
+static void give_message_3(void) {
+    uint8_t f[WMAC_MOST], m[512];
+    uint32_t n = message_3(m);
+    head(f, 8, me);
+    give(f, make_data(f, llc_keys, m, n));
+}
+
+static bool data_comes(void) {
+    uint8_t f[WMAC_MOST];
+    head(f, 8, me);
+    return taken(f, make_data(f, llc, "hello", 5));
+}
+
+static void queue_full(void) {  // when message 3 comes: the answer goes first as soon as there is a place, and no new key before it
+    for (int again = 0; again < 2; again++) {  // again: the access point repeats it meanwhile
+        go_to(UP);
+        join_send(ap, llc, 8);
+        renew();
+        uint32_t had = mac_numbers[KEY];
+        full = true, sent_bytes = 0;
+        for (int i = 0; i <= again; i++)
+            give_message_3();
+        join_step();
+        MUST(mac_numbers[KEY] == had && !join_send(ap, llc, 8) && data_comes());
+        full = false;
+        MUST(!join_send(ap, llc, 8));
+        join_step();
+        MUST(sent_bytes == HEAD + 8 + 8 + KEYS + 8 && sent_with == KEY && !memcmp(sent + HEAD + 16 + 9, counter, 8));
+        MUST(mac_numbers[KEY] == had % 255 + 1 && join_send(ap, llc, 8) && sent[HEAD] == 1);
+        sent_bytes = 0;
+        join_step();
+        MUST(!sent_bytes);
+    }
+    go_to(KEYS_3);  // the first keys
+    full = true;
+    uint8_t m[512];
+    give_plain(m, message_3(m));
+    MUST(!join_up() && !mac_numbers[KEY]);
+    full = false;
+    join_step();
+    MUST(join_up() && mac_numbers[KEY]);
+}
+
+static void numbers_go_on(void) {  // the access point uses the new key with the count of the old one at first, and then starts at 1
+    for (int late = 0; late < 3; late++) {
+        uint8_t first[WMAC_MOST], second[WMAC_MOST];
+        go_to(UP);
+        for (int i = 0; i < 20; i++)
+            MUST(data_comes());
+        renew();
+        give_message_3();
+        memcpy(frame_key, ptk + 32, 16);
+        uint64_t from = number + 1;
+        for (int i = 0; i < late; i++)
+            MUST(data_comes());
+        number = 0;
+        head(first, 8, me);
+        uint32_t n = make_data(first, llc, "hello", 5);
+        MUST(taken(first, n) && !taken(first, n));
+        while (number < from + 40) {
+            uint64_t next = number + 1;
+            MUST(data_comes() == (next < from || next >= from + late));  // those have been there
+        }
+        number = 1;
+        head(second, 8, me);
+        MUST(!taken(second, make_data(second, llc, "hello", 5)) && !taken(first, n));  // it starts only once
+    }
+    go_to(UP);  // and only after a change of the key
+    number = 20;
+    MUST(data_comes());
+    number = 0;
+    MUST(!data_comes());
+}
+
+static void keys_differ(void) {  // after a change that went wrong: that shows, as frames come that do not fit, and we join again
+    for (int kind = 0; kind < 3; kind++) {
+        go_to(UP);
+        renew();
+        give_message_3();  // the access point goes on with the old keys if kind is 1
+        if (!kind)
+            memcpy(frame_key, ptk + 32, 16), number = 0;
+        else if (kind == 2)
+            memset(frame_key, 3, 16);
+        for (int i = 0; i < 8; i++) {
+            uint8_t f[WMAC_MOST];
+            now_us += 1000000;
+            data_comes();
+            give(f, make_beacon(f, 2000 + i));
+            join_step();
+            MUST(join_up() == (!kind || i < 6));
+        }
+    }
+    go_to(UP);  // one frame that came twice, and then silence for long, is nothing
+    uint8_t f[WMAC_MOST];
+    for (int i = 0; i < 4; i++) {
+        head(f, 8, me);
+        uint32_t n = make_data(f, llc, "hello", 5);
+        MUST(taken(f, n) && !taken(f, n));
+        now_us += 6000000;
+    }
+    MUST(join_up());
 }
 
 static void new_start(void) {  // of the access point, seen from its clock: also if the last beacon was the one of the search
@@ -553,6 +673,7 @@ static struct {
     uint64_t heard;               // number of the last frame from us
     uint32_t lose[KINDS], loss;   // the next ones of a kind, and percent of all
     uint32_t doubled, old;        // percent: frames that come twice, and old ones once more
+    uint32_t late, full;          // percent: new keys that begin with the numbers of the old one, and looks at a full queue
 } point;
 static struct {
     uint8_t f[WMAC_MOST], key[16];
@@ -582,7 +703,7 @@ static void throw(const uint8_t *f, uint32_t bytes, int kind) {  // to the stati
     if (!lost(kind))
         for (int n = dice(100) < point.doubled ? 2 : 1; n; n--)
             give(f, bytes);
-    if (f[0] == 8) {
+    if (f[0] == 8 && !goes_back) {  // one that was lost and comes later, with such a number, nobody can tell from a new one
         memcpy(past[count % 16], f, bytes);
         past_bytes[count++ % 16] = bytes;
     }
@@ -643,6 +764,7 @@ static void hear_keys(uint8_t *m) {
         wait_for(4);
         return;
     }
+    late = point.up && dice(100) < point.late ? 1 + dice(3) : 0, old_number = number;
     memcpy(frame_key, ptk + 32, 16);
     point.up = true, point.waits = 0, point.heard = number = 0;
     if (point.falls)
@@ -685,6 +807,7 @@ static void live(uint32_t ms) {
     uint8_t f[WMAC_MOST];
     for (uint32_t end = now_us + ms * 1000; (int32_t)(now_us - end) < 0;) {
         now_us += STEP_US;
+        full = dice(100) < point.full;
         uint32_t round = now_us / STEP_US;
         if (point.beacons && round % 10 == 0)
             throw(f, make_beacon(f, now_us - point.started_at), OTHERS);
@@ -715,6 +838,7 @@ static void live(uint32_t ms) {
 }
 
 static void begin(void) {
+    late = 0, full = false;
     join_leave();
     air_in = air_out = 0;
     memset(&point, 0, sizeof point);
@@ -728,11 +852,12 @@ static void begin(void) {
 
 static void must_work(void) {  // the trouble is over: soon all goes through again, and it stays so
     memset(point.lose, 0, sizeof point.lose);
-    point.loss = 0;
+    point.loss = point.full = 0;
     live(12000);
     uint32_t in = packets, out = point.got, joined = links, thrown = point.thrown;
     live(7000);
-    MUST(join_up() && point.up && packets - in >= 138 && (point.quiet || point.got - out >= 138));
+    // of 140. An access point that started its count once more uses up to 3 numbers again, and those frames do not count
+    MUST(join_up() && point.up && packets - in >= 135 && (point.quiet || point.got - out >= 138));
     MUST(links == joined && point.thrown == thrown);
 }
 
@@ -761,7 +886,7 @@ static void troubles(uint32_t rounds) {
     for (uint32_t i = 0; i < rounds; i++) {
         uint32_t event = dice(EVENTS);
         point.quiet = dice(2);
-        point.loss = dice(3) ? dice(50) : 0, point.doubled = dice(30), point.old = dice(30);
+        point.loss = dice(3) ? dice(50) : 0, point.doubled = dice(30), point.old = dice(30), point.late = 50, point.full = dice(2) ? dice(80) : 0;
         live(dice(3000));
         bool up = point.up && join_up();
         uint32_t joined = links;
@@ -772,11 +897,11 @@ static void troubles(uint32_t rounds) {
         else if (event == THROWN_OUT)
             throw_out();
         else if (event == NO_BEACONS) {  // but packets
-            point.beacons = false, point.loss = 0;
+            point.beacons = false, point.loss = point.full = 0;
             live(12000);
             MUST(!up || (join_up() && links == joined));
         } else if (event == FALLS) {
-            point.falls = true, point.loss = 0;
+            point.falls = true, point.loss = point.full = 0;
             throw_out();
             live(12000);
             MUST(!point.falls);
@@ -803,6 +928,9 @@ int main(int n, char **a) {
     only_encrypted();
     same_key_again();
     answer_lost();
+    queue_full();
+    numbers_go_on();
+    keys_differ();
     new_start();
     silence();
     out_of_order();

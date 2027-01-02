@@ -20,6 +20,7 @@ uint32_t ccmp_seal(uint8_t *f, uint32_t n);
 // Returns the bytes of the content, which begins at f + 24 + CCMP_HEAD, or -1
 int ccmp_open(uint8_t *f, uint32_t bytes, uint32_t opened);
 bool ccmp_heard(void);  // the access point has used a key of CCMP_PAIR
+bool ccmp_before(void);  // the last frame for us came with the one before the newest
 // true: ccmp_seal() takes the key that has opened the last frame for us, which may be the one before the newest. The access
 // point has no other if it did not get our last message about keys. false: the newest again
 void ccmp_answer(bool on);

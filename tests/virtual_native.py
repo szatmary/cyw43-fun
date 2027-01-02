@@ -207,6 +207,40 @@ class Faults(Tests):
             t.assertEqual(w.stations[0].joins, 1)
             await t.exchange(w, w.stations[0], 20000)
 
+    async def test_numbers_of_new_keys_go_on(t):
+        """The first frame with the new key has the count of the old one, and then it starts at 1. The vendor firmware does so as an
+        access point, if it gives new keys while it sends. All the later frames were old for us then, for good"""
+        async with world(trouble=dict(numbers_go_on=100)) as w:
+            s, = w.stations
+            for n in 2, 3, 4:
+                await t.exchange(w, s, 50000)
+                w.point.new_pair_keys()
+                await s.until(lambda: w.point.count["pair keys"] == n, 20)
+            await t.exchange(w, s, 50000)
+            t.assertEqual(s.joins, 1)
+
+    async def test_only_we_have_new_keys(t):
+        """The access point misses message 4 and neither repeats its question nor throws us out: its frames still come, with the old key,
+        and it opens none of ours"""
+        async with world() as w:
+            s, = w.stations
+            await t.exchange(w, s, 20000)
+            x, = w.point.stations.values()
+            w.trouble.set("no_message_4", 100)
+            w.point.new_pair_keys()
+            await s.until(lambda: w.point.count["wrong"] or x.waits == "4")
+            await asyncio.sleep(0.2)
+            w.trouble.set("no_message_4", 0)
+            w.point.stop_waiting(x)
+
+            async def ask():
+                while True:
+                    await w.network.ping(s.ip, 56, 0.5)
+            asks = asyncio.create_task(ask())
+            await s.until(lambda: s.joins == 2, 10)
+            asks.cancel()
+            await t.exchange(w, s, 20000)
+
     async def test_no_beacons_but_data(t):
         """Who gets packets does not need beacons"""
         async with world() as w:

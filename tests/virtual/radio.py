@@ -27,6 +27,7 @@ class Trouble:
     no_dma: float = 0       # long or encrypted frames that a board acknowledges, and the DMA does not bring them into its RAM
     shifted: float = 0      # the same, and it brings them 4 bytes too far on
     no_message_4: float = 0  # the last messages about keys of a station that do not get to the access point, though acknowledged
+    numbers_go_on: float = 0  # changes of the keys after which the first frame has the new one and the count of the old one
     forged: float = 0       # before a frame comes a copy of it with a wrong tag
     ahead: float = 0        # the same with a number far ahead: whoever believes it takes every later frame for an old one
     drop: float = 0         # packets between the access point and the network, which nobody sends again

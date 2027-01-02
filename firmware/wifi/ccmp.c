@@ -32,6 +32,7 @@ static struct {
     uint8_t key[TKIP_KEY], bytes;
     uint8_t forged;  // frames with TKIP that somebody has changed
     uint64_t last, sent;  // number of the last frame, and of ours
+    uint64_t first, end;  // see fresh()
     uint8_t number;       // of this key in the MAC
     bool on;
 } keys[PLACES];
@@ -74,6 +75,7 @@ void ccmp_key(uint32_t i, const uint8_t *k, uint32_t bytes, uint64_t last) {
         prepare(&keys[i].cipher, k);
     memcpy(keys[i].key, k, bytes);
     keys[i].bytes = bytes, keys[i].forged = 0, keys[i].last = last, keys[i].sent = 0, keys[i].on = true;
+    keys[i].first = keys[i].end = 0;
     if (i == CCMP_PAIR) {
         keys[i].number = number = number % 255 + 1;
         tell_mac(i);
@@ -82,6 +84,10 @@ void ccmp_key(uint32_t i, const uint8_t *k, uint32_t bytes, uint64_t last) {
 
 bool ccmp_heard(void) {
     return keys[CCMP_PAIR].last || keys[BEFORE].on;
+}
+
+bool ccmp_before(void) {
+    return used == BEFORE;
 }
 
 void ccmp_answer(bool on) {
@@ -100,6 +106,23 @@ uint32_t ccmp_seal(uint8_t *f, uint32_t n) {
     return HEAD + CCMP_HEAD + n + CCMP_PROOF;
 }
 
+// Each number only once, and no way back, with one exception: an access point that changes its key while it sends may use the new
+// one for some frames with the count of the key before, and start at 1 only then. The vendor firmware does so. Those numbers, `first`
+// to `end`, are over then, and the ones below `first` have not been there with this key
+static bool fresh(uint32_t i, uint64_t number) {
+    if (number <= keys[i].last)
+        return !keys[i].end && number < keys[i].first;
+    return number < keys[i].first || number > keys[i].end;
+}
+
+static void has_come(uint32_t i, uint64_t number) {
+    if (i == CCMP_PAIR && !keys[i].last && keys[BEFORE].on && number > keys[BEFORE].last)
+        keys[i].first = keys[BEFORE].last + 1;
+    if (number < keys[i].last)
+        keys[i].end = keys[i].last;
+    keys[i].last = number;
+}
+
 static int open_with(uint32_t i, uint8_t *f, uint32_t bytes, bool opened) {
     uint8_t *h = f + HEAD;
     bool tkip = keys[i].bytes == TKIP_KEY;
@@ -109,7 +132,7 @@ static int open_with(uint32_t i, uint8_t *f, uint32_t bytes, bool opened) {
         return -1;
     if (!tkip && (h[2] || h[3] & 0x1f))  // always 0, and the proof does not cover them
         return -1;
-    if (number <= keys[i].last) {
+    if (!fresh(i, number)) {
         ccmp_old++;
         return -1;
     }
@@ -124,7 +147,7 @@ static int open_with(uint32_t i, uint8_t *f, uint32_t bytes, bool opened) {
         ccmp_wrong++;
         return -1;
     }
-    keys[i].last = number;
+    has_come(i, number);
     return n;
 }
 
