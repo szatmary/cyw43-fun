@@ -109,10 +109,13 @@ acknowledgement got lost is noticed by its number and dropped.
    block must stay for a repeat by TCP. The main loop goes on at once. If all 8 are full, TCP tries again later.
 4. The interrupt works the places off: wait until the channel is free and a random time is over, send, wait for the acknowledgement, and
    repeat without one. The MAC encrypts on the way out.
-5. Each try says in its header how long its answer takes, 44 us at 24 Mb/s, so that the others keep quiet for no longer. The answer comes at
+5. The acknowledgement shows in the receiver 42 us after the end of our frame, and at 24 Mb/s only for 7.5 us, while the interrupt looks
+   every 10 us. So the last look before it stays until it is there, up to 13 us for each frame. Without that one length of five was never
+   seen to be acknowledged at 24 Mb/s (92, 152, 276, 1476 bytes) and went on air five times. `tests/net.py PORT lengths` looks after it.
+6. Each try says in its header how long its answer takes, 44 us at 24 Mb/s, so that the others keep quiet for no longer. The answer comes at
    the fastest rate that all must know and that is not above ours: what the beacon says, and if it says nothing about OFDM 6, 12 and 24 Mb/s.
    Ours follow the same rule.
-6. A frame is given up after 8 times on air or 0.5 s. The first four are at 24 Mb/s, two at 6, two at 1. Waiting for a free channel is
+7. A frame is given up after 8 times on air or 0.5 s. The first four are at 24 Mb/s, two at 6, two at 1. Waiting for a free channel is
    not counted as a try.
 
 Each place keeps the key with which it got its number, so new keys cannot be used with an old number.
