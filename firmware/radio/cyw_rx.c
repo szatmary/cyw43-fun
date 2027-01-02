@@ -18,10 +18,10 @@ static uint32_t position(void) {  // in the ring, in bytes
 void cyw_rx_start(void) {
     REG32(MAC_RX_DMA) = 0;
     cyw_wait_us(5);
-    REG32(MAC_RX_DMA_RING) = (uint32_t)ring;
+    REG32(MAC_RX_DMA_RING) = CYW_WIFI_ADDRESS(ring);
     REG32(MAC_RX_DMA_RING_HIGH) = 0;
     REG32(MAC_RX_DMA) = MAC_RX_DMA_ON_M | MAC_RX_DMA_NO_PARITY_M | OFFSET << MAC_RX_DMA_OFFSET_S;
-    REG32(MAC_RX_DMA_STOP) = (uint32_t)ring & 0xffff;  // there is no room yet
+    REG32(MAC_RX_DMA_STOP) = CYW_WIFI_ADDRESS(ring) & 0xffff;  // there is no room yet
     for (uint32_t i = 0; i < HEADER_WORDS; i += 2) {
         REG32(MAC_MEM_ADDR) = 0x10000 | (HEADER_AT + i) / 2;
         REG32(MAC_MEM_DATA) = 0;
@@ -34,8 +34,8 @@ void cyw_rx_to(void *room, uint32_t bytes) {
     uint32_t at = position(), i = at / sizeof *ring;
     ring[i].flags = i == PLACES - 1 ? 1u << 28 : 0;
     ring[i].bytes = bytes;
-    ring[i].at = (uint32_t)room;
-    REG32(MAC_RX_DMA_STOP) = ((uint32_t)ring + (at + sizeof *ring) % sizeof ring) & 0xffff;
+    ring[i].at = CYW_WIFI_ADDRESS(room);
+    REG32(MAC_RX_DMA_STOP) = (CYW_WIFI_ADDRESS(ring) + (at + sizeof *ring) % sizeof ring) & 0xffff;
 }
 
 void cyw_rx_go_on(void *room, uint32_t bytes) {

@@ -7,7 +7,7 @@
 #include "cyw/box.h"
 #include "cyw/regs.h"
 
-enum { HELLO = (int)0xFEEDBEAD, CLOCKS = 0xc0, INTERRUPT_ENABLE = 6, FROM_F1 = 0x2000, REGISTERS = 64, CHIP_ID = 43439 };
+enum { HELLO = (int)0xFEEDBEAD, CLOCKS = 0xc0, INTERRUPT_ENABLE = 6, FROM_F1 = 0x2000, REGISTERS = 64, CHIP_ID = 43439, WORD_NS = 600 };
 enum { F0, F1 };
 
 uint8_t vb_ram[CYW_RAM_BYTES] __attribute__((aligned(8)));
@@ -33,9 +33,9 @@ static uint32_t *reg(uint32_t address) {
     return &registers[i].value;
 }
 
-static uint32_t *ram(uint32_t address) {
+uint32_t *vb_chip_ram(uint32_t address) {
     if (address & 3 || address >= CYW_RAM_BYTES)
-        vb_fail("the Pico uses address 0x%x of the chip", address);
+        vb_fail("address 0x%x of the chip is used", address);
     if (address >= VB_PROGRAM && address < VB_PROGRAM + vb_chip.bytes)
         return (uint32_t *)(vb_chip.data + address - VB_PROGRAM);
     return (uint32_t *)(vb_ram + address);
@@ -44,13 +44,12 @@ static uint32_t *ram(uint32_t address) {
 static uint32_t chip_read(uint32_t address) {
     if (address == CC_CHIP_ID)
         return CHIP_ID;
-    return address >> 24 ? *reg(address) : *(volatile uint32_t *)ram(address);
+    return address >> 24 ? *reg(address) : *(volatile uint32_t *)vb_chip_ram(address);
 }
 
 static void chip_write(uint32_t address, uint32_t v) {
-    vb_active();
     if (!(address >> 24)) {
-        *(volatile uint32_t *)ram(address) = v;
+        *(volatile uint32_t *)vb_chip_ram(address) = v;
         return;
     }
     uint32_t *r = reg(address);
@@ -66,7 +65,7 @@ static void chip_write(uint32_t address, uint32_t v) {
         vb_chip_start();
 }
 
-void vb_chip_signal(void) {
+void vb_bus_signal(void) {
     *reg(SDIO_HOST_STATUS) |= SDIO_HOST_STATUS_NOTIFY_M;
 }
 
@@ -116,10 +115,12 @@ void vb_bus(const uint32_t *job, uint32_t words, uint32_t *to) {
         if (in && __builtin_bswap32(*job++) != (function == F1 ? bus[0x1d] * 8u : 0))
             vb_fail("a wrong pause before the data that is read");
         for (uint32_t i = 0; i < in; i++) {
+            vb_work(WORD_NS);
             vb_step();
             *to++ = many ? chip_read(window | (address + 4 * i)) : read_small(function, address);
         }
         for (uint32_t i = 0; i < out; i++) {
+            vb_work(WORD_NS);
             vb_step();
             if (many)
                 chip_write(window | (address + 4 * i), *job++);
