@@ -278,10 +278,15 @@ static void put(const tip_socket_t *s, uint32_t at, const uint8_t *from, uint32_
     }
 }
 
-uint32_t tls_written(net_tls_t *l, tip_socket_t *s) {
+uint32_t tls_written(net_tls_t *l, tip_socket_t *s, uint32_t bytes) {
     uint8_t head[TLS_BEFORE], tag[TLS_AFTER];
-    uint32_t n, before = tls_head(l), text = *tip_ahead(s, before - 2, &n) << 8;  // net_tls_end() on the Pico has written this
+    uint32_t n, before = tls_head(l), around = before + sizeof tag;
+    if (bytes < around)
+        return 0;
+    uint32_t text = *tip_ahead(s, before - 2, &n) << 8;  // net_tls_end() on the Pico has written this
     text |= *tip_ahead(s, before - 1, &n);
+    if (text > bytes - around)
+        return 0;
     tls_seal_begin(&l->writer, TLS_DATA, text, head);
     put(s, 0, head, before);
     for (uint32_t at = 0; at < text; at += n) {
@@ -291,8 +296,8 @@ uint32_t tls_written(net_tls_t *l, tip_socket_t *s) {
     }
     tls_seal_end(&l->writer, tag);
     put(s, before + text, tag, sizeof tag);
-    tip_written(s, before + text + sizeof tag);
-    return before + text + sizeof tag;
+    tip_written(s, around + text);
+    return around + text;
 }
 
 static bool send_alert(net_tls_t *l, tip_socket_t *s, int what) {  // false = not now

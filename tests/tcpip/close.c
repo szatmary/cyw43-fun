@@ -1,4 +1,4 @@
-// How firmware/sockets/tight.c ends connections with TLS. TLS itself is only imagined here: one connection at a time may
+// How firmware/sockets/tight.c ends connections, also when the Pico writes nonsense. TLS itself is only imagined here: one connection at a time may
 // have it, and its goodbye is 31 bytes.
 #include "../../firmware/sockets/tight.c"
 #include "frames.h"
@@ -26,7 +26,7 @@ void tls_read_all(net_tls_t *l, tip_socket_t *s) {}
 int tls_error(const net_tls_t *l) { return 0; }
 bool tls_starves(net_tls_t *l, const tip_socket_t *s) { return false; }
 bool tls_peer_goodbye(const net_tls_t *l) { return false; }
-uint32_t tls_written(net_tls_t *l, tip_socket_t *s) { return 0; }
+uint32_t tls_written(net_tls_t *l, tip_socket_t *s, uint32_t bytes) { return 0; }
 bool tls_goodbye(net_tls_t *l, tip_socket_t *s) { return tip_insert(s, (uint8_t[GOODBYE]){21}, GOODBYE); }
 
 bool clock_set(uint32_t now) { return true; }
@@ -139,6 +139,72 @@ static void silent_peer(void) {
     SAME(status[i].state, NET_FREE);
 }
 
+static int connect_plain(got_t *syn) {
+    int i = chip_open(NET_TCP);
+    SAME(chip_connect(i, THEM, 443), NET_OK);
+    pass(1);
+    *syn = segment(-1);
+    send_segment((seg_t){.from_port = 443, .to_port = syn->from_port, .seq = their_seq, .ack = syn->seq + 1, .flags = S | A,
+                         .window = 60000});
+    SAME(status[i].state, NET_CONNECTED);
+    sents = 0;
+    return i;
+}
+
+static void plain(const got_t *syn, uint32_t flags, uint32_t at, uint32_t acked, uint32_t bytes) {
+    send_segment((seg_t){.from_port = 443, .to_port = syn->from_port, .seq = their_seq + 1 + at, .ack = syn->seq + 1 + acked,
+                         .flags = A | flags, .window = 60000, .bytes = bytes});
+}
+
+// Data that nobody reads: a reset, and the place for TLS is free in the same call
+static void unread(void) {
+    got_t syn;
+    int i = connect_tls(&syn);
+    plain(&syn, 0, 0, 0, 100);
+    SAME(chip_close(i), NET_OK);
+    MUST(segment(-1).flags & R);
+    SAME(status[i].state, NET_FREE);
+    MUST(!tls_places[0].used);
+}
+
+static void wrong(int i) {
+    pass(2);
+    SAME(status[i].state, NET_ENDED);
+    SAME(status[i].error, NET_E_ARGUMENT);
+    control[i].rx_out = status[i].rx_in;
+    SAME(chip_close(i), NET_OK);
+    SAME(status[i].state, NET_FREE);
+    SAME(tip.held, 0);
+    SAME(tip.out, 0);
+}
+
+static int udp_says(uint32_t bytes, uint32_t count) {
+    int i = chip_open(NET_UDP);
+    control[i].tx_wanted = control[i].tx_in + 64;
+    pass(1);
+    *(net_datagram_t *)tip.sockets[i].tx->data = (net_datagram_t){THEM, 7, bytes};
+    control[i].tx_in += count;
+    return i;
+}
+
+// What the Pico says about its data cannot be: this socket ends, and the chip goes on
+static void wrong_counts(void) {
+    got_t syn;
+    int i = connect_plain(&syn);
+    control[i].tx_in = status[i].tx_out + 1;
+    wrong(i);
+    MUST(segment(-1).flags & R);
+    i = connect_plain(&syn);
+    control[i].rx_out = status[i].rx_in + 1;
+    wrong(i);
+    i = connect_tls(&syn);
+    control[i].tx_in++;  // the one of this test says 0 to every record
+    wrong(i);
+    wrong(udp_says(1473, 64));
+    wrong(udp_says(57, 64));
+    wrong(udp_says(0, 7));
+}
+
 int main(void) {
     net_setup_t setup = {0};
     memcpy(setup.mac, our_mac, 6);
@@ -147,5 +213,7 @@ int main(void) {
     next_connection();
     data_after_goodbye();
     silent_peer();
+    unread();
+    wrong_counts();
     puts("ok");
 }
