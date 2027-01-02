@@ -214,7 +214,8 @@ static int give(const uint8_t *f, uint32_t bytes, bool ours, uint8_t opened, int
     return HEARD;
 }
 
-// What the DMA brought, and what is good, begins as the frame in the shared memory. Bytes 20 to 31 have the number of the frame and of the packet
+// What the DMA brought, and what is good, begins as the frame in the shared memory. Bytes 20 to 31 have the number of the frame and of the packet.
+// It is still there after mac_drop(), until hear() lets the next one in (measured)
 static bool is_it(const wmac_frame_t *m) {
     const uint32_t *f = (const uint32_t *)(m->data + 20);
     REG32(MAC_MEM_ADDR) = 0x02010000 | (BUFFER / 2 + (HEAD + 20) / 4);

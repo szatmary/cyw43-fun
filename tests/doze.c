@@ -30,13 +30,14 @@ static void fall_asleep(uint32_t at) {
     MUST(doze_asleep() && !doze_can(at + INTERVAL) && !doze_listens(at - 50000));
 }
 
-// Most beacons are on time, one of 20 comes up to 15 ms late. The clock of the access point goes `drift` us wrong each time
-static void hears_all(uint32_t start, int drift) {
+// None is early. Of 20 beacons `late` come up to 1 ms late and one up to 15 ms, as on a full channel. The clock of the access point goes `drift` us
+// wrong each time
+static void hears_all(uint32_t start, int drift, int late) {
     uint32_t heard = 0, on = 0, looks = 0;
     enum { BEACONS = 2000 };
     fall_asleep(start);
     for (int i = 0; i < BEACONS; i++) {
-        uint32_t at = start + i * (INTERVAL + drift) + (rand() % 20 ? rand() % 200 : 1000 + rand() % 14000);
+        uint32_t at = start + i * (INTERVAL + drift) + (rand() % 20 ? rand() % 20 < late ? rand() % 1000 : rand() % 20 : 1000 + rand() % 14000);
         bool got = false;
         doze_acknowledged(true, at - 50000);  // told again
         for (uint32_t t = at - 50000; t != at + 50000; t += STEP) {
@@ -47,7 +48,7 @@ static void hears_all(uint32_t start, int drift) {
         }
         heard += got;
     }
-    printf("drift %d us: %u of %u beacons, the receiver is on for %.1f %%\n", drift, heard, BEACONS, 100. * on / looks);
+    printf("drift %d us, %d of 20 late: %u of %u beacons, the receiver is on for %.1f %%\n", drift, late, heard, BEACONS, 100. * on / looks);
     MUST(heard == BEACONS && on < looks / 50);
 }
 
@@ -160,9 +161,10 @@ static void now_and_then(void) {
 }
 
 int main(void) {
-    hears_all(12345, 0);
-    hears_all(0xfff00000, 4);  // over the end of the clock
-    hears_all(12345, -4);
+    hears_all(12345, 0, 8);
+    hears_all(0xfff00000, 4, 8);  // over the end of the clock
+    hears_all(12345, -4, 8);
+    hears_all(12345, 0, 16);
     what_waits();
     broadcasts();
     lost();
