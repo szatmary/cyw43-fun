@@ -6,10 +6,10 @@
 #include "cyw/program.h"
 #include "cyw_ap.h"
 #include "cyw_http.h"
+#include "cyw_store.h"
 #include "pico/cyw43_arch.h"
 #include "pico/stdlib.h"
 #include "pico/unique_id.h"
-#include "cyw_store.h"
 
 // Of the setup network. It protects the home password on the air, so change it, best for each device
 #define SETUP_PASSWORD "pico-setup"

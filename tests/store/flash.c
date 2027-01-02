@@ -2,6 +2,7 @@
 // pico/store/store.c on memory that behaves like flash: programming can only clear bits, and a cut in an erase leaves
 // anything. The power is cut at every byte of a write. Then its three users: HomeKit, the keys of Bluetooth, and the
 // record of examples/wifi_setup.
+#define _GNU_SOURCE  // memmem() with glibc
 #include <errno.h>
 #include <setjmp.h>
 #include <stdbool.h>
