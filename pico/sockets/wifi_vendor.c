@@ -104,6 +104,10 @@ int net_wifi_start(uint8_t mac[6]) {
     return CYW_OK;
 }
 
+void cyw_net_led(bool on) {
+    cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, on);
+}
+
 // The firmware is not done at once, up to 36 ms were seen. Until then it drops a request to join, without any event
 int net_wifi_leave(void) {
     bool there = associated;

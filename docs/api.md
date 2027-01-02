@@ -240,6 +240,7 @@ Network, from [cyw_net.h](../pico/sockets/cyw_net.h):
 | `cyw_net_leave()` | leaves the network |
 | `cyw_net_info()` | fills a `cyw_net_info_t`: address, mask, gateway, DNS server, MAC, and `up` if joined with an address |
 | `cyw_net_static()` | a fixed address in place of DHCP, in network byte order; `ip` 0 = DHCP again. Before `cyw_net_join()`, or later: then it takes effect at once |
+| `cyw_net_led()` | switches the LED of the board, which is a pin of the Wi-Fi chip. After `cyw_net_start()`, also with `CYW_NET_BARE` |
 | `cyw_net_on_ready()` | has a function called from an interrupt when a `cyw_poll()` that returned 0 may have changed. Only with `CYW_NET_TIGHT` and `CYW_NET_BARE`, else `EOPNOTSUPP` |
 | `cyw_resolve()` | IPv4 address of a name, in network byte order; names with `.local` are asked from the devices in the network. `ENOENT` = no such name, `ETIMEDOUT` = no answer |
 | `inet_pton()` | an address as text to 4 bytes. Returns 1, or 0 if the text is no address; `AF_INET` only |

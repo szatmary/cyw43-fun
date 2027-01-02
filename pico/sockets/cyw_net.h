@@ -36,6 +36,8 @@ int cyw_net_info(cyw_net_info_t *info);
 // A fixed address instead of DHCP, in network byte order. ip 0 = DHCP again. Before cyw_net_join(), or later: then it
 // takes effect at once
 int cyw_net_static(uint32_t ip, uint32_t mask, uint32_t gateway, uint32_t dns);
+// The LED of the board, which is a pin of the Wi-Fi chip. After cyw_net_start()
+void cyw_net_led(bool on);
 
 // ---- Sockets ------------------------------------------------------------------------------------
 
