@@ -124,7 +124,7 @@ def build(out, options, tls):
     measure(made, [*FLAGS, *define, *include], headers, [v for c in calls for v in c[2] if v.pointer] + shared)
     room = chip_build.place(calls)
     (made / "calls.c").write_text(chip_calls(headers, calls, room))
-    objects = compile_all(made, [*flags, *SWITCH], [*sources, F / "base/printf.c", HERE / "chip/main.c", made / "calls.c"])
+    objects = compile_all(made, [*flags, *SWITCH], [*sources, F / "base/printf.c", F / "base/div64.c", HERE / "chip/main.c", made / "calls.c"])
     objects += compile_all(made, flags, [HERE / "chip/wmac.c"])
     run(*link, *objects, *library, "-o", out / "chip.bundle")
 

@@ -449,6 +449,14 @@ class Build(unittest.TestCase):
             ], cwd=ROOT, check=True)
             subprocess.run([exe], check=True)
 
+    def test_div64(self):
+        """The division of 64 bits that the chip uses in place of the compiler's"""
+        with tempfile.TemporaryDirectory() as t:
+            exe = Path(t) / ("div64.exe" if os.name == "nt" else "div64")
+            subprocess.run(["gcc", "-std=c11", "-O2", "-Wall", "-Werror", "firmware/base/div64.c", "tests/base/div64.c", "-o", exe],
+                           cwd=ROOT, check=True)
+            subprocess.run([exe], check=True)
+
 
 def like_code(size):
     """Bytes like a program: repeated parts, calls and noise"""
