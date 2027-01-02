@@ -142,6 +142,11 @@ void key(uint32_t which, const uint8_t k[16], uint32_t number) {
     frame = seal(pair, header(), number + 1, b"content!" * 5)
     ok("a changed frame does not", all(open_(frame[:i] + bytes([frame[i] ^ 1]) + frame[i + 1:]) is None
                                        for i in (4, 10, 16, 24, 31, 32, 50, len(frame) - 1)))
+    # The proof does not cover these bits. opened: the MAC has done its part, so only the header is left to see it
+    ok("nor one with a header that CCMP does not have", all(
+        open_(frame[:i] + bytes([frame[i] ^ bit]) + frame[i + 1:], opened) is None
+        for i, bits in ((26, range(8)), (27, range(8))) for bit in (1 << b for b in bits)
+        for opened in (0, ctypes.c_int.in_dll(c, "mac_number").value)))
     ok("nor one without a proof", open_(frame[:39]) is None and open_(frame[:24]) is None)
     ok("the retry bit may change", open_(frame[:1] + bytes([frame[1] | 8]) + frame[2:]) == b"content!" * 5)
     ok("a repeated one does not open", open_(frame) is None)

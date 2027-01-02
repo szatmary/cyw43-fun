@@ -106,6 +106,8 @@ static int open_with(uint32_t i, uint8_t *f, uint32_t bytes, bool opened) {
     uint64_t number = (tkip ? h[2] | h[0] << 8 : h[0] | h[1] << 8) | (uint64_t)(h[4] | h[5] << 8 | h[6] << 16 | (uint32_t)h[7] << 24) << 16;
     if (!keys[i].on || n < 0)
         return -1;
+    if (!tkip && (h[2] || h[3] & 0x1f))  // always 0, and the proof does not cover them
+        return -1;
     if (number <= keys[i].last) {
         ccmp_old++;
         return -1;
@@ -129,6 +131,8 @@ static int open_ours(uint8_t *f, uint32_t bytes, uint32_t opened) {
     bool both = !opened && keys[BEFORE].on;  // the MAC has not opened it, so it is acknowledged already and will not come again
     uint32_t wrong = ccmp_wrong;
     used = opened && opened == keys[BEFORE].number ? BEFORE : CCMP_PAIR;
+    if (f[HEAD + 3] >> 6)  // the key has no other place
+        return -1;
     if (opened && opened != keys[used].number)  // it waited while the key was changed
         return -1;
     int n = open_with(used, f, bytes, opened);
