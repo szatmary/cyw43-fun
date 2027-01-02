@@ -1,6 +1,24 @@
 # Tests
 
-`tools/ci.sh pico_w` runs all tests that need no board and builds every variant. The programs for the boards are built together with the
+`tools/ci.sh pico_w` runs all tests that need no board and builds every variant. For the whole check it needs:
+
+| | for |
+|---|---|
+| `PICO_SDK_PATH`, `arm-none-eabi-gcc`, CMake, Ninja, a C compiler with sanitizers | all of it |
+| `BEARSSL_PATH` and `MICRO_ECC_PATH` | TLS: its tests and builds (`tls`) |
+| Python package `cryptography` | HomeKit, TLS, CCMP, WPA and the virtual boards |
+| Python package `pyserial` | `tests/net.py` with a virtual board, on a Mac |
+| Python package `aioesphomeapi` | 30 cases of `tests/esphome_native.py` |
+| Python packages `unicorn` and `bumble` | `tests/emulate.py` (`unicorn` alone), `tests/bt_pairing.py`, `tests/homekit_ble.py` |
+| Mosquitto in `PATH` | the cases of `tests/mqtt_native.py` against it (`mosquitto`) |
+
+    python3 -m venv venv && venv/bin/pip install cryptography pyserial aioesphomeapi unicorn bumble
+    PATH=$PWD/venv/bin:$PATH tools/ci.sh pico_w
+
+If one of them is missing, it stops with an error before the first test, and so it does when a test skips cases by itself. Who wants to do
+without some says so: `tools/ci.sh pico_w --without aioesphomeapi unicorn bumble mosquitto tls`, with the names that are in code style above.
+The last lines list the tests that were left out, so that a test that did not run cannot look like one that passed. The virtual board needs
+a Mac; elsewhere it is left out and listed too. The programs for the boards are built together with the
 examples, with `-DCYW_GUARD=1`: that adds `tests/guard.c`, which restarts a board after a crash or a hang, and the programs of `tests/`
 to the build of `examples/`. Each Python file says at its top how to start it.
 
@@ -19,10 +37,10 @@ to the build of `examples/`. Each Python file says at its top how to start it.
 | `tests/homekit_native.py` | HomeKit of `addons/homekit` on a PC, with a controller of its own, and with random input. Needs the Python package `cryptography` |
 | `tests/homekit_ble_native.py` | the same over Bluetooth LE |
 | `tests/homekit_ble.py` | HomeKit over Bluetooth LE: the chip program in the emulator, against Bumble. Needs `unicorn`, `bumble` and `cryptography` |
-| `tests/emulate.py` | optional chip tests with Unicorn 2 after building examples with `-DCYW_GUARD=1` |
+| `tests/emulate.py` | clock and radio of built chip programs in an emulator, after building examples with `-DCYW_GUARD=1`. Needs `unicorn` |
 | `tests/tls_native.py` | on the PC: the TLS records, cut everywhere, forged and in the wrong order. Needs `BEARSSL_PATH` and the Python package cryptography |
 | `tests/tls_client_native.py` | on the PC: how the chip checks a server, in handshakes with OpenSSL: good, bad and damaged certificates, the program that decides, attacks on it, old sessions. Needs `openssl`, `BEARSSL_PATH` and `MICRO_ECC_PATH` |
-| `tests/bt_pairing.py` | chip program of `addons/bluetooth` in an emulator, pairing with Bumble |
+| `tests/bt_pairing.py` | chip program of `addons/bluetooth` in an emulator, pairing with Bumble. Needs `unicorn` and `bumble` |
 | `tests/join_native.py` | joining a network with our own Wi-Fi client on a PC: frames that are short, in pieces, repeated, not encrypted or out of order, and random ones. Needs a C compiler with sanitizers |
 | `tests/ccmp_native.py`, `tests/wpa_native.py` | encryption and keys of our own Wi-Fi client on a PC. Need the Python package `cryptography` |
 | `tests/virtual_native.py` | the access point and the network for [virtual boards](#virtual-boards), with our own Wi-Fi client and TCP/IP as the station. Needs `PICO_SDK_PATH` and the Python package `cryptography` |

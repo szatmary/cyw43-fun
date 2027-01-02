@@ -1,45 +1,116 @@
 #!/bin/bash
-# Builds everything from nothing: tools/ci.sh pico_w|pico2_w. Needs PICO_SDK_PATH. TLS in the chip is built too with
-# BEARSSL_PATH and MICRO_ECC_PATH. The tests of HomeKit, TLS and CCMP need the Python package cryptography, and on a Mac
-# that of the virtual board pyserial too.
+# Builds everything from nothing and runs all tests that need no board: tools/ci.sh pico_w|pico2_w [--without NAME ...]
+# Needs PICO_SDK_PATH, BEARSSL_PATH and MICRO_ECC_PATH, Mosquitto in PATH, and the Python packages cryptography, pyserial,
+# aioesphomeapi, unicorn and bumble: docs/tests.md says what for. If one is missing it stops with an error, before any test.
+# --without names what the caller wants to do without: aioesphomeapi, unicorn, bumble, mosquitto, tls. The last lines
+# list every test that was left out, so that a test that did not run cannot look like one that passed.
 set -euo pipefail
-root=$(cd "$(dirname "$0")/.." && pwd) board=$1 out=$(mktemp -d)
+root=$(cd "$(dirname "$0")/.." && pwd) board=${1:?pico_w or pico2_w} out=$(mktemp -d)
+shift
+without=" "
+if [ $# -gt 0 ]; then
+  [ "$1" = --without ] && [ $# -gt 1 ] || { echo "tools/ci.sh: after the board only --without NAME ..." >&2; exit 2; }
+  shift
+  without=" $* "
+fi
+: > "$out/left_out"
+: > "$out/may_skip"  # how tests made with unittest say that they skip a case for something the caller does without
+
+left_out() {  # what, why
+  echo "$1: $2" >> "$out/left_out"
+}
+
+wanted() {  # false: the caller does without it
+  case "$without" in *" $1 "*) return 1 ;; esac
+}
+
+# name, the tests that need it, the reason with which unittest skips a case for it, a command that tells whether it is there
+need() {
+  local name=$1 tests=$2 skip=$3
+  shift 3
+  known="${known:-} $name"
+  if ! wanted "$name"; then
+    left_out "$tests" "--without $name"
+    [ -z "$skip" ] || echo "$skip" >> "$out/may_skip"
+  elif ! "$@" > /dev/null 2>&1; then
+    echo "tools/ci.sh: $name is missing, and $tests need it. Get it, or do without these tests: --without $name" >&2
+    exit 1
+  fi
+}
+
+package() {
+  python3 -c "import $1"
+}
+
+tls_paths() {
+  [ -f "${BEARSSL_PATH:-}/inc/bearssl.h" ] && [ -f "${MICRO_ECC_PATH:-}/uECC.h" ]
+}
+
+need aioesphomeapi "30 cases of tests/esphome_native.py" "needs aioesphomeapi" package aioesphomeapi
+need unicorn "tests/emulate.py, tests/bt_pairing.py and tests/homekit_ble.py" "" package unicorn
+need bumble "tests/bt_pairing.py and tests/homekit_ble.py" "" package bumble
+need mosquitto "the cases of tests/mqtt_native.py against Mosquitto" "mosquitto is not in PATH" command -v mosquitto
+need tls "tests/tls_native.py, tests/tls_client_native.py and all builds with TLS, which want BEARSSL_PATH and MICRO_ECC_PATH," "" tls_paths
+for name in $without; do
+  case " $known " in *" $name "*) ;; *) echo "tools/ci.sh: --without $name is not known. Known:$known" >&2; exit 2 ;; esac
+done
+
+unit() {  # a test made with unittest. It may skip cases only for what the caller does without
+  python3 "$root/tests/$1" --verbose 2>&1 | tee "$out/test.log"
+  sed -n "s/.* \.\.\. skipped .\(.*\).$/\1/p" "$out/test.log" | sort -u > "$out/skipped"
+  if grep -v -x -F -f "$out/may_skip" "$out/skipped" > "$out/not_allowed"; then
+    echo "tools/ci.sh: tests/$1 skipped cases: $(tr '\n' ';' < "$out/not_allowed")" >&2
+    exit 1
+  fi
+}
+
+emulated() {  # a test that runs a built chip program in an emulator against Bumble, its build folder
+  if wanted unicorn && wanted bumble; then
+    python3 "$root/tests/$1" "$2"
+  fi
+}
+
 python3 "$root/tools/gen_regs.py" --check
 python3 "$root/tests/psm.py"
-python3 "$root/tests/offline.py"
+unit offline.py
 python3 "$root/tests/random_native.py"
-python3 "$root/tests/http_native.py"
-python3 "$root/tests/mqtt_native.py"
-python3 "$root/tests/ap_native.py"
-python3 "$root/tests/mdns_native.py"
-python3 "$root/tests/tcpip_native.py"
-python3 "$root/tests/esphome_native.py"
-python3 "$root/tests/homekit_native.py"
-python3 "$root/tests/homekit_ble_native.py"
+unit http_native.py
+unit mqtt_native.py
+unit ap_native.py
+unit mdns_native.py
+unit tcpip_native.py
+unit esphome_native.py
+unit homekit_native.py
+unit homekit_ble_native.py
 python3 "$root/tests/ccmp_native.py"
 python3 "$root/tests/wpa_native.py"
-python3 "$root/tests/virtual_native.py"
+unit virtual_native.py
 if [ "$(uname)" = Darwin ]; then
   board_of_pc=$(python3 "$root/tests/virtual/build.py" --out "$out/virtual")
   python3 "$root/tests/virtual/air.py" --board "$board_of_pc" -- "$root/tests/net.py" PORT tcp_client tcp_server bulk many udp_ring poll dns
+else
+  left_out "tests/net.py with a virtual board" "tests/virtual/build.py needs a Mac"
 fi
 python3 "$root/tests/join_native.py"
 cmake -S "$root/examples" -B "$out/examples" -G Ninja -DPICO_BOARD=$board -DCYW_GUARD=1
 cmake --build "$out/examples" --target all bt_echo
-if [ -n "${BEARSSL_PATH:-}" ]; then
-  python3 "$root/tests/tls_native.py"
-  python3 "$root/tests/tls_client_native.py"
+if wanted unicorn; then
+  python3 "$root/tests/emulate.py" "$out/examples"
+fi
+if wanted tls; then
+  unit tls_native.py
+  unit tls_client_native.py
   cmake -S "$root/examples" -B "$out/tls" -G Ninja -DPICO_BOARD=$board -DCYW_GUARD=1 -DCYW_NET_TLS=ON -DCYW_NET_HTTP=ON -DCYW_NET_MQTT=ON \
     -DBEARSSL_PATH="$BEARSSL_PATH" -DMICRO_ECC_PATH="$MICRO_ECC_PATH"
   cmake --build "$out/tls" --target tls tls_test web_server
   for o in OFF ON; do
     cmake -S "$root/examples" -B "$out/tight_$o" -G Ninja -DPICO_BOARD=$board -DCYW_GUARD=1 -DCYW_NET_TIGHT=ON -DCYW_NET_BARE=$o -DCYW_NET_TLS=ON \
       -DCYW_NET_HTTP=ON -DBEARSSL_PATH="$BEARSSL_PATH" -DMICRO_ECC_PATH="$MICRO_ECC_PATH"
-    cmake --build "$out/tight_$o" --target tls_test
+    cmake --build "$out/tight_$o" --target tls_test tls web_server
   done
 fi
 cmake -S "$root/examples" -B "$out/bare" -G Ninja -DPICO_BOARD=$board -DCYW_GUARD=1 -DCYW_NET_BARE=ON -DCYW_NET_HTTP=ON -DCYW_NET_MQTT=ON
-cmake --build "$out/bare" --target net_test
+cmake --build "$out/bare" --target net_test web_server
 n=0
 for o in "-DCYW_NET_AP=ON -DCYW_NET_REKEY=ON -DCYW_NET_HTTP=ON -DCYW_NET_MDNS=ON -DCYW_FIRMWARE_COMPRESSED=ON" "-DCYW_NET_ESPHOME=ON" "-DCYW_NET_HOMEKIT=ON" \
   "-DCYW_BT_HOMEKIT=ON -DCYW_BT_BONDING=OFF" "-DCYW_BT_HOMEKIT=ON -DCYW_BT_BONDING=OFF -DCYW_NET_BLUETOOTH=ON" \
@@ -47,13 +118,21 @@ for o in "-DCYW_NET_AP=ON -DCYW_NET_REKEY=ON -DCYW_NET_HTTP=ON -DCYW_NET_MDNS=ON
   cmake -S "$root/examples" -B "$out/option$((++n))" -G Ninja -DPICO_BOARD=$board -DCYW_GUARD=1 $o
   cmake --build "$out/option$n"
 done
+emulated homekit_ble.py "$out/option4"  # CYW_BT_HOMEKIT without Wi-Fi
 for o in "" -DALONE=ON "-DALONE=ON -DCYW_BT_CLASSIC=ON"; do
   cmake -S "$root/tests/wifi_bt" -B "$out/wifi_bt" -G Ninja -DPICO_BOARD=$board -DALONE=OFF -DCYW_BT_CLASSIC=OFF $o
   cmake --build "$out/wifi_bt"
 done
+emulated bt_pairing.py "$out/wifi_bt"
 cmake -S "$root/tests/wifi_bt/peer" -B "$out/bt_peer" -G Ninja -DPICO_BOARD=$board
 cmake --build "$out/bt_peer"
 python3 "$root/tools/new_project.py" "$out/blink" --board $board
 cmake -S "$out/blink" -B "$out/blink/build" -G Ninja
 cmake --build "$out/blink/build"
 find "$out" -name '*.uf2' | sort
+if [ -s "$out/left_out" ]; then
+  echo "Left out:"
+  sed "s/^/  /" "$out/left_out"
+else
+  echo "Nothing was left out."
+fi
