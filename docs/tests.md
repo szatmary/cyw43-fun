@@ -101,8 +101,10 @@ start of the program's variables. What both sides share has types of fixed size.
 
 It shows mistakes in the logic, in the protocols, and in what chip and Pico do at the same time. It does not show:
 
-- **The radio:** sending and receiving, `firmware/radio` but for its interface, the registers and the queue of the MAC, acknowledgements within 10 us.
-- **Time and speed:** the chip is as fast as the PC, and all it does between two looks at the clock takes no time. Nor power, nor sleep.
+- **The radio:** sending and receiving, `firmware/radio` but for its interface, acknowledgements within 10 us. The queue of `wmac.c` with its keys is a copy
+  here. So a frame encrypted with a wiped key ends the board (`leaves` of `tests/net.py` tries), but a mistake in the real queue is not seen.
+- **Time and speed:** the chip is as fast as the PC, and all it does between two looks at the clock takes no time. Only a frame
+  takes about as long as on air. Nor power, nor sleep.
 - **ARM with 32 bits:** the compiler for the chip, accesses that are not aligned, the order in which a write on the bus becomes visible, memory
   that is too small, and the depth of the stack. The stack and heap numbers of `memory` are made up.
 - **Starting the chip:** the program is not loaded over the bus. The PIO program and DMA are not there, and a transfer is over when it has begun.
