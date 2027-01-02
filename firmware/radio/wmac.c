@@ -609,13 +609,15 @@ static void once_more(void) {
 }
 
 static void go(waiting_t *w) {
-    uint32_t at = place(w), us = 0;
+    uint32_t at, us = 0;
     uint8_t *p = (uint8_t *)w->start;
     rate_t r = !w->fast || w->tries > 6 ? rate_1 : w->tries > 4 ? rate_6 : rate_24;
 #if CYW_NET_AP
     if (w == &beacon.w)
         at = BEACON_AT, beacon_time();
+    else
 #endif
+        at = place(w);
     plcp(p, w->bytes, r);
     if (w->tries > 1)
         p[7] |= AGAIN;
