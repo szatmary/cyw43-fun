@@ -31,6 +31,7 @@ to the build of `examples/`. Each Python file says at its top how to start it.
 | `tests/offline.py` | generator, Python API and host tests with a simulated bus, and the division of `firmware/base/div64.c`, using GCC and arm-none-eabi-gcc |
 | `tests/random_native.py` | the random numbers of `pico/random`, with oscillators that work and that do not. Needs a C compiler with sanitizers |
 | `tests/http_native.py` | HTTP of `pico/http` on a PC, with its sockets and with random input, also replies packed with gzip. Needs a C compiler with sanitizers |
+| `tests/packed.py BUILD_FOLDER...` | every image that a build packed with `CYW_FIRMWARE_COMPRESSED`, unpacked on a PC by the code of the chip and of the Pico, whole, damaged and cut off. Needs a C compiler with sanitizers |
 | `tests/deflate_native.py` | the unpacker of `pico/inflate` on a PC, compared with zlib: all levels and strategies, every size of pieces, streams cut off, damaged and malformed, windows that are too small. `--fuzz MINUTES` runs libFuzzer, with the clang in `$CLANG` or of Homebrew. Needs a C compiler with sanitizers |
 | `tests/mqtt_native.py` | MQTT client of `pico/mqtt` against a broker on the PC, and with random input. Also against Mosquitto if it is in `PATH` |
 | `tests/ap_native.py` | DHCP and DNS server of the access point of `addons/ap` with clients of its own, and with random input. Needs a C compiler with sanitizers |
@@ -166,6 +167,11 @@ to `air.py --board`. Needs clang on a Mac. The broker of `tests/mqtt.py` is a re
   same run, as the PC is never equally fast.
 - **Mistakes end the board** with a list of functions: undefined behaviour in C, a transaction that the real bus would not take, an address outside
   the chip's memory. A hang ends in a restart by the watchdog, as on a board.
+- **Memory that nobody has:** a block of the pool that is given back, and a part of one that is not in use, are filled with `a8 54` here, so
+  whoever reads them afterwards gets nonsense. With `build.py --sanitize` (AddressSanitizer, also in BearSSL) the board ends at the first
+  access to such memory, and at one between two variables or behind a variable on the stack, by the chip, the Pico over the bus or the
+  DMA. `air.py --verbose` shows what it says. It does not see a write that lands inside another variable, nor one from a field of a
+  structure into the next field. The time of the board is the same with and without it.
 
 **64 bits:** the chip's code keeps pointers in variables of its own only, so they may be larger. Where the Pico reads an address from the chip's
 memory, or gives one, it has 32 bits and is the place in the chip's memory: `CYW_WIFI_ADDRESS()` makes it, and here it is the distance from the

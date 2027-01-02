@@ -19,6 +19,8 @@ import chip_build
 import pack
 import rom_dump
 import rom_gain
+import thumb_lzma
+import unpackers
 with patch.dict(sys.modules, serial=Mock()):
     from cyw import Chip, Program, CywError, ERR
 
@@ -115,18 +117,18 @@ class RomGain(unittest.TestCase):
             return struct.pack("<HH", 0xF000 | s << 10 | d >> 11 & 0x3FF,
                                0xD000 | (1 ^ d >> 22 & 1 ^ s) << 13 | (1 ^ d >> 21 & 1 ^ s) << 11 | d & 0x7FF)
 
-        self.assertEqual(pack.filter_code(bl(0, 0x800100), True), pack.filter_code(bl(0x800000, 0x800100), True, 0x800000))
+        self.assertEqual(pack.filter_code(bl(0, 0x800100), True), pack.filter_code(bl(0x800000, 0x800100), True, base=0x800000))
         code = bytes(6) + bl(0x800006, 0x100)
-        self.assertEqual(pack.filter_code(pack.filter_code(code, True, 0x800000), False, 0x800000), code)
+        self.assertEqual(pack.filter_code(pack.filter_code(code, True, base=0x800000), False, base=0x800000), code)
 
     def test_gain(self):
         firmware = like_code(20000)
         copied = bytes(2000) + firmware[4000:14000] + bytes(500)
         noise = random.Random(2).randbytes(12500)
         sizes = {n: rom_gain.measure(firmware, r) for n, r in (("copied", copied), ("noise", noise))}
-        now = len(pack.pack(firmware))
-        for r in sizes.values():
-            self.assertEqual(r["now"], now)
+        now = sizes["copied"]["now"]  # with the one setting of the encoder that rom_gain.py compares with
+        self.assertEqual(sizes["noise"]["now"], now)
+        self.assertLess(abs(now - len(pack.pack(firmware))), now * 0.02)
         if "rom" not in sizes["copied"]:
             self.skipTest("no liblzma")
         self.assertLess(sizes["copied"]["rom"], now * 0.7)
@@ -477,10 +479,21 @@ def like_code(size):
     return bytes(out[:size])
 
 
+def long_branches(count):
+    """Code whose long conditional branches go to few places, with noise between them: packs better if they are absolute"""
+    r, out = random.Random(2), bytearray()
+    for _ in range(count):
+        out += struct.pack("<2H", 0x4600 | r.randrange(256), 0x2000 | r.randrange(0x800))
+        d = (r.choice((0x1000, 0x1800, 0x2040)) - (len(out) + 4)) >> 1 & 0xFFFFF  # bne.w to there
+        out += struct.pack("<2H", 0xF040 | (d >> 19) << 10 | d >> 11 & 0x3F, 0x8000 | (d >> 17 & 1) << 13 | (d >> 18 & 1) << 11 | d & 0x7FF)
+    return bytes(out)
+
+
 class Unpack(unittest.TestCase):
     def images(self):
         """With rounds of damage. The whole Wi-Fi firmwares too if there is a pico-sdk"""
         yield like_code(30001), 1000
+        yield long_branches(1500), 100
         if "PICO_SDK_PATH" in os.environ:
             for f in Path(os.environ["PICO_SDK_PATH"]).glob("lib/cyw43-driver/firmware/w*43439A0_7_95_49_00_combined.h"):
                 text = f.read_text()
@@ -490,41 +503,73 @@ class Unpack(unittest.TestCase):
 
     def test_unpack(self):
         with tempfile.TemporaryDirectory() as t:
-            exe, file = Path(t) / "unpack", Path(t) / "image"
-            subprocess.run([
-                "gcc", "-std=c11", "-O2", "-Wall", "-Werror", "-fsanitize=address,undefined",
-                "-fno-sanitize-recover=all", "tests/unpack.c", "-o", exe,
-            ], cwd=ROOT, check=True)
+            exe, file = unpackers.build(t), Path(t) / "image"
             for data, rounds in self.images():
                 packed = pack.pack(data)
                 self.assertEqual(packed, pack.pack(data))
-                file.write_bytes(struct.pack("<3I", len(packed), len(data), zlib.crc32(data)) + packed + data)
-                subprocess.run([exe, file, str(rounds)], check=True)
+                pack.keep(file, packed, data)
+                unpackers.chip(exe, file, rounds)
 
     def test_unpack_on_pico(self):
         with tempfile.TemporaryDirectory() as t:
-            exe, file = Path(t) / "unpack_host", Path(t) / "image"
-            subprocess.run([
-                "gcc", "-std=c11", "-O2", "-Wall", "-Werror", "-DCYW_FIRMWARE_COMPRESSED=1", "-Itests/mock", "-Iinclude",
-                "-Ipico/bus", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "tests/unpack_host.c", "-o", exe,
-            ], cwd=ROOT, check=True)
+            exe, file = unpackers.build(t), Path(t) / "image"
             small = [(like_code(n), 20) for n in (4, 8, 252, 256, 260, 512, 516, 4096, 4100, 8192)]
             # instructions of 32 bits over every border of the parts, and a literal over one
             small.append((struct.pack("<H", 0xBF00) + struct.pack("<2H", 0xF000, 0xF87E) * 200 + bytes(2), 20))
             small.append((struct.pack("<H", 0xBF00) * 125 + struct.pack("<H", 0x4801) + struct.pack("<2H", 0xF000, 0xF87E) * 9, 20))
             for data, rounds in [*small, *self.images()]:
                 data += bytes(-len(data) % 4)
-                packed, plain = pack.pack(data, pack.WINDOW), data + b"\x01\0\x07\0"
-                file.write_bytes(struct.pack("<3I", len(packed), len(plain), zlib.crc32(plain)) + packed + plain)
-                subprocess.run([exe, file, str(rounds)], check=True, stdout=None if rounds > 20 else subprocess.DEVNULL)
+                pack.keep(file, pack.pack(data, pack.WINDOW), data + b"\x01\0\x07\0")
+                unpackers.pico(exe, file, rounds, 4)
+
+    def test_smallest(self):
+        """pack() takes the smallest of all settings, and searches once for each image"""
+        data = like_code(3000)
+        with tempfile.TemporaryDirectory() as t, patch.object(pack, "CACHE", Path(t) / "cache"):
+            for window in (pack.FAR, pack.WINDOW):
+                packed = pack.pack(data, window)
+                tries = []
+                for flags in (0, pack.CONDITIONAL):
+                    code = pack.filter_code(data, True, flags)
+                    stream = min((pack.encode(code, window, s) for s in pack.SETTINGS), key=len)
+                    tries.append(bytes([flags]) + thumb_lzma.recode(stream, len(code))[1:])
+                self.assertEqual(packed, min(tries, key=len))
+                with patch.object(pack, "search", side_effect=AssertionError("searched again")):
+                    self.assertEqual(pack.pack(data, window), packed)
+            self.assertEqual(len(list(pack.CACHE.iterdir())), 4)  # for each window and filter
+            next(pack.CACHE.iterdir()).write_text("MF_BT2 1000 4\n")  # no setting that is searched
+            with self.assertRaises(SystemExit):
+                pack.pack(data, pack.FAR), pack.pack(data, pack.WINDOW)
+
+    def test_any_long_branch(self):
+        """Branches with every bit of their distances, restored by the unpackers as tools/pack.py filtered them"""
+        r = random.Random(3)
+        data = b"".join(
+            struct.pack("<2H", 0xF000 | r.randrange(0x800), r.choice((0x8000, 0x9000, 0xD000)) | r.randrange(0x3000) & 0x2FFF)
+            for _ in range(2000)
+        ) + b"\x01\0\x07\0"
+        with tempfile.TemporaryDirectory() as t:
+            exe, file = unpackers.build(t), Path(t) / "image"
+            for flags in (0, pack.CONDITIONAL):
+                code = pack.filter_code(data, True, flags)
+                self.assertNotEqual(code, data)
+                self.assertEqual(pack.filter_code(code, False, flags), data)
+                stream = pack.encode(code, pack.WINDOW, pack.SETTINGS[0])
+                pack.keep(file, bytes([flags]) + thumb_lzma.recode(stream, len(code))[1:], data)
+                unpackers.chip(exe, file, 20)
+                unpackers.pico(exe, file, 20, 4)
+
+    def test_filter_chosen(self):
+        """The first packed byte says which filter was the better one"""
+        self.assertEqual(pack.pack(long_branches(1500))[0], pack.CONDITIONAL)
+        self.assertEqual(pack.pack(struct.pack("<2H", 0x4601, 0x2003) * 3000)[0], 0)
 
     def test_who_unpacks(self):
-        image, moved = like_code(40000), [1, 7]
-        packed, crc, who = chip_build.pack_image(image, moved, 100000)
-        self.assertEqual(who, "chip")
-        packed, pico_crc, who = chip_build.pack_image(image, moved, 45000)
-        self.assertEqual((who, pico_crc, len(packed) % 4), ("pico", zlib.crc32(image + bytes([1, 6])), 0))
-        self.assertEqual(crc, zlib.crc32(image + struct.pack("<2H", *moved)))
+        image, moved = like_code(40000), bytes([1, 6])
+        packed, plain, who = chip_build.pack_image(image, moved, 100000)
+        self.assertEqual((who, plain), ("chip", image + moved))
+        packed, plain, who = chip_build.pack_image(image, moved, 45000)
+        self.assertEqual((who, plain, len(packed) % 4), ("pico", image + moved, 0))
         self.assertIsNone(chip_build.pack_image(like_code(4000), moved, 4500))  # not worth it
 
     def test_literals(self):
@@ -534,6 +579,15 @@ class Unpack(unittest.TestCase):
         self.assertEqual(a[:4], (0x4801, 0x4900, 0x4AFE, 0xBF00))  # the third: two before the next unused one
         self.assertEqual(a[4:], struct.unpack("<8H", code)[4:])  # both words are literals
         self.assertEqual(pack.filter_code(pack.filter_code(code, True), False), code)
+
+    def test_long_branches(self):
+        # b.w to 0x100 at 0 and at 4, bne.w to 0x100 at 8 and at 12: the targets get the same, the last two only if asked for
+        code = bytes.fromhex("00f07eb8 00f07cb8 40f07a80 40f07880")
+        for conditional in (False, True):
+            a = struct.unpack("<8H", pack.filter_code(code, True, conditional))
+            self.assertEqual(a[:4], (0xF000, 0x9080, 0xF000, 0x9080))
+            self.assertEqual(a[4:], (0xF040, 0x8080, 0xF040, 0x8080) if conditional else struct.unpack("<8H", code)[4:])
+            self.assertEqual(pack.filter_code(bytes(struct.pack("<8H", *a)), False, conditional), code)
 
     def test_calls(self):
         # bl to 0x100 at 0 and at 4: after the filter both have the same target, its address / 2
