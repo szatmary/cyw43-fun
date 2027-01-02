@@ -135,7 +135,8 @@ block can be cut into three parts with 512 bytes for data.
 | **all**, 50 KB (`CYW_NET_BLOCKS`) | **32** |
 
 The shares are what makes one pool safe: acknowledgements always find a block, and no connection can stop another one, however slow
-its program reads. Of the rest, one socket may take three times what stays free. A promised TCP window is never taken back.
+its program reads. Of the rest, one socket may take three times what stays free. A promised TCP window is never taken back,
+except from a client that has sent nothing and goes back into the line.
 
 **Whoever was told a closed window is told when it opens.** A client that may have to wait for a socket gets a window of 0 with the first answer.
 `tip_half_t.closed` remembers that, and when the client gets a socket, `tip_socket_t.opens` counts how often it still hears of its open window,
@@ -144,6 +145,13 @@ did not read, reading opens the window again, and its share makes that possible 
 other side asks, as TCP wants it.
 
 One computer can have all 32 places of the waiting line, but not keep them from others: see [tcpip.md](tcpip.md#more-clients-than-sockets).
+
+How long a client without a request keeps a socket, when the program has marked the connection with `spare`, as HTTP does:
+
+- while nobody waits, the chip sets no limit. HTTP closes it after 5 s, and 10 s after the first byte of a request without an end;
+- when others wait, **1.5 s**. Then it goes back into the line without a reset, as its request may only be lost (`tip_half_t.quiet`);
+- there it gets no socket, also not a free one, until its request comes. Without one it gets a reset after **60 s**, or earlier when all 32 places
+  are taken. `tests/tcpip/close.c` tests both, in `silent_clients` and `silent_for_ever`.
 
 A ping is answered in the frame it came in, and takes neither a socket nor the Pico. If the radio's queue is full the answer waits there
 for up to 200 ms.
@@ -254,11 +262,11 @@ firmware.
 | | WPA3, open networks, roaming | missing |
 | pool | received packets and data to send | board: all blocks came back. Never without a free one |
 | | TLS records of 16 KB | PC: random tests. Board: one connection, and two at once with 300 KB each way. Three or more at once: PC only |
-| TCP/IP | TCP, UDP, DHCP, DNS, ping | board: all with the pool, DNS before it. 1 MB at 240 to 590 KB/s from the board and 57 to 904 to it, in 36 transfers with three boards; most of those to it above 400. Open: why 5 of the 18 to it took below 300. Before the receiver took all frames it was 195 to 410 each way, and 190 to 290 with lwIP in one run. PC ([virtual board](tests.md#virtual-boards)): a DHCP lease of 60 s is renewed at half of its time, 100 s of transfers. Before, each lease below 120 s ran out and was asked for again from the start |
+| TCP/IP | TCP, UDP, DHCP, DNS, ping | board: all with the pool, DNS before it. 1 MB at 240 to 590 KB/s from the board and 57 to 904 to it, in 36 transfers with three boards; most of those to it above 400. Open: the slow ones to it, 5 of the 18 took below 300, see [Next](#next-from-the-bottom-up). Before the receiver took all frames it was 195 to 410 each way, and 190 to 290 with lwIP in one run. PC ([virtual board](tests.md#virtual-boards)): a DHCP lease of 60 s is renewed at half of its time, 100 s of transfers. Before, each lease below 120 s ran out and was asked for again from the start |
 | sockets | as with the vendor firmware | board: 7 cases of `tests/net.py` with the pool, more before it. PC: all of `tests/net.py` with a [virtual board](tests.md#virtual-boards), which has the real `wmac.c` on a model of the MAC |
 | TLS | client 1.2, up to three connections | board: all of `tests/tls.py`, and the program that decides about a server (`verify`). 1 MB at 250 to 530 KB/s each way with ChaCha20, 109 in one run, and 155 to 290 with AES-GCM, a handshake in 0.33 s, 0.07 s with an old session. A long record is decrypted one packet at a time, and after 5 ms others get a turn. For 1 MB the CPU works 1.7 to 2.1 s with ChaCha20, which we ask for first, and 3.7 to 3.9 s with AES-GCM (4.4 to 4.6 before GHASH had a table) |
 | | client 1.3 | PC: the handshake alone, [tls13.md](tls13.md) |
-| HTTP | client, also over TLS, and server | board. Clients for whom there is no socket wait in line: 20 that keep their connections with 8 requests each, all answered in 20 of 20 runs, see [tcpip.md](tcpip.md#more-clients-than-sockets) |
+| HTTP | client, also over TLS, and server | board. Clients for whom there is no socket wait in line: 20 that keep their connections with 8 requests each, all answered in 18 of 18 runs, see [tcpip.md](tcpip.md#more-clients-than-sockets) |
 | | replies packed with gzip (`CYW_NET_HTTP_GZIP`) | PC: unpacker and client, compared with zlib. Not on a board yet |
 | MQTT | client, also over TLS; the pings come from the chip | board, with Mosquitto: all 13 cases of `tests/mqtt.py` with and without TLS, in one of them 3000 messages each way and none lost |
 | waiting | signal to the Pico | board: `on_ready`, 300 of 300 signals came |
@@ -274,7 +282,14 @@ firmware.
    CPU share in quiet falls from 10 or 11 to 7 or 8 %. While 1 MB goes through nothing changes (29 to 35 %), nor do speed and repeats
    (three rounds in turns). So it is not built in.
 2. Calibration with the temperature.
-3. Later: 802.11n, an interrupt for each frame and not each 10 us, then sleep of the chip between frames.
+3. Slow transfers to the board. Measured with 7523eab:
+   - the time is lost at the access point on channel 11. A datagram there and back takes 9 to 10 ms to the PC, which has another channel, and 22 to
+     24 ms between two boards (medians of 300);
+   - in between nothing comes for 60 to 200 ms, while our window is open, all blocks are free and our ACK is out. It is not power saving: in
+     338 of them no frame of ours said that we sleep, and no beacon that something waits for us;
+   - a window of 16 packets and not 6 does not help: median 130 KB/s and not 190, in 12 transfers each in turns. The vendor firmware had
+     255 in the same hour. 802.11n, with several packets each time the channel is free, would have to explain that; it is not proved.
+4. Later: 802.11n, an interrupt for each frame and not each 10 us, then sleep of the chip between frames.
 
 The reasons are in [stock-gaps.md](stock-gaps.md).
 

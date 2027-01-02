@@ -222,20 +222,25 @@ without an answer while 101 that came after it got theirs (measured). So now
 - the Pico reads in the status of the listener how many wait (`lost`), and a server can let others go earlier, as HTTP does.
 
 A connection that the program marked with `spare` goes for the next client 200 ms after its last data, or after 1.5 s if it has not sent
-anything yet. If the radio brings nothing for that long, a client that did ask loses its connection with a reset.
+anything yet. Who has sent nothing **goes back to a place in the line**, without a reset (`tip_line_up()`): its request may only be lost, and comes
+again later than that. There it is `quiet`: it does not count as waiting, and is the first to go if all 32 places are taken. When its request
+comes it gets a free socket at once. If there is none it stands in line like the others, and the packet with the request stays in its place
+and is acknowledged, if memory is left over. Otherwise the client would have to send it again, after a longer and longer pause.
 
 `http_crowd` of `tests/net.py`, 20 clients with 8 requests each and our own firmware:
 
-| | answered | longest wait |
-|---|---|---|
-| before, on a board | 155 of 160 | 60 s |
-| now, on a virtual board, 3 runs | all | 3.0 s |
-| on a board, 27 of 34 runs | all | 3.3 to 10.9 s |
-| the other 7 runs | 1 to 7 were reset | |
-| now, on a board, 20 runs | all | 3.3 to 4.1 s |
+| | runs | requests reset | longest wait |
+|---|---|---|---|
+| without any of this, on a board | 1 | 5 were never answered | 60 s |
+| with the closed window, on a board | 34 | 1 to 7 in 7 runs | 3.3 to 10.9 s |
+| it is also told when it opens, on boards | 58 | 1 to 6 in 3 runs | 3.2 to 11.6 s |
+| now, on a board, in turns with 18 of those | 18 | 0, and 0 in those 18 | 3.2 to 4.2 s |
+| before, virtual board, 8 % of the packets lost | 8 | 8 | 8.2 s |
+| now, the same | 20 | 0 | 20.6 s, all others up to 10.0 |
 
-The resets were our fault: nobody told a client that its window was open if it got its socket without waiting after all. Each of them had its request ready and
-a window of 0, and after 1.5 s it lost its socket as one that had sent nothing.
+There were two faults of ours. Nobody told a client that its window was open if it got its socket without waiting after all. And a client whose
+request got lost was taken for one that wants nothing: after 1.5 s it lost its connection with a reset. The second one also happens without a radio,
+on a virtual board with lost packets. Only there the difference is shown: in the hour of the last runs on a board the old code lost nothing either.
 
 ## Sleeping
 

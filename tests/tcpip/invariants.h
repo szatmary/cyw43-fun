@@ -41,6 +41,10 @@ static void invariants(void) {
             last = p->seq;
         }
     }
+    for (const tip_half_t *p = tip.half; p < tip.half + TIP_HALF_OPEN; p++) {
+        MUST(!p->request || (p->ends.to_port && p->complete && !p->quiet));
+        held += p->request != NULL;
+    }
     for (const tip_block_t *b = tip.free_list; b; b = b->next)
         blocks++;
     MUST(held == tip.held && held <= TIP_TO_RECEIVE + TIP_RECORD && blocks == tip.free);
