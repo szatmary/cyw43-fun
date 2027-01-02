@@ -31,6 +31,7 @@ to the build of `examples/`. Each Python file says at its top how to start it.
 | `tests/offline.py` | generator, Python API and host tests with a simulated bus, the division of `firmware/base/div64.c`, and the store of `pico/store` on memory that behaves like flash, with a power cut at every byte of a write. Uses GCC, arm-none-eabi-gcc and a C compiler with sanitizers |
 | `tests/random_native.py` | the random numbers of `pico/random`, with oscillators that work and that do not. Needs a C compiler with sanitizers |
 | `tests/http_native.py` | HTTP of `pico/http` on a PC, with its sockets and with random input, also replies packed with gzip. Needs a C compiler with sanitizers |
+| `tests/packed.py BUILD_FOLDER...` | every image that a build packed with `CYW_FIRMWARE_COMPRESSED`, unpacked on a PC by the code of the chip and of the Pico, whole, damaged and cut off. Needs a C compiler with sanitizers |
 | `tests/deflate_native.py` | the unpacker of `pico/inflate` on a PC, compared with zlib: all levels and strategies, every size of pieces, streams cut off, damaged and malformed, windows that are too small. `--fuzz MINUTES` runs libFuzzer, with the clang in `$CLANG` or of Homebrew. Needs a C compiler with sanitizers |
 | `tests/mqtt_native.py` | MQTT client of `pico/mqtt` against a broker on the PC, and with random input. Also against Mosquitto if it is in `PATH` |
 | `tests/ap_native.py` | DHCP and DNS server of the access point of `addons/ap` with clients of its own, and how a network with WPA3 is recognised, also with random input. Needs a C compiler with sanitizers |
@@ -63,13 +64,14 @@ to the build of `examples/`. Each Python file says at its top how to start it.
 | `tests/board.py` | board test through the monitor, about a minute |
 | `tests/air.py` | radio test with two boards running the monitor |
 | `tests/psm.py` | tests of the assembler and, with a board running the monitor, the PSM |
+| `tests/rates.py` | frames at each rate from 1 to 54 Mb/s, good, with a wrong key and with a wrong checksum, from one board with the monitor to the receiver of our own firmware (`wmac.c`) on a second one |
 | `tests/ht.py` | 802.11n frames between two boards running the monitor, on the channel of our own access point |
 | `tests/rx.c` | receiving long Wi-Fi frames by DMA |
 | `tests/firmware.py` | starts of the Wi-Fi firmware and of two large programs, which the chip or the Pico unpacks: packed, damaged and with too little heap; with `tests/firmware` on the board |
 | `tests/beside.py` | test of the `WIFI` mode, with `tests/beside` on the board |
 | `tests/tls.py` | TLS for the sockets, with `tests/tls` on the board; the PC makes certificates, good and bad ones, and is the server |
 | `tests/stream.py` | TCP next to Bluetooth LE in all its states, bytes both ways as fast as they go, with `tests/stream` on the board and for Bluetooth a second one with `tests/homekit/radio` |
-| `tests/net.py` | sockets, with `tests/net` on the board and the PC as the peer; `--native` checks the tests with the sockets of a Mac. `http_crowd` allows no lost request: it fails on a board when the radio brings nothing for 1.5 s, as in 1 of 5 runs |
+| `tests/net.py` | sockets, with `tests/net` on the board and the PC as the peer; `--native` checks the tests with the sockets of a Mac. `http_crowd` allows no lost request. `second_computer` needs another board with `tests/net`: `--second PORT` |
 | `tests/ap.py` | access point of `addons/ap` between two boards with `tests/net`, also with WPA3 |
 | `tests/rekey.py` | new WPA2 keys while connections are open, between two boards with `tests/net`, built with `-DCYW_NET_AP=ON -DCYW_NET_REKEY=ON` |
 | `tests/api`, `tests/host_log` | host–chip communication tests; `host_log` prints the result on USB |
@@ -100,6 +102,13 @@ away and comes back. `air.py --help` and `control.py` list everything. `--captur
 the packets of the network for `tcpdump -r` and Wireshark. On a Mac `tools/ci.sh` runs some cases
 of `tests/net.py` and `tests/virtual/full_queue.py` this way.
 
+Many runs can go on at the same moment. The port of a board is a `/dev/ttys...` of the system, and when it closes the next board of any run may
+get the same name. So a run ends when one of its boards ends, and the board and the command end with their `air.py`, even if that is killed. Our
+tests open a port only for themselves: a second one gets "Could not exclusively lock port". `tests/virtual/at_once.py` tests this.
+
+A run that fails shows at its end what its boards said, and a run fails if a board ends by itself, even if the command does not notice it.
+`tests/virtual/last_words.py` tests this. A run that passes shows nothing of it, `air.py --verbose` shows it at once.
+
 - **The access point** (`access_point.py`, `cipher.py`): WPA2, and with `--mixed` WPA/WPA2 with TKIP for the frames to everybody. Written from
   the standard, not from our code.
 - **The network** (`network.py`): 192.0.2.0/24 with a router (.1: DHCP, DNS, time), the PC (.2) and the boards (from .10). Nothing leaves the PC:
@@ -107,8 +116,8 @@ of `tests/net.py` and `tests/virtual/full_queue.py` this way.
 - **The sockets** (`sockets.py`, `gateway.c`): TCP of the board ends at lwIP, and goes on through a socket of 127.0.0.1. The PC's Python programs
   get sockets that know 192.0.2.0/24, so the board sees the right addresses and ports, and so do they. Other programs (`curl`) get a SOCKS proxy.
   Each test has a home folder of its own, with a made-up name and password, so the real ones cannot be used.
-- **Trouble** (`radio.py`): on the air (lost, not acknowledged, forged, `ahead`: forged with a number far ahead, out of order, no beacons), in the receiver of a board (cut off, a wrong bit, not brought by the
-  DMA), and behind the access point (lost, double, swapped, late). The same
+- **Trouble** (`radio.py`): on the air (lost, not acknowledged, forged, `ahead`: forged with a number far ahead, out of order, `slow`: at 6 Mb/s, no beacons), in the receiver of a board (cut off, a wrong bit, not brought by the
+  DMA, or shifted), and behind the access point (lost, double, swapped, late). The same
   `--seed` makes the same decisions. `tests/net.py --udp-trouble PERCENT` says how many datagrams are lost or doubled on purpose, for the
   cases `latency`, `udp_echo`, `udp_ring` and `udp_sizes`; the other cases with datagrams need each one.
 - **`tests/tls.py --loss PERCENT`** says the same for its case `data`, which then sends 1 MB / (1 + PERCENT): a command has 60 s, and with losses TCP
@@ -170,7 +179,7 @@ to `air.py --board`. Needs clang on a Mac. The broker of `tests/mqtt.py` is a re
 - **Memory that nobody has:** a block of the pool that is given back, and a part of one that is not in use, are filled with `a8 54` here, so
   whoever reads them afterwards gets nonsense. With `build.py --sanitize` (AddressSanitizer, also in BearSSL) the board ends at the first
   access to such memory, and at one between two variables or behind a variable on the stack, by the chip, the Pico over the bus or the
-  DMA. `air.py --verbose` shows what it says. It does not see a write that lands inside another variable, nor one from a field of a
+  DMA. Its report comes at the end of the run. It does not see a write that lands inside another variable, nor one from a field of a
   structure into the next field. The time of the board is the same with and without it.
 
 **64 bits:** the chip's code keeps pointers in variables of its own only, so they may be larger. Where the Pico reads an address from the chip's

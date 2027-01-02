@@ -208,9 +208,14 @@ without an answer while 101 that came after it got theirs (measured). So now
 - a request for a connection that will have to wait is answered with a **closed window**. The client keeps its data;
 - when its handshake is complete it stands in line (`tip_half_t.complete`, no socket, no packets), at most for 60 s;
 - a free socket goes to the **first in line**. The open window in the next ACK tells the client to begin. Nobody
-  acknowledges that, so it is told again after 200 ms, 400 ms and so on, 7 times at most, until the client sends its data;
-- **32 clients** have a place. The next one gets a reset at once, so its `connect()` fails and the program over there can decide. The same
-  happens to one that has not answered yet when a client with a SYN cookie needs its place. `refused` in the status of the chip counts all
+  acknowledges that, so it is told again after 200 ms, 400 ms and so on, 7 times at most, until the client sends its data. This also goes for a
+  client that was told a closed window and then did not have to wait, because a socket was free when its handshake was complete;
+- **32 clients** have a place. The next one gets a reset at once, so its `connect()` fails and the program over there can decide;
+- one computer can have all places, but not keep them from others. When all are taken, a client with another address gets a SYN cookie, and when it
+  has answered, a place: that of a client that has not answered yet, or else that of the youngest client of the computer with the most places, as
+  long as that one still has more than the newcomer then. A SYN alone pushes nobody out, as it can have any sender. There is no limit for an
+  address: behind a router can be many clients;
+- a client that loses its place gets a reset. `refused` in the status of the chip counts all
   resets of this kind, also those after 60 s;
 - `accept()` takes connections in the order they got their sockets, not by the number of the socket. Else a client in a high one could wait while
   others came and went in the low ones;
@@ -225,8 +230,12 @@ anything yet. If the radio brings nothing for that long, a client that did ask l
 |---|---|---|
 | before, on a board | 155 of 160 | 60 s |
 | now, on a virtual board, 3 runs | all | 3.0 s |
-| now, on a board, 4 of 5 runs | all | 3.3 s |
-| the other run | 159 of 160, one was reset | 7.0 s |
+| on a board, 27 of 34 runs | all | 3.3 to 10.9 s |
+| the other 7 runs | 1 to 7 were reset | |
+| now, on a board, 20 runs | all | 3.3 to 4.1 s |
+
+The resets were our fault: nobody told a client that its window was open if it got its socket without waiting after all. Each of them had its request ready and
+a window of 0, and after 1.5 s it lost its socket as one that had sent nothing.
 
 ## Sleeping
 
@@ -422,6 +431,49 @@ get them from a packet that was on its way.
 - When we receive with loss, the pauses are those of the other side's timer.
 
 These numbers compare the two; they do not tell what the radio and the bus allow. None of them is from a board.
+
+## Measured on a board: echo
+
+1 MB, the other side is a Mac on the same Wi-Fi, three runs of each in alternation on one board. In an echo it goes both ways at once. The channel was
+busy with other networks, so only numbers of the same table can be compared. Frames are those of TCP, out and in:
+
+| | own firmware and TCP, KB/s | frames | vendor firmware and lwIP, KB/s | frames |
+|---|---|---|---|---|
+| the PC sends | 216, 174, 191 | 370 + 740 | 73, 68, 70 | 770 + 790 |
+| the board sends | 277, 275, 263 | 730 + 350 | 147, 144, 125 | 775 + 370 |
+| echo | 102, 114, 51 | 960 + 1020 | 76, 92, 89 | 1580 + 1130 |
+| TLS, the PC sends | 139, 141, 119 | 280 + 740 | 131, 176, 172 | 1030 + 730 |
+| TLS, the board sends | 139, 136, 179 | 750 + 400 | 94, 83, 105 | 1300 + 750 |
+| TLS, echo | 87, 88, 87 | 930 + 970 | 80, 59, 73 | 2050 + 1760 |
+
+- **A plain echo waits for the round trip.** Nearly all the time our data is on its way and not acknowledged: 15 to 150 ms on this channel, with what the
+  Mac waits before its ACK. No more than 6 packets are on their way in each direction. More would need memory, and save no frame.
+- **With TLS the CPU is the limit**: these runs are with AES-GCM, and the chip worked on records for 8.9 of 12 s. Since then it has become less, see below.
+- The PC sent nothing again in most runs. In the one with 51 KB/s it did so 24 times, each after a pause of its timer: frames that our radio did not
+  get. Of ours none was lost.
+
+What 1 MB costs with our own firmware, measured later in the program of the chip: two or more runs each, in turn on one board, before and after the
+fixes of the receiver (damaged frames, frames that break off, long frames at 6 to 12 Mb/s). Air is the time of all tries with their acknowledgements,
+and for what comes in also RTS and CTS, calculated from the length and the rate of each frame. Nearly all data went at 24 Mb/s. The vendor firmware
+tells neither tries nor rates, so there is no such number for it.
+
+| | KB/s, before | now | TCP frames out + in, now | tries, now | air out + in, ms, before | now | CPU for records and TCP, ms, now |
+|---|---|---|---|---|---|---|---|
+| the PC sends | 235, 257 | 862, 737 | 370 + 730 | 460 | 50 + 680 | 40 + 430 | 60 |
+| the board sends | 258, 380 | 727, 807 | 730 + 340 | 860 | 580 + 200 | 510 + 40 | 110 |
+| echo | 219, 112 | 373, 334 | 930 + 1160 | 1170 | 590 + 870 | 570 + 480 | 160 |
+| ChaCha20, echo | 170 to 206 | 294, 264 | 960 + 1030 to 1250 | 1160 | 600 to 730 + 860 | 550 + 480 | 2500 |
+| AES-GCM, echo | 84 to 129 | 154, 154 | 890 + 1540 to 1680 | 1130 | 650 + 880 | 580 + 540 | 5700 |
+
+- **The access point asks less often.** An RTS came before up to two thirds of its frames, 270 to 820 for 1 MB and most at 1 Mb/s, 0.55 ms each with our
+  answer: a third to a half of the air for what came in, and four fifths when the board only sent. Now it is 10 to 100, 0.1 ms each. It likely asked because
+  it had lost so many frames to us.
+- The PC sent at most 4 packets again for 1 MB, before and now, but for one run with 7.
+- This was a good hour of the channel. Other runs of the same program took longer, see [own-firmware.md](own-firmware.md).
+- With AES-GCM the echo now brings more frames: the test writes 1000 bytes at a time, and a Mac that keeps up answers each record with a frame.
+- **Small records** made the echo with ChaCha20 slower than with AES-GCM, 61 to 139 KB/s, and it took 2400 frames from the PC in place of 970. A program that
+  sends 1000 bytes without waiting got 512 of room, the rest it still wanted fitted into the next 512, and so on: each was a record of its own, and the PC
+  answered each with one. Now a TLS connection with data on its way gets whole packets, others a part as before.
 
 ## Tests
 

@@ -190,10 +190,14 @@ net_wait_t net_wait_until(uint64_t end_us) {
     return (net_wait_t){now, now, end_us > now ? end_us - now : 1, ASK_US};
 }
 
+bool net_wait_late(const net_wait_t *w) {
+    return w->limit_us && time_us_64() - w->start >= w->limit_us;
+}
+
 // Before the next look at the chip. -1 = no use in waiting any longer, see errno
 int net_wait_more(net_wait_t *w, int late) {
     uint64_t now = time_us_64();
-    if (w->limit_us && now - w->start >= w->limit_us)
+    if (net_wait_late(w))
         return net_fail(late);
     if (now - w->checked >= CHECK_US) {
         w->checked = now;

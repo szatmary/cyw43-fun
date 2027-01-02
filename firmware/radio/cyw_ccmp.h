@@ -27,7 +27,9 @@
 #include "cyw_rx.h"
 
 // key: 16 bytes in their original order. ofdm: true for 6 to 54 Mb/s, false for 1 to 11 Mb/s
-void cyw_ccmp_go_on(const uint16_t key[8], bool ofdm, void *room, uint32_t bytes);
+// False: the signal broke off before the MAC could begin. Nothing has changed, and the frame is to be dropped.
+// Never tell the DMA and the AES of a frame that broke off before its byte 54: after that the DMA brought no frame any more
+bool cyw_ccmp_go_on(const uint16_t key[8], bool ofdm, void *room, uint32_t bytes);
 // bytes: of the frame with its checksum, as its PLCP header says. answer: value written to MAC_TX_CONTROL if the MIC is valid, 0 = no acknowledgement. Returns
 // false if the MIC is invalid (wrong key, damaged or modified frame), or not all of the frame came.
 bool cyw_ccmp_end(uint32_t bytes, uint32_t answer);

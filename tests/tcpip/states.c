@@ -403,10 +403,14 @@ static void half_open(void) {
     SAME(take_all(one, HIS + 1), 10);
 }
 
-static void line_step(uint16_t port, uint32_t flags, uint32_t ack, uint32_t bytes) {
+static void line_step_of(uint32_t from, uint16_t port, uint32_t flags, uint32_t ack, uint32_t bytes) {
     seg_t g = in(HIS + !(flags & S), ack, flags, bytes);
+    g.from = from;
     g.from_port = port;
     send_segment(g);
+}
+static void line_step(uint16_t port, uint32_t flags, uint32_t ack, uint32_t bytes) {
+    line_step_of(THEM, port, flags, ack, bytes);
 }
 
 // More clients than sockets: each gets one in the order they came, and nobody asks in vain
@@ -469,6 +473,62 @@ static void line(void) {
     SAME(tip_waiting(l), 0);
     line_step(5005, A, iss[5] + 1, 10);
     SAME(segment(-1).flags & R, R);
+}
+
+// Told to wait, but there is a socket as soon as its handshake is complete: then it has to hear that it can begin
+static void place_after_all(void) {
+    listen_();
+    accept_limit = 0;
+    line_step(5000, S, 0, 0);
+    SAME(segment(-1).window, 0);
+    uint32_t iss = segment(-1).seq;
+    accept_limit = TIP_SOCKETS;
+    forget_sent();
+    line_step(5000, A, iss + 1, 0);
+    rounds();
+    SAME(segments_to(5000), 1);
+    SAME(segment(-1).flags, A);
+    SAME(segment(-1).window > 0, true);
+    pass(250);  // that one can get lost
+    SAME(segments_to(5000), 2);
+}
+
+// One computer has the whole line. Others get places in it, until it has no more than one above them, but not for a SYN alone:
+// that can have any sender
+static void fair_line(void) {
+    enum { OTHER = THEM + (1u << 24) };
+    tip_socket_t *l = listen_();
+    accept_limit = 0;
+    for (uint32_t i = 0; i < TIP_HALF_OPEN; i++) {
+        line_step(5000 + i, S, 0, 0);
+        line_step(5000 + i, A, segment(-1).seq + 1, 0);
+        pass(1);
+    }
+    SAME(tip_waiting(l), TIP_HALF_OPEN);
+    for (uint32_t i = 0; i < TIP_HALF_OPEN / 2; i++) {
+        forget_sent();
+        line_step_of(OTHER, 6000 + i, S, 0, 0);
+        SAME(segments(), 1);
+        SAME(segment(0).flags, S | A);
+        SAME(segment(0).window, 0);
+        SAME(tip.refused, i);
+        uint32_t iss = segment(0).seq;
+        forget_sent();
+        line_step_of(OTHER, 6000 + i, A, iss + 1, 0);
+        SAME(segment(0).to_port, 5000 + TIP_HALF_OPEN - 1 - i);  // its youngest
+        SAME(segment(0).flags, R | A);
+        SAME(tip.refused, i + 1);
+        SAME(tip_waiting(l), TIP_HALF_OPEN);
+        pass(1);
+    }
+    forget_sent();
+    line_step_of(OTHER, 7000, S, 0, 0);  // now both have half of it
+    SAME(segment(0).flags, R | A);
+    line_step(7001, S, 0, 0);
+    SAME(segment(-1).flags, R | A);
+    accept_limit = 1;
+    rounds();
+    SAME(one->ends.to_port, 5000);  // and who came first is still the first
 }
 
 // A client without a place among the requests, but with a cookie: it is real, so another one has to go, and that one is told
@@ -1071,6 +1131,28 @@ static void share(void) {  // nobody reads in the other connections, and one sti
     }
 }
 
+// Its window is closed and others have taken all memory. When its program has read, its share makes room, and the other side hears that
+static void closed_by_others(void) {
+    open_();
+    for (uint32_t seq = HIS + 1; one->rcv_nxt != one->rcv_adv; seq += TIP_MSS) {
+        send_segment(in(seq, isn + 1, A, TIP_MSS));
+        rounds();
+    }
+    for (uint32_t i = 1, n; i < TIP_SOCKETS; i++) {
+        tip_reserve(&tip.sockets[i], 0, 90 + i, false, true);
+        while (tip_grant(&tip.sockets[i], TIP_WHOLE, &n)) {
+        }
+    }
+    pass(100);
+    SAME(segment(-1).window, 0);
+    forget_sent();
+    while (one->rx)
+        tip_read(one, one->rx->bytes);
+    rounds();
+    SAME(segments(), 1);
+    SAME(segment(-1).window >= TIP_SHARE_PACKETS * TIP_MSS, true);
+}
+
 // ---- Below TCP -----------------------------------------------------------------------------------
 
 static void lent_blocks(void) {  // somebody else writes into them, and may do so at any time
@@ -1602,9 +1684,9 @@ static const struct {
     void (*run)(void);
 } tests[] = {{"handshakes", handshakes}, {"requests", requests}, {"both_at_once", both_at_once}, {"ends", ends},
              {"all_segments", all_segments}, {"no_connection", no_connection}, {"half_open", half_open}, {"line", line}, {"flood", flood},
-             {"line_of_requests", line_of_requests}, {"waits", waits}, {"aborts", aborts}, {"round_trip", round_trip}, {"order", order}, {"small_ones", small_ones}, {"gap_makes_room", gap_makes_room},
+             {"line_of_requests", line_of_requests}, {"place_after_all", place_after_all}, {"fair_line", fair_line}, {"waits", waits}, {"aborts", aborts}, {"round_trip", round_trip}, {"order", order}, {"small_ones", small_ones}, {"gap_makes_room", gap_makes_room},
              {"acks", acks}, {"old_numbers", old_numbers}, {"blind", blind}, {"urgent", urgent}, {"window", window}, {"their_window", their_window_},
-             {"nagle", nagle}, {"lost", lost}, {"keepalive", keepalive}, {"no_memory", no_memory}, {"share", share}, {"fair", fair}, {"lent_blocks", lent_blocks},
+             {"nagle", nagle}, {"lost", lost}, {"keepalive", keepalive}, {"no_memory", no_memory}, {"share", share}, {"closed_by_others", closed_by_others}, {"fair", fair}, {"lent_blocks", lent_blocks},
              {"last_block", last_block}, {"small_datagrams", small_datagrams},
              {"inserted", inserted}, {"broken", broken}, {"short_segments", short_segments}, {"udp", udp}, {"udp_filters", udp_filters}, {"nets", nets}, {"arp", arp}, {"full_queue", full_queue}, {"below", below}, {"address", address}};
 

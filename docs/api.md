@@ -171,6 +171,8 @@ With `-DCYW_FIRMWARE_COMPRESSED=ON`, off by default, the Wi-Fi firmware and the 
 
 A large program with little memory for variables leaves the chip no room to unpack it. The build notices that and lets the Pico unpack it while it loads; it prints `the Pico unpacks it`. An example is TLS when buffers and packets are as small as allowed: 88 KB, packed 58 KB. With a program of 97 KB `cyw_run()` took 0.60 s instead of 0.08 s (measured on a Pico W at 125 MHz), 6 to 8 ms for each KB of the program, so mind a watchdog. Meanwhile it takes 13 KB of the heap, 16 KB where `malloc()` has to enlarge it. Without that memory it returns `CYW_E_NO_MEMORY` if the project defines `PICO_MALLOC_PANIC=0`; by default `malloc()` of pico-sdk panics. Programs that would save less than 4 KB stay as they are.
 
+The build tries many settings of the packer for each image and keeps the smallest result. That takes about a minute for an image that is new; for the others `.cache/pack` in the checkout of cyw43-fun knows the setting ([compression.md](compression.md#built-in-the-best-setting-of-the-encoder-for-each-image)).
+
 Programs for the Bluetooth CPU and the Bluetooth firmware stay as they are. The packed firmware keeps its separate licence.
 
 ## Examples

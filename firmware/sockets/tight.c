@@ -505,6 +505,9 @@ static void list_room(int i) {
         return;
     if (wanted != sides[i].not_wanted && after(wanted, end) > 0)
         want = wanted - end;
+    // Who is sending gets a whole packet: with TLS, what is written into a part becomes a record of its own
+    if (want && tls_of(i) && s->una != s->ready)
+        want = most(want, TIP_PART + 1);
     // All for a datagram at once: two sockets that each have a half would wait for each other
     if (sides[i].kind == NET_UDP && !tip_may_send(s, want))
         want = end == sides[i].tx_in;

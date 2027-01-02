@@ -1,6 +1,6 @@
 // pico/bus/cyw_unpack.c on a PC: whole images, damaged ones and ones that come through read(). See offline.py.
-// unpack_host FILE ROUNDS; in the file: length of the packed image, length of the plain one, its CRC-32, packed, plain. The
-// last 4 bytes of the plain one are its moved[] and are not packed.
+// unpack_host FILE ROUNDS MOVED; the file is written by keep() of tools/pack.py. The last MOVED bytes of the plain image are
+// its moved[] and are not packed.
 #include <assert.h>
 #include <stdio.h>
 #include "../pico/bus/cyw_unpack.c"
@@ -43,13 +43,14 @@ static int run(const cyw_program_t *like, const uint8_t *from, uint32_t packed, 
 
 int main(int argc, char **argv) {
     uint32_t h[3], found = 0;
-    FILE *f = argc == 3 ? fopen(argv[1], "rb") : NULL;
+    FILE *f = argc == 4 ? fopen(argv[1], "rb") : NULL;
     assert(f && fread(h, sizeof h, 1, f) == 1);
-    uint32_t packed = h[0], bytes = h[1], rounds = atoi(argv[2]);
+    uint32_t packed = h[0], bytes = h[1], rounds = atoi(argv[2]), moved = atoi(argv[3]);
     uint8_t *in_file = malloc(packed), *bad = malloc(packed), *plain = malloc(bytes);
     assert(fread(in_file, packed, 1, f) == 1 && fread(plain, bytes, 1, f) == 1);
     fclose(f);
-    cyw_program_t p = {.len = bytes - 4, .crc = h[2], .move_count = 4, .moved = plain + bytes - 4};
+    assert(moved <= bytes);
+    cyw_program_t p = {.len = bytes - moved, .crc = h[2], .move_count = moved, .moved = plain + bytes - moved};
     for (int by_read = 0; by_read < 2; by_read++) {
         assert(run(&p, in_file, packed, by_read) == CYW_OK);
         assert(came == p.len && !memcmp(out, plain, p.len));

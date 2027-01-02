@@ -210,7 +210,7 @@ static void do_tell(char **a, int n) {
 
 #if CYW_NET_BARE
 static void do_radio(char **a, int n) {
-    char text[400];
+    char text[600];
     if (radio_line(text, sizeof text))
         ops_ok("%s", text);
     else

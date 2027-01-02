@@ -51,7 +51,7 @@ class Device:
         d.fds, d.peers, d.command, d.buffer = set(), [], None, b""
 
     def open_port(d, path):
-        d.s = serial.Serial(path, 115200, timeout=0.02, write_timeout=5)
+        d.s = serial.Serial(path, 115200, exclusive=True, timeout=0.02, write_timeout=5)
         d.buffer, d.command = b"", None
         token = "%08x" % random.getrandbits(32)
         d.s.write(b"\ntext %s\n" % token.encode())
@@ -284,7 +284,7 @@ class Native(Device):
 
 
 class Board(Device):
-    native, any = False, "0.0.0.0"
+    native, any, second = False, "0.0.0.0", None
 
     def __init__(d, port, wifi):
         super().__init__()
@@ -337,6 +337,8 @@ class Board(Device):
 
     def end(d):
         d.s.close()
+        if d.second:
+            d.second.end()
 
 
 def credentials(path, name=None, password=None):
@@ -788,6 +790,41 @@ def full_line(d):
             turns.append(i)
         d.close(fd)
     ok("all others get their turn and their data arrives, in order", turns == [*range(len(s))], turns)
+
+
+@case(board=True)
+def second_computer(d):
+    """The PC has all places of the waiting line. The computer behind --second gets one all the same"""
+    if not d.second:
+        return note("needs a second board: --second PORT")
+    before = d.call("refused")
+    if before.words == ["EOPNOTSUPP"]:
+        return note("not in this build")
+    listener, port = d.listener(4)
+    s = [d.peer() for _ in range(4 + LINE)]
+    for p in s:
+        p.connect((d.ip, port))
+        time.sleep(0.02)
+    fd = d.second.open()
+    r = d.second.call("connect %d %s %d" % (fd, d.ip, port))
+    ok("it can connect", r.ok, *r.words, "%.0f ms" % (r.us / 1000))
+    d.second.do("push %d 500 %d 500" % (fd, 99))
+    try:
+        s[-1].settimeout(5)
+        gone = s[-1].recv(1) == b""
+    except ConnectionResetError:
+        gone = True
+    counted = int(d.do("refused").words[0]) - int(before.words[0])
+    ok("the last one of the PC has lost its place, and no other", gone and counted == 1, gone, counted)
+    for i, p in enumerate(s[:-1]):
+        p.sendall(pattern(i, 500))
+    turns = []
+    for i in [*range(len(s) - 1), 99]:
+        turn, _ = d.accept(listener)
+        if d.call("pull %d 500 %d 500" % (turn, i)).ok:
+            turns.append(i)
+        d.close(turn)
+    ok("all others get their turn, and it gets the last one", len(turns) == len(s), turns)
 
 
 @case(board=True)
@@ -1642,6 +1679,7 @@ def main():
     p.add_argument("--native", action="store_true", help="test the sockets of this PC, without a port")
     p.add_argument("--list", action="store_true", help="show the cases")
     p.add_argument("--wifi", metavar="FILE", help="in place of ~/.cyw43-test-wifi. With --native only tests the way of it")
+    p.add_argument("--second", metavar="PORT", help="another board with tests/net, for the case that needs a second computer")
     p.add_argument("--name", default="example.com", help="name for the case names, default %(default)s")
     p.add_argument("--idle", nargs="?", const="plain", choices=("plain", "clocks"),
                    help="only start and join. The board then waits for commands, to measure its power. clocks: with cyw_idle_clocks(0, 0)")
@@ -1660,6 +1698,8 @@ def main():
         p.error("unknown cases: " + " ".join(sorted(unknown)))
     d = Native(a.wifi) if a.native else Board(a.arguments[0], a.wifi or "~/.cyw43-test-wifi")
     d.name, d.udp_trouble = a.name, a.udp_trouble
+    if a.second:
+        d.second = Board(a.second, a.wifi or "~/.cyw43-test-wifi")
     for name in wanted or (() if a.soak or a.idle else cases):
         if cases[name].board and d.native:
             print("--", name, "needs the board", flush=True)

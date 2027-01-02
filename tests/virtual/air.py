@@ -6,7 +6,7 @@
 PORT in the command is the serial port of the first board, PORT2 that of the second. The sockets of a Python program are in the
 network of the boards (sockets.py), and its home folder has the made-up name and password of this network. Nothing reaches a real
 network. Needs PICO_SDK_PATH, and the Python packages cryptography and, for the tests, pyserial. control.py gives commands while it runs."""
-import argparse, asyncio, errno, json, os, pathlib, random, resource, shutil, signal, socket, struct, sys, tempfile, time
+import argparse, asyncio, contextlib, errno, json, os, pathlib, random, resource, shutil, signal, socket, struct, sys, tempfile, time
 from access_point import AccessPoint
 from network import LOOPBACK, Network, build
 from radio import Air, Trouble
@@ -14,6 +14,7 @@ from radio import Air, Trouble
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 NAME, PASSWORD = "virtual air", "made-up password"
+END_S = 10  # so long a program has to end by itself
 
 
 class World:
@@ -170,60 +171,106 @@ def environment(folder, proxy):
                 PATH="%s:%s" % (HERE / "bin", os.environ["PATH"]))
 
 
+async def stop(process):
+    """Comes back when it has ended"""
+    if process.returncode is None:
+        process.terminate()
+    try:
+        await asyncio.wait_for(process.wait(), END_S)
+    except TimeoutError:
+        process.kill()
+        await process.wait()
+
+
+def last_words(folder, boards):
+    """For a run that has failed: how its boards have ended, if not because they were told to, and what they said"""
+    for n, board in enumerate(boards):
+        said = pathlib.Path(folder, "board%d" % n, "said")  # not there with --verbose
+        text = said.read_text(errors="replace").rstrip() if said.exists() else ""
+        if board.returncode:
+            print("board %d has ended by itself with %d" % (n, board.returncode), file=sys.stderr)
+        if text:
+            print("board %d said:\n%s" % (n, text), file=sys.stderr)
+    sys.stderr.flush()
+
+
 async def run(a, folder):
+    """Nothing it has started outlives it. A program that looked for its board after that could find the board of another run: its
+    port has a name of the system, /dev/ttys..., and the next one gets the same"""
     loop = asyncio.get_running_loop()
     began = time.monotonic()
 
     def log(text):
         if a.verbose:
             print("air %8.3f  %s" % (time.monotonic() - began, text), file=sys.stderr, flush=True)
-    failed = loop.create_future()
+    over = loop.create_future()
+
+    def end(code):
+        if not over.done():
+            over.set_result(code)
 
     def wrong(loop, context):  # nothing may go on after a mistake here
         loop.default_exception_handler(context)
-        if not failed.done():
-            failed.set_result(1)
+        end(1)
     loop.set_exception_handler(wrong)
+    for s in signal.SIGINT, signal.SIGTERM, signal.SIGHUP:
+        loop.add_signal_handler(s, end, 0 if s == signal.SIGINT and not a.command else 128 + s)
+
+    async def watch_board(board):
+        await board.wait()
+        end(1)
+
+    async def watch_command(command):
+        end(await command.wait())
     trouble = Trouble()
     trouble.set("seed", a.seed)
     for one in a.trouble:
         trouble.set(*one.split("=", 1))
     w = World(loop, folder, trouble, log, channel=a.channel, mixed=a.mixed, lease_s=a.lease, capture=a.capture)
     await w.start(build(folder))
-    processes, ports = [], []
+    boards, commands, ports, held, code = [], [], [], [], 1
     try:
         for n in range(a.boards):
             state = os.path.join(folder, "board%d" % n)
             os.mkdir(state)
             tape = ["--record", os.path.join(a.record, "board%d" % n)] if a.record else []
-            b = await asyncio.create_subprocess_exec(a.board, w.air.path, str(n), state, "--seed", str(a.seed), *tape,
-                                                     stdout=asyncio.subprocess.PIPE,
-                                                     stderr=None if a.verbose else asyncio.subprocess.DEVNULL)
-            processes.append(b)
-            ports.append((await asyncio.wait_for(b.stdout.readline(), 20)).decode().strip())
+            with contextlib.nullcontext() if a.verbose else open(os.path.join(state, "said"), "wb") as said:
+                b = await asyncio.create_subprocess_exec(a.board, w.air.path, str(n), state, "--seed", str(a.seed), *tape,
+                                                         stdout=asyncio.subprocess.PIPE, stderr=said)
+            boards.append(b)
+            port = (await asyncio.wait_for(b.stdout.readline(), 20)).decode().strip()
+            if not port:
+                sys.exit("board %d does not start" % n)
+            ports.append(port)
+            # While this is open no other board gets the name, even if this one is killed
+            held.append(os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK))
+            w.keep(watch_board(b))
         if a.command:
             names = {"PORT" + (str(n + 1) if n else ""): port for n, port in enumerate(ports)}
             command = [names.get(c, c) for c in a.command]
             if command[0].endswith(".py"):
                 command = [sys.executable, str(HERE / "sockets.py"), *command]
             p = await asyncio.create_subprocess_exec(*command, env=environment(folder, w.proxy.getsockname()[1]))
-            processes.append(p)
-            over = loop.create_task(p.wait())
+            commands.append(p)
+            w.keep(watch_command(p))
         else:
             print("folder for control.py: %s\nboards: %s" % (folder, " ".join(ports)), flush=True)
-            over = loop.create_future()
-            loop.add_signal_handler(signal.SIGINT, over.set_result, 0)
-        await asyncio.wait([over, failed], return_when=asyncio.FIRST_COMPLETED)
-        return failed.result() if failed.done() else over.result()
+        code = await over
     finally:
-        for p in processes:
-            if p.returncode is None:
-                p.terminate()
-                await p.wait()
+        end(1)
+        for p in commands + boards:  # first the command, which may wait for its board
+            await stop(p)
+        if any(b.returncode for b in boards):  # also if the command has not noticed it
+            code = code or 1
+        if code:
+            last_words(folder, boards)
+        for f in held:
+            os.close(f)
         if a.status:
             for name, value in sorted(w.command([], "status").items()):
                 print("air  %-40s %s" % (name, value))
         w.close()
+    return code
 
 
 def main():
@@ -239,7 +286,7 @@ def main():
     p.add_argument("--record", metavar="FOLDER", help="what the boards get, for board --replay FOLDER/board0")
     p.add_argument("--trouble", action="append", default=[], metavar="NAME=VALUE", help="see Trouble in radio.py, like lost_to=5")
     p.add_argument("--status", action="store_true", help="at the end: what was counted")
-    p.add_argument("--verbose", action="store_true", help="what air and boards say")
+    p.add_argument("--verbose", action="store_true", help="what air and boards say, at once. Without it a run that fails shows at its end what its boards said")
     a = p.parse_args()
     _, most = resource.getrlimit(resource.RLIMIT_NOFILE)
     resource.setrlimit(resource.RLIMIT_NOFILE, (min(8192, most), most))

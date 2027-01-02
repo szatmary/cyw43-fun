@@ -137,6 +137,14 @@ block can be cut into three parts with 512 bytes for data.
 The shares are what makes one pool safe: acknowledgements always find a block, and no connection can stop another one, however slow
 its program reads. Of the rest, one socket may take three times what stays free. A promised TCP window is never taken back.
 
+**Whoever was told a closed window is told when it opens.** A client that may have to wait for a socket gets a window of 0 with the first answer.
+`tip_half_t.closed` remembers that, and when the client gets a socket, `tip_socket_t.opens` counts how often it still hears of its open window,
+until its data comes. It makes no difference if the socket was free at once or somebody else's, closed or reset. In a connection whose program
+did not read, reading opens the window again, and its share makes that possible whatever others hold. This one is told once: if that gets lost, the
+other side asks, as TCP wants it.
+
+One computer can have all 32 places of the waiting line, but not keep them from others: see [tcpip.md](tcpip.md#more-clients-than-sockets).
+
 A ping is answered in the frame it came in, and takes neither a socket nor the Pico. If the radio's queue is full the answer waits there
 for up to 200 ms.
 
@@ -196,6 +204,10 @@ builds of 2027-01-01:
 The pool has 50 KB of the 114, and code and constants 38 KB. With TLS it is 218 KB (`tests/tls`): 88 KB for the pool of 56 blocks, 87 KB of
 code and constants.
 
+AES-GCM has one key ready for use, in 508 bytes of RAM (`ready` in `firmware/tls/tls_record.c`): 256 for the table of GHASH and the rest for AES. They
+are there once for all connections, for the direction used last. The table is made from the key, so it cannot be in flash. Each change of the key
+or the direction makes it again. ChaCha20 needs none.
+
 Flash: 195 KB less than with the vendor firmware (both not packed).
 
 ## Radio limits
@@ -221,6 +233,10 @@ firmware.
 | | answer to RTS | board: 400 of 400 datagrams on a full channel, 46 of 200 before |
 | | AES of the MAC for short frames | taken out again. With it 2, 0, 1 and 0 frames for each MB sent came twice, without it 22, 27, 77 and 41. But links went deaf after some MB. The cause is found (next line), so it can come back |
 | | the verdict of the AES of the MAC | `WRONG` is valid only when `AES_STATE` is 0. We read `WRONG` first, and the unit could finish between the two: a damaged frame was acknowledged and given on, and its number, which was garbage, made every later one an old one. Board, both orders in turn: of short frames with a wrong key 381 of 6505 were called good before, 0 of 6498 now; of whole ones 30 of 46366 were thrown away before, 0 of 44686 now. Long frames had the fault too, 2 of 2206. Nearly all at 24 Mb/s |
+| | a frame that breaks off | if it was for the MAC to decrypt and broke off before byte 54, we told the DMA of it all the same, and after that the DMA brought nothing until the next start. Board, with the receiver switched off for some us in each 8th frame, and short frames decrypted by the MAC too: dead after 7 and 10 s before. Not seen without that damage |
+| | is it this frame | what the DMA brought must have the same bytes 20 to 31 (numbers of the frame and of the packet) as the beginning in the shared memory. If not it is dropped and counted as `strange`, and its numbers change nothing. It may be acknowledged already, so the sender does not repeat it: TCP does, a datagram is lost. Only on the virtual board: 13 of 13 shifted ones found, 0 without the check |
+| | frames at 6, 9 and 12 Mb/s | the end of a frame was expected up to 28 us too late, as we took the lag of `MAC_RX_BYTES` for shorter than it is. Two boards, `tests/rates.py`, encrypted frames of 1500 bytes, 50 each: 5, 23 and 37 were taken before, 50, 50 and 49 now. An access point goes down to such rates when frames get lost, and then we lost even more. The command `radio` of the test programs shows the rates of the data for us (`at_6=...`) |
+| | other rates | `tests/rates.py`, 1 to 54 Mb/s: nothing with a wrong key or a wrong checksum was given on, and the AES was through at our first or second look. From 1 to 36 Mb/s at most 2 of 50 good ones were lost. At 54 Mb/s it was 4 to 56 %, also without encryption, see [who loses 64-QAM](80211n.md#who-loses-64-qam) |
 | | queue for sending | board. No gain in speed proved |
 | | DMA straight into the block | board: 1 MB and UDP in both directions at home, no frame missing |
 | | choice of the rate | tried, no gain, not built in: 24 Mb/s stays, see [the numbers](net-without-firmware.md#a-choice-of-the-rate-that-was-not-worth-it) |
@@ -236,11 +252,11 @@ firmware.
 | | WPA3, open networks, roaming | missing. A network with only WPA3 gives `EOPNOTSUPP` |
 | pool | received packets and data to send | board: all blocks came back. Never without a free one |
 | | TLS records of 16 KB | PC: random tests. Board: one connection, and two at once with 300 KB each way. Three or more at once: PC only |
-| TCP/IP | TCP, UDP, DHCP, DNS, ping | board: all with the pool, DNS before it. 1 MB at 195 to 410 KB/s each way, depending on the channel, with lwIP 190 to 290 in one run. PC ([virtual board](tests.md#virtual-boards)): a DHCP lease of 60 s is renewed at half of its time, 100 s of transfers. Before, each lease below 120 s ran out and was asked for again from the start |
+| TCP/IP | TCP, UDP, DHCP, DNS, ping | board: all with the pool, DNS before it. 1 MB at 240 to 590 KB/s from the board and 57 to 904 to it, in 36 transfers with three boards; most of those to it above 400. Open: why 5 of the 18 to it took below 300. Before the receiver took all frames it was 195 to 410 each way, and 190 to 290 with lwIP in one run. PC ([virtual board](tests.md#virtual-boards)): a DHCP lease of 60 s is renewed at half of its time, 100 s of transfers. Before, each lease below 120 s ran out and was asked for again from the start |
 | sockets | as with the vendor firmware | board: 7 cases of `tests/net.py` with the pool, more before it. PC: all of `tests/net.py` with a [virtual board](tests.md#virtual-boards), which has the real `wmac.c` on a model of the MAC |
-| TLS | client 1.2, up to three connections | board: all of `tests/tls.py`, and the program that decides about a server (`verify`). 1 MB at 110 to 290 KB/s each way in two runs, a handshake in 0.33 s, 0.07 s with an old session. A long record is decrypted one packet at a time, and after 5 ms others get a turn |
+| TLS | client 1.2, up to three connections | board: all of `tests/tls.py`, and the program that decides about a server (`verify`). 1 MB at 250 to 530 KB/s each way with ChaCha20, 109 in one run, and 155 to 290 with AES-GCM, a handshake in 0.33 s, 0.07 s with an old session. A long record is decrypted one packet at a time, and after 5 ms others get a turn. For 1 MB the CPU works 1.7 to 2.1 s with ChaCha20, which we ask for first, and 3.7 to 3.9 s with AES-GCM (4.4 to 4.6 before GHASH had a table) |
 | | client 1.3 | PC: the handshake alone, [tls13.md](tls13.md) |
-| HTTP | client, also over TLS, and server | board. Clients for whom there is no socket wait in line: 20 that keep their connections with 8 requests each, all answered in 4 of 5 runs, 159 of 160 in the other. Open: that one was reset, likely because the radio brought nothing for 1.5 s, see [tcpip.md](tcpip.md#more-clients-than-sockets) |
+| HTTP | client, also over TLS, and server | board. Clients for whom there is no socket wait in line: 20 that keep their connections with 8 requests each, all answered in 20 of 20 runs, see [tcpip.md](tcpip.md#more-clients-than-sockets) |
 | | replies packed with gzip (`CYW_NET_HTTP_GZIP`) | PC: unpacker and client, compared with zlib. Not on a board yet |
 | MQTT | client, also over TLS; the pings come from the chip | board, with Mosquitto: all 13 cases of `tests/mqtt.py` with and without TLS, in one of them 3000 messages each way and none lost |
 | waiting | signal to the Pico | board: `on_ready`, 300 of 300 signals came |
@@ -305,5 +321,6 @@ OpenSSL, and random damaged input before it is used.
 | the MAC gets what needs microseconds or is the same for each frame, the CPU keeps what is a decision | planned as experiments: a program of a few instructions in the PSM that wakes the CPU for a frame, and the AES of the MAC also for short frames. Retries, ping and TCP stay with the CPU. See [stock-gaps.md](stock-gaps.md) |
 | the standard headers stay | `stdint.h`, `stdbool.h` and `stddef.h` contain no code. Of the C library about 1 KB is in the program (measured: `strcmp()`, `memmove()`, `memcmp()` and smaller ones), and `memcpy()`, `memset()`, `printf()` and the division of 64 bits (`firmware/base/div64.c`) are our own |
 | the program for the chip stays packed with LZMA, not DEFLATE | DEFLATE is 5.3 KB larger for the firmware with TLS and needs heap of the Pico; it would start 0.1 s sooner. Measured in [compression.md](compression.md#deflate-for-our-own-firmware-measured-lzma-stays). The unpacker made for it serves HTTP |
+| the packer may take a minute, the unpacker stays as small and fast as it was | the build tries 2,152 settings of the encoder and two filters for each image and keeps the smallest; LZMA takes its contexts from the kind of a byte in Thumb code. The firmware with TLS packs to 59,092 bytes instead of 60,074, for 156 bytes more in the unpacker and 1 % more of its time (counted, not on a board). The codecs with mixed contexts would save 1.6 KB more after their larger unpacker, for more than twice the time: not built. [compression.md](compression.md#built-in-contexts-for-thumb-code-long-branches-steps-for-moved-words) |
 | no update over the air | not wanted |
 | Zigbee, Thread with Matter, SDR, and LoRa at 2.4 GHz later, each as a firmware of its own | wanted back, not now. They need the radio, but neither Wi-Fi nor our TCP/IP, so `firmware/radio` must stay usable alone. Their code is in the history, last in commit 284eb92 |

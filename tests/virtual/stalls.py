@@ -11,7 +11,7 @@ import net
 from control import Control
 
 EVERY, BEFORE, AFTER, LAST, SIZE = 0.005, 1.0, 3.0, 20.0, 100
-SINCE_START = "good bad answered again missing sent lost old wrong no_send".split()  # the others are values of now
+SINCE_START = "good bad answered again missing strange sent lost old wrong no_send".split()  # the others are values of now
 
 air = Control(os.environ["CYW_AIR"])
 
@@ -57,6 +57,7 @@ CASES = {
     "their_acks_none": trouble(1, unheard_from=100),  # the board does not hear those of the access point
     "deaf_1s": trouble(1, lost_to=100),              # the board hears nothing
     "deaf_3s": trouble(3, lost_to=100),
+    "shifted": trouble(1, shifted=10),              # the DMA of the board brings them in the wrong place
     "mute_1s": trouble(1, lost_from=100),            # nobody hears the board
     "group_keys": repeated("group_keys", 20),
     "pair_keys": repeated("pair_keys", 20),

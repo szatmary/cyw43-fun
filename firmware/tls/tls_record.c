@@ -11,25 +11,62 @@ static uint32_t smaller(uint32_t a, uint32_t b) {
 }
 
 // ---- Keys ---------------------------------------------------------------------------------------
-// AES needs 260 bytes more for a key that is ready for use. They are there once, for the direction used last
+// AES-GCM needs 508 bytes more for a key that is ready for use. They are there once, for the direction used last
 
 static struct {
     const tls_keys_t *owner;
     br_aes_big_ctr_keys aes;
-    uint8_t h[GCM_BLOCK];  // of GHASH
+    uint32_t times[16][4];  // for GHASH: its key times each polynomial of 4 bits
 } ready;
 
 void tls_record_forget(void) {
     memset(&ready, 0, sizeof ready);
 }
 
+// GHASH, 4 bits at a time (Shoup's tables). BearSSL's has no table, so that its time does not depend on what is in a cache.
+// This chip has none, and with this one the CPU needs 15 % less for a record
+static void make_times(const uint8_t key[GCM_BLOCK]) {
+    uint32_t v[4];
+    br_range_dec32be(v, 4, key);
+    memset(ready.times, 0, sizeof ready.times);
+    for (uint32_t i = 8; i; i >>= 1) {
+        memcpy(ready.times[i], v, sizeof v);
+        uint32_t over = v[3] & 1 ? 0xe1000000 : 0;
+        for (int k = 3; k; k--)
+            v[k] = v[k] >> 1 | v[k - 1] << 31;
+        v[0] = v[0] >> 1 ^ over;
+    }
+    for (uint32_t i = 2; i < 16; i <<= 1)
+        for (uint32_t j = 1; j < i; j++)
+            for (int k = 0; k < 4; k++)
+                ready.times[i + j][k] = ready.times[i][k] ^ ready.times[j][k];
+}
+
+static void add_block(uint32_t sum[4], const uint8_t block[GCM_BLOCK]) {
+    static const uint16_t over[16] = {0, 0x1c20, 0x3840, 0x2460, 0x7080, 0x6ca0, 0x48c0, 0x54e0,
+                                      0xe100, 0xfd20, 0xd940, 0xc560, 0x9180, 0x8da0, 0xa9c0, 0xb5e0};
+    uint32_t a = 0, b = 0, c = 0, d = 0;
+    for (int i = 3; i >= 0; i--) {
+        uint32_t word = sum[i] ^ br_dec32be(block + 4 * i);
+        for (int k = 0; k < 8; k++, word >>= 4) {
+            const uint32_t *t = ready.times[word & 15];
+            uint32_t rest = over[d & 15];
+            d = (d >> 4 | c << 28) ^ t[3];
+            c = (c >> 4 | b << 28) ^ t[2];
+            b = (b >> 4 | a << 28) ^ t[1];
+            a = a >> 4 ^ rest << 16 ^ t[0];
+        }
+    }
+    sum[0] = a, sum[1] = b, sum[2] = c, sum[3] = d;
+}
+
 static void make_ready(const tls_keys_t *k) {
-    static const uint8_t zeros[12];
     if (ready.owner == k)
         return;
     br_aes_big_ctr_init(&ready.aes, k->key, k->aes_bytes);
-    memset(ready.h, 0, sizeof ready.h);
-    br_aes_big_ctr_run(&ready.aes, zeros, 0, ready.h, sizeof ready.h);
+    uint8_t key[GCM_BLOCK] = {0};
+    br_aes_big_encrypt(ready.aes.num_rounds, ready.aes.skey, key);
+    make_times(key);
     ready.owner = k;
 }
 
@@ -85,9 +122,15 @@ static void convert(const tls_keys_t *k, tls_work_t *w, uint8_t *data, uint32_t 
     key_stream(k, w, counter, data, n);
 }
 
-static void ghash(const tls_keys_t *k, tls_work_t *w, const void *data, uint32_t n) {  // fills the last block up with zeros
+static void ghash(const tls_keys_t *k, tls_work_t *w, const uint8_t *data, uint32_t n) {  // fills the last block up with zeros
     make_ready(k);
-    br_ghash_ctmul(w->ghash.sum, ready.h, data, n);
+    for (; n >= GCM_BLOCK; n -= GCM_BLOCK, data += GCM_BLOCK)
+        add_block(w->ghash.sum, data);
+    if (n) {
+        uint8_t last[GCM_BLOCK] = {0};
+        memcpy(last, data, n);
+        add_block(w->ghash.sum, last);
+    }
 }
 
 static void add_to_tag(const tls_keys_t *k, tls_work_t *w, const uint8_t *data, uint32_t n) {
@@ -144,7 +187,7 @@ static void make_tag(const tls_keys_t *k, tls_work_t *w, uint8_t tag[TLS_AFTER])
         ghash(k, w, lengths, sizeof lengths);
         key_stream(k, w, 1, tag, TLS_AFTER);
         for (int i = 0; i < 16; i++)
-            tag[i] ^= w->ghash.sum[i];
+            tag[i] ^= w->ghash.sum[i / 4] >> (24 - i % 4 * 8);
     } else {
         br_enc64le(lengths, AAD_BYTES);
         br_enc64le(lengths + 8, w->text);

@@ -9,7 +9,7 @@ import serial
 NOT_RUNNING, DAMAGED, NO_MEMORY = -13, -23, -24
 CHIP, PICO = 0, 1  # the two large programs, by who unpacks them
 
-port = serial.Serial(sys.argv[1], 115200, timeout=20)
+port = serial.Serial(sys.argv[1], 115200, exclusive=True, timeout=20)
 starts = int(sys.argv[2]) if len(sys.argv) > 2 else 50
 bad = 0
 
@@ -86,10 +86,10 @@ if hello["packed"]:
     ok("from read()", runs(program(PICO, read=1)))
     us = first[PICO]["us"]
     ok("with a watchdog that nobody feeds", runs(program(PICO, watchdog=us * 5 // 4000)), f"of {us * 5 // 4000} ms")
-    for heap in 1000, 12900:
+    for heap in 1000, 13150:
         r = program(PICO, heap=heap)
         ok(f"{heap} bytes of heap are too few", refused(r, NO_MEMORY), r)
-    ok("13100 are enough", runs(program(PICO, heap=13100)))
+    ok("13350 are enough", runs(program(PICO, heap=13350)))
     ok("the chip needs none", runs(program(CHIP, heap=1000)))
     for which in PICO, CHIP:
         packed, moves = first[which]["packed"], first[which]["moves"]
@@ -99,7 +99,7 @@ if hello["packed"]:
         for at in places:
             r = program(which, damage=at)
             ok(f"damaged at {at} of {packed}", refused(r, DAMAGED), r)
-        # After the last byte with data comes an end mark that nobody needs: an error there, or the right program
+        # The last bytes end the range coder and fill up to a multiple of 4: an error there, or the right program
         ends = [program(which, damage=at) for at in range(packed - 15, packed)]
         found = sum(refused(r, DAMAGED) for r in ends)
         ok("damaged in the last 15 bytes", found + sum(map(runs, ends)) == 15, f"{found} found, the others changed nothing")
