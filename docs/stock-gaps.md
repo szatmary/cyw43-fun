@@ -99,8 +99,21 @@ not count, but `hear()` leaves the frames of others before their checksum. The P
 **We.** Never sleep. `look()` runs each 10 us, the receiver is always on, `join.c` does not read the list of waiting packets (TIM) in the beacon. The CPU
 stops in `cyw_loop()` until the next look, so for less than 10 us.
 
-**Cost.** A whole Pico W took about 72 mA without and 43 mA with power saving, connected and idle (somebody else's measurement with
-MicroPython and the vendor firmware, [peppe8o](https://peppe8o.com/?p=8819), not checked). So some 30 mA; ours has probably the 72 (guess). Awake
+**Cost.** Measured 2027-01-01 with a USB meter that somebody read by eye, a whole Pico W with `tests/net`, joined at home and idle, our TCP/IP
+in each:
+
+| | W | readings |
+|---|---:|---|
+| Wi-Fi off or not started yet | about 0.30 | 0.28 to 0.34, while it was programmed or started |
+| vendor firmware with its power saving (PM2, 200 ms) | 0.51 | 15 in two rounds, jumps between 0.42 and 0.58 |
+| vendor firmware without it | 0.56 | 3, steady |
+| **our firmware** | **0.58** | 7, steady |
+| ours, sending and receiving 1 MB at 215 to 250 KB/s | about 0.67 | 3 |
+
+- So ours takes nearly as much when it waits as when it works, and the look each 10 us costs at most 0.02 W of it: **the receiver is the cost**.
+- Asleep the vendor firmware is at about 0.42, but it is awake for over half of the time here. If ours slept whenever nothing is to do, 0.15 W
+  or more could be saved (calculated from these numbers). Why the vendor firmware is awake so much is open: broadcasts of the network, or its 200 ms.
+- The Pico and the meter are not exact: compare the rows, do not take them as absolute. Awake
 time if each beacon is heard: 1.3 to 6.3 ms of 102, 1 to 6 % (calculated: 0.3 or 2.4 ms before, a beacon of 300 bytes with 0.4 ms at 6 Mb/s or 2.6 at 1, and
 0.5 to 1.5 ms because beacons come late on a full channel).
 
@@ -116,8 +129,8 @@ time if each beacon is heard: 1.3 to 6.3 ms of 102, 1 to 6 % (calculated: 0.3 or
 Risks: an access point drops packets if we sleep without having told it, so the bit counts only after the empty frame was acknowledged. A packet
 from outside may wait for up to 102 ms, as with stock. The bus must still reach the RAM of the chip.
 
-**Recommendation: now**, clocks on. It needs nothing from point 4. Before building more, measure the current: **there is no meter at the
-boards**, and without one nobody can say if step two is worth it.
+**Recommendation: now**, clocks on. It needs nothing from point 4. After step one, measure with the
+meter again: it says if step two is worth it.
 
 **Experiment.** One board at home, a build that does only this after joining: receiver off, on again `lead` before the beacon, 300 beacons each for
 a lead of 0.3, 1, 2 and 5 ms. Count the beacons heard and their strength against 300 with the receiver on. Good: with one of these leads no
@@ -333,7 +346,7 @@ comparisons until now: how often stock repeats under the same conditions.
 ## Not found out
 
 - Why 16 to 30 % of our frames are repeated, and how many stock repeats.
-- The current of the chip: receiver, CPU, both asleep. It needs a meter.
+- The current of the chip alone: receiver, CPU, both asleep. The meter shows the whole board, see point 2.
 - Which interrupt number the MAC has at the CPU, and what wakes a CPU whose clock is off.
 - How long the receiver needs after `ROM_RX_OFF`, and if the zero stays right.
 - Whether stock wakes 300 or 2400 us before a beacon on this chip.

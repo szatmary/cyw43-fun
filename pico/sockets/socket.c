@@ -2,10 +2,11 @@
 // The Pico side of the sockets: moves bytes to and from the rings in the chip, and waits.
 #include <ctype.h>
 #include <string.h>
-#include "pico/rand.h"
 #include "pico/stdlib.h"
 #include "cyw/program.h"
 #include "cyw/regs.h"
+#include "../../firmware/crypto/monocypher.h"
+#include "../random/cyw_random.h"
 #include "socket.h"
 #if CYW_NET_BLUETOOTH  // descriptors from CYW_BT_FD on are not ours
 #include "../../addons/bluetooth/cyw_bt.h"
@@ -30,6 +31,8 @@ int net_fail(int e) {
 }
 
 int net_errno(int net_error) {
+    if (net_error <= NET_E_ERRNO)
+        return NET_E_ERRNO - net_error;
     switch (net_error) {
     case NET_E_SOCKETS: return ENFILE;
     case NET_E_IN_USE: return EADDRINUSE;
@@ -83,33 +86,27 @@ int cyw_net_start(void) {
         return e;
     net_setup_t setup;
     memcpy(setup.mac, mac, sizeof mac);
-    for (int i = 0; i < 4; i++)
-        ((uint64_t *)setup.seed)[i] = get_rand_64();
+    if (!cyw_random((uint8_t *)setup.seed))
+        return CYW_E_RANDOM;
     e = cyw_net_chip_begin(&setup);
+    crypto_wipe(&setup, sizeof setup);
     if (!e)
         net_signals_begin();
     started = !e;
     return e;
 }
 
-static int make_key(const char *name, size_t name_bytes, const char *password, size_t bytes, char key[65]) {
-    net_key_t k = {name_bytes, bytes};
-    memcpy(k.name, name, name_bytes);
-    memcpy(k.text, password, bytes);
-    if (cyw_net_chip_write_wpa(&k) || cyw_net_chip_key_make())
+static int make_key(net_key_t *k) {  // in the chip
+    if (cyw_net_chip_write_wpa(k) || cyw_net_chip_key_make())
         return net_fail(EIO);
     for (absolute_time_t late = make_timeout_time_ms(KEY_MS);;) {
-        if (cyw_net_chip_read_wpa(&k) || (!k.text_bytes && time_reached(late)))
+        if (cyw_net_chip_read_wpa(k) || (!k->text_bytes && time_reached(late)))
             return net_fail(EIO);
-        if (k.text_bytes)
+        if (k->text_bytes)
             break;
         sleep_ms(5);
     }
-    if (cyw_net_chip_key_wipe())
-        return net_fail(EIO);
-    memcpy(key, k.text, sizeof k.text);
-    key[sizeof k.text] = 0;
-    return 0;
+    return cyw_net_chip_key_wipe() ? net_fail(EIO) : 0;
 }
 
 int net_key(const char *name, const char *password, char key[65]) {
@@ -118,8 +115,16 @@ int net_key(const char *name, const char *password, char key[65]) {
         digits++;
     if (!name_bytes || name_bytes > 32 || (bytes && bytes < 8) || bytes > 64 || (bytes == 64 && digits < 64))
         return net_fail(EINVAL);
-    if (bytes && bytes < 64)
-        return make_key(name, name_bytes, password, bytes, key);
+    if (bytes && bytes < 64) {
+        net_key_t k = {name_bytes, bytes};
+        memcpy(k.name, name, name_bytes);
+        memcpy(k.text, password, bytes);
+        int r = make_key(&k);
+        if (!r)
+            memcpy(key, k.text, sizeof k.text), key[sizeof k.text] = 0;
+        crypto_wipe(&k, sizeof k);
+        return r;
+    }
     memcpy(key, bytes ? password : "", bytes + 1);  // the key itself
     return 0;
 }
@@ -129,7 +134,9 @@ int cyw_net_join(const char *ssid, const char *password, uint32_t timeout_ms) {
         return net_fail(ENETDOWN);
     absolute_time_t end = make_timeout_time_ms(timeout_ms);
     char key[65];
-    return net_key(ssid, password, key) ? -1 : net_wifi_join(ssid, key, end);
+    int r = net_key(ssid, password, key) ? -1 : net_wifi_join(ssid, key, end);
+    crypto_wipe(key, sizeof key);
+    return r;
 }
 
 void cyw_net_leave(void) {
