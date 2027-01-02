@@ -5,7 +5,7 @@ from dataclasses import dataclass, field, fields
 MAGIC, TUNE, FRAME, ANSWER = 0x31524941, 1, 2, 3
 HEADER = struct.Struct("<IBBbBQIHBB6s")  # air_t
 BUFFER, MOST = 1 << 20, 1552
-FAULTS, TRUSTED = {"cut": 1, "damaged": 2, "no_dma": 3}, 4  # of air_t
+FAULTS = {"cut": 1, "damaged": 2, "no_dma": 3}  # of air_t
 AGAIN, HIDDEN, TRIES, DBM, MBIT = 8, 0x40, 7, -40, 24
 NUMBER_END = 32  # of the packet number in a frame
 
@@ -26,7 +26,7 @@ class Trouble:
     no_dma: float = 0       # long or encrypted frames that a board acknowledges, and the DMA does not bring them into its RAM
     no_message_4: float = 0  # the last messages about keys of a station that do not get to the access point, though acknowledged
     forged: float = 0       # before a frame comes a copy of it with a wrong tag
-    trusted: float = 0      # the same with a number far ahead, and the AES of the board says that the tag is right
+    ahead: float = 0        # the same with a number far ahead: whoever believes it takes every later frame for an old one
     drop: float = 0         # packets between the access point and the network, which nobody sends again
     double: float = 0       # packets there that come twice
     swap: float = 0         # packets there that the next one overtakes
@@ -197,18 +197,17 @@ class Air:
             if b.behind and b.behind is not f:
                 b.frames.insert(1, b.behind)
                 b.behind = None
-            if f.tries == TRIES or not f.tries and not f.prepare(next((k for k in ("forged", "trusted") if a.trouble.hits(k, b.address)), None)):
+            if f.tries == TRIES or not f.tries and not f.prepare(next((k for k in ("forged", "ahead") if a.trouble.hits(k, b.address)), None)):
                 a.count["given up"] += f.tries == TRIES
                 b.frames.popleft()
                 continue
             if f.forged:  # somebody else sends it, once
-                trusted, frame = f.forged == "trusted", f.frame[:-1] + bytes([f.frame[-1] ^ 1])
-                if trusted:
+                frame = f.frame[:-1] + bytes([f.frame[-1] ^ 1])
+                if f.forged == "ahead":
                     frame = frame[:NUMBER_END - 1] + b"\x7f" + frame[NUMBER_END:]
                 a.count[f.forged] += 1
                 f.forged = None
             else:
-                trusted = False
                 frame = f.frame if not f.tries else f.frame[:1] + bytes([f.frame[1] | AGAIN]) + f.frame[2:]
                 f.tries += 1
                 a.count["to boards"] += 1
@@ -217,7 +216,7 @@ class Air:
                     continue
             a.number += 1
             b.waits, b.unheard = a.number, not f.tries or a.trouble.hits("unheard_to", b.address)
-            a.put(b, FRAME, frame, a.number, fault=TRUSTED if trusted else next((n for kind, n in FAULTS.items() if a.trouble.hits(kind, b.address)), 0))
+            a.put(b, FRAME, frame, a.number, fault=next((n for kind, n in FAULTS.items() if a.trouble.hits(kind, b.address)), 0))
 
     def catch_up(a, b, f):
         if b.behind is f:
