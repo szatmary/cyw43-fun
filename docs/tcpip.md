@@ -59,7 +59,8 @@ while there is data in them. An idle one has none.
 - Where the memory of a **lent packet** ends is not known, and there can be more frames behind it. So a segment that is not full is
   copied into a block of ours, up to 6 for all sockets, and the next ones fill that.
 - Small datagrams share a packet too. Each has its own description in front of its data, as it has to keep its borders.
-- Segments after a gap are kept. They are within the window that the connection was promised, so they cost nothing extra.
+- Segments after a gap are kept, and small ones that follow each other share a packet. They are within the window that the
+  connection was promised, and take at most as many packets as its largest window, however small they are. So they cost nothing extra.
   When the missing segment comes and there is no packet left for it, the latest one of them goes.
 
 ### How the Pico reads it
