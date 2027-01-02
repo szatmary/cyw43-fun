@@ -639,6 +639,21 @@ class Client(unittest.TestCase):
                       ok + b"Content-Encoding: gzip\r\nContent-Length: 0\r\n\r\n"):
             self.assertEqual(self.fetch(reply, window=32768)[2:], (b"", ""))
 
+    def test_packed_nothing(self):
+        """Megabytes of empty blocks give no byte and cost time: a call with a time limit returns when it is over, with EAGAIN,
+        and later calls get the rest. The clock of the PC driver counts the looks at it, one each 256 packed bytes"""
+        reply = b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\n"
+        empty, count = bytes.fromhex("000000ffff"), 40000
+        body = zlib.compress(b"", 9, 31)[:10] + empty * count + b"\x01\x03\x00\xfc\xffend" + struct.pack("<2I", zlib.crc32(b"end"), 3)
+        self.assertEqual(zlib.decompress(body, 31), b"end")
+        with self.peer(reply, body, pause=0.002) as (port, _):
+            out, err = self.run_client("limited", f"http://127.0.0.1:{port}/", window=32768)
+        late, _, got = out.partition(b"\n")
+        self.assertEqual((err, got), ("", b"end"))
+        # 10 ms are 10 looks, so a call takes 2560 packed bytes at most
+        self.assertGreaterEqual(int(late), len(empty) * count // 2560)
+        self.assertLess(int(late), 2000)  # and not one for each block
+
     def test_packed_not_asked_for(self):
         """Without a window, or with an Accept-Encoding of the program, nothing is asked for and the body is given as it came"""
         packed = zlib.compress(BIG, 9, 31)

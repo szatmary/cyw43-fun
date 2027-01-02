@@ -91,6 +91,7 @@ static inline void net_seen(int first, int count, const net_status_t *s) {}
 int net_adopt(int fd, int kind, const net_status_t *s);
 net_wait_t net_wait_begin(uint32_t ms);  // 0 = no limit
 net_wait_t net_wait_until(uint64_t end_us);
+bool net_wait_late(const net_wait_t *w);      // its time is over: for work between two waits
 int net_wait_more(net_wait_t *w, int late);  // before the next look. -1 = no use in waiting, see errno
 int net_wait_received(net_wait_t *w, const net_status_t *s);  // the same for data
 

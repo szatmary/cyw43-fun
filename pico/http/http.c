@@ -229,25 +229,33 @@ static uint32_t take(conn_t *c, void *to, uint32_t n, bool peek) {
     return n;
 }
 
-// The same for a body that came packed. Returns 0 if there is nothing now, or an error as -errno
-static int take_unpacked(conn_t *c, void *to, uint32_t n, bool peek) {
+enum { UNPACK_STEP = 256 };  // packed bytes between two looks at the clock
+
+// The same for a body that came packed. Returns 0 if there is nothing now, or an error as -errno. A server can send
+// megabytes that unpack to nothing, and each of these bytes costs far more time than one that is copied: -EAGAIN when the
+// time of `w` is over before something came out, and at once without `w`. The next call goes on
+static int take_unpacked(conn_t *c, void *to, uint32_t n, bool peek, const net_wait_t *w) {
     for (;;) {
-        uint32_t at = c->read % RING_BYTES, used = MIN(unread(c), RING_BYTES - at);
+        uint32_t at = c->read % RING_BYTES, used = MIN(MIN(unread(c), RING_BYTES - at), UNPACK_STEP);
         int got = http_unpack(c->data + at, &used, to, n, peek);
         c->read += used;
         if (got || !used)
             return got ? got : http_conn_received(&c->http) && !http_unpack_complete() ? -EPROTO : 0;
+        bool late = !w || net_wait_late(w);
+        if (late && unread(c))
+            return -EAGAIN;
     }
 }
 
 int net_http_recv(int fd, void *data, size_t bytes, int flags) {
     conn_t *c = &conns[fd];
+    bool waits = !net_fds[fd].nonblocking && !(flags & MSG_DONTWAIT);
     for (net_wait_t w = net_wait_begin(net_fds[fd].rx_timeout_ms);;) {
         net_status_t s;
         if (net_look(fd, &s))
             return -1;
         if (http_unpacks(fd)) {
-            int n = bytes ? take_unpacked(c, data, bytes, flags & MSG_PEEK) : 0;
+            int n = bytes ? take_unpacked(c, data, bytes, flags & MSG_PEEK, waits ? &w : NULL) : 0;
             if (n)
                 return n < 0 ? net_fail(-n) : n;
         } else if (unread(c)) {
@@ -257,7 +265,7 @@ int net_http_recv(int fd, void *data, size_t bytes, int flags) {
             return 0;
         if (error_of(c))
             return net_fail(error_of(c));
-        if (net_fds[fd].nonblocking || flags & MSG_DONTWAIT)
+        if (!waits)
             return net_fail(EAGAIN);
         if (net_wait_received(&w, &s))
             return -1;

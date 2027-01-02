@@ -219,6 +219,12 @@ needs one byte. In practice a server uses all 32 KB for every body longer than t
 after a right checksum and length, and `EPROTO` otherwise, and the bytes before an `EPROTO` may be wrong. Bytes after the end of
 the packed body, and a second packed body after the first, are `EPROTO` too, as in curl.
 
+**Time.** A packed body can be megabytes that unpack to nothing (empty blocks), and each of its bytes costs far more time
+than a byte that is only copied. So `cyw_recv()` looks at the clock after every 256 packed bytes: when the time limit of the
+call (`SO_RCVTIMEO`) is over and no byte has come out, it returns `EAGAIN`, as it does when nothing comes from the network, and
+the next call goes on where this one stopped. A call that does not wait (`O_NONBLOCK`, `MSG_DONTWAIT`) unpacks at most 256
+packed bytes that give nothing. Without a time limit the call works until a byte comes out or the body ends.
+
 Short codes are found with a table of 512 entries, longer ones bit by bit. Without the table the state is 1.1 KB and the code
 0.5 KB smaller, and a chip program took 255 instead of 174 instructions for each byte (both with `-Os`).
 

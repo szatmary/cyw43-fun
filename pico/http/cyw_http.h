@@ -66,6 +66,7 @@ int http_status(int fd, http_head_t *head);
 // with an "Accept-Encoding" of their own, are as without this: they ask for nothing, and get a body as it came.
 // cyw_recv() returns 0 only for a body that was complete and had the right checksum, else EPROTO; the bytes before may be
 // wrong then. Also EPROTO: http_status() for a reply packed in a way that was not asked for.
+// A body can be long and unpack to nothing. cyw_recv() keeps its time limit then too (EAGAIN), and the next call goes on.
 // Returns -1 with EBUSY while a request uses the memory, or EINVAL
 int http_unpack_window(void *memory, size_t bytes);
 
