@@ -17,6 +17,7 @@
 #endif
 
 #if CYW_NET_BARE
+#include "../radio_line.h"
 #define cyw_wifi_free() 0ul  // there is no heap
 #endif
 
@@ -447,6 +448,15 @@ static int command(char *line) {
         cyw_net_chip_write_health(&h);
         return 0;
     }
+#if CYW_NET_BARE
+    if (IS("radio")) {
+        char text[400];
+        if (!radio_line(text, sizeof text))
+            return -1;
+        puts(text);
+        return 0;
+    }
+#endif
     errno = ENOSYS;
     return -1;
 }

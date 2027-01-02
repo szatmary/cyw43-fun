@@ -618,6 +618,43 @@ static void do_ping(char **a, int n) {  // fd rounds bytes
     ops_ok("min=%lu mean=%lu max=%lu", (unsigned long)least, (unsigned long)(sum / rounds), (unsigned long)most);
 }
 
+// The same with datagrams, which may get lost. An answer after its time is late, and not taken for that of a later round
+static void do_udp_ping(char **a, int n) {  // fd rounds bytes ms
+    int fd = ops_number(a[0]);
+    uint32_t rounds = ops_number(a[1]), limit = ops_number(a[3]) * 1000, good = 0, late = 0, most = 0, last = 0;
+    uint64_t sum = 0;
+    size_t bytes = block_size(a[2]);
+    for (uint32_t i = 0; i < rounds; i++) {
+        ops_pattern(block, bytes, i, 0);
+        uint64_t t = platform_us();
+        uint32_t took = 0, before = good;
+        if (!send_all(fd, block, bytes)) {
+            ops_errno(" round %lu", (unsigned long)i);
+            return;
+        }
+        while (good == before && (took = platform_us() - t) < limit) {
+            struct pollfd p = {.fd = fd, .events = POLLIN};
+            int r = poll(&p, 1, (limit - took) / 1000 + 1);
+            if (r > 0)
+                r = recv(fd, block, sizeof block, 0);
+            if (r < 0) {
+                ops_errno(" round %lu", (unsigned long)i);
+                return;
+            }
+            took = platform_us() - t;
+            if (r == (int)bytes && pattern_length(block, bytes, i, 0) == bytes) {
+                good++, sum += took;
+                most = took > most ? took : most;
+            } else
+                late += r > 0;
+        }
+        if (good == before)
+            last = i;
+    }
+    ops_ok("lost=%lu last_lost=%lu late=%lu mean=%lu max=%lu", (unsigned long)(rounds - good), (unsigned long)last,
+           (unsigned long)late, (unsigned long)(good ? sum / good : 0), (unsigned long)most);
+}
+
 // A whole life of a connection. The other side returns the byte; if it is odd, it also ends first
 static bool cycle(const struct sockaddr_in *to, uint8_t id) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -683,6 +720,7 @@ static const command_t commands[] = {
     {"serve", 2, do_serve},
     {"udp_echo", 3, do_udp_echo},
     {"ping", 3, do_ping},
+    {"udp_ping", 4, do_udp_ping},
     {"cycles", 3, do_cycles},
     {NULL, 0, NULL},
 };
