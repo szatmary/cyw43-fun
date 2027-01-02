@@ -5,6 +5,7 @@
 # says what for. If one is missing it stops with an error, before any test.
 # --without names what the caller wants to do without: aioesphomeapi, unicorn, bumble, mosquitto, tls, wycheproof, fuzz. The last lines
 # list every test that was left out, so that a test that did not run cannot look like one that passed.
+# Packed images are searched for the best setting of the encoder once; .cache/pack of the checkout remembers it.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd) board=${1:?pico_w or pico2_w} out=$(mktemp -d)
 shift
@@ -129,7 +130,7 @@ if wanted tls; then
     -DBEARSSL_PATH="$BEARSSL_PATH" -DMICRO_ECC_PATH="$MICRO_ECC_PATH"
   cmake --build "$out/tls" --target tls tls_test web_server
   for o in OFF ON; do
-    cmake -S "$root/examples" -B "$out/tight_$o" -G Ninja -DPICO_BOARD=$board -DCYW_GUARD=1 -DCYW_NET_TIGHT=ON -DCYW_NET_BARE=$o -DCYW_NET_TLS=ON \
+    cmake -S "$root/examples" -B "$out/tight_$o" -G Ninja -DPICO_BOARD=$board -DCYW_GUARD=1 -DCYW_NET_TIGHT=ON -DCYW_NET_BARE=$o -DCYW_NET_TLS=ON -DCYW_FIRMWARE_COMPRESSED=$o \
       -DCYW_NET_HTTP=ON -DBEARSSL_PATH="$BEARSSL_PATH" -DMICRO_ECC_PATH="$MICRO_ECC_PATH"
     cmake --build "$out/tight_$o" --target tls_test tls web_server
   done
@@ -154,6 +155,7 @@ cmake --build "$out/bt_peer"
 python3 "$root/tools/new_project.py" "$out/blink" --board $board
 cmake -S "$out/blink" -B "$out/blink/build" -G Ninja
 cmake --build "$out/blink/build"
+python3 "$root/tests/packed.py" "$out"
 find "$out" -name '*.uf2' | sort
 if [ -s "$out/left_out" ]; then
   echo "Left out:"

@@ -1,6 +1,6 @@
 # Packing the Wi-Fi firmware smaller: ideas and measurements
 
-`CYW_FIRMWARE_COMPRESSED` packs with LZMA after a filter for code: targets of calls become absolute, and loads from the literal pool get the distance from the next unused literal (`filter_code()` in `tools/pack.py`). This page lists ideas for a better ratio. The packer may take any time and knows the one file it packs; the unpacker has to stay small (2 KB now), fit in the chip's RAM next to the firmware, and not delay the start much. Apart from that filter, nothing here is built in yet.
+`CYW_FIRMWARE_COMPRESSED` packs with LZMA after a filter for code: targets of calls and long branches become absolute, and loads from the literal pool get the distance from the next unused literal (`filter_code()` in `tools/pack.py`). The contexts of LZMA are the kind of a byte in Thumb code (`tools/thumb_lzma.py`). This page lists ideas for a better ratio. The packer may take any time and knows the one file it packs; the unpacker has to stay small (2 KB now), fit in the chip's RAM next to the firmware, and not delay the start much. What is built in has "Built in" in its heading; the rest was only measured.
 
 All sizes are bytes for the vendor firmware 7.95.49 without Bluetooth (224,190 bytes), measured on a PC, without the unpacker. Every transform was checked by undoing it. "Idea" means that nothing was measured.
 
@@ -70,7 +70,7 @@ The sizes in the table above need 6 to 9 % more instructions. The variant with 4
 
 The Pico cannot use it for programs that the chip has no room to unpack: with 16 KB of heap the tables are too small and the TLS program gets 64,675 bytes instead of 63,594. LZMA would have to stay for these.
 
-LZMA with kinds is the cheap part of it: 1.4 KB less for the firmware and about 1.5 % less for programs in the same time. It needs its own packer, because `lzma` of Python cannot do it.
+LZMA with kinds is the cheap part of it: 1.4 KB less for the firmware and about 1.5 % less for programs in the same time. It needs its own packer, because `lzma` of Python cannot do it. A simpler form of it is [built in now](#built-in-contexts-for-thumb-code-long-branches-steps-for-moved-words).
 
 ### Which idea saves how much
 
@@ -106,6 +106,63 @@ The firmware gets 1,166 bytes smaller and the unpacker 218 bytes larger, so 948 
 
 Packing the pools apart would save only 150 bytes more. Not worth the second stream.
 
+## Built in: the best setting of the encoder for each image
+
+The encoder is free in how it searches for what to copy. `tools/pack.py` tries 2,152 settings of liblzma for each image and keeps the smallest result: three match finders, six depths of the search for the one that mostly wins, and every "nice length" from 5 to 273. Bytes packed as plain LZMA with `lc`, `lp` and `pb` of 1, before and after, with the same filter for code:
+
+| image | bytes | one setting (`bt4`, nice length 273) | the best of all | |
+|---|---:|---:|---:|---:|
+| our own firmware with TCP/IP | 41,952 | 28,916 | 28,773 | −143 |
+| our own firmware with TCP/IP, TLS and HTTP | 92,180 | 60,074 | 59,884 | −190 |
+| network program for the vendor firmware with TLS, HTTP and MQTT | 89,282 | 58,026 | 57,805 | −221 |
+| the same with `CYW_NET_TIGHT`, without MQTT: the Pico unpacks it | 72,316 | 48,709 | 48,515 | −194 |
+| vendor firmware | 224,190 | 114,370 | 114,059 | −311 |
+| vendor firmware with Bluetooth | 231,077 | 118,687 | 118,342 | −345 |
+
+That is 0.3 to 0.5 %, and it is where the encoders end that exist:
+
+- The match finder with hashes of 2 bytes (`bt2`) wins for every image, with a nice length of 20 to 27 for programs and about 50 for the firmware, and mostly not at the deepest search. The longest nice length and the deepest search, which sound best, are the worst of all.
+- 18 depths instead of 6, and the finders with hash chains too (8,600 settings), find 1 byte more for one of these images.
+- The encoder of 7-Zip (`7zz`, with `fb=273` and `mc` up to 1,000,000,000) ends within 20 bytes of liblzma with the same match finder, 3 bytes below it for one image and above for the others. So no other tool is needed, and the build does not depend on one.
+- `lc`, `lp` and `pb`: of all 45 that liblzma allows, 1, 1, 1 is the best for four of seven images, and 2, 1, 1 wins 4 to 13 bytes for the others.
+- A search of our own with the real costs was within 0.2 % of liblzma before (see above), so none was written.
+
+One search takes 4 to 13 s for a program and 31 s for the firmware on three processors; each image is searched twice, once for each filter (see below). Its result, the setting and not the packed bytes, is kept in `.cache/pack` of the checkout under the hash of the image and of the list of settings. A build of an image that did not change packs once with that setting. The same input gives the same bytes with the same liblzma; another version of liblzma may pack a few bytes differently, and each result is unpacked by the packer before it is used. `tests/packed.py` unpacks every image that a build packed with the code of the chip and of the Pico on a PC.
+
+## Built in: contexts for Thumb code, long branches, steps for moved words
+
+These change the unpacker, so the gain of each stands against its cost there. Bytes packed:
+
+| image | bytes | the best setting, above | now | |
+|---|---:|---:|---:|---:|
+| our own firmware with TCP/IP | 41,952 | 28,773 | 28,276 | −497 |
+| our own firmware with TCP/IP, TLS and HTTP | 92,180 | 59,884 | 59,092 | −792 |
+| network program for the vendor firmware with TLS, HTTP and MQTT | 89,282, now 88,535 | 57,805 | 56,516 | −1,289 |
+| the same with `CYW_NET_TIGHT`, without MQTT: the Pico unpacks it | 72,316 | 48,515 | 47,860 | −655 |
+| vendor firmware | 224,190 | 114,059 | 113,144 | −915 |
+
+| change | what it saves | what it costs in the unpacker |
+|---|---|---|
+| contexts from the kind of a byte | 260 to 530 for a program, 850 for the firmware | about 40 bytes of code, 72 bytes more to work in |
+| targets of `B.W` absolute, like those of `BL` | 60 to 125 for a program, 17 for the firmware | one mask is different |
+| targets of long conditional branches absolute, chosen for each image | 100 to 180 for our own code; the vendor firmware would grow by 250 to 280 and leaves it out | about 60 bytes of code |
+| the list of moved words as steps of one byte, packed with the image | 730 for the TLS program, 500 with `CYW_NET_TIGHT` (our own firmware has no such list) | about 10 bytes of code |
+| no end mark | 5 to 6 | none |
+
+**Kinds.** LZMA takes the chances of a byte and of the flags and lengths around it from the address (`lp`, `pb`) and the top bits of the byte before (`lc`). Now they come from what the byte is part of: the low or high byte of the first or second halfword of an instruction. A halfword from 0xe800 on begins an instruction of 32 bits; the unpacker keeps that in two bits, and takes data for code. Following literal pools as the filter does (6 or 8 kinds) gains nothing more with the same memory. More sets of chances would gain more and cost memory, which decides who can unpack a program: with the top bit of the byte before (8 sets, 6 KB more) 70 to 140 bytes, with literals known too (12 sets, 12 KB more) 100 to 320.
+
+The choices what to copy still come from liblzma. `tools/thumb_lzma.py` reads them from its stream and codes them again with these contexts, so they were made for the costs of plain LZMA; an own search was not written.
+
+**Branches.** Short branches (`B`, `Bcc`, `CBZ`) get worse with absolute targets for every image, by 20 to 1,600 bytes. Long conditional ones help our code and harm the vendor firmware, so the packer tries both and says which in the first packed byte, which was always 0 before.
+
+**Cost.** The unpacker of the chip has 1,936 bytes instead of 1,780, and works in 8,520 bytes instead of 8,448. The one of the Pico has 190 to 280 bytes more and takes 13,240 bytes of heap instead of 13,012. Counted in an emulator of the Cortex-M3, the chip runs 0 to 2.4 % more instructions (17.0 instead of 16.8 million for our firmware with TLS, 34.0 instead of 33.2 for the vendor firmware), so by calculation the firmware starts 0.01 s later and a program less than that. Measured on a Pico W, old and new in turns on the same board: unpacking the vendor firmware takes 491.4 instead of 474.7 ms (3.5 % more; its whole start 1,217.7 instead of 1,208.1 ms), and `cyw_net_start()` of our own firmware with TLS 393.1 instead of 389.3 ms (1.0 % more). The real unpacker with its job ran in the emulator with three of these images and moved the 777 words of one; the move itself is also tested on the PC.
+
+Measured for this and not built:
+
+- **The order in which the linker places functions and data** (our own firmware, really linked again for each order): the order of today, file after file, is near the best; functions by name or size are 350 to 700 bytes worse, a random order 1,300. Chaining the functions inside each file by how well they pack behind each other, and the constants the same way, saves 232 of 59,884 bytes and 64 of 28,776, with a second link. Constants before the code: 130 more, but `start.c` takes `_etext` for the end of the code. `*(SORT(.rodata*))` alone: 76 and 4, near the noise of the encoder search (20). The gap after the vectors costs 44 packed bytes, padding between functions 28.
+- **Code and data with contexts of their own** (the end of the code told to the unpacker): 10 to 40 bytes.
+- **The earlier codecs with mixed contexts** on today's images of our own firmware, which is the only image then and so within the time: 56,286 and 26,547 bytes with 2 contexts, 55,752 and 26,235 with 3. That is 2.8 to 3.3 KB less than now for TLS, of which the unpacker takes back 1.2 to 1.4 KB, for 2.3 to 2.8 times the start time and 135 KB to work in.
+
 ## Built in: the Pico unpacks what the chip cannot
 
 To unpack itself, a program needs room for the packed and the unpacked image in its own memory. A large one with few variables has none and used to be stored as it is. Now `tools/chip_build.py` packs it for the Pico (`pico/bus/cyw_unpack.c`), which unpacks it in parts of 256 bytes while it loads. It can copy only from the last 4 KB, which costs little:
@@ -117,7 +174,7 @@ To unpack itself, a program needs room for the packed and the unpacked image in 
 | 16 KB | 116,291 | 105,738 |
 | any distance | 114,484 | 104,604 |
 
-The list of moved words is not packed then, because it is needed from the first part on. It is stored as steps of one byte. The code on the Pico takes 2.8 KB of flash, only if a program needs it. This saves flash, not memory in the chip: the program still has to fit there.
+The list of moved words is not packed then, because it is needed from the first part on. The code on the Pico takes 2.8 KB of flash, only if a program needs it. This saves flash, not memory in the chip: the program still has to fit there.
 
 `cyw_run()` on a Pico W at 125 MHz, in ms, at least 6 starts each:
 
@@ -127,7 +184,9 @@ The list of moved words is not packed then, because it is needed from the first 
 | `tests/firmware/large.c`, just below and just above the limit | 87,496 | 57,088 and 55,244 | 67 | 361 | 599 |
 | 334 KB without the Wi-Fi firmware (`cyw_host`) | 333,672 | 227,532 | 114 | no room | 2378 |
 
-It needs 13,012 bytes of heap in one piece. `tests/firmware.py` tests both sides of the limit, damage and too little heap.
+The sizes and times in this table are from before the search for the best setting and the contexts for Thumb code; `large.c` has 87,600 bytes now and packs to 56,352 for the chip and 61,516 for the Pico. Not measured again on a board.
+
+It needs 13,240 bytes of heap in one piece. `tests/firmware.py` tests both sides of the limit, damage and too little heap.
 
 ## gzip for HTTP
 
@@ -159,6 +218,12 @@ needs one byte. In practice a server uses all 32 KB for every body longer than t
 **Damage.** A body is given to the program while it comes, and the checksum stands at its end. So `cyw_recv()` returns 0 only
 after a right checksum and length, and `EPROTO` otherwise, and the bytes before an `EPROTO` may be wrong. Bytes after the end of
 the packed body, and a second packed body after the first, are `EPROTO` too, as in curl.
+
+**Time.** A packed body can be megabytes that unpack to nothing (empty blocks), and each of its bytes costs far more time
+than a byte that is only copied. So `cyw_recv()` looks at the clock after every 256 packed bytes: when the time limit of the
+call (`SO_RCVTIMEO`) is over and no byte has come out, it returns `EAGAIN`, as it does when nothing comes from the network, and
+the next call goes on where this one stopped. A call that does not wait (`O_NONBLOCK`, `MSG_DONTWAIT`) unpacks at most 256
+packed bytes that give nothing. Without a time limit the call works until a byte comes out or the body ends.
 
 Short codes are found with a table of 512 entries, longer ones bit by bit. Without the table the state is 1.1 KB and the code
 0.5 KB smaller, and a chip program took 255 instead of 174 instructions for each byte (both with `-Os`).

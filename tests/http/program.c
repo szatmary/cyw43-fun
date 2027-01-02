@@ -172,6 +172,24 @@ static int body(int fd) {
     return cyw_closesocket(fd);
 }
 
+// A body that unpacks to nothing for a long time: each cyw_recv() ends when its 10 ms are over, and the next one goes on.
+// Prints how many ended so, then the body
+static int limited(const char *url) {
+    int fd = http_open("GET", url, "", 0), late = 0, n, all = 0;
+    struct timeval limit = {.tv_usec = 10000};
+    if (fd < 0 || http_status(fd, NULL) < 0 || cyw_setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit))
+        return perror("limited"), 1;
+    while ((n = cyw_recv(fd, data + all, 1000, 0)) > 0 || (n < 0 && errno == EAGAIN)) {
+        all += n > 0 ? n : 0;
+        late += n < 0;
+    }
+    if (n < 0)
+        return perror("cyw_recv"), 1;
+    printf("%d\n", late);
+    fwrite(data, 1, all, stdout);
+    return cyw_closesocket(fd);
+}
+
 // Only one request at a time has the window, and nobody takes it away from it
 static int three(const char *url, void *window, size_t bytes) {
     int a = http_open("GET", url, "X: a\r\n", 0), b = http_open("GET", url, "X: b\r\n", 0);
@@ -195,6 +213,8 @@ int main(int count, char **args) {
         return perror("http_unpack_window"), 1;
     if (count == 3 && !strcmp(args[1], "three"))
         return three(args[2], window, bytes);
+    if (count == 3 && !strcmp(args[1], "limited"))
+        return limited(args[2]);
 #endif
     if (count == 2 && !strcmp(args[1], "serve"))
         return serve(0);
