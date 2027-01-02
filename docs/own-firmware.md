@@ -30,15 +30,46 @@ It is one program for one chip, not a set of layers for reuse: what makes it sma
 ## Overview
 
 ```
- program on the Pico      cyw_recv(), cyw_send(), cyw_poll()          HTTP and MQTT run here too
- ------------------------ bus: the Pico reads and writes the RAM of the chip ------------------------
- main loop of the chip    status of the sockets | TLS | TCP, UDP, DHCP, DNS | joining, keys
-                                                |
-                          one pool of blocks:  received packets and data to send
-                                                |
- interrupt, each 10 us    look at the radio, acknowledge, send what waits
- ------------------------ hardware ------------------------------------------------------------------
-                          DMA into the blocks | AES on the way | checksum of frames | radio
+ PICO (RP2040)                                                                                flash: the chip's program
++---------------------------------------------------------------------------------------------+  (packed), settings, roots
+|  your program                                                                               |
+|      |  socket(), connect(), send(), recv(), poll()  - POSIX-like                           |
+|  +---------------------+  +-----------+  +-----------+                                      |
+|  | sockets             |  | HTTP      |  | MQTT      |   small buffers for headers only     |
+|  | (bookkeeping only,  |  | client,   |  | client    |                                      |
+|  |  no packet memory)  |  | server    |  |           |                                      |
+|  +---------------------+  +-----------+  +-----------+                                      |
+|  bus driver: reads and writes the RAM of the chip                                           |
++---------------------------------------------------------------------------------------------+
+        |  ^                     3 wires: clock, data, select                       ^
+        |  |  data: straight out of and into the pool blocks                        | "look, something changed":
+        |  |  control: lists of block addresses, counters with one writer each      | the data wire, while the bus
+        v  |                                                                        | rests, wakes the Pico
++---------------------------------------------------------------------------------------------+
+| WI-FI CHIP (CYW43439), Cortex-M3, about 505 KB of RAM, our program only                     |
+|                                                                                             |
+|  main loop                                                                                  |
+|  +----------------+ +-------------------------+ +-------------------+ +------------------+  |
+|  | sockets' state | | TLS: handshake, keys,   | | TCP, UDP, ARP,    | | Wi-Fi: search,   |  |
+|  | for the Pico,  | | records, certificates   | | DHCP, DNS, ping   | | join, keys,      |  |
+|  | keepalive      | |                         | | answered here     | | access point     |  |
+|  +----------------+ +-------------------------+ +-------------------+ +------------------+  |
+|  +----------------+                                                                         |
+|  | Bluetooth LE   |              ONE POOL of blocks with 1600 bytes                         |
+|  | host, pairing  |        received packets and data to send, for everybody                 |
+|  +----------------+                                                                         |
+|        |                                                                                    |
+|        |          interrupt, each 10 us: take frames, acknowledge, send, sleep (doze)       |
+|        |          ------------------------------------------------------------------------  |
+|        |          hardware: DMA into the blocks | AES on the way | checksums | radio        |
+|        |          ROM of the chip: radio functions, AES, SHA-1                              |
++--------|------------------------------------------------------------------------------------+
+         | rings in the chip's RAM                                     | one antenna: Wi-Fi has it
+         v                                                             | while its receiver is on,
++--------------------------------+                                     | Bluetooth the rest of the time
+| Bluetooth processor, same chip |-------------------------------------+
+| (the vendor's controller)      |
++--------------------------------+
 ```
 
 | part | where | files |
@@ -617,6 +648,12 @@ it. Wanted:
   an interval that keeps the chip's clock within a stated error, and not more often: each question wakes the radio.
 - **The clock between answers.** The chip's own, which goes on while the radio sleeps. Measure its drift, and say how good the time is.
 
+### To do: sending a ping
+
+The chip answers pings by itself. A program cannot send one. Wanted: a call that pings a host and gives the time until the answer,
+or says that none came. The chip has the parts: it builds and reads these packets already. All in the chip, with the time measured
+there, so that the bus and the Pico's wake-up are not in the number.
+
 ### Goals for later: TLS 1.3 and what builds on it
 
 Only after the steps above. Of TLS 1.3 there is a study and a handshake on the PC, [tls13.md](tls13.md), in no program for the chip yet. In the
@@ -646,6 +683,10 @@ OpenSSL, and random damaged input before it is used.
 | blocks of 1600 bytes | one frame each. 2048 would only waste room, 4096 more than half |
 | the chip keeps data until it is acknowledged | it cannot read the RAM of the Pico, and a busy program must not stop repeats |
 | TLS in the chip, HTTP and MQTT on the Pico | keys and checks belong where the data is. The place of HTTP and MQTT is to be compared once this is stable |
+| certificates are checked on the Pico, the handshake and the keys stay in the chip (decided 2027-01-02, being built) | a program must be able to decide about a server itself: its own certificates, a self-signed server, a pin, a list of refused keys. So the question has to go to the Pico anyway, and a second check in the chip would be the same work twice. Certificates are public, so nothing secret leaves the chip. The roots then lie in the Pico's flash, where they can be changed without new firmware. The program sets a callback; without one, a default of ours does what the chip did, with the same roots |
+| one TLS of our own, without BearSSL (decided 2027-01-02, being built) | TLS 1.3 needs a handshake of our own, as BearSSL has none. Two implementations next to each other would do the same things twice: records, key derivation, hashes, the check of certificates. So one handshake speaks 1.3 and 1.2, with one record layer and one set of hashes, and DTLS uses the same. The maths of ciphers and curves stays published constant-time code; the protocol is ours |
+| the vendor firmware is a yardstick only (2027-01-02) | the goal is our own firmware. Work on builds with the vendor firmware brought nothing for it. It is compared against, and it is the other side in tests |
+| the radio does what the vendor firmware does: its power for each rate, channel and country, probe requests when it searches (2027-01-02) | limits of our own below that had no reason, and cost 8 to 11 dB of signal and slow searches. The vendor's tables are lists of facts and are checked in as a header |
 | a look each 10 us, no microcode of our own | works, and was quick to build. It costs CPU time and sleep, see "Later" |
 | the MAC gets what needs microseconds or is the same for each frame, the CPU keeps what is a decision | the MAC encrypts all frames and decrypts those for us. Planned as an experiment: a program of a few instructions in the PSM that wakes the CPU for a frame. Retries, ping and TCP stay with the CPU. See [stock-gaps.md](stock-gaps.md) |
 | the standard headers stay | `stdint.h`, `stdbool.h` and `stddef.h` contain no code. Of the C library about 1 KB is in the program (measured: `strcmp()`, `memmove()`, `memcmp()` and smaller ones), and `memcpy()`, `memset()`, `printf()` and the division of 64 bits (`firmware/base/div64.c`) are our own |
