@@ -110,6 +110,15 @@ of `tests/net.py` and `tests/virtual/full_queue.py` this way.
   DMA, a forged frame with a number far ahead that the AES calls right: `trusted`), and behind the access point (lost, double, swapped, late). The same
   `--seed` makes the same decisions. `tests/net.py --udp-trouble PERCENT` says how many datagrams are lost or doubled on purpose, for the
   cases `latency`, `udp_echo`, `udp_ring` and `udp_sizes`; the other cases with datagrams need each one.
+- **`tests/tls.py --loss PERCENT`** says the same for its case `data`, which then sends 1 MB / (1 + PERCENT): a command has 60 s, and with losses TCP
+  waits most of the time. Everything must arrive, only the speed is open. With `--trouble drop=PERCENT`, 10 runs each, KB/s: lowest, median, highest
+
+  | | the PC sends | the board sends | echo |
+  |---|---|---|---|
+  | 5 % | 33, 131, 293 | 198, 444, 1267 | 22, 62, 882 |
+  | 10 % | 6, 36, 768 | 10, 149, 1068 | 9, 24, 67 |
+
+  The PC is slower because its TCP (lwIP) has no more than 6 packets on their way, and waits 0.6 s or longer if that does not show a loss.
 
 ### What stops the traffic
 

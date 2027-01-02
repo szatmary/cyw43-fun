@@ -286,6 +286,20 @@ static void do_frames(char **a, int n) {  // since the start
                h.tcp_fast);
 }
 
+static void do_refused(char **a, int n) {  // clients that got a reset because too many waited
+#ifdef CYW_NET_TIGHT
+    net_health_t h;
+    int e = cyw_net_chip_read_health(&h);
+    if (e)
+        chip_result(e);
+    else
+        ops_ok("%lu", h.refused);
+#else
+    errno = EOPNOTSUPP;
+    ops_errno("");
+#endif
+}
+
 static void do_loss(char **a, int n) {  // of 256 frames
     chip_result(cyw_net_chip_write_loss(strtoul(a[0], NULL, 0)));
 }
@@ -381,6 +395,7 @@ const command_t platform_commands[] = {
 #endif
     {"on_ready", 3, do_on_ready},
     {"frames", 0, do_frames},
+    {"refused", 0, do_refused},
     {"loss", 1, do_loss},
     {"tell", 0, do_tell},
     {"restart", 0, do_restart},
