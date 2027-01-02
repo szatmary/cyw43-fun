@@ -7,7 +7,8 @@ enum { DISCOVER = 1, OFFER, REQUEST, DECLINE, ACK, NAK, RELEASE, INFORM };
 enum { O_PAD = 0, O_MASK = 1, O_ROUTER = 3, O_DNS = 6, O_ADDRESS = 50, O_TIME = 51, O_TYPE = 53, O_SERVER = 54, O_END = 255 };
 static const uint8_t cookie[4] = {99, 130, 83, 99};
 
-_Static_assert(CYW_NET_AP_LEASE_S >= 60 && CYW_NET_AP_LEASE_S <= 4000000, "the time runs in ms in 32 bits");
+_Static_assert(CYW_NET_AP_LEASE_S >= 10, "CYW_NET_AP_LEASE_S has to be at least 10 s, or devices have no time to renew their address");
+_Static_assert(CYW_NET_AP_LEASE_S <= 4000000, "CYW_NET_AP_LEASE_S can be at most 4000000 s, as the time runs in ms in 32 bits");
 
 typedef struct {
     const uint8_t *data;

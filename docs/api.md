@@ -95,7 +95,7 @@ Some sizes can be changed the same way, for example `cmake -DHTTP_HEAD_MAX=3072`
 | `CYW_NET_MDNS_SERVICES` | 3 | at a time |
 | `CYW_NET_ESPHOME_CLIENTS` | 3 | at a time |
 | `CYW_NET_AP_LEASES` | 16 | addresses that the DHCP server has |
-| `CYW_NET_AP_LEASE_S` | 600 | seconds for which it gives an address |
+| `CYW_NET_AP_LEASE_S` | 600 | seconds for which it gives an address, at least 10. Other devices may need more, 120 is safe for lwIP with its own settings |
 | `ESPHOME_ENTITIES` | 32 | entities of the ESPHome device |
 | `ESPHOME_TEXT_BYTES` | 2048 | names and units of all its entities together, and `ESPHOME_TEXT_MAX` + 1 for each text sensor |
 | `ESPHOME_TEXT_MAX` | 127 | state of a text sensor and a line of the log, at most 255 |
