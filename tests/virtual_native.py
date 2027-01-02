@@ -170,8 +170,16 @@ class Faults(Tests):
     @unittest.expectedFailure
     async def test_new_start_before_a_beacon(t):
         """The access point starts again before the station, just joined, has heard a beacon: it does not notice"""
-        async with world() as w:
+        async with world(wait=False) as w:
             s, = w.stations
+            authenticate = w.point.authenticate
+
+            def without_beacons(*a):
+                w.point.beacon_timer.cancel()
+                authenticate(*a)
+            w.point.authenticate = without_beacons
+            await s.until(lambda: s.up, 20)
+            w.point.authenticate = authenticate
             w.point.switch_off()
             w.point.switch_on()
             await s.until(lambda: s.joins == 2, 8)
