@@ -9,7 +9,7 @@
 #include <limits.h>
 #include <mach-o/getsect.h>
 #include <mach-o/dyld.h>
-#include <setjmp.h>
+#include <sanitizer/asan_interface.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -25,7 +25,7 @@ enum { STACK = 1 << 20, QUANTUM_BITS = 12, STEP = 20, AHEAD = 500000, BEHIND = 5
 enum { CHIP, PICO };
 
 static struct side {
-    jmp_buf at;
+    void *at;              // where it stopped: for vb_switch_stack()
     uint8_t *stack;        // two of them, the chip has a second one
     bool runs, begun;
     bool sleeps;           // until an interrupt, for the Pico also until `until`
@@ -35,7 +35,7 @@ static struct side {
     uint64_t at_ns;        // its clock, since the board was started
 } sides[2], *self = sides;
 static int now;            // who of them has the processor: self
-static jmp_buf scheduler;
+static void *scheduler;    // the same for schedule()
 static uint64_t limit;     // until then it need not look if something else has to be done
 static uint64_t outside;   // the clock of the PC
 static uint64_t random_state;
@@ -85,6 +85,13 @@ uint32_t vb_dice(void) {  // xorshift64*
 
 // ---- Halves --------------------------------------------------------------------------------------
 
+// With build.py --sanitize there are guards between the variables of a half, which memcpy() would not pass
+__attribute__((no_sanitize("address"))) static void copy(void *to, const void *from, size_t bytes) {
+    volatile uint8_t *a = to;
+    for (const uint8_t *b = from; bytes--;)
+        *a++ = *b++;
+}
+
 static void load(vb_image_t *i, const char *folder, const char *name) {
     char path[PATH_MAX];
     snprintf(path, sizeof path, "%s/%s", folder, name);
@@ -94,11 +101,11 @@ static void load(vb_image_t *i, const char *folder, const char *name) {
         vb_fail("%s", dlerror());
     i->data = getsegmentdata(info.dli_fbase, "__DATA", &i->bytes);
     i->fresh = malloc(i->bytes);
-    memcpy(i->fresh, i->data, i->bytes);
+    copy(i->fresh, i->data, i->bytes);
 }
 
 void vb_image_reset(const vb_image_t *i) {
-    memcpy(i->data, i->fresh, i->bytes);
+    copy(i->data, i->fresh, i->bytes);
 }
 
 static void enter(void) {
@@ -106,15 +113,23 @@ static void enter(void) {
     vb_fail("main() is over");
 }
 
-_Noreturn void vb_run_on(uint8_t *stack_end, void (*f)(void)) {
+// Not setjmp() and longjmp(): a sanitizer looks through the whole stack at each of them
+__attribute__((naked, noinline)) void vb_switch_stack(void **from, void *to, void (*begin)(void)) {
 #if defined __aarch64__
-    __asm volatile("mov sp, %0\n mov x29, xzr\n mov x30, xzr\n br %1" ::"r"(stack_end), "r"(f));
+    __asm volatile("sub sp, sp, #160\n stp x19, x20, [sp]\n stp x21, x22, [sp, #16]\n stp x23, x24, [sp, #32]\n"
+                   "stp x25, x26, [sp, #48]\n stp x27, x28, [sp, #64]\n stp x29, x30, [sp, #80]\n stp d8, d9, [sp, #96]\n"
+                   "stp d10, d11, [sp, #112]\n stp d12, d13, [sp, #128]\n stp d14, d15, [sp, #144]\n"
+                   "mov x9, sp\n str x9, [x0]\n mov sp, x1\n cbz x2, 1f\n mov x29, xzr\n mov x30, xzr\n br x2\n"
+                   "1: ldp x19, x20, [sp]\n ldp x21, x22, [sp, #16]\n ldp x23, x24, [sp, #32]\n ldp x25, x26, [sp, #48]\n"
+                   "ldp x27, x28, [sp, #64]\n ldp x29, x30, [sp, #80]\n ldp d8, d9, [sp, #96]\n ldp d10, d11, [sp, #112]\n"
+                   "ldp d12, d13, [sp, #128]\n ldp d14, d15, [sp, #144]\n add sp, sp, #160\n ret");
 #elif defined __x86_64__
-    __asm volatile("mov %0, %%rsp\n push $0\n jmp *%1" ::"r"(stack_end), "r"(f));
+    __asm volatile("push %rbp\n push %rbx\n push %r12\n push %r13\n push %r14\n push %r15\n mov %rsp, (%rdi)\n mov %rsi, %rsp\n"
+                   "test %rdx, %rdx\n jz 1f\n push $0\n jmp *%rdx\n"
+                   "1: pop %r15\n pop %r14\n pop %r13\n pop %r12\n pop %rbx\n pop %rbp\n ret");
 #else
 #error "how to change the stack?"
 #endif
-    __builtin_unreachable();
 }
 
 static void start(int side) {
@@ -124,6 +139,7 @@ static void start(int side) {
         mprotect(s->stack, getpagesize(), PROT_NONE);
         mprotect(s->stack + STACK, getpagesize(), PROT_NONE);
     }
+    ASAN_UNPOISON_MEMORY_REGION(s->stack, 2 * STACK);  // what it was doing there is given up
     *s = (struct side){.stack = s->stack, .runs = true, .at_ns = self->at_ns};
     vb_image_reset(side == CHIP ? &vb_chip : &vb_pico);
 }
@@ -201,28 +217,30 @@ uint32_t vb_outside_look(uint32_t wait_us) {
     return us;
 }
 
-static _Noreturn void schedule(void) {
-    uint64_t t;
-    _setjmp(scheduler);
+static uint64_t next_turn(void) {  // sets `now`
     for (;;) {
         watch_pico();
         now = next_of(CHIP) < next_of(PICO) ? CHIP : PICO;
-        t = next_of(now);
+        uint64_t t = next_of(now);
         if (t <= outside + AHEAD)
-            break;
+            return t;
         vb_outside_look(0);
         if (t > outside + AHEAD)
             vb_outside_look(first((t - outside) / 1000, IDLE_US));
     }
-    if (outside > t + BEHIND)
-        outside = t + BEHIND;
-    self = &sides[now];
-    self->at_ns = t;
-    if (!self->begun) {  // from its beginning
+}
+
+static _Noreturn void schedule(void) {
+    for (;;) {
+        uint64_t t = next_turn();
+        if (outside > t + BEHIND)
+            outside = t + BEHIND;
+        self = &sides[now];
+        self->at_ns = t;
+        bool begins = !self->begun;
         self->begun = true;
-        vb_run_on(self->stack + STACK, enter);
+        vb_switch_stack(&scheduler, begins ? self->stack + STACK : self->at, begins ? enter : NULL);
     }
-    _longjmp(self->at, 1);
 }
 
 static uint64_t interrupt_at(void) {
@@ -243,8 +261,7 @@ static void set_limit(void) {
 // The other half may run now. Comes back when it is our turn again
 static void change(void) {
     int e = errno;  // the PC's variable is also that of the Pico
-    if (!_setjmp(self->at))
-        _longjmp(scheduler, 1);
+    vb_switch_stack(&self->at, scheduler, NULL);
     errno = e;
 }
 
@@ -379,6 +396,14 @@ void vb_chip_sleep(void) {  // WFI also ends if interrupts are locked
         sleep_until(0);
 }
 
+void vb_chip_unused(void *memory, size_t bytes, bool unused) {
+    ASAN_UNPOISON_MEMORY_REGION(memory, bytes);
+    if (unused) {
+        memset_pattern4(memory, (uint8_t[]){0xa8, 0x54, 0xa8, 0x54}, bytes);
+        ASAN_POISON_MEMORY_REGION(memory, bytes);
+    }
+}
+
 // ---- The Pico ------------------------------------------------------------------------------------
 
 void vb_pico_timer(vb_timer_t *t) {
@@ -430,6 +455,10 @@ const uint8_t *vb_address(void) {
 }
 
 // ---- Start ---------------------------------------------------------------------------------------
+
+const char *__asan_default_options(void) {  // the halves change stacks, which it cannot follow with copies of them
+    return "detect_stack_use_after_return=0";
+}
 
 static void usage(void) {
     fprintf(stderr, "board AIR NUMBER FOLDER [--seed N] [--record FILE | --replay FILE]\n"

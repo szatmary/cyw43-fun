@@ -2,7 +2,7 @@
 
 With -D go the options of cmake/net.cmake that are numbers, such as -DCYW_NET_SOCKETS=4 and -DCYW_NET_BLOCKS=40, and
 -DCYW_NET_HTTP=1, -DCYW_NET_MQTT=1 and -DCYW_NET_TLS=1. --tls makes a board with TLS and the program tests/tls instead of tests/net.
-TLS needs BEARSSL_PATH and MICRO_ECC_PATH. The result is the program `board` in FOLDER, build/virtual without --out, with its two
+TLS needs BEARSSL_PATH and MICRO_ECC_PATH. --sanitize: the board ends when memory is used that belongs to nobody, see docs/tests.md. The result is the program `board` in FOLDER, build/virtual without --out, with its two
 halves chip.bundle and pico.bundle next to it. Needs clang on a Mac."""
 
 import argparse, concurrent.futures, os, pathlib, re, subprocess, sys
@@ -15,6 +15,7 @@ import chip_build
 FLAGS = ["clang", "-std=gnu11", "-g", "-O1", "-Wall", "-Wno-unused", "-Wno-format", "-fno-common", "-Werror",
          "-D_FORTIFY_SOURCE=0"]
 HALF = [*FLAGS, "-fno-builtin", "-fsanitize=undefined", "-fsanitize-trap=undefined", "-fno-sanitize=alignment"]
+SANITIZE = ["-fsanitize=address", "-fno-omit-frame-pointer"]  # --sanitize
 SWITCH = ["-fsanitize-coverage=bb,no-prune,trace-pc,trace-loads,trace-stores"]  # see board.h
 SDK = ["pico/" + n for n in ("stdlib", "time", "rand", "unique_id", "bootrom", "platform")]
 SDK += ["hardware/" + n for n in ("clocks", "dma", "pio", "sync", "watchdog", "structs/rosc")] + ["malloc", "cyw_gspi.pio"]
@@ -78,11 +79,11 @@ def addresses(bundle, calls):
     return found | {name: PROGRAM + i for i, (_, name, _) in enumerate(calls)}
 
 
-def bearssl(made):
+def bearssl(made, more):
     """-> a library with BearSSL and micro-ecc. They see only the memory of the chip, so nothing changes over inside"""
     bear, ecc = (pathlib.Path(os.environ[v]).resolve() for v in ("BEARSSL_PATH", "MICRO_ECC_PATH"))
     made.mkdir(exist_ok=True)
-    flags = ["clang", "-std=gnu11", "-O2", "-fno-common", "-w", "-I" + str(bear / "inc")]
+    flags = ["clang", "-std=gnu11", "-O2", "-fno-common", "-w", *more, "-I" + str(bear / "inc")]
     sources = [s for s in (bear / "src").rglob("*.c") if s.name not in ("sysrng.c", "sha2small.c", "aes_common.c", "aes_big_enc.c")]
     objects = compile_all(made, [*flags, "-I" + str(bear / "src"), "-DBR_USE_UNIX_TIME=0", "-DBR_USE_URANDOM=0"], sources)
     objects += compile_all(made, [*flags, *ECC, "-I" + str(F / "tls"), "-I" + str(ecc)], [F / "tls/ecc.c"])
@@ -90,8 +91,8 @@ def bearssl(made):
     return [bear / "inc", bear / "src", ecc], made / "tls.a"
 
 
-def build(out, options, tests_tls):
-    made = out / "made"
+def build(out, options, tests_tls, sanitize):
+    made, more = out / "made", SANITIZE if sanitize else []
     for name in SDK:
         header = made / "sdk" / (name + ".h")
         header.parent.mkdir(parents=True, exist_ok=True)
@@ -105,16 +106,16 @@ def build(out, options, tests_tls):
     include = ["-I" + str(ROOT / d) for d in ("include", "pico/sockets", "firmware/wifi")]
     library = []
 
-    run(*FLAGS, *include, *("-I" + str(F / d) for d in ("radio", "base")),
+    run(*FLAGS, *more, *include, *("-I" + str(F / d) for d in ("radio", "base")),
         *(HERE / (n + ".c") for n in ("board", "bus", "mac", "outside")), "-o", out / "board")
-    link = ["clang", "-bundle", "-bundle_loader", out / "board"]
+    link = ["clang", *more, "-bundle", "-bundle_loader", out / "board"]
 
     # The chip
     sources = [F / "sockets/tight.c", *(F / f"ip/{n}.c" for n in ("dhcp", "dns", "ip", "pool", "tcp")),
                *(F / f"wifi/{n}.c" for n in ("key", "wpa_key", "link", "join", "wpa", "ccmp", "tkip"))]
     headers = [P / "sockets/cyw_net_types.h", F / "wifi/link.h"]
     if tls:
-        bear, library = bearssl(made / "bearssl")
+        bear, library = bearssl(made / "bearssl", more)
         include += ["-I" + str(F / "tls"), *("-I" + str(d) for d in bear)]
         define_chip += [*ECC, "-DTIP_ASKERS=2", "-DTIP_SHARE_PARTS=2", "-DTIP_RECORD=13"]
         sources += [*(F / f"sockets/{n}.c" for n in ("tls_work", "clock", "tls_tight")), F / "ip/time.c",
@@ -122,7 +123,7 @@ def build(out, options, tests_tls):
                     *(F / f"crypto/{n}.c" for n in ("sha256", "sha256_rom", "monocypher"))]
         library = [library]
     sources += [F / "sockets/ping.c"] if mqtt else []
-    flags = [*HALF, *define_chip, *include, *("-I" + str(d) for d in (HERE / "chip", F / "base", F / "radio", F / "crypto")),
+    flags = [*HALF, *more, *define_chip, *include, *("-I" + str(d) for d in (HERE / "chip", F / "base", F / "radio", F / "crypto")),
              "-include", HERE / "chip/cyw_chip.h", "-Wno-asm-operand-widths"]
     calls, shared = scan(flags, sources)
     measure(made, [*FLAGS, *define, *include], headers, [v for c in calls for v in c[2] if v.pointer] + shared)
@@ -146,7 +147,7 @@ def build(out, options, tests_tls):
     if mqtt:
         sources += [P / f"mqtt/{n}.c" for n in ("mqtt", "mqtt_args", "mqtt_conn", "mqtt_in")]
         sources += [] if tests_tls else [ROOT / "tests/net/mqtt_ops.c"]
-    flags = [*HALF, *define, *include, *("-I" + str(d) for d in (made, made / "sdk", HERE / "pico", P / "http", P / "mqtt", P / "tls", P / "random")), "-Dmain=pico_main", "-Wno-return-type", "-Wno-macro-redefined", "-Wno-deprecated-declarations",
+    flags = [*HALF, *more, *define, *include, *("-I" + str(d) for d in (made, made / "sdk", HERE / "pico", P / "http", P / "mqtt", P / "tls", P / "random")), "-Dmain=pico_main", "-Wno-return-type", "-Wno-macro-redefined", "-Wno-deprecated-declarations",
              "-include", HERE / "pico/sdk.h"]
     objects = compile_all(made, [*flags, *SWITCH], sources)
     # As --wrap=net_others of the linker for the Pico, which the one of a Mac does not have
@@ -160,9 +161,10 @@ if __name__ == "__main__":
     p.add_argument("--out", type=pathlib.Path, default=ROOT / "build/virtual")
     p.add_argument("-D", action="append", default=[], metavar="NAME=VALUE", dest="options")
     p.add_argument("--tls", action="store_true", help="with TLS, and tests/tls as its program")
+    p.add_argument("--sanitize", action="store_true", help="with AddressSanitizer: an access outside of a variable ends the board")
     a = p.parse_args()
     try:
-        build(a.out.resolve(), dict(o.split("=", 1) for o in a.options), a.tls)
+        build(a.out.resolve(), dict(o.split("=", 1) for o in a.options), a.tls, a.sanitize)
     except subprocess.CalledProcessError as e:
         sys.exit("%s failed" % " ".join(e.cmd[:1]))
     print(a.out.resolve() / "board")
