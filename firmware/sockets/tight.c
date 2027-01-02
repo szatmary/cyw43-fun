@@ -179,6 +179,10 @@ void tip_leased(const tip_lease_t *lease) {
 
 // ---- Sockets -------------------------------------------------------------------------------------
 
+static uint32_t place(const uint8_t *data, uint32_t bytes) {  // for net_places_t
+    return CYW_WIFI_ADDRESS(data) | bytes << 19;
+}
+
 static bool is_free(int i) {
     return status[i].state == NET_FREE && tip.sockets[i].state == TIP_FREE && !sides[i].listener;
 }
@@ -313,7 +317,7 @@ static bool list_text(int i) {  // as list_received()
         }
         switch (tls_take(sides[i].tls, &tip.sockets[i], sides[i].rx_next, &text, &n)) {
         case TLS_PLACE:
-            places[i].rx[sides[i].rx_next++ % NET_RX_PLACES] = (uint32_t)text | n << 19;
+            places[i].rx[sides[i].rx_next++ % NET_RX_PLACES] = place(text, n);
             publish();
             status[i].rx_in += n;
             break;
@@ -337,7 +341,7 @@ static bool shaken(int i) {
     uint32_t n = 1;
     uint8_t *room = tip_space(s, &n);
     if (room)
-        places[i].tx[sides[i].tx_next++ % NET_TX_PLACES] = (uint32_t)room | n << 19;
+        places[i].tx[sides[i].tx_next++ % NET_TX_PLACES] = place(room, n);
     status[i].tx_out += n;
     status[i].head_bytes = tls_head(sides[i].tls);
     return true;
@@ -464,8 +468,8 @@ static bool list_received(int i) {
         if (sides[i].rx_next - sides[i].rx_first == NET_RX_PLACES)
             return false;
         uint32_t n = size_of(i, p) - at;
-        uint32_t from = sides[i].kind == NET_UDP ? (uint32_t)p : (uint32_t)tip_piece_data(p) + at;
-        places[i].rx[sides[i].rx_next++ % NET_RX_PLACES] = from | n << 19;
+        const uint8_t *from = sides[i].kind == NET_UDP ? (const uint8_t *)p : tip_piece_data(p) + at;
+        places[i].rx[sides[i].rx_next++ % NET_RX_PLACES] = place(from, n);
         publish();
         status[i].rx_in += n;
     }
@@ -502,7 +506,7 @@ static void list_room(int i) {
         want = end == sides[i].tx_in;
     uint32_t n;
     for (uint8_t *b; want && (b = tip_grant(s, want, &n)); want -= least(want, n)) {
-        places[i].tx[sides[i].tx_next++ % NET_TX_PLACES] = (uint32_t)b | n << 19;
+        places[i].tx[sides[i].tx_next++ % NET_TX_PLACES] = place(b, n);
         publish();
         status[i].tx_out += n;
     }

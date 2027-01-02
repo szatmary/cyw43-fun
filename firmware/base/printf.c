@@ -11,7 +11,7 @@ static int printed;
 static void put(char c) {
     uint32_t in = CYW_LOG->in;
     CYW_LOG->text[in % CYW_LOG_BYTES] = c;
-    __asm volatile("dmb");
+    __sync_synchronize();  // dmb
     CYW_LOG->in = in + 1;
     printed++;
 }

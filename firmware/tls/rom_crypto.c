@@ -66,9 +66,9 @@ const br_hash_class br_sha256_vtable = {
 };
 
 unsigned br_aes_keysched(uint32_t *schedule, const void *key, size_t len) {
-    return CYW_ROM(ROM_AES_KEY_ENCRYPT, (uint32_t)schedule, key, len * 8);
+    return CYW_ROM(ROM_AES_KEY_ENCRYPT, (uintptr_t)schedule, key, len * 8);
 }
 
 void br_aes_big_encrypt(unsigned rounds, const uint32_t *schedule, void *block) {
-    CYW_ROM(ROM_AES_ENCRYPT, (uint32_t)schedule, rounds, block, block);
+    CYW_ROM(ROM_AES_ENCRYPT, (uintptr_t)schedule, rounds, block, block);
 }

@@ -1,0 +1,4 @@
+#!/bin/sh
+# arp -n ADDRESS, see ping
+for to; do :; done
+python3 "$(dirname "$0")/../control.py" "$CYW_AIR" mac "to=$to"
