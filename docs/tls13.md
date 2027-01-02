@@ -16,7 +16,7 @@ always checked up to a root, and an error always ends the connection.
 | HelloRetryRequest with another curve, a cookie, or both | works |
 | request for a certificate of ours | answered with "none" |
 | new keys (KeyUpdate), both directions | tested with a server of our own, not yet with OpenSSL |
-| sessions (PSK) | missing. Tickets are skipped |
+| sessions (PSK with a new key exchange) | work with OpenSSL, also after a HelloRetryRequest |
 | records of TLS 1.3 on the chip | missing. In the tests Python makes them |
 | the program decides about a certificate (`tls_decide_t`) | missing until `chip-sockets-tls-stream` is merged, see [below](#certificates) |
 | own check of certificates | missing |
@@ -29,6 +29,7 @@ always checked up to a root, and an error always ends the connection.
 |---|---|
 | `hs.c` | the states and the messages until Finished |
 | `later.c` | what a connection keeps, and the messages after the handshake |
+| `session.c` | the tickets of the last two servers |
 | `schedule.c` | transcript, HKDF, all secrets |
 | `curve.c` | key exchange, a thin layer on micro-ecc |
 | `chain.c` | certificates and the signature of the server. The only file that knows BearSSL's X.509 |
@@ -121,8 +122,8 @@ bound to BearSSL's engine. Before both handshakes can use it, it has to move int
 | of each connection afterwards | 120 for the secrets and the message in work, and 2 x 56 for the keys as today |
 | to go on with a session, each | about 48 and a ticket, usually 200 to 300 bytes (not measured), up to 64 KB allowed. Longer ones than we keep are skipped |
 
-A certificate is never stored as a whole, as today. Other messages may have 1024 bytes; a CertificateRequest with a long list of authorities
-can be longer and then ends the connection.
+A certificate is never stored as a whole, as today, and neither is a request for one, which can have a long list of authorities. Other
+messages may have 1024 bytes.
 
 ## Decisions
 
@@ -179,6 +180,7 @@ longer 8 bytes of a number.
 | OpenSSL | 5 kinds of keys, 3 ciphers x 2 curves x 3 PSS hashes, chains, padding, cookies, small records, a request for a certificate, cut into single bytes |
 | certificates | all bad ones of `tests/tls.py`, a key that may not sign, a wrong order, and a chain with each byte changed |
 | rules | each check of the handshake with a transcript that is right all the same, with the alert it has to cause |
+| sessions | each limit of time, one use for each ticket, other servers, a server that does not take it or does not know the secret, damaged tickets |
 | damaged messages | each byte changed, cut at each place, longer, left out, twice, exchanged, and 20000 random changes |
 
 Not done: Wycheproof vectors for ECDSA, RSA-PSS and X25519, a fuzzer that follows the coverage, other peers than OpenSSL (GnuTLS, NSS).
@@ -186,7 +188,7 @@ Not done: Wycheproof vectors for ECDSA, RSA-PSS and X25519, a fuzzer that follow
 ## What remains
 
 1. The branch with the certificate callback merged, and the check in one file for both handshakes.
-2. Sessions, then the vectors and the fuzzer.
+2. The vectors and the fuzzer.
 3. Records for 1.3, then a first connection on a board.
 4. TLS 1.2 in this handshake. Then BearSSL's handshake can go.
 5. Our own check of certificates.

@@ -28,7 +28,7 @@ static struct {
 static uint32_t root_count;
 static uint8_t seed[32];
 static uint64_t drawn;
-static char name[256];
+static tls_peer_t peer;
 static hs_t h;
 static later_t later;
 
@@ -76,13 +76,14 @@ static uint32_t find_root(const uint8_t wanted[32], uint32_t index, uint8_t key[
 }
 
 static void start(const job_t *j, const uint8_t *data) {
-    need(j->bytes >= 32 && j->bytes < 32 + sizeof name);
+    need(j->bytes >= 32 && j->bytes < 32 + sizeof peer.name);
     memcpy(seed, data, 32);
-    memcpy(name, data + 32, j->bytes - 32);
-    name[j->bytes - 32] = 0;
+    memset(&peer, 0, sizeof peer);
+    memcpy(peer.name, data + 32, j->bytes - 32);
+    peer.port = j->d;
     drawn = 0;
     memset(&later, 0, sizeof later);
-    hs_start(&h, &(hs_setup_t){&carrier, &h, name, j->b, j->c, j->a, find_root, numbers});
+    hs_start(&h, &(hs_setup_t){&carrier, &h, &peer, j->b, j->c, j->a, find_root, numbers});
 }
 
 // data is cut into pieces of j->c bytes. Each is in memory of its own, so that the sanitizer sees every byte too many
@@ -94,7 +95,7 @@ static void take(const job_t *j, const uint8_t *data) {
         if (j->what == TAKE)
             hs_take(&h, &later, j->b, p, n);
         else
-            later_take(&later, p, n);
+            later_take(&later, j->a, p, n);
         free(p);
     }
 }
@@ -154,8 +155,8 @@ int main(void) {
         default: abort();
         }
         hs_fault_t f = h.fault.alert ? h.fault : later.fault;
-        uint32_t state[2] = {h.suite, h.record_max};
-        tell((event_t){STATE, sizeof state, f.alert, f.error, h.done, h.have || h.chain.left || later_inside(&later)}, state);
+        uint32_t state[3] = {h.suite, h.record_max, h.resumed};
+        tell((event_t){STATE, sizeof state, f.alert, f.error, h.done, h.have || h.stream.left || later_inside(&later)}, state);
         fflush(stdout);
         free(data);
     }

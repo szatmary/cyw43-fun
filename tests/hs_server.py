@@ -55,11 +55,12 @@ class Hello:
 
 
 class Server:
-    def __init__(s, hello, key, chain, suite=0x1301):
-        """key: a private key. chain: certificates in DER"""
+    def __init__(s, hello, key, chain, suite=0x1301, psk=None):
+        """key: a private key. chain: certificates in DER. psk: to go on with an old session, see resumption()"""
         s.hello, s.key, s.chain, s.suite = Hello(hello), key, chain, suite
         s.hash = hashlib.sha384 if suite == 0x1302 else hashlib.sha256
         s.size = s.hash().digest_size
+        s.psk = psk
         s.sent = hello  # all messages so far
 
     def add(s, data):
@@ -79,6 +80,15 @@ class Server:
     def extract(s, salt, secret):
         return hmac.digest(salt, secret, s.hash)
 
+    def binder_good(s):  # of the last ClientHello
+        early = s.extract(bytes(s.size), s.psk)
+        key = s.expand(s.derive(early, b"res binder", b""), b"finished", b"")
+        n = s.size + 3
+        return s.sent[-n:] == vector(vector(hmac.digest(key, s.hash(s.sent[:-n]).digest(), s.hash), 1), 2)
+
+    def resumption(s, nonce):  # the next psk. After all messages
+        return s.expand(s.derive(s.master, b"res master"), b"resumption", nonce)
+
     def shared(s):
         if s.hello.group == X25519:
             own = x25519.X25519PrivateKey.generate()
@@ -97,7 +107,7 @@ class Server:
             items = [(43, number(0x0304, 2)), (51, number(group or s.hello.group, 2) + vector(s.public if public is None else public, 2))]
         m = s.add(message(2, number(version, 2) + (random or os.urandom(32)) + vector(s.hello.session if session is None else session, 1) +
                           number(suite or s.suite, 2) + number(compression, 1) + extensions([*items, *more])))
-        early = s.extract(bytes(s.size), bytes(s.size))
+        early = s.extract(bytes(s.size), s.psk or bytes(s.size))
         handshake = s.extract(s.derive(early, b"derived", b""), shared)
         s.client, s.server = s.derive(handshake, b"c hs traffic"), s.derive(handshake, b"s hs traffic")
         s.master = s.extract(s.derive(handshake, b"derived", b""), bytes(s.size))

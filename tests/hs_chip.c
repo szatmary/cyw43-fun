@@ -3,7 +3,7 @@
 #include <string.h>
 #include "hs.h"
 
-char chip_name[64];
+tls_peer_t chip_peer;
 uint8_t chip_data[16384], chip_sent[2048], chip_root_name[32], chip_root[TLS_KEY_BYTES];
 uint32_t chip_sent_bytes, chip_root_bytes, chip_random = 1;
 hs_t chip_hs;
@@ -38,11 +38,15 @@ static uint32_t find_root(const uint8_t name[32], uint32_t index, uint8_t key[TL
 
 void chip_start(uint32_t now) {
     static const hs_carrier_t carrier = {send, secret};
-    hs_start(&chip_hs, &(hs_setup_t){&carrier, NULL, chip_name, true, 0, now, find_root, numbers});
+    hs_start(&chip_hs, &(hs_setup_t){&carrier, NULL, &chip_peer, true, 0, now, find_root, numbers});
 }
 
 void chip_take(hs_level_t level, uint32_t n) {
     hs_take(&chip_hs, &chip_later, level, chip_data, n);
+}
+
+void chip_later_take(uint32_t now, uint32_t n) {
+    later_take(&chip_later, now, chip_data, n);
 }
 
 uint32_t chip_state(void) {  // alert, done

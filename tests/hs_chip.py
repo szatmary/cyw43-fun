@@ -191,7 +191,7 @@ def steps(elf, title, files, ca, suite, retry):
     c = Chip(elf)
     c.cpu.mem_write(STACK - 0x8000, b"\xa5" * 0x8000)
     name, key = (bytes.fromhex(x) for x in ca.root().split())
-    c.put("chip_name", NAME.encode() + b"\0")
+    c.put("chip_peer", NAME.encode() + b"\0")
     c.put("chip_root_name", name)
     c.put("chip_root", key)
     c.put("chip_root_bytes", struct.pack("<I", len(key)))

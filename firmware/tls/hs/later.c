@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "later.h"
 #include <string.h>
+#include "session.h"
 
 const br_hash_class *suite_hash(uint16_t suite) {
     return suite == AES_256_GCM ? &br_sha384_vtable : &br_sha256_vtable;
@@ -41,11 +42,43 @@ bool later_inside(const later_t *l) {
     return l->have || l->left;
 }
 
-void later_take(later_t *l, const uint8_t *data, uint32_t n) {
+// ---- Tickets ------------------------------------------------------------------------------------
+
+static struct {  // one for all connections, for a ticket that comes in pieces
+    const later_t *owner;
+    uint32_t have;
+    uint8_t body[TICKET_MAX + 128];  // with its nonce, and extensions of the server's choice
+} pieces;
+
+static void ticket_take(later_t *l, uint32_t now, const uint8_t *data, uint32_t n) {
+    l->left -= n;
+    if (pieces.owner != l)  // it is too long, or another connection has begun one since
+        return;
+    memcpy(pieces.body + pieces.have, data, n);
+    pieces.have += n;
+    if (l->left)
+        return;
+    pieces.owner = NULL;
+    l->fault.alert = session_ticket(l->session, now, pieces.body, pieces.have);
+    l->fault.error = l->fault.alert ? HS_PROTOCOL : HS_FINE;
+}
+
+static void ticket_begin(later_t *l, uint32_t bytes) {
+    l->left = bytes;
+    if (bytes <= sizeof pieces.body) {
+        pieces.owner = l;
+        pieces.have = 0;
+    } else if (pieces.owner == l)
+        pieces.owner = NULL;
+}
+
+// ---- Messages -----------------------------------------------------------------------------------
+
+void later_take(later_t *l, uint32_t now, const uint8_t *data, uint32_t n) {
     while (n && !l->fault.alert) {
-        if (l->left) {  // of a NewSessionTicket
+        if (l->left) {
             uint32_t part = n < l->left ? n : l->left;
-            l->left -= part;
+            ticket_take(l, now, data, part);
             data += part;
             n -= part;
             continue;
@@ -55,10 +88,10 @@ void later_take(later_t *l, const uint8_t *data, uint32_t n) {
         uint32_t size = (uint32_t)l->head[1] << 16 | l->head[2] << 8 | l->head[3];
         if (l->head[0] != 4 && l->head[0] != 24)
             l->fault = (hs_fault_t){UNEXPECTED_MESSAGE, HS_PROTOCOL};
-        else if (l->have == 4 && l->head[0] == 24 && size != 1)
+        else if (l->have == 4 && size != 1 && (l->head[0] == 24 || !size))
             l->fault = (hs_fault_t){DECODE_ERROR, HS_PROTOCOL};
         else if (l->have == 4 && l->head[0] == 4) {
-            l->left = size;
+            ticket_begin(l, size);
             l->have = 0;
         } else if (l->have == 5) {
             l->have = 0;

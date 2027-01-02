@@ -20,8 +20,10 @@ enum {  // extensions
     SUPPORTED_GROUPS = 10,
     SIGNATURE_ALGORITHMS = 13,
     RECORD_SIZE_LIMIT = 28,
+    PRE_SHARED_KEY = 41,
     SUPPORTED_VERSIONS = 43,
     COOKIE = 44,
+    PSK_MODES = 45,
     SIGNATURE_ALGORITHMS_CERT = 50,
     KEY_SHARE = 51,
 };
@@ -71,8 +73,8 @@ static uint8_t *extension(writer_t *w, uint32_t type) {
 static void put_extensions(const hs_t *h, writer_t *w, const uint8_t *public, const uint8_t *cookie, uint32_t cookie_bytes) {
     uint8_t *e = extension(w, SERVER_NAME), *list = put_begin(w, 2);
     put_number(w, 0, 1);  // host_name
-    put_number(w, strlen(h->setup.name), 2);
-    put_bytes(w, h->setup.name, strlen(h->setup.name));
+    put_number(w, strlen(h->setup.peer->name), 2);
+    put_bytes(w, h->setup.peer->name, strlen(h->setup.peer->name));
     put_end(w, list, 2);
     put_end(w, e, 2);
 
@@ -110,6 +112,43 @@ static void put_extensions(const hs_t *h, writer_t *w, const uint8_t *public, co
         put_bytes(w, cookie, cookie_bytes);
         put_end(w, e, 2);
     }
+
+    e = extension(w, PSK_MODES);
+    put_number(w, 0x0101, 2);  // a list of one: with a new key exchange
+    put_end(w, e, 2);
+    if (h->offers) {  // the last one
+        uint32_t size = hash_bytes(suite_hash(h->ticket.suite));
+        e = extension(w, PRE_SHARED_KEY);
+        list = put_begin(w, 2);
+        put_number(w, h->ticket.bytes, 2);
+        put_bytes(w, h->ticket.data, h->ticket.bytes);
+        put_number(w, (h->setup.now - h->ticket.made) * 1000 + h->ticket.add, 4);
+        put_end(w, list, 2);
+        put_number(w, 1 + size, 2);
+        put_number(w, size, 1);
+        put_space(w, size);  // for sign_hello()
+        put_end(w, e, 2);
+    }
+}
+
+// Proves that we have the secret of the ticket, with a MAC over all of the message before the list with this MAC
+static void sign_hello(const hs_t *h, uint8_t *hello, uint32_t n) {
+    const br_hash_class *hash = suite_hash(h->ticket.suite);
+    uint32_t size = hash_bytes(hash);
+    uint8_t key[HASH_MAX], mac[HASH_MAX];
+    transcript_t t;
+    schedule_t s;
+    transcript_start(&t);  // of nothing
+    transcript_choose(&t, hash);
+    schedule_start(&s, hash, h->ticket.psk);
+    schedule_derive(&s, "res binder", &t, key);
+    t = h->transcript;
+    transcript_add(&t, hello, n - size - 3);
+    transcript_choose(&t, hash);
+    finished_mac(hash, key, &t, mac);
+    memcpy(hello + n - size, mac, size);
+    crypto_wipe(&s, sizeof s);
+    crypto_wipe(key, sizeof key);
 }
 
 static void send_hello(hs_t *h, const uint8_t *public, const uint8_t *cookie, uint32_t cookie_bytes) {
@@ -129,8 +168,11 @@ static void send_hello(hs_t *h, const uint8_t *public, const uint8_t *cookie, ui
     put_end(&w, message, 3);
     if (w.full)
         fail(h, INTERNAL_ERROR, HS_PROTOCOL);  // the cookie is too long
-    else
+    else {
+        if (h->offers)
+            sign_hello(h, hello, w.at - hello);
         send(h, HS_PLAIN, hello, w.at - hello);
+    }
 }
 
 // A new pair of keys for h->group
@@ -147,8 +189,9 @@ void hs_start(hs_t *h, const hs_setup_t *setup) {
     h->setup = *setup;
     h->group = groups[0];
     transcript_start(&h->transcript);
-    chain_begin(setup->name, setup->find_root, setup->now);
+    chain_begin(setup->peer->name, setup->find_root, setup->now);
     curve_random(setup->random);
+    h->offers = session_take(setup->peer, setup->now, &h->ticket);
     if (!setup->random(h->random, sizeof h->random) || !setup->random(h->session, sizeof h->session))
         fail(h, INTERNAL_ERROR, HS_RANDOM);
     else if (make_keys(h, public))
@@ -160,8 +203,9 @@ void hs_start(hs_t *h, const hs_setup_t *setup) {
 // An extension that has no place in this message: did we ask for it at all?
 static void wrong_extension(hs_t *h, uint32_t type) {
     static const uint16_t sent[] = {SERVER_NAME, SUPPORTED_GROUPS, SIGNATURE_ALGORITHMS, SIGNATURE_ALGORITHMS_CERT,
-                                    SUPPORTED_VERSIONS, KEY_SHARE};
-    bool asked = knows(sent, COUNT(sent), type) || (type == RECORD_SIZE_LIMIT && h->setup.record_max);
+                                    SUPPORTED_VERSIONS, KEY_SHARE, PSK_MODES};
+    bool asked = knows(sent, COUNT(sent), type) || (type == RECORD_SIZE_LIMIT && h->setup.record_max) ||
+                 (type == PRE_SHARED_KEY && h->offers);
     fail(h, asked ? ILLEGAL_PARAMETER : UNSUPPORTED_EXTENSION, HS_PROTOCOL);
 }
 
@@ -207,7 +251,7 @@ static void check_version(hs_t *h, reader_t extensions, const uint8_t *random) {
 }
 
 static void use_secrets(hs_t *h, const uint8_t *shared) {
-    schedule_start(&h->schedule, suite_hash(h->suite), NULL);
+    schedule_start(&h->schedule, suite_hash(h->suite), h->resumed ? h->ticket.psk : NULL);
     schedule_next(&h->schedule, shared, 32);
     schedule_derive(&h->schedule, "c hs traffic", &h->transcript, h->ours);
     schedule_derive(&h->schedule, "s hs traffic", &h->transcript, h->theirs);
@@ -243,6 +287,7 @@ static void take_retry(hs_t *h, reader_t extensions) {
     transcript_retry(&h->transcript);
     transcript_add(&h->transcript, h->message, h->size);
     h->retried = true;
+    h->offers &= suite_hash(h->ticket.suite) == suite_hash(h->suite);  // else the ticket is of no use any more
     // With a cookie alone the key could stay. A new one costs time, but this is rare, and then there is one way
     h->group = group;
     uint8_t public[PUBLIC_MAX];
@@ -257,8 +302,15 @@ static void take_share(hs_t *h, reader_t extensions) {
     reader_t key = read_list(&share, 2);
     while (read_left(&extensions)) {
         uint32_t type = read_number(&extensions, 2);
-        read_list(&extensions, 2);
-        if (type != KEY_SHARE && type != SUPPORTED_VERSIONS)
+        reader_t body = read_list(&extensions, 2);
+        if (type == PRE_SHARED_KEY && h->offers) {
+            uint32_t chosen = read_number(&body, 2);
+            if (!read_all(&body))
+                return fail(h, DECODE_ERROR, HS_PROTOCOL);
+            if (chosen || suite_hash(h->suite) != suite_hash(h->ticket.suite))  // we have offered one
+                return fail(h, ILLEGAL_PARAMETER, HS_PROTOCOL);
+            h->resumed = true;
+        } else if (type != KEY_SHARE && type != SUPPORTED_VERSIONS)
             return wrong_extension(h, type);
     }
     if (!read_all(&share))
@@ -325,21 +377,7 @@ static void take_extensions(hs_t *h, reader_t r) {
         if (!read_all(&body))
             fail(h, DECODE_ERROR, HS_PROTOCOL);
     }
-    h->state = WANTS_REQUEST_OR_CERTIFICATE;
-}
-
-static void take_request(hs_t *h, reader_t r) {  // we have no certificate, and say so later
-    uint32_t context = read_number(&r, 1);
-    reader_t list = read_list(&r, 2);
-    int alert = read_all(&r) ? list_fault(list) : DECODE_ERROR;
-    bool found;
-    find_extension(list, SIGNATURE_ALGORITHMS, &found);
-    if (context || alert)
-        return fail(h, context ? ILLEGAL_PARAMETER : alert, HS_PROTOCOL);
-    if (!found)
-        return fail(h, MISSING_EXTENSION, HS_PROTOCOL);
-    h->wants_certificate = true;
-    h->state = WANTS_CERTIFICATE;
+    h->state = h->resumed ? WANTS_FINISHED : WANTS_REQUEST_OR_CERTIFICATE;
 }
 
 static void take_verify(hs_t *h, reader_t r) {
@@ -366,6 +404,10 @@ static void finish(hs_t *h, later_t *l) {
     uint8_t finished[4 + HASH_MAX] = {FINISHED, 0, 0, hash_bytes(hash)};
     finished_mac(hash, h->ours, &h->transcript, finished + 4);
     send(h, HS_HANDSHAKE, finished, 4 + hash_bytes(hash));
+    uint8_t resumption[HASH_MAX];
+    schedule_derive(&h->schedule, "res master", &h->transcript, resumption);
+    l->session = session_begin(h->setup.peer, h->suite, resumption, h->resumed ? h->ticket.checked : chain_until());
+    crypto_wipe(resumption, sizeof resumption);
     h->level = HS_APPLICATION;
     h->setup.carrier->secret(h->setup.to, HS_APPLICATION, false, h->suite, l->theirs);
     h->setup.carrier->secret(h->setup.to, HS_APPLICATION, true, h->suite, l->ours);
@@ -387,12 +429,12 @@ static void take_finished(hs_t *h, reader_t r, later_t *l) {
     finish(h, l);
 }
 
-// ---- Certificate --------------------------------------------------------------------------------
-// It goes to the check as it comes, as it can be longer than the memory that we have
+// ---- Certificate and CertificateRequest ---------------------------------------------------------
+// They are used as they come, as they can be longer than the memory that we have
 
-enum { LIST_HEAD, ENTRY_HEAD, ENTRY, ENTRY_EXTENSIONS };  // chain.part
+enum { LIST_HEAD, ITEM_HEAD, ITEM, ITEM_END };  // stream.part
 
-static bool collect(hs_t *h, const uint8_t **data, uint32_t *n, uint32_t size) {  // true = all of these bytes are in h->message
+static bool collect(hs_t *h, const uint8_t **data, uint32_t *n, uint32_t size, reader_t *r) {  // true = r has all these bytes
     uint32_t part = *n < size - h->have ? *n : size - h->have;
     memcpy(h->message + h->have, *data, part);
     h->have += part;
@@ -401,64 +443,83 @@ static bool collect(hs_t *h, const uint8_t **data, uint32_t *n, uint32_t size) {
     if (h->have < size)
         return false;
     h->have = 0;
+    *r = (reader_t){h->message, h->message + size, false};
     return true;
 }
 
-static void chain_take(hs_t *h, const uint8_t *data, uint32_t n) {
-    uint32_t context, size;
+// A certificate goes to the check. Of a request we only want to know that it is well formed, as we have no certificate
+static void stream_take(hs_t *h, const uint8_t *data, uint32_t n) {
+    bool request = h->stream.type == CERTIFICATE_REQUEST;
+    uint32_t context, size, type;
+    reader_t r;
     while (n && !h->fault.alert) {
-        reader_t r = {h->message, h->message + 4, false};
-        switch (h->chain.part) {
+        switch (h->stream.part) {
         case LIST_HEAD:
-            if (!collect(h, &data, &n, 4))
+            if (!collect(h, &data, &n, request ? 3 : 4, &r))
                 return;
             context = read_number(&r, 1);
-            size = read_number(&r, 3);
+            size = read_number(&r, request ? 2 : 3);
             if (context)
                 return fail(h, ILLEGAL_PARAMETER, HS_PROTOCOL);
-            if (!size || size != h->chain.left + n)
+            if (size != h->stream.left + n || (!size && !request))
                 return fail(h, DECODE_ERROR, HS_PROTOCOL);
-            h->chain.part = ENTRY_HEAD;
+            h->stream.part = ITEM_HEAD;
             break;
-        case ENTRY_HEAD:
-            if (!collect(h, &data, &n, 3))
+        case ITEM_HEAD:
+            if (!collect(h, &data, &n, request ? 4 : 3, &r))
                 return;
-            size = h->chain.certificate = read_number(&r, 3);
-            if (!size || size + 2 > h->chain.left + n)
+            type = request ? read_number(&r, 2) : 0;
+            size = h->stream.item = read_number(&r, request ? 2 : 3);
+            if (request ? size > h->stream.left + n : !size || size + 2 > h->stream.left + n)
                 return fail(h, DECODE_ERROR, HS_PROTOCOL);
-            chain_certificate(size);
-            h->chain.part = ENTRY;
+            if (!request)
+                chain_certificate(size);
+            else if (type == SIGNATURE_ALGORITHMS) {
+                if (h->stream.found)
+                    return fail(h, ILLEGAL_PARAMETER, HS_PROTOCOL);
+                h->stream.found = true;
+            }
+            h->stream.part = size ? ITEM : ITEM_HEAD;
             break;
-        case ENTRY:
-            size = n < h->chain.certificate ? n : h->chain.certificate;
-            chain_bytes(data, size);
+        case ITEM:
+            size = n < h->stream.item ? n : h->stream.item;
+            if (!request)
+                chain_bytes(data, size);
             data += size;
             n -= size;
-            h->chain.certificate -= size;
-            if (h->chain.certificate)
+            h->stream.item -= size;
+            if (h->stream.item)
                 return;
-            chain_certificate_end();
-            h->chain.part = ENTRY_EXTENSIONS;
+            if (!request)
+                chain_certificate_end();
+            h->stream.part = request ? ITEM_HEAD : ITEM_END;
             break;
-        case ENTRY_EXTENSIONS:
-            if (!collect(h, &data, &n, 2))
+        case ITEM_END:  // extensions of a certificate
+            if (!collect(h, &data, &n, 2, &r))
                 return;
             if (read_number(&r, 2))  // we have asked for none
                 return fail(h, UNSUPPORTED_EXTENSION, HS_PROTOCOL);
-            h->chain.part = ENTRY_HEAD;
+            h->stream.part = ITEM_HEAD;
             break;
         }
     }
 }
 
-static void take_certificate(hs_t *h, const uint8_t *data, uint32_t n) {
-    h->chain.left -= n;
+static void take_stream(hs_t *h, const uint8_t *data, uint32_t n) {  // some bytes of the message
+    h->stream.left -= n;
     transcript_add(&h->transcript, data, n);
-    chain_take(h, data, n);
-    if (h->chain.left || h->fault.alert)
+    stream_take(h, data, n);
+    if (h->stream.left || h->fault.alert)
         return;
-    if (h->chain.part != ENTRY_HEAD || h->have)
+    if (h->stream.part != ITEM_HEAD || h->have)
         return fail(h, DECODE_ERROR, HS_PROTOCOL);
+    if (h->stream.type == CERTIFICATE_REQUEST) {
+        if (!h->stream.found)
+            fail(h, MISSING_EXTENSION, HS_PROTOCOL);
+        h->wants_certificate = true;
+        h->state = WANTS_CERTIFICATE;
+        return;
+    }
     hs_fault_t fault = chain_end();
     if (fault.alert)
         fail(h, fault.alert, fault.error);
@@ -484,11 +545,13 @@ static void take_head(hs_t *h) {
     h->size = 4 + size;
     if (!expected(h, h->message[0]))
         fail(h, UNEXPECTED_MESSAGE, HS_PROTOCOL);
-    else if (h->message[0] == CERTIFICATE) {
+    else if (h->message[0] == CERTIFICATE || h->message[0] == CERTIFICATE_REQUEST) {
         transcript_add(&h->transcript, h->message, 4);
-        h->chain.left = size;
+        memset(&h->stream, 0, sizeof h->stream);
+        h->stream.type = h->message[0];
+        h->stream.left = size;
         h->have = 0;
-        if (size < 4)
+        if (!size)
             fail(h, DECODE_ERROR, HS_PROTOCOL);
     } else if (h->size > sizeof h->message)
         fail(h, INTERNAL_ERROR, HS_PROTOCOL);
@@ -502,7 +565,6 @@ static void take_message(hs_t *h, later_t *l) {
     case SERVER_HELLO: take_hello(h, r); return;     // these two add themselves to the transcript
     case FINISHED: take_finished(h, r, l); return;
     case ENCRYPTED_EXTENSIONS: take_extensions(h, r); break;
-    case CERTIFICATE_REQUEST: take_request(h, r); break;
     case CERTIFICATE_VERIFY: take_verify(h, r); break;
     }
     transcript_add(&h->transcript, h->message, h->size);
@@ -513,9 +575,9 @@ void hs_take(hs_t *h, later_t *l, hs_level_t level, const uint8_t *data, uint32_
         if (level != h->level || h->done)  // also the rest of a record after the message that ends its keys
             return fail(h, UNEXPECTED_MESSAGE, HS_PROTOCOL);
         uint32_t part;
-        if (h->chain.left) {
-            part = n < h->chain.left ? n : h->chain.left;
-            take_certificate(h, data, part);
+        if (h->stream.left) {
+            part = n < h->stream.left ? n : h->stream.left;
+            take_stream(h, data, part);
         } else {
             uint32_t all = h->have < 4 ? 4 : h->size;
             part = n < all - h->have ? n : all - h->have;

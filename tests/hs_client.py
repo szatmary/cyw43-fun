@@ -43,7 +43,7 @@ def build(folder, sanitize="address,undefined"):
 class State:
     def __init__(s, alert, error, done, inside, data):
         s.alert, s.error, s.done, s.inside = alert, error, bool(done), bool(inside)
-        s.suite, s.record_max = struct.unpack("2I", data)
+        s.suite, s.record_max, s.resumed = struct.unpack("3I", data)
 
     def __repr__(s):
         return "alert %d, error %d, done %d" % (s.alert, s.error, s.done)
@@ -88,16 +88,16 @@ class Program:
         """One more that is trusted. name: the hash of its name"""
         p.do(1, name + key)
 
-    def start(p, name, seed=None, now=None, session_id=True, record_max=0):
+    def start(p, name, seed=None, now=None, session_id=True, record_max=0, port=443):
         """Returns the ClientHello"""
-        p.do(2, (seed or os.urandom(32)) + name.encode(), int(now or time.time()), session_id, record_max)
+        p.do(2, (seed or os.urandom(32)) + name.encode(), int(now or time.time()), session_id, record_max, port)
         return p.messages[0][1] if p.messages else None
 
     def take(p, level, data, cut=1 << 20):
         return p.do(3, data, 0, level, cut)
 
-    def later(p, data, cut=1 << 20):
-        return p.do(4, data, 0, 0, cut)
+    def later(p, data, cut=1 << 20, now=None):
+        return p.do(4, data, int(now or time.time()), 0, cut)
 
     def schedule(p, suite, shared, messages, before_retry, hello_ends, finished_begins):
         p.do(5, shared + messages, suite, before_retry, hello_ends, finished_begins)

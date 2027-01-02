@@ -17,7 +17,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 
 from hs_client import (APPLICATION, DAMAGED, DATE, HANDSHAKE, NAME as WRONG_NAME, PLAIN, PROTOCOL, TRUST, Connection, Ended,
                        Program, build)
-from hs_server import P256, X25519, Server, message, number, vector
+from hs_server import P256, X25519, Hello, Server, extensions, message, number, vector
 from tls import NAME, Authority, openssl
 
 UNEXPECTED, BAD_CERTIFICATE, UNSUPPORTED_CERTIFICATE, EXPIRED, ILLEGAL, UNKNOWN_CA, DECODE, DECRYPT, VERSION, INTERNAL, MISSING, UNSUPPORTED = (
@@ -146,6 +146,17 @@ class OpenSSL(Case):
                 with t.subTest(options=options, **start), s_server(files, *options) as port:
                     t.talk(port, **start)
 
+    def test_sessions(t):
+        for options in [], ["-groups", "P-256"], ["-ciphersuites", "TLS_AES_256_GCM_SHA384"], ["-num_tickets", "1"], ["-stateless"]:
+            with t.subTest(options), s_server(ca.server(), *options) as port:
+                for n in range(4):
+                    t.talk(port)
+                    t.assertEqual(t.p.state.resumed, n > 0)
+        with s_server(ca.server(), "-num_tickets", "0") as port:
+            for _ in range(2):
+                t.talk(port)
+                t.assertFalse(t.p.state.resumed)
+
     def test_nothing_in_common(t):
         for options in ["-tls1_2"], ["-groups", "P-384"], ["-sigalgs", "ecdsa_secp521r1_sha512"]:
             with t.subTest(options), s_server(ca.server(), *options) as port:
@@ -249,7 +260,7 @@ class Rules(Case):
         for record_max in 0, 1439:
             h = t.server(record_max=record_max).hello
             t.assertEqual((h.version, h.suites, h.group, len(h.session)), (b"\3\3", (CHACHA, AES128, AES256), X25519, 32))
-            t.assertEqual(set(h.extensions), {0, 10, 13, 43, 50, 51} | ({28} if record_max else set()))
+            t.assertEqual(set(h.extensions), {0, 10, 13, 43, 45, 50, 51} | ({28} if record_max else set()))
             t.assertEqual(h.extensions[43], b"\2\3\4")
             t.assertEqual(h.extensions[0], vector(b"\0" + vector(NAME.encode(), 2), 2))
         t.assertEqual(t.server(session_id=False).hello.session, b"")
@@ -281,6 +292,7 @@ class Rules(Case):
         t.hello(ILLEGAL, more=[version])      # twice
         t.hello(ILLEGAL, more=[(10, b"\0\2\0\x1d")])  # not in this message
         t.hello(UNSUPPORTED, more=[(41, b"\0\0")])  # we have offered no PSK
+        t.hello(ILLEGAL, more=[(45, b"\1\1")])
         t.hello(UNSUPPORTED, more=[(0xFF01, b"\0")])
         t.hello(UNSUPPORTED, more=[(0x1234, b"")])
 
@@ -315,7 +327,7 @@ class Rules(Case):
                              ([version, (51, number(0x18, 2))], ILLEGAL), ([version, (51, b"\0\x17\0")], DECODE),
                              ([version, (44, b"\0\0")], DECODE), ([version, (44, b"")], DECODE), ([version, group, (0, b"")], ILLEGAL),
                              ([version, group, group], ILLEGAL), ([version, group, (99, b"")], UNSUPPORTED),
-                             ([version, (44, vector(b"c" * 900, 2))], INTERNAL)):
+                             ([version, (44, vector(b"c" * 1000, 2))], INTERNAL)):
             with t.subTest(items):
                 t.ends(t.retried(items)[1], alert, PROTOCOL)
                 t.assertEqual(t.p.messages, [])
@@ -349,13 +361,20 @@ class Rules(Case):
     def test_request(t):
         for context, items, alert in ((b"x", ((13, b"\0\2\4\3"),), ILLEGAL), (b"", (), MISSING), (b"", ((13, b""), (13, b"")), ILLEGAL)):
             t.after_hello(lambda s: s.encrypted_extensions() + s.request(context, items), alert)
-        s = t.server()
-        t.p.take(PLAIN, s.server_hello())
-        flight = s.encrypted_extensions() + s.request(items=((13, b"\0\2\4\3"), (47, b"xyz"), (0x1234, b""))) + s.certificate() + s.verify()
-        t.assertTrue(t.p.take(HANDSHAKE, flight + s.finished()).done)
-        t.assertEqual(t.p.messages[0], (HANDSHAKE, message(11, bytes(4))))
-        s.add(t.p.messages[0][1])
-        t.assertEqual(t.p.messages[1], (HANDSHAKE, message(20, s.mac(s.client))))
+        for body, alert in ((b"", DECODE), (b"\0", DECODE), (b"\0\0", DECODE), (b"\0\0\1", DECODE), (b"\0\0\1\0", DECODE),
+                            (b"\0\0\4\0\x0d\0\1", DECODE), (b"\0\0\5\0\x0d\0\0\0", DECODE), (b"\0\0\4\0\x0d\0\0\0", DECODE)):
+            t.after_hello(lambda s: s.encrypted_extensions() + message(13, body), alert)
+        # A long list of authorities, which does not fit into our memory
+        for cut in 1, 7, 1400:
+            for more in (47, b"xyz"), (47, bytes(60000)):
+                s = t.server()
+                t.p.take(PLAIN, s.server_hello())
+                flight = s.encrypted_extensions() + s.request(items=(more, (13, b"\0\2\4\3"), (0x1234, b""))) + s.certificate() + s.verify()
+                t.assertTrue(t.p.take(HANDSHAKE, flight + s.finished(), cut).done)
+                sent = t.p.messages
+                t.assertEqual(sent[0], (HANDSHAKE, message(11, bytes(4))))
+                s.add(sent[0][1])
+                t.assertEqual(sent[1], (HANDSHAKE, message(20, s.mac(s.client))))
 
     def test_certificate(t):
         before = lambda s: s.encrypted_extensions()
@@ -458,6 +477,162 @@ class Rules(Case):
             t.assertEqual(t.p.later(data).alert, alert)
         t.done(AES128)
         t.assertTrue(t.p.later(ticket[:-1]).inside)
+
+
+class Sessions(Case):
+    """Going on with a server"""
+
+    @classmethod
+    def setUpClass(c):
+        files = ca.server()
+        c.key, c.chain = load_key(files[1]), der(files[0])
+
+    def ticket(t, s, nonce=b"n", data=b"ticket", seconds=7200, add=0x12345678, more=(), now=None, cut=1 << 20):
+        """Gives the client one. Returns its PSK"""
+        body = number(seconds, 4) + number(add, 4) + vector(nonce, 1) + vector(data, 2) + extensions(more)
+        t.assertEqual(t.p.later(message(4, body), cut, now).alert, 0)
+        return s.resumption(nonce)
+
+    def flight(t, s, old):
+        m = s.encrypted_extensions()
+        if not old:
+            m += s.certificate() + s.verify()
+        t.assertTrue(t.p.take(HANDSHAKE, m + s.finished()).done, t.p.state)
+        s.add(t.p.messages[-1][1])
+        t.assertEqual(t.p.state.resumed, old)
+        return s
+
+    def full(t, suite=AES128, **start):
+        s = Server(t.p.start(NAME, **start), t.key, t.chain, suite)
+        t.p.take(PLAIN, s.server_hello())
+        return t.flight(s, False)
+
+    def old(t, psk, suite=AES128, binder=True, **start):
+        """Goes on with it"""
+        s = Server(t.p.start(NAME, **start), t.key, t.chain, suite, psk)
+        t.assertEqual(s.binder_good(), binder)
+        t.p.take(PLAIN, s.server_hello(more=[(41, b"\0\0")]))
+        return t.flight(s, True) if binder else s
+
+    def offers(t, name=NAME, **start):
+        return 41 in Hello(t.p.start(name, **start)).extensions
+
+    def test_right(t):
+        for suite in AES128, AES256, CHACHA:
+            for cut in 1, 5, 1 << 20:
+                psk = t.ticket(t.full(suite), cut=cut)
+                for _ in range(3):  # each connection gets the next one
+                    psk = t.ticket(t.old(psk, suite), data=os.urandom(512))
+                t.assertTrue(t.offers())
+
+    def test_hello(t):
+        now = int(time.time())
+        t.ticket(t.full(now=now), now=now + 1)
+        h = Hello(t.p.start(NAME, now=now + 11))
+        t.assertEqual(list(h.extensions)[-1], 41)
+        t.assertEqual(h.extensions[45], b"\1\1")  # never without a new key exchange
+        t.assertEqual(h.extensions[41][:-35], vector(vector(b"ticket", 2) + number(0x12345678 + 10000, 4), 2))
+
+    def test_once(t):
+        t.ticket(t.full())
+        t.assertEqual([t.offers(), t.offers()], [True, False])
+        t.ticket(t.full())
+        t.assertEqual([t.offers("other.test"), t.offers(port=444), t.offers()], [False, False, True])
+
+    def test_two_servers(t):
+        for port in 1, 2, 3:  # only the last two are kept
+            t.ticket(t.full(port=port))
+        t.assertEqual([t.offers(port=port) for port in (1, 2, 3)], [False, True, True])
+
+    def test_time(t):
+        now, day = int(time.time()), 24 * 3600
+        for seconds, after, good in (100, 99, True), (100, 100, False), (0, 0, False), (1 << 31, day - 1, True), (1 << 31, day, False), (100, -1, False):
+            t.ticket(t.full(now=now), seconds=seconds, now=now)
+            t.assertEqual(t.offers(now=now + after), good, (seconds, after))
+        # Going on does not extend the time since the certificate was checked
+        psk = t.ticket(t.full(now=now), seconds=1 << 31, now=now)
+        t.ticket(t.old(psk, now=now + 20 * 3600), seconds=1 << 31, now=now + 20 * 3600)
+        t.assertFalse(t.offers(now=now + day))
+        psk = t.ticket(t.full(now=now), seconds=1 << 31, now=now)
+        t.ticket(t.old(psk, now=now + 20 * 3600), seconds=1 << 31, now=now + 20 * 3600)
+        t.assertTrue(t.offers(now=now + day - 1))
+        # Neither does it live longer than the certificate
+        files = ca.server(end=time.strftime("%Y%m%d%H%M%SZ", time.gmtime(now + 1000)))
+        t.key, t.chain = load_key(files[1]), der(files[0])
+        for after, good in (999, True), (1000, False):
+            t.ticket(t.full(now=now), seconds=7200, now=now)
+            t.assertEqual(t.offers(now=now + after), good)
+
+    def test_not_taken(t):
+        """The server wants a full handshake all the same"""
+        t.ticket(t.full())
+        s = Server(t.p.start(NAME), t.key, t.chain, AES256)
+        t.p.take(PLAIN, s.server_hello())
+        t.flight(s, False)
+        t.ticket(t.full())
+        s = Server(t.p.start(NAME), t.key, t.chain)
+        t.p.take(PLAIN, s.server_hello())
+        t.ends(t.p.take(HANDSHAKE, s.encrypted_extensions() + s.finished()), UNEXPECTED, PROTOCOL)  # without the certificate
+
+    def test_retry(t):
+        for suite, other, offered in (AES128, AES128, True), (AES128, CHACHA, True), (AES256, AES256, True), (AES128, AES256, False), (AES256, AES128, False):
+            psk = t.ticket(t.full(suite), data=bytes(512))
+            s = Server(t.p.start(NAME), t.key, t.chain, other, psk if offered else None)
+            t.p.take(PLAIN, s.retry([(43, b"\3\4"), (51, number(P256, 2)), (44, vector(bytes(300), 2))]))
+            s.again(t.p.messages[0][1])
+            t.assertEqual(41 in s.hello.extensions, offered)
+            if offered:
+                t.assertTrue(s.binder_good())
+            t.p.take(PLAIN, s.server_hello(more=[(41, b"\0\0")] if offered else []))
+            t.flight(s, offered)
+
+    def test_longest_hello(t):
+        name = ".".join(["n" * 31] * 4)  # 127 bytes
+        files = ca.server(name=name)
+        s = Server(t.p.start(name, record_max=1024), load_key(files[1]), der(files[0]))
+        t.p.take(PLAIN, s.server_hello())
+        psk = t.ticket(t.flight(s, False), data=bytes(512))
+        s = Server(t.p.start(name, record_max=1024), t.key, t.chain, psk=psk)
+        retry = s.retry([(43, b"\3\4"), (51, number(P256, 2)), (44, vector(bytes(930), 2))])
+        t.assertEqual(len(retry), 1024)  # the longest that is taken
+        t.p.take(PLAIN, retry)
+        s.again(t.p.messages[0][1])
+        t.assertTrue(s.binder_good())
+        t.p.take(PLAIN, s.server_hello(more=[(41, b"\0\0")]))
+        t.flight(s, True)
+
+    def test_wrong(t):
+        for body, suite, alert in (b"\0\1", AES128, ILLEGAL), (b"\0", AES128, DECODE), (b"\0\0\0", AES128, DECODE), (b"\0\0", AES256, ILLEGAL):
+            psk = t.ticket(t.full())
+            s = Server(t.p.start(NAME), t.key, t.chain, suite, psk)
+            t.ends(t.p.take(PLAIN, s.server_hello(more=[(41, body)])), alert, PROTOCOL)
+        psk = t.ticket(t.full())
+        s = Server(t.p.start(NAME), t.key, t.chain, AES128, psk)
+        t.ends(t.p.take(PLAIN, s.server_hello(items=[(43, b"\3\4"), (41, b"\0\0")])), MISSING, PROTOCOL)  # no new key exchange
+        # A server that does not know the secret
+        t.ticket(t.full())
+        s = t.old(bytes(32), binder=False)
+        t.p.take(HANDSHAKE, s.encrypted_extensions() + s.finished())
+        t.ends(t.p.state, DECRYPT, DAMAGED)
+        for name in "request", "certificate":
+            psk = t.ticket(t.full())
+            s = Server(t.p.start(NAME), t.key, t.chain, AES128, psk)
+            t.p.take(PLAIN, s.server_hello(more=[(41, b"\0\0")]))
+            t.ends(t.p.take(HANDSHAKE, s.encrypted_extensions() + getattr(s, name)()), UNEXPECTED, PROTOCOL)
+
+    def test_tickets(t):
+        for body in b"", b"\0", bytes(8) + b"\0\0\0\0\0", bytes(8) + b"\0\0\1x", bytes(8) + b"\0\0\1x\0\1", bytes(8) + b"\0\0\1x\0\0\0", bytes(8) + b"\5x":
+            t.full()
+            t.assertEqual(t.p.later(message(4, body)).alert, DECODE, body)
+            t.assertFalse(t.offers())
+        for how in {"data": bytes(513)}, {"nonce": bytes(49)}, {"more": [(42, bytes(2000))]}:  # not kept
+            t.ticket(t.full(), **how)
+            t.assertFalse(t.offers())
+        psk = t.ticket(t.full(), nonce=bytes(48), more=[(42, bytes(4))])
+        t.old(psk)
+        s = t.full()
+        t.ticket(s, b"1", b"first")
+        t.old(t.ticket(s, b"2", b"second"))  # the last one counts
 
 
 class Changed(Case):

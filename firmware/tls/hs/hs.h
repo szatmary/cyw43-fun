@@ -12,17 +12,18 @@
 #include "curve.h"
 #include "fault.h"
 #include "later.h"
+#include "session.h"
 #include "../tls_client.h"
 
 enum {
-    HS_MESSAGE_MAX = 1024,  // of one message. Certificates are not limited by it, they are not stored
-    HS_HELLO_MAX = 1024,    // what we send, with the cookie of the server
+    HS_MESSAGE_MAX = 1024,  // of one message. Certificates and requests for one are not stored, and may be longer
+    HS_HELLO_MAX = 1900,    // what we send. The longest name, ticket and cookie fit together
 };
 
 typedef struct {
     const hs_carrier_t *carrier;
     void *to;             // for the carrier
-    const char *name;     // of the server
+    const tls_peer_t *peer;  // the server. Stays until the end of the handshake
     bool session_id;      // as if there were a session of TLS 1.2, for middleboxes. Not with QUIC and DTLS
     uint16_t record_max;  // the longest text that we want in a record, with its type (RFC 8449). 0 = we do not say
     uint32_t now;         // Unix time
@@ -36,23 +37,27 @@ typedef struct {
     hs_fault_t fault;     // alert: the carrier sends it, and the connection is over
     hs_level_t level;     // of the next message
     uint16_t suite;
+    bool resumed;         // the server goes on with an old session, and has shown no certificate
     uint16_t record_max;  // the longest text with its type that the server wants in a record. 0 = it did not say
 
     uint8_t state;
     uint16_t group;       // of the key that we have sent
     bool retried, wants_certificate;
+    bool offers;          // ticket was in our last ClientHello
+    ticket_t ticket;
     uint8_t random[32], session[32], secret[32];
     transcript_t transcript;
     schedule_t schedule;
     uint8_t ours[HASH_MAX], theirs[HASH_MAX];  // traffic secrets of the handshake
 
-    uint8_t message[HS_MESSAGE_MAX];  // the one in work, or of a Certificate the part in work
+    uint8_t message[HS_MESSAGE_MAX];  // the one in work, or what we need of a long one
     uint32_t have, size;
-    struct {
-        uint8_t part;
-        uint32_t left;         // of the message after its head
-        uint32_t certificate;  // bytes that still come
-    } chain;
+    struct {  // Certificate and CertificateRequest, which are used as they come
+        uint8_t type, part;
+        uint32_t left;  // of the message after its head
+        uint32_t item;  // of the certificate or the extension in work
+        bool found;     // signature_algorithms, in a request
+    } stream;
 } hs_t;
 
 void hs_start(hs_t *h, const hs_setup_t *setup);

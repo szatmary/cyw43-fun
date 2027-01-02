@@ -10,7 +10,8 @@ void chain_begin(const char *name, tls_find_root_t find, uint32_t now);  // now:
 void chain_certificate(uint32_t bytes);                                  // the next one, the server's comes first
 void chain_bytes(const uint8_t *data, uint32_t n);                       // some of it
 void chain_certificate_end(void);
-hs_fault_t chain_end(void);  // all are there. alert 0 = they are good
+hs_fault_t chain_end(void);   // all are there. alert 0 = they are good
+uint32_t chain_until(void);  // Unix time: when the first of them ends, at most TLS_SESSION_S from now
 
 // Of the messages before CertificateVerify, with the key of the first certificate
 hs_fault_t chain_signature(uint16_t scheme, const transcript_t *t, const uint8_t *signature, uint32_t n);

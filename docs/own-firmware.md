@@ -263,7 +263,7 @@ order in which they need each other:
 
 | | needs | why |
 |---|---|---|
-| TLS 1.3, next to 1.2 | its handshake and key schedule. Ciphers, curves, hashes and RSA-PSS are there. PC: a handshake with OpenSSL, without sessions | one round trip less, the certificate is not sent in the clear |
+| TLS 1.3, next to 1.2 | its handshake and key schedule. Ciphers, curves, hashes and RSA-PSS are there. PC: a handshake with OpenSSL, also with sessions | one round trip less, the certificate is not sent in the clear |
 | our own code instead of BearSSL | TLS 1.2 and 1.3 in one handshake of ours, and our own check of certificates | BearSSL has no 1.3. About 20 KB of it are in the program (code and constants), our records and the AES and SHA-256 of the ROM already replace parts |
 | DTLS | the same handshake over UDP, with repeats and a window against replays | CoAP and other protocols over UDP |
 | QUIC | TLS 1.3, and streams, repeats and congestion control of its own over UDP | each packet is decrypted alone and fits one block of the pool, so no record of 16 KB has to wait. A connection can survive a new address |

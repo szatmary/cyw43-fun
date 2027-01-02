@@ -6,12 +6,25 @@
 
 static br_ssl_client_context client;  // tls_client_check() puts its checker in here. Nothing else of it is used
 
+static uint32_t until;
+static br_x509_time_check check_dates;  // that of tls_client.c
+
 static const br_x509_class **checker(void) {
     return client.eng.x509ctx;
 }
 
+static int note_dates(void *arg, uint32_t from_day, uint32_t from_second, uint32_t to_day, uint32_t to_second) {
+    uint32_t days = to_day - 719528;  // BearSSL counts them from the year 0
+    if (to_day >= 719528 && days <= until / 86400 && days * 86400 + to_second < until)
+        until = days * 86400 + to_second;
+    return check_dates(arg, from_day, from_second, to_day, to_second);
+}
+
 void chain_begin(const char *name, tls_find_root_t find, uint32_t now) {
     tls_client_check(&client, find, now);
+    until = now + TLS_SESSION_S;
+    check_dates = tls_checker.itime;
+    br_x509_minimal_set_time_callback(&tls_checker, tls_checker.itime_ctx, note_dates);
     (*checker())->start_chain(checker(), name);
 }
 
@@ -41,6 +54,10 @@ static hs_fault_t fault_of(unsigned error) {
 
 hs_fault_t chain_end(void) {
     return fault_of((*checker())->end_chain(checker()));
+}
+
+uint32_t chain_until(void) {
+    return until;
 }
 
 // ---- Signature ----------------------------------------------------------------------------------
