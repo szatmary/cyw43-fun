@@ -33,7 +33,7 @@ typedef struct {
 #ifdef CYW_NET_TLS
     cyw_tls_verify_t verify;  // NULL = none
     void *verify_arg;
-    uint8_t head;            // CYW_NET_TIGHT: head_bytes of net_status_t
+    uint8_t head, tail;      // CYW_NET_TIGHT: head_bytes of net_status_t
     uint16_t record;         // bytes of text in the record that begins at tx_in
     uint8_t hold;            // + 1, its holding buffer; 0 = none
     uint16_t held, held_at;  // what the application has not read there, and where that starts. It is before rx_out
@@ -108,6 +108,7 @@ int net_follow_link(void);               // tells the chip of them
 enum { NET_HAS_TLS = 1 };
 int net_tls_name(int fd, const char *name, uint32_t bytes);
 int net_tls_verify(int fd, cyw_tls_verify_t verify, void *arg);  // cyw_tls_on_verify()
+int net_tls_version(int fd, int least);  // TLS_MIN_VERSION
 int net_tls_serve(void);  // answers the question of a handshake, if there is one
 int net_tls_collect(int fd, const net_status_t *s);  // makes room in the ring while a record is not complete
 uint32_t net_tls_held(int fd);
@@ -124,6 +125,9 @@ static inline int net_tls_name(int fd, const char *name, uint32_t bytes) {
     return net_fail(ENOPROTOOPT);
 }
 static inline int net_tls_verify(int fd, cyw_tls_verify_t verify, void *arg) {
+    return net_fail(ENOPROTOOPT);
+}
+static inline int net_tls_version(int fd, int least) {
     return net_fail(ENOPROTOOPT);
 }
 static inline int net_tls_serve(void) {

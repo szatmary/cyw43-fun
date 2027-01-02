@@ -66,7 +66,7 @@ All are off at first. `cmake -DCYW_NET_HTTP=ON`, for example, switches one on.
 |---|---|---|
 | `CYW_NET_HTTP` | HTTP client and server | [cyw_http.h](../pico/http/cyw_http.h) |
 | `CYW_NET_HTTP_GZIP` | the HTTP client takes replies packed with gzip. Needs 32 KB of RAM while it does | `http_unpack_window()` in [cyw_http.h](../pico/http/cyw_http.h) |
-| `CYW_NET_TLS` | TLS 1.2 client for HTTPS, MQTT and sockets. Needs BearSSL and micro-ecc | [cyw_tls.h](../pico/tls/cyw_tls.h) |
+| `CYW_NET_TLS` | TLS 1.2 and 1.3 client for HTTPS, MQTT and sockets. Needs BearSSL and micro-ecc | [cyw_tls.h](../pico/tls/cyw_tls.h) |
 | `CYW_NET_MQTT` | MQTT client | [cyw_mqtt.h](../pico/mqtt/cyw_mqtt.h) |
 | `CYW_NET_MDNS` | a name such as `lamp.local`, and services that others find | [cyw_mdns.h](../addons/mdns/cyw_mdns.h) |
 | `CYW_NET_AP` | a Wi-Fi network of its own with a DHCP server | [cyw_ap.h](../addons/ap/cyw_ap.h) |
@@ -386,7 +386,7 @@ Sockets, from the same header. Each has the POSIX name too, unless `CYW_NET_NO_P
 | `cyw_recvfrom()`, `recvfrom()` | receives a datagram and tells where it came from |
 | `cyw_shutdown()`, `shutdown()` | ends one or both directions: `SHUT_RD`, `SHUT_WR`, `SHUT_RDWR` |
 | `cyw_closesocket()`, `close()` | ends a socket. `close()` is a macro, as the C library has one of its own |
-| `cyw_setsockopt()`, `setsockopt()` | sets an option: `SO_REUSEADDR`, `SO_KEEPALIVE`, `SO_BROADCAST`, `TCP_NODELAY`, `TLS_HOSTNAME`, and `SO_SNDTIMEO` and `SO_RCVTIMEO` with a `struct timeval` |
+| `cyw_setsockopt()`, `setsockopt()` | sets an option: `SO_REUSEADDR`, `SO_KEEPALIVE`, `SO_BROADCAST`, `TCP_NODELAY`, `TLS_HOSTNAME`, `TLS_MIN_VERSION`, and `SO_SNDTIMEO` and `SO_RCVTIMEO` with a `struct timeval` |
 | `cyw_getsockopt()`, `getsockopt()` | reads an option, for example `SO_ERROR` |
 | `cyw_getsockname()`, `getsockname()` | the local address and port of a socket |
 | `cyw_getpeername()`, `getpeername()` | the address and port of the other side |
@@ -428,6 +428,7 @@ TLS, from [cyw_tls.h](../pico/tls/cyw_tls.h), with `CYW_NET_TLS`. A socket uses 
 |---|---|
 | `cyw_tls_roots()` | trusts the roots of a table and no others, for connections from now on. No return value |
 | `cyw_tls_on_verify()` | the program decides about the server of one connection. After `TLS_HOSTNAME` and before `cyw_connect()`, else `EINVAL` |
+| `cyw_tls_min_version()` | the oldest version of TLS for the connections from now on, also of HTTP and MQTT: `TLS_1_2_VERSION` or `TLS_1_3_VERSION`. For one socket: `TLS_MIN_VERSION` after `TLS_HOSTNAME`. Today a connection uses TLS 1.3 only if nothing older is allowed, and then a server without it fails with `EPROTO`. TLS 1.3 needs `CYW_NET_TIGHT` |
 | `cyw_tls_time()` | tells the chip the Unix time, for networks without a time server. `EINVAL` = before 2026 |
 
 The store in the flash, from [cyw_store.h](../pico/store/cyw_store.h), see [What stays without power](#what-stays-without-power):

@@ -22,7 +22,7 @@ TCP/IP of our own in place of lwIP. This page tells what runs today.
 | `firmware/wifi/wpa_key.c` | makes the key of a network's name and password, in `key.c` between everything else: 0.7 s, rounds of the main loop of up to 4 ms. The firmware needs 2.2 s for it, in which the whole chip stands still. Password and key are wiped from the chip program's memory afterwards |
 | `pico/http` | HTTP/1.1 client and server, with the CMake option `CYW_NET_HTTP`. Runs on the Pico on top of the sockets, and in the chip for HomeKit; requests are file descriptors |
 | `pico/mqtt` | MQTT 3.1.1 client engine, with the CMake option `CYW_NET_MQTT`. Runs on the Pico on top of the sockets; the pings come from the chip |
-| `firmware/tls`, `pico/tls` | TLS 1.2 client, with the CMake option `CYW_NET_TLS`: `tls_client.c` is the handshake with BearSSL, micro-ecc and the chip's ROM, `certificates.c` checks the server, `tls_record.c` the records after it; roots, names, random numbers and text that is not checked yet on the Pico |
+| `firmware/tls`, `pico/tls` | TLS client, with the CMake option `CYW_NET_TLS`: `hs` is our handshake for TLS 1.3 ([tls13.md](tls13.md)), `tls_client.c` the one of TLS 1.2 with BearSSL, micro-ecc and the chip's ROM, `certificates.c` checks the server, `tls_record.c` has the records of both; roots, names, random numbers and text that is not checked yet on the Pico |
 | `addons/ap` | access point with a DHCP and a DNS server, with the CMake option `CYW_NET_AP`. Both servers run in the chip |
 | `addons/mdns` | the device's name and services in the local network (multicast DNS, DNS-SD), with the CMake option `CYW_NET_MDNS`. Runs in the chip, for the Pico (`cyw_mdns.h`) and for protocols in the chip (`net_mdns.h`) |
 | `addons/esphome` | the device side of ESPHome's native API for Home Assistant, with the CMake option `CYW_NET_ESPHOME`. Runs in the chip; the Pico has one file descriptor for the device |
@@ -264,7 +264,7 @@ Measured on a Pico W with a PC as the server, 3 sockets, rings of 4 KB and one T
 The loader refuses programs over about 194 KB. With `CYW_NET_TLS_CONNECTIONS=2` the program has 170 KB, with 3 and
 `CYW_NET_PACKETS=6` 166 KB.
 
-Not there: TLS 1.3, servers, client certificates, IP addresses as names, revocation. TLS does not fit into the
+Not there: TLS 1.3 without `CYW_NET_TIGHT`, servers, client certificates, IP addresses as names, revocation. TLS does not fit into the
 chip together with Bluetooth, ESPHome or HomeKit; CMake refuses that.
 
 ## Access point

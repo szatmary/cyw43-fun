@@ -638,6 +638,8 @@ int cyw_setsockopt(int fd, int level, int option, const void *value, socklen_t b
     }
     if (level == SOL_TLS && option == TLS_HOSTNAME)
         return net_tls_name(fd, value, bytes);
+    if (level == SOL_TLS && option == TLS_MIN_VERSION)
+        return bytes < sizeof(int) ? net_fail(EINVAL) : net_tls_version(fd, *(const int *)value);
     int what = option_of(level, option);
     if (what < 0)
         return net_fail(ENOPROTOOPT);

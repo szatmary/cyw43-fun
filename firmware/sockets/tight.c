@@ -925,6 +925,13 @@ CYW_CALL(int, tls_verify, uint32_t i, bool on) {
     tls_asks(sides[i].tls, i, on);
     return NET_OK;
 }
+
+// After tls_name(): no connection with a version of TLS before this one
+CYW_CALL(int, tls_version, uint32_t i, uint32_t least) {
+    if (!used(i) || status[i].state != NET_OPEN || !sides[i].tls)
+        return NET_E_STATE;
+    return tls_least(sides[i].tls, least) ? NET_OK : NET_E_ARGUMENT;
+}
 #endif
 
 // A server does not answer a name with an empty part or one longer than 63, and the Pico would wait

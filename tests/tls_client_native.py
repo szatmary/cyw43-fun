@@ -28,7 +28,7 @@ def setUpModule():
             "-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
     # What the ROM of the chip does is BearSSL's here
     jobs = [(f, []) for f in (bear / "src").rglob("*.c") if f.name != "sysrng.c"]
-    jobs += [(ROOT / "firmware/crypto/ecc.c", []), *((tls / f, ours) for f in ("tls_client.c", "certificates.c", "ec.c", "rsa.c", "key.c"))]
+    jobs += [(ROOT / "firmware/crypto/ecc.c", []), *((tls / f, ours) for f in ("tls_client.c", "certificates.c", "ec.c", "rsa.c", "key.c", "aead.c"))]
     jobs += [(ROOT / f, ours) for f in ("firmware/crypto/hash.c", "firmware/crypto/sha256.c", "tests/sha256_blocks.c")]
     jobs += [(ROOT / "firmware/crypto" / f, []) for f in ("monocypher.c", "monocypher-ed25519.c")]
     jobs += [(ROOT / "tests/tls_client.c", [*ours, "-o", at / "main.o"])]

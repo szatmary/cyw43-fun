@@ -50,7 +50,11 @@ enum { SOL_SOCKET = 0xfff, SOL_TLS = 282 };
 enum { SO_REUSEADDR = 4, SO_KEEPALIVE = 8, SO_BROADCAST = 0x20, SO_SNDTIMEO = 0x1005, SO_RCVTIMEO = 0x1006,
        SO_ERROR = 0x1007 };
 enum { TCP_NODELAY = 1 };
-enum { TLS_HOSTNAME = 2 };  // the connection uses TLS, and the certificate must be for this name. See tls/cyw_tls.h
+enum {
+    TLS_HOSTNAME = 2,     // the connection uses TLS, and the certificate must be for this name. See tls/cyw_tls.h
+    TLS_MIN_VERSION = 3,  // an int, TLS_1_2_VERSION or TLS_1_3_VERSION: no connection with an older one
+};
+enum { TLS_1_2_VERSION = 0x0303, TLS_1_3_VERSION = 0x0304 };
 enum { SHUT_RD, SHUT_WR, SHUT_RDWR };
 enum { MSG_PEEK = 1, MSG_DONTWAIT = 8 };
 #define INADDR_ANY       0u

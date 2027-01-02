@@ -624,12 +624,12 @@ there, so that the bus and the Pico's wake-up are not in the number.
 
 ### Goals for later: TLS 1.3 and what builds on it
 
-Only after the steps above. Of TLS 1.3 there is a study and a handshake on the PC, [tls13.md](tls13.md), in no program for the chip yet. In the
-order in which they need each other:
+Only after the steps above. TLS 1.3 with a handshake of our own is in the chip for connections that ask for it, see
+[tls13.md](tls13.md); the others still use BearSSL. In the order in which they need each other:
 
 | | needs | why |
 |---|---|---|
-| TLS 1.3, next to 1.2 | its handshake and key schedule. Ciphers, curves, hashes and RSA-PSS are there. PC: a handshake with OpenSSL, also with sessions | one round trip less, the certificate is not sent in the clear |
+| TLS 1.3, next to 1.2 | done: handshake, key schedule and records of our own, with sessions, HelloRetryRequest and new keys. `cyw_tls_min_version()` chooses it | one round trip less, the certificate is not sent in the clear |
 | our own code instead of BearSSL | TLS 1.2 and 1.3 in one handshake of ours, and our own check of certificates | BearSSL has no 1.3. About 20 KB of it are in the program (code and constants), our records and the AES and SHA-256 of the ROM already replace parts |
 | DTLS | the same handshake over UDP, with repeats and a window against replays | CoAP and other protocols over UDP |
 | QUIC | TLS 1.3, and streams, repeats and congestion control of its own over UDP | each packet is decrypted alone and fits one block of the pool, so no record of 16 KB has to wait. A connection can survive a new address |

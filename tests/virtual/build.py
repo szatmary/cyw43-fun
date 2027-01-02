@@ -123,11 +123,11 @@ def build(out, options, tests_tls, sanitize):
     headers = [P / "sockets/cyw_net_types.h", F / "wifi/link.h"]
     if tls:
         bear, more_library = bearssl(made / "bearssl", more)
-        include += ["-I" + str(F / "tls"), *("-I" + str(d) for d in bear)]
+        include += ["-I" + str(F / "tls"), "-I" + str(F / "tls/hs"), *("-I" + str(d) for d in bear)]
         define_chip += ["-DTIP_ASKERS=2", "-DTIP_SHARE_PARTS=2", "-DTIP_RECORD=13"]
         sources += [*(F / f"sockets/{n}.c" for n in ("tls_work", "clock", "tls_tight")), F / "ip/time.c",
                     *(F / f"tls/{n}.c" for n in ("tls_client", "certificates", "ec", "rsa", "key", "aead", "tls_record", "rom_crypto")),
-                    F / "crypto/hash.c", F / "crypto/monocypher-ed25519.c"]
+                    *sorted((F / "tls/hs").glob("*.c")), F / "crypto/hash.c", F / "crypto/monocypher-ed25519.c", F / "crypto/crypto_random.c"]
         library.append(more_library)
     sources += [F / "sockets/ping.c"] if mqtt else []
     if "CYW_NET_AP" in known:

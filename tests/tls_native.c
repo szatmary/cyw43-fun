@@ -7,6 +7,8 @@
 #include "tls_record.h"
 
 typedef struct {
+    uint32_t form;  // tls_form_t
+    uint32_t shaking;
     uint32_t gcm, key_bytes;
     uint8_t key[32], iv[12];
     uint32_t bytes;
@@ -19,6 +21,7 @@ typedef struct {
     uint32_t goodbyes, asked;
     uint32_t given;  // text, also what was forged
     uint32_t sure, sealed;
+    uint32_t handshake, changes;  // bytes of messages for a handshake, and records that say ChangeCipherSpec
 } answer_t;
 
 static void need(bool good) {
@@ -30,23 +33,21 @@ static uint32_t smaller(uint32_t a, uint32_t b) {
     return a < b ? a : b;
 }
 
-static void keys(const job_t *j, tls_reader_t *reader, tls_keys_t *writer) {
-    static br_ssl_engine_context e;
-    memset(&e, 0, sizeof e);
-    if (j->gcm) {
-        br_sslrec_in_gcm_vtable.init(&e.in.gcm.vtable.in, &br_aes_big_ctr_vtable, j->key, j->key_bytes, br_ghash_ctmul, j->iv);
-        br_sslrec_out_gcm_vtable.init(&e.out.gcm.vtable.out, &br_aes_big_ctr_vtable, j->key, j->key_bytes, br_ghash_ctmul, j->iv);
-    } else {
-        br_sslrec_in_chapol_vtable.init(&e.in.chapol.vtable.in, br_chacha20_ct_run, br_poly1305_ctmul_run, j->key, j->iv);
-        br_sslrec_out_chapol_vtable.init(&e.out.chapol.vtable.out, br_chacha20_ct_run, br_poly1305_ctmul_run, j->key, j->iv);
-    }
-    tls_record_keys(reader, writer, &e);
+static void keys(const job_t *j, tls_reader_t *reader, tls_writer_t *writer) {
+    memset(reader, 0, sizeof *reader);
+    reader->keys.aes_bytes = j->gcm ? j->key_bytes : 0;
+    memcpy(reader->keys.key, j->key, sizeof j->key);
+    memcpy(reader->keys.iv, j->iv, sizeof j->iv);
+    reader->form = j->form;
+    reader->shaking = j->shaking;
+    *writer = (tls_writer_t){reader->keys, j->form};
+    aead_forget();
 }
 
 // The same record, with the text in parts of a size that comes from the test
-static void check_parts(tls_keys_t *w, const uint8_t *text, uint32_t bytes, uint32_t part, const uint8_t *whole) {
+static void check_parts(tls_writer_t *w, const uint8_t *text, uint32_t bytes, uint32_t part, const uint8_t *whole) {
     uint32_t before = tls_before(w);
-    uint8_t head[TLS_BEFORE], tag[TLS_AFTER];
+    uint8_t head[TLS_BEFORE], tail[TLS_AFTER];
     tls_seal_begin(w, TLS_DATA, bytes, head);
     need(!memcmp(head, whole, before));
     for (uint32_t at = 0, n; at < bytes; at += n) {
@@ -57,15 +58,15 @@ static void check_parts(tls_keys_t *w, const uint8_t *text, uint32_t bytes, uint
         need(!memcmp(p, whole + before + at, n));
         free(p);
     }
-    tls_seal_end(w, tag);
-    need(!memcmp(tag, whole + before + bytes, sizeof tag));
+    tls_seal_end(w, tail);
+    need(!memcmp(tail, whole + before + bytes, tls_after(w)));
 }
 
 // Another connection works in between, and takes the place of the expanded keys
 static void others_work(void) {
-    static tls_keys_t k = {.aes_bytes = 32, .key = {1}};
+    static tls_writer_t k = {{.aes_bytes = 32, .key = {1}}, TLS_12};
     uint8_t record[TLS_BEFORE + 20 + TLS_AFTER];
-    size_t n = 20;
+    uint32_t n = 20;
     tls_seal(&k, TLS_DATA, record + TLS_BEFORE, &n);
 }
 
@@ -75,7 +76,7 @@ int main(void) {
         uint8_t *all = malloc(j.bytes + 1), *text = malloc(j.bytes + 1);
         need(fread(all, 1, j.bytes, stdin) == j.bytes);
         tls_reader_t r;
-        tls_keys_t w;
+        tls_writer_t w;
         answer_t a = {0};
         keys(&j, &r, &w);
         for (uint32_t at = 0, piece = j.first; at < j.bytes && !a.error; at += piece, piece = j.then) {
@@ -84,15 +85,20 @@ int main(void) {
             memcpy(p, all + at, piece);
             for (uint32_t left = piece, n; left && !a.error; from += n, left -= n) {
                 n = left;
+                bool inside = tls_reader_left(&r);
                 tls_found_t found = tls_reader_take(&r, from, &n, j.room);
                 need(n <= left);
-                if (found == TLS_TEXT) {
-                    need(n && n <= j.room);
-                    memcpy(text + a.given, from, n);
-                    a.given += n;
-                }
-                if (found == TLS_SURE)
+                need(r.gave <= n && r.gave <= j.room && (found != TLS_TEXT || r.gave));
+                memcpy(text + a.given, from + n - r.gave, r.gave);  // the text is the end of what it took
+                a.given += r.gave;
+                if (found == TLS_SURE && r.type == TLS_DATA) {
+                    a.given -= r.work.text - r.content;  // TLS 1.3: the type and zeros after it
                     a.sure = a.given;
+                } else if (inside && !tls_reader_left(&r) && found != TLS_BROKEN)
+                    a.given = a.sure;  // a record that was not for the program
+                if (found == TLS_SURE && r.type == TLS_HANDSHAKE)
+                    a.handshake += r.content;
+                a.changes += found == TLS_SURE && r.type == TLS_CHANGE;
                 a.goodbyes += found == TLS_GOODBYE;
                 a.asked += found == TLS_ASKS;
                 if (found == TLS_BROKEN)
@@ -101,13 +107,14 @@ int main(void) {
             free(p);
             others_work();
         }
-        size_t n = smaller(a.sure, TLS_RECORD_MAX);
-        tls_keys_t same = w;
+        uint32_t n = smaller(a.sure, TLS_RECORD_MAX);
+        tls_writer_t same = w;
         uint8_t *own = malloc(TLS_BEFORE + n + TLS_AFTER);
         memcpy(own + TLS_BEFORE, text, n);
-        uint8_t *start = tls_seal(&w, TLS_DATA, own + TLS_BEFORE, &n);
+        uint8_t *start = tls_seal(&w, j.form == TLS_PLAIN ? TLS_HANDSHAKE : TLS_DATA, own + TLS_BEFORE, &n);
         a.sealed = n;
-        check_parts(&same, text, n - tls_before(&w) - TLS_AFTER, j.then, start);
+        if (j.form != TLS_PLAIN)
+            check_parts(&same, text, n - tls_before(&w) - tls_after(&w), j.then, start);
         fwrite(&a, sizeof a, 1, stdout);
         fwrite(text, 1, a.sure, stdout);
         fwrite(start, 1, n, stdout);

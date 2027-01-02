@@ -81,11 +81,21 @@ def key_hash(pem):
     return hashlib.sha256(openssl("pkey", "-pubin", "-outform", "DER", data=public)).hexdigest()
 
 
-def context(files, ciphers=None, groups=None):
+newest = ssl.TLSVersion.TLSv1_2  # of the servers
+
+
+def context(files, ciphers=None, groups=None, tickets=True):
+    """ciphers: a list of OpenSSL for TLS 1.2. With TLS 1.3 the cipher in it is the only one. tickets: of TLS 1.3, which are
+    records after the handshake"""
     c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    c.maximum_version = ssl.TLSVersion.TLSv1_2
+    c.maximum_version = newest
     c.load_cert_chain(*files)
-    if ciphers:
+    if not tickets:
+        c.num_tickets = 0
+    if ciphers and newest == ssl.TLSVersion.TLSv1_3:
+        c.set_ciphersuites(next(suite for name, suite in (("CHACHA20", "TLS_CHACHA20_POLY1305_SHA256"), ("AES128", "TLS_AES_128_GCM_SHA256"),
+                                                          ("AES256", "TLS_AES_256_GCM_SHA384")) if name in ciphers))
+    elif ciphers:
         c.set_ciphers(ciphers)
     if groups:
         c.set_ecdh_curve(groups)
@@ -117,7 +127,7 @@ class Listener:
                 if l.tls:
                     with l.tls.wrap_socket(c, server_side=True) as t:
                         l.resumed += t.session_reused
-                        l.cipher = t.cipher()[0]
+                        l.cipher, l.version = t.cipher()[0], t.version()
                         l.serve(t, n)
                         l.seen.append("end")
                 else:

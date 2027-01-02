@@ -111,6 +111,7 @@ void net_tls_forget(int fd) {
 // ---- Handshake ----------------------------------------------------------------------------------
 
 enum { ERRNO_MOST = 4095 };
+static int least_version;  // cyw_tls_min_version(), 0 = what the chip does by itself
 
 int net_tls_name(int fd, const char *name, uint32_t bytes) {
     static const char good[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_";
@@ -125,7 +126,9 @@ int net_tls_name(int fd, const char *name, uint32_t bytes) {
     if (!seeded && seed())
         return -1;
     int r = 0, e = cyw_net_chip_tls_name(fd, padded, trust, &r);
-    return net_outcome(e, r) < 0 ? -1 : take_hold(fd);
+    if (net_outcome(e, r) < 0 || (least_version && net_tls_version(fd, least_version)))
+        return -1;
+    return take_hold(fd);
 }
 
 int net_tls_verify(int fd, cyw_tls_verify_t verify, void *arg) {
@@ -136,6 +139,20 @@ int net_tls_verify(int fd, cyw_tls_verify_t verify, void *arg) {
         return -1;
     net_fds[fd].verify = verify;
     net_fds[fd].verify_arg = arg;
+    return 0;
+}
+
+int net_tls_version(int fd, int least) {
+    int r = 0;
+    if (!net_valid(fd))
+        return net_fail(EBADF);
+    return net_outcome(cyw_net_chip_tls_version(fd, least, &r), r) < 0 ? -1 : 0;
+}
+
+int cyw_tls_min_version(int version) {
+    if (version != TLS_1_2_VERSION && version != TLS_1_3_VERSION)
+        return net_fail(EINVAL);
+    least_version = version;
     return 0;
 }
 

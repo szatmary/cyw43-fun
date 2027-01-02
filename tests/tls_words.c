@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "../firmware/sockets/tls_tight.c"
+#include "tls_alone.h"
 #undef MIN
 #include "pico/stdlib.h"
 #include "cyw/program.h"
@@ -15,24 +16,9 @@ enum { FD = 0, TOTAL = 200000, PLACES = 0x70000 };  // PLACES: where the list is
 tip_t tip;
 net_fd_t net_fds[CYW_NET_SOCKETS];
 uint32_t cyw_net_chip_places = PLACES;
-tls_shake_t work;
 net_health_t health;
 bool work_seeded;
-
-// Not used here
-void work_begin(const void *owner, const tls_peer_t *peer, uint8_t *out, uint32_t out_bytes) {}
-void work_run(void (*what)(br_ssl_engine_context *, size_t), size_t bytes) {}
-bool work_round(void) { return false; }
-void work_end(void) {}
-int work_failed(void) { return 0; }
 int work_error(int e) { return e; }
-uint32_t clock_now(void) { return 0; }
-void tls_client_remember(const br_ssl_client_context *c, const tls_peer_t *peer) {}
-unsigned br_ssl_engine_current_state(const br_ssl_engine_context *c) { return 0; }
-unsigned char *br_ssl_engine_sendrec_buf(const br_ssl_engine_context *c, size_t *n) { return NULL; }
-unsigned char *br_ssl_engine_recvrec_buf(const br_ssl_engine_context *c, size_t *n) { return NULL; }
-void br_ssl_engine_sendrec_ack(br_ssl_engine_context *c, size_t n) {}
-void br_ssl_engine_recvrec_ack(br_ssl_engine_context *c, size_t n) {}
 uint32_t tip_lock(void) { return 0; }
 void tip_unlock(uint32_t was) {}
 
@@ -67,12 +53,19 @@ static void list(const uint8_t *from, uint32_t bytes) {
 }
 
 static void other_side(uint8_t *data, uint32_t bytes) {
+    static uint8_t record[NET_TLS_RECORD];  // its text, which ends with the type if that is TLS 1.3
+    static uint32_t texted;
     for (uint32_t n; bytes; data += n, bytes -= n) {
         n = bytes;
         tls_found_t found = tls_reader_take(&peer, data, &n, n);
         must(found != TLS_BROKEN, "a record is damaged");
-        for (uint32_t i = 0; found == TLS_TEXT && i < n; i++)
-            must(data[i] == pattern(arrived++), "wrong text");
+        must(found != TLS_SURE || peer.type == TLS_DATA, "a record of another type");
+        for (uint32_t i = 0; i < peer.gave; i++)
+            record[texted++] = data[n - peer.gave + i];
+        for (uint32_t i = 0; found == TLS_SURE && i < peer.content; i++)
+            must(record[i] == pattern(arrived++), "wrong text");
+        if (found == TLS_SURE)
+            texted = 0;
     }
 }
 
@@ -89,19 +82,13 @@ static void chip_works(void) {
         list(b, n);
 }
 
-static void connected(bool gcm, uint32_t used) {  // used: bytes of the first block that the handshake had
-    static const uint8_t key[32] = {1, 2, 3}, iv[12] = {4, 5, 6};
-    static br_ssl_engine_context e;
-    memset(&e, 0, sizeof e);
-    if (gcm) {
-        br_sslrec_in_gcm_vtable.init(&e.in.gcm.vtable.in, &br_aes_big_ctr_vtable, key, 16, br_ghash_ctmul, iv);
-        br_sslrec_out_gcm_vtable.init(&e.out.gcm.vtable.out, &br_aes_big_ctr_vtable, key, 16, br_ghash_ctmul, iv);
-    } else {
-        br_sslrec_in_chapol_vtable.init(&e.in.chapol.vtable.in, br_chacha20_ct_run, br_poly1305_ctmul_run, key, iv);
-        br_sslrec_out_chapol_vtable.init(&e.out.chapol.vtable.out, br_chacha20_ct_run, br_poly1305_ctmul_run, key, iv);
-    }
+// used: bytes of the first block that the handshake had
+static void connected(tls_form_t form, bool gcm, uint32_t used) {
     memset(&peer, 0, sizeof peer);
-    tls_record_keys(&peer, &chip.writer, &e);
+    peer.keys = (tls_keys_t){.key = {1, 2, 3}, .iv = {4, 5, 6}, .aes_bytes = gcm ? 16 : 0};
+    peer.form = form;
+    chip.writer = (tls_writer_t){peer.keys, form};
+    aead_forget();
     tip_start();
     s->state = TIP_OPEN;
     s->lent = true;
@@ -142,7 +129,8 @@ static void program(uint32_t most) {  // bytes of text at a time
     net_fd_t *f = &net_fds[FD];
     uint8_t text[3000];
     memset(f, 0, sizeof *f);
-    f->head = tls_head(&chip);
+    f->head = NET_TLS_HEAD(tls_head(&chip));
+    f->tail = NET_TLS_TAIL(tls_head(&chip));
     net_places_begin(FD);
     for (uint32_t sent = 0; arrived < TOTAL;) {
         f->lists[1].listed = tx_out;
@@ -164,8 +152,8 @@ static void program(uint32_t most) {  // bytes of text at a time
 
 // The Pico says that it has written a record, but its length cannot be
 static void wrong_length(void) {
-    connected(false, 1);
-    uint32_t n, before = tls_head(&chip), around = before + NET_TLS_TAG;
+    connected(TLS_12, false, 1);
+    uint32_t n, before = tls_before(&chip.writer), around = before + tls_after(&chip.writer);
     uint8_t *length = tip_ahead(s, before - 2, &n);
     must(n >= 2, "the length is in two places");
     length[0] = 0xff;
@@ -177,12 +165,13 @@ static void wrong_length(void) {
 
 int main(void) {
     wrong_length();
-    for (int gcm = 0; gcm <= 1; gcm++)
-        for (uint32_t used = 1; used <= 40; used++) {
-            srand(used);
-            connected(gcm, used);
-            little = used % 2;
-            program(little ? 100 : 3000);  // small ones end everywhere, also with only the tag in the next place
-        }
+    for (tls_form_t form = TLS_12; form <= TLS_13; form++)
+        for (int gcm = 0; gcm <= 1; gcm++)
+            for (uint32_t used = 1; used <= 40; used++) {
+                srand(used);
+                connected(form, gcm, used);
+                little = used % 2;
+                program(little ? 100 : 3000);  // small ones end everywhere, also with only the tag in the next place
+            }
     puts("ok");
 }

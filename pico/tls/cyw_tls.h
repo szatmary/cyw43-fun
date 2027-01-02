@@ -14,7 +14,7 @@
 //   EPERM    no root that we trust has signed it. tls_roots.h has twelve of the web; roots.py can add others
 //   EBADMSG  a signature is wrong or the certificate is malformed. Later: a record was changed on its way
 //   ETIME    the chip does not know the time, see cyw_tls_time()
-//   EPROTO   the server speaks no TLS 1.2 with a cipher that we know, or breaks the rules
+//   EPROTO   the server speaks no version of TLS that is allowed with a cipher that we know, or breaks the rules
 //   ENOBUFS  while it waits for data: other connections have all memory for records, and the program does not read them. This
 //            one goes on when it does. Only with CYW_NET_TIGHT and CYW_NET_BARE
 //   ETIMEDOUT, ECONNRESET and the others of sockets
@@ -63,6 +63,13 @@ void cyw_tls_roots(const tls_root_t *roots, uint32_t count);
 // Before the chip goes on with an old session it asks too, with what it knew then. If that is refused, there is a full
 // handshake and verify() is called a second time. So a new key and a new hash at the same time work at once
 int cyw_tls_on_verify(int fd, cyw_tls_verify_t verify, void *arg);
+
+// The oldest version of TLS that connections may use: TLS_1_2_VERSION, which is what they do without this call, or
+// TLS_1_3_VERSION. A server that only has an older one is refused with EPROTO, and nobody on the way can make the two sides
+// agree on less. This is for the sockets that get TLS_HOSTNAME from now on, also those of HTTP and MQTT; one socket can get
+// another value after TLS_HOSTNAME with cyw_setsockopt(fd, SOL_TLS, TLS_MIN_VERSION, &version, sizeof(int)). EINVAL for
+// other values. Today TLS 1.3 is used only when it is the oldest that is allowed
+int cyw_tls_min_version(int version);
 
 // The chip asks pool.ntp.org, or the CMake option CYW_NET_TIME_SERVER, for the time as soon as it has an address, and
 // connections wait for the answer for up to 5 s. Without such a server tell it the Unix time, after cyw_net_start().

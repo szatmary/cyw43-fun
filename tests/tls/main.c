@@ -357,6 +357,12 @@ static int command(char *line) {
         verifier.refusal = v3;
         return from_hex(a[2], verifier.hash, sizeof verifier.hash);
     }
+    if (IS("least"))  // the oldest version of TLS for the next connections: 0x0303 or 0x0304
+        return cyw_tls_min_version(v1);
+    if (IS("version")) {  // fd version: for one socket
+        int version = v2;
+        return cyw_setsockopt(v1, SOL_TLS, TLS_MIN_VERSION, &version, sizeof version);
+    }
     if (IS("late"))  // after connect()
         return cyw_tls_on_verify(v1, verify, NULL);
     if (IS("open"))

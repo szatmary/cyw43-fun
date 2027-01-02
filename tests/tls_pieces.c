@@ -5,6 +5,7 @@
 // is until the Pico has read it. At the end all blocks are free. With TIP_RECORD there is memory for one record of 16 KB, and
 // the two have to share it.
 #include "../firmware/sockets/tls_tight.c"
+#include "tls_alone.h"
 #include "tcpip/packets.h"
 
 enum { HEADERS = 54, MOST_BYTES = 12 * (TEXT_MAX + 1), CONNECTIONS = 2 };
@@ -12,27 +13,14 @@ _Static_assert(CYW_NET_TLS_CONNECTIONS == CONNECTIONS, "");
 
 // What tls_tight.c and the pool need, but not in this test
 tip_t tip;
-tls_shake_t work;
-void work_begin(const void *owner, const tls_peer_t *peer, uint8_t *out, uint32_t out_bytes) {}
-void work_run(void (*what)(br_ssl_engine_context *, size_t), size_t bytes) {}
-bool work_round(void) { return false; }
-void work_end(void) {}
-int work_failed(void) { return 0; }
 int work_error(int error) { return NET_E_PROTOCOL; }
-void tls_client_remember(const br_ssl_client_context *c, const tls_peer_t *peer) {}
-uint32_t clock_now(void) { return 0; }
-unsigned br_ssl_engine_current_state(const br_ssl_engine_context *c) { return 0; }
-unsigned char *br_ssl_engine_sendrec_buf(const br_ssl_engine_context *c, size_t *n) { return NULL; }
-unsigned char *br_ssl_engine_recvrec_buf(const br_ssl_engine_context *c, size_t *n) { return NULL; }
-void br_ssl_engine_sendrec_ack(br_ssl_engine_context *c, size_t n) {}
-void br_ssl_engine_recvrec_ack(br_ssl_engine_context *c, size_t n) {}
 uint8_t *tip_frame_new(uint32_t bytes) { return NULL; }
 bool tip_frame_send(uint32_t net) { return false; }
 
 typedef struct {
     net_tls_t *tls;
     tip_socket_t *s;
-    tls_keys_t keys;                          // of the server
+    tls_writer_t keys;                        // of the server
     uint8_t wire[2 * MOST_BYTES], text[MOST_BYTES];
     uint32_t wired, sent, texted;
     uint32_t good;                            // so much of the text may be shown
@@ -53,7 +41,7 @@ static uint32_t chance(uint32_t below) {
     return state % below;
 }
 
-static void add_record(side_t *d, int type, const uint8_t *text, size_t n) {
+static void add_record(side_t *d, int type, const uint8_t *text, uint32_t n) {
     static uint8_t record[TLS_BEFORE + TEXT_MAX + 1 + TLS_AFTER];
     memcpy(record + TLS_BEFORE, text, n);
     const uint8_t *from = tls_seal(&d->keys, type, record + TLS_BEFORE, &n);
@@ -76,13 +64,15 @@ static void begin(side_t *d) {  // a connection after its handshake
     d->s = &tip.sockets[d - sides];
     d->s->state = TIP_OPEN;
     d->tls = tls_open((const char[CYW_NET_NAME]){"server"}, 1);
-    d->keys = (tls_keys_t){.aes_bytes = (const uint8_t[]){0, 16, 32}[chance(3)]};
-    for (uint32_t i = 0; i < sizeof d->keys.key; i++)
-        d->keys.key[i] = chance(256);
-    for (uint32_t i = 0; i < sizeof d->keys.iv; i++)
-        d->keys.iv[i] = chance(256);
-    d->tls->reader.keys = d->tls->writer = d->keys;
-    d->tls->writer.key[0] ^= 1;
+    d->keys = (tls_writer_t){{.aes_bytes = (const uint8_t[]){0, 16, 32}[chance(3)]}, chance(2) ? TLS_12 : TLS_13};
+    for (uint32_t i = 0; i < sizeof d->keys.keys.key; i++)
+        d->keys.keys.key[i] = chance(256);
+    for (uint32_t i = 0; i < sizeof d->keys.keys.iv; i++)
+        d->keys.keys.iv[i] = chance(256);
+    d->tls->reader.keys = d->keys.keys;
+    d->tls->reader.form = d->keys.form;
+    d->tls->writer = d->keys;
+    d->tls->writer.keys.key[0] ^= 1;
     d->tls->stage = READY;
 }
 
@@ -233,7 +223,7 @@ static bool pass(uint32_t ms) {  // true = the second one starves
     return starves;
 }
 
-static void read_all(side_t *d) {
+static void show_all(side_t *d) {
     for (uint32_t i = 0; d->s->rx; i++) {
         MUST(i < 100);
         pico_reads(d);
@@ -262,7 +252,7 @@ static void server_stops(void) {
     tip_expect_over(a->s);  // as tcp.c does at the end of a connection
     tls_read_all(a->tls, a->s);
     come(b, b->wired);
-    read_all(b);
+    show_all(b);
     end();
 }
 
@@ -274,7 +264,7 @@ static void program_closes(void) {
     come(b, b->wired);
     MUST(b->sent < b->wired && tls_goodbye(a->tls, a->s));
     come(b, b->wired);
-    read_all(b);
+    show_all(b);
     end();
 }
 
@@ -286,10 +276,10 @@ static void program_does_not_read(void) {
     come(b, b->wired);
     MUST(a->shown && b->sent < b->wired && !pass(STARVES_MS) && pass(60000));
     MUST(!tls_error(a->tls) && !tls_error(b->tls));
-    read_all(a);
+    show_all(a);
     come(b, b->wired);
     MUST(!pass(1));
-    read_all(b);
+    show_all(b);
     end();
 }
 
@@ -308,9 +298,9 @@ static void complete_without_memory(void) {
     MUST(b->s->turn);
     come(b, b->wired);
     MUST(!b->s->turn && b->shown == b->good);
-    read_all(b);
+    show_all(b);
     come(a, a->wired);
-    read_all(a);
+    show_all(a);
     tip_forget(other);
     end();
 }

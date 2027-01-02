@@ -1,7 +1,8 @@
 """Tests the record layer of firmware/tls on this PC, without a board: python tests/tls_native.py. tls_words.c has the
 way from the Pico into the blocks of the chip, tls_pieces.c the way from the received packets to the Pico.
 
-The records come from the Python package cryptography. Needs a C compiler with AddressSanitizer, and BEARSSL_PATH."""
+The records come from the Python package cryptography. Needs a C compiler with AddressSanitizer, and BEARSSL_PATH for
+the two of tls_tight.c."""
 
 import concurrent.futures
 import os
@@ -18,7 +19,10 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM, ChaCha20Poly1305
 
 ROOT = Path(__file__).resolve().parents[1]
 ALERT, HANDSHAKE, DATA = 21, 22, 23
-BAD_VERSION, BAD_LENGTH, BAD_MAC, UNEXPECTED, FATAL_ALERT = 4, 5, 7, 10, 256  # BR_ERR_... of BearSSL
+CHANGE = 20
+# Alerts, as in firmware/tls/hs/fault.h, and TLS_THEIRS
+UNEXPECTED, BAD_MAC, TOO_LONG, BAD_LENGTH, BAD_VERSION, FATAL_ALERT = 10, 20, 22, 50, 70, 256
+PLAIN, TLS_12, TLS_13 = range(3)  # tls_form_t
 WHOLE = 1 << 20
 
 
@@ -29,7 +33,7 @@ def setUpModule():
     pieces.mkdir()
     bear, firmware = Path(os.environ["BEARSSL_PATH"]), ROOT / "firmware"
     flags = ["-g", "-O1", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", f"-I{bear}/inc", f"-I{bear}/src",
-             f"-I{firmware}/tls", f"-I{firmware}/crypto"]
+             f"-I{firmware}/tls", f"-I{firmware}/tls/hs", f"-I{firmware}/crypto"]
     strict = ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter"]
     ours = [ROOT / "tests/tls_native.c", firmware / "tls/tls_record.c"]
     tight = [*strict, "-Wno-sign-compare", "-Wno-missing-field-initializers", "-Wno-unused-function", "-Wno-unused-variable",
@@ -38,9 +42,8 @@ def setUpModule():
              *(f"-I{ROOT}/tests/{f}" for f in ("tls/pc", "tcpip/chip", "pc"))]
     sealed = [ROOT / "tests/tls_words.c", ROOT / "pico/sockets/places.c", ROOT / "pico/tls/tls_put.c", firmware / "ip/pool.c"]
     theirs = [firmware / "tls/aead.c", firmware / "crypto/monocypher.c", *(bear / "src" / f for f in (
-        "ssl/ssl_rec_gcm.c", "ssl/ssl_rec_chapol.c", "symcipher/aes_big_ctr.c", "symcipher/aes_big_enc.c",
-        "symcipher/aes_common.c", "symcipher/chacha20_ct.c", "symcipher/poly1305_ctmul.c", "hash/ghash_ctmul.c",
-        "codec/enc32be.c", "codec/dec32be.c"))]
+        "symcipher/aes_big_ctr.c", "symcipher/aes_big_enc.c", "symcipher/aes_common.c", "symcipher/chacha20_ct.c",
+        "codec/enc32be.c", "codec/dec32be.c", "codec/enc64be.c", "codec/enc64le.c"))]
 
     def compile(job):
         source, more = job
@@ -63,19 +66,24 @@ def tearDownModule():
 
 
 class Keys:
-    """One direction of a connection, as in RFC 5288 and RFC 7905"""
+    """One direction of a connection: TLS 1.2 as in RFC 5288 and RFC 7905, TLS 1.3 as in RFC 8446, 5.2"""
 
-    def __init__(k, kind, rng):
-        k.gcm = kind != "chacha"
+    def __init__(k, kind, rng, form=TLS_12):
+        k.form, k.gcm = form, kind != "chacha"
         k.key = rng.randbytes(16 if kind == "aes128" else 32)
-        k.iv = rng.randbytes(4 if k.gcm else 12)
+        k.iv = rng.randbytes(4 if k.gcm and form == TLS_12 else 12)
         k.cipher = (AESGCM if k.gcm else ChaCha20Poly1305)(k.key)
+        k.around = 24 if k.gcm and form == TLS_12 else 16  # of the text in a record
         k.rng = rng
 
     def nonce(k, number, explicit):
-        return k.iv + explicit if k.gcm else bytes(a ^ b for a, b in zip(k.iv, struct.pack(">IQ", 0, number)))
+        return k.iv + explicit if len(k.iv) == 4 else bytes(a ^ b for a, b in zip(k.iv, struct.pack(">IQ", 0, number)))
 
-    def record(k, number, text, kind=DATA, version=0x0303):
+    def record(k, number, text, kind=DATA, version=0x0303, zeros=0):
+        if k.form == TLS_13:
+            inner = text + bytes([kind]) + bytes(zeros)
+            head = struct.pack(">BHH", DATA, version, len(inner) + 16)
+            return head + k.cipher.encrypt(k.nonce(number, b""), inner, struct.pack(">BHH", DATA, 0x0303, len(inner) + 16))
         explicit = k.rng.randbytes(8) if k.gcm else b""
         aad = struct.pack(">QBHH", number, kind, 0x0303, len(text))
         body = explicit + k.cipher.encrypt(k.nonce(number, explicit), text, aad)
@@ -84,9 +92,17 @@ class Keys:
     def open(k, number, record):
         kind, version, size = struct.unpack(">BHH", record[:5])
         assert size == len(record) - 5 and version == 0x0303
+        if k.form == TLS_13:
+            inner = k.cipher.decrypt(k.nonce(number, b""), record[5:], record[:5])
+            assert kind == DATA and inner[-1] == DATA
+            return inner[:-1]
         cut = 13 if k.gcm else 5
         aad = struct.pack(">QBHH", number, kind, version, len(record) - cut - 16)
         return k.cipher.decrypt(k.nonce(number, record[5:cut]), record[cut:], aad)
+
+
+def plain(text, kind=HANDSHAKE, version=0x0303):
+    return struct.pack(">BHH", kind, version, len(text)) + text
 
 
 class Answer:
@@ -105,12 +121,14 @@ class Case(unittest.TestCase):
         self.assertEqual(self.p.wait(), 0)
         self.p.stdout.close()
 
-    def read(self, k, data, first=WHOLE, then=WHOLE, room=WHOLE):
-        job = struct.pack("<II32s12sIIII", k.gcm, len(k.key), k.key, k.iv, len(data), first, then, room) + data
+    def read(self, k, data, first=WHOLE, then=WHOLE, room=WHOLE, shaking=False):
+        """k: None = before there are keys"""
+        k = k or Keys("chacha", self.rng, PLAIN)
+        job = struct.pack("<IIII32s12sIIII", k.form, shaking, k.gcm, len(k.key), k.key, k.iv, len(data), first, then, room) + data
         writer = threading.Thread(target=lambda: (self.p.stdin.write(job), self.p.stdin.flush()))
         writer.start()
         a = Answer()
-        a.error, a.goodbyes, a.asked, a.given, a.sure, a.sealed = struct.unpack("<iIIIII", self.p.stdout.read(24))
+        a.error, a.goodbyes, a.asked, a.given, a.sure, a.sealed, a.handshake, a.changes = struct.unpack("<iIIIIIII", self.p.stdout.read(32))
         a.text = self.p.stdout.read(a.sure)
         a.own = self.p.stdout.read(a.sealed)
         writer.join()
@@ -121,8 +139,8 @@ class Case(unittest.TestCase):
         self.assertEqual((a.error, a.text == text, a.given), (0, True, len(text)), how)
         return a
 
-    def each(self):
-        return [Keys(kind, self.rng) for kind in self.kinds]
+    def each(self, forms=(TLS_12, TLS_13)):
+        return [Keys(kind, self.rng, form) for form in forms for kind in self.kinds]
 
 
 class Together(unittest.TestCase):
@@ -150,7 +168,7 @@ class Good(Case):
     def test_cut_everywhere(self):
         for k in self.each():
             text = self.rng.randbytes(150)
-            data = k.record(0, text[:137]) + k.record(1, b"") + k.record(2, text[137:])
+            data = k.record(0, text[:137]) + k.record(1, b"") + k.record(2, text[137:], zeros=k.form == TLS_13 and 40)
             for first in range(1, len(data)):
                 self.good(k, data, text, first=first)
             for size in range(1, 150):
@@ -175,26 +193,78 @@ class Control(Case):
             a = self.read(k, k.record(0, b"\2\x28", ALERT) + k.record(1, b"abc"))
             self.assertEqual((a.error, a.text), (FATAL_ALERT + 0x28, b""))
             self.assertEqual(self.read(k, k.record(0, b"\1", ALERT)).error, UNEXPECTED)
+            a = self.read(k, k.record(0, b"\1\x28", ALERT) + k.record(1, b"abc"))  # only TLS 1.2 has warnings
+            self.assertEqual((a.error, a.text), (0, b"abc") if k.form == TLS_12 else (FATAL_ALERT + 0x28, b""))
             forged = bytearray(k.record(0, b"\1\0", ALERT))
             forged[-1] ^= 1
             a = self.read(k, bytes(forged))
             self.assertEqual((a.error, a.goodbyes), (BAD_MAC, 0))
 
     def test_handshakes(self):
-        for k in self.each():
+        for k in self.each([TLS_12]):  # a server may ask for a new handshake, and nothing else
             a = self.read(k, k.record(0, b"abc") + k.record(1, bytes(4), HANDSHAKE) + k.record(2, b"def"), first=3, then=3)
             self.assertEqual((a.error, a.asked, a.text), (0, 1, b"abcdef"))
             for what in b"\1\0\0\0", bytes(3), bytes(5):
                 self.assertEqual(self.read(k, k.record(0, what, HANDSHAKE)).error, UNEXPECTED)
+            self.assertEqual(self.read(k, k.record(0, bytes(17), HANDSHAKE)).error, TOO_LONG)
+        for k in self.each([TLS_13]):  # tickets and new keys: the caller gets them, whatever they are
+            message = self.rng.randbytes(300)
+            data = k.record(0, b"abc") + k.record(1, message[:299], HANDSHAKE, zeros=9) + k.record(2, message[299:], HANDSHAKE) + k.record(3, b"def")
+            for size in 1, 3, 100, WHOLE:
+                a = self.read(k, data, first=size, then=size)
+                self.assertEqual((a.error, a.asked, a.handshake, a.text), (0, 0, 300, b"abcdef"))
+            self.assertEqual(self.read(k, k.record(0, b"", HANDSHAKE)).error, UNEXPECTED)
 
     def test_other_records(self):
         for k in self.each():
             for kind in 0, 20, 24, 255:
                 self.assertEqual(self.read(k, k.record(0, b"\1", kind)).error, UNEXPECTED)
-            for kind in ALERT, HANDSHAKE:
-                self.assertEqual(self.read(k, k.record(0, bytes(17), kind)).error, BAD_LENGTH)
+                self.assertEqual(self.read(k, plain(b"\1", kind)).error, UNEXPECTED)  # without its keys
+            self.assertEqual(self.read(k, k.record(0, bytes(17), ALERT)).error, TOO_LONG)
             for version in 0x0301, 0x0302, 0x0304, 0:
                 self.assertEqual(self.read(k, k.record(0, b"abc", version=version)).error, BAD_VERSION)
+
+    def test_padding(self):
+        """TLS 1.3: zeros after the type, which nobody gets; and a record needs a type"""
+        for k in self.each([TLS_13]):
+            parts = [self.rng.randbytes(self.rng.choice([0, 1, 30, 2000])) + b"x" for _ in range(40)]
+            data = b"".join(k.record(i, p, zeros=self.rng.choice([0, 1, 16, 255])) for i, p in enumerate(parts))
+            for size in 1, 19, WHOLE:
+                self.good(k, data, b"".join(parts), first=size, then=size, room=self.rng.choice([5, 1000, WHOLE]))
+            self.good(k, k.record(0, bytes(50)) + k.record(1, b"", zeros=3), bytes(50))  # zeros that are text
+            self.good(k, k.record(0, bytes(16384)), bytes(16384))
+            self.good(k, k.record(0, bytes(16384), zeros=255), bytes(16384))
+            self.assertEqual(self.read(k, k.record(0, bytes(16385))).error, TOO_LONG)
+            record = k.cipher.encrypt(k.nonce(0, b""), bytes(20), struct.pack(">BHH", DATA, 0x0303, 36))
+            self.assertEqual(self.read(k, struct.pack(">BHH", DATA, 0x0303, 36) + record).error, UNEXPECTED)
+
+
+class Handshake(Case):
+    """While one goes on: its messages are for the caller"""
+
+    def test_before_the_keys(self):
+        message = self.rng.randbytes(5000)
+        data = plain(message[:1], version=0x0301) + plain(message[1:]) + plain(b"\1", CHANGE)
+        for size in 1, 4, 7, 1460, WHOLE:
+            a = self.read(None, data, first=size, then=size, shaking=True)
+            self.assertEqual((a.error, a.handshake, a.changes, a.given), (0, 5000, 1, 0))
+        self.assertEqual(self.read(None, plain(b"\1\0", ALERT), shaking=True).goodbyes, 1)
+        self.assertEqual(self.read(None, plain(b"\2\x28", ALERT), shaking=True).error, FATAL_ALERT + 0x28)
+        for bad, error in ((plain(b"abc", DATA), UNEXPECTED), (plain(b"\2", CHANGE), UNEXPECTED), (plain(b"\1\1", CHANGE), UNEXPECTED),
+                           (plain(b""), BAD_LENGTH), (plain(bytes(16385)), TOO_LONG), (plain(b"abc", version=0x0201), BAD_VERSION),
+                           (plain(b"abc", 24), UNEXPECTED)):
+            self.assertEqual(self.read(None, bad + bytes(20000), shaking=True).error, error, bad[:8])
+
+    def test_with_keys(self):
+        for k in self.each():
+            message = self.rng.randbytes(9000)
+            a = self.read(k, k.record(0, message[:8000], HANDSHAKE) + k.record(1, message[8000:], HANDSHAKE), first=33, then=33, shaking=True)
+            self.assertEqual((a.error, a.handshake, a.asked, a.given), (0, 9000, 0, 0))
+            self.assertEqual(self.read(k, k.record(0, b"", HANDSHAKE), shaking=True).error, UNEXPECTED)
+            # Servers send a ChangeCipherSpec that means nothing with TLS 1.3, and only while the handshake goes on
+            a = self.read(k, plain(b"\1", CHANGE) + k.record(0, b"abc"), shaking=True)
+            self.assertEqual((a.error, a.changes, a.text), (0, 1, b"abc") if k.form == TLS_13 else (UNEXPECTED, 0, b""))
+            self.assertEqual(self.read(k, plain(b"\1", CHANGE) + k.record(0, b"abc")).error, UNEXPECTED)
 
 
 class Forged(Case):
@@ -215,14 +285,15 @@ class Forged(Case):
                     a = self.read(k, before + bytes(changed))
                     self.assertEqual(a.text, b"genuine")
                     if not 3 <= at < 5:
-                        self.assertIn(a.error, (BAD_MAC,) if at >= 5 else (BAD_MAC, BAD_VERSION, UNEXPECTED, BAD_LENGTH))
+                        self.assertIn(a.error, (BAD_MAC,) if at >= 5 else (BAD_MAC, BAD_VERSION, UNEXPECTED, BAD_LENGTH, TOO_LONG))
 
     def test_lengths(self):
         for k in self.each():
-            around = 24 if k.gcm else 16
-            for size in [*range(around), 16384 + around + 1, 65535]:
-                self.refused(k, k.record(0, b"genuine") + struct.pack(">BHH", DATA, 0x0303, size) + bytes(70000), b"genuine", (BAD_LENGTH,))
-            self.refused(k, struct.pack(">BHH", DATA, 0x0303, 16384 + around) + bytes(70000), b"")
+            least = k.around + (k.form == TLS_13)  # it has a type at least
+            most = 16384 + k.around + (256 if k.form == TLS_13 else 0)
+            for size, error in [*((n, BAD_LENGTH) for n in range(least)), (most + 1, TOO_LONG), (65535, TOO_LONG)]:
+                self.refused(k, k.record(0, b"genuine") + struct.pack(">BHH", DATA, 0x0303, size) + bytes(70000), b"genuine", (error,))
+            self.refused(k, struct.pack(">BHH", DATA, 0x0303, most) + bytes(70000), b"")
 
     def test_order(self):
         for k in self.each():
@@ -231,7 +302,7 @@ class Forged(Case):
             self.refused(k, r[0] + r[2] + r[3], b"A" * 50)      # one is missing
             self.refused(k, r[0] + r[2] + r[1], b"A" * 50)      # in another order
             self.refused(k, r[0] + r[1][:-10] + r[2], b"A" * 50)  # an end is missing
-            other = Keys("aes256" if k.gcm else "chacha", self.rng)
+            other = Keys("aes256" if k.gcm else "chacha", self.rng, k.form)
             self.refused(k, r[0] + other.record(1, b"B" * 50), b"A" * 50)  # with other keys
 
     def test_random(self):
