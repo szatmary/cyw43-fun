@@ -52,12 +52,14 @@ class Device:
 
     def open_port(d, path):
         d.s = serial.Serial(path, 115200, exclusive=True, timeout=0.02, write_timeout=5)
+        lost = d.command
         d.buffer, d.command = b"", None
         token = "%08x" % random.getrandbits(32)
         d.s.write(b"\ntext %s\n" % token.encode())
         end = time.time() + 10
-        while not d.line(end).endswith(token):  # the rest of something before
-            pass
+        while not (line := d.line(end)).endswith(token):  # the rest of something before
+            if lost:
+                note("came too late for '%s': %s" % (lost, line))
 
     def line(d, end):
         while b"\n" not in d.buffer:
