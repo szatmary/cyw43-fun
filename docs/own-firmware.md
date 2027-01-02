@@ -54,7 +54,8 @@ It is one program for one chip, not a set of layers for reuse: what makes it sma
 | the bus | Pico | `pico/bus/cyw_host.c` |
 
 No code of the vendor is loaded for the Wi-Fi CPU, and no microcode for the small processor in the MAC (PSM). What stays is the
-ROM of the chip, whose functions for radio, AES and SHA-1 we call, and one table of 462 numbers for tuning.
+ROM of the chip, whose functions for radio, AES and SHA-1 we call, and the vendor's tables for tuning and power in
+`firmware/radio/vendor_tables.h` (numbers only, made by `tools/vendor_tables.py`).
 
 ## Start
 

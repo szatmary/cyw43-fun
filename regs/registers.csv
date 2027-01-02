@@ -195,6 +195,10 @@ PHY,0x788,ENERGY,7,BUSY,"energy alone makes the channel busy and delays transmis
 PHY,0x439,TX_DAC,10:7,GAIN,"DAC attenuator in bits 9:7: 7 = maximum, 0 = 4 dB more output; bit 10 has no effect",measured,Pico W; rom 0x873514
 PHY,0x43a,TX_MANUAL,6,DAC,use TX_DAC,code,rom 0x873514
 PHY,0x49c,PLAYER,0,ON,1 during sample playback; the transmitter stays on until it is 0. A write takes effect only with the next PHY access,measured,"PicoPad, Pico 2 W; rom 0x86ea6c, list 0x89dc12"
+PHY,0x4a4,TX_LOOP,15:13,ON,"7 = the chip holds the transmit power itself; 0 = by hand. The sensor of the temperature has the other sign with it",measured,Pico W; rom 0x87358c
+PHY,0x4a7,TX_TARGET,7:0,POWER,highest power the loop aims at in quarters of a dBm,measured,rom 0x87467c
+PHY,0x4ab,TX_DETECTED,8:0,POWER,power of the last frame by the detector in eighths of a dBm; the curve ends at 58,measured,Pico W; rom 0x870620
+PHY,0x4db,TX_DETECT_AT,11:0,TIME,when the detector looks within a frame; 200 with the vendor firmware and 0 after the start: then always the same value,measured,Pico W; rom 0x87144c
 PHY,0x4b0,MANUAL_A,12,SWITCH,use GAIN_FRONT SWITCH,measured,PicoPad; rom 0x872534
 PHY,0x4b0,MANUAL_A,7,TX,use TX_GAIN_A and TX_GAIN_B,code,rom 0x873514
 PHY,0x4b0,MANUAL_A,10,LNA2,use GAIN_FRONT LNA2,measured,PicoPad; rom 0x872534
@@ -291,6 +295,7 @@ RADIO,0xca,TIA_C_7,,,"TIA capacitor for TIA 7 in the third row; 0x20, or 0x70 fo
 RADIO,0xd7,TIA_2_7,,,"second TIA stage for TIA 7, row 0xd0 to 0xdc; 0x40, or 0x20 for the narrow filter. 0 = no signal",measured,"PicoPad, Pico W"
 RADIO,0xdd,TIA_R,,,0xdd to 0xe9: TIA resistor for each step,code,rom 0x871fe0
 RADIO,0xe4,TIA_R_7,,,"TIA resistor for TIA 7; 0x5a, or 0x1a for the narrow filter. 0 = no signal",measured,"PicoPad, Pico W"
+PHYTAB,0x07,TAB_POWER,,,"32-bit entries, the loop that holds the transmit power: 0x000 = power for each reading of the detector; 0x0c0 and 0x240 = the 128 steps; 0x140 = their I/Q correction; 0x1c0 = their carrier correction; 0x340 = 22 rates, how far each stays below the target in quarters of a dBm",code,rom 0x870944 0x87467c
 PHYTAB,0x0d,TAB_GAIN,,,"76 words: [21] switch, [20:17] LNA1, [16:14] LNA2, [13:7] index into TAB_GAIN2",code,rom 0x8902b0
 PHYTAB,0x12,TAB_GAIN2,,,"96 words: [3:0] GM, [10:7] TIA, [22:19] digital",code,rom 0x8903e0
 PHYTAB,0x15,TAB_TONE,,,"256 words for the internal PHY player: I in bits 19:10, Q in 9:0",measured,PicoPad; rom 0x86ea6c

@@ -3,6 +3,7 @@
 // is sent (cyw_ccmp.h), and it sends at 24 Mb/s. Joining and the keys are in ../wifi.
 #include <string.h>
 #include "cyw_ccmp.h"
+#include "cyw_power.h"
 #include "doze.h"
 #include "frame.h"
 #include "wifi_mac.h"
@@ -595,7 +596,7 @@ CYW_CALL(int, tune, uint32_t channel) {  // 1 to 13
     return e < 0 ? e : CYW_OK;
 }
 
-CYW_CALL(int, start, const uint8_t address[6], int dbm) {
+CYW_CALL(int, start, const uint8_t address[6]) {
     int e = cyw_radio_start();
     if (e)
         return e;
@@ -604,10 +605,16 @@ CYW_CALL(int, start, const uint8_t address[6], int dbm) {
     cyw_rx_start();
     mac_setup();
     mac_timing();
-    cyw_radio_power(dbm);
     e = tune(1);
     runs = !e;
+    if (runs)
+        cyw_power_start(CYW_POWER_MOST), mac_drop();
     return e;
+}
+
+void mac_calibrate(void) {
+    if (runs && waiting_out == waiting_in && in.is == QUIET && !doze_asleep() && cyw_power_keep())
+        mac_drop();
 }
 
 CYW_CALL(void, slot, bool is_short) {  // as the access point says: 9 or 20 us

@@ -26,8 +26,8 @@ unknown networks. About 130 KB can be saved with the firmware too, with our own 
 
 ## What the prototype is
 
-`-DCYW_NET_BARE=ON` builds the same sockets with the same API, without any vendor code for the Wi-Fi CPU in flash. (One
-table of 462 numbers for tuning the radio still comes from the firmware file, see `tools/chan_tab.py`.)
+`-DCYW_NET_BARE=ON` builds the same sockets with the same API, without any vendor code for the Wi-Fi CPU in flash. (Some
+tables for tuning and power come from the vendor's files: `firmware/radio/vendor_tables.h`, made by `tools/vendor_tables.py`.)
 
 | | runs on | |
 |---|---|---|
