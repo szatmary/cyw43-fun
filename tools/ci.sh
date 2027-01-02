@@ -8,6 +8,7 @@ python3 "$root/tests/psm.py"
 python3 "$root/tests/offline.py"
 python3 "$root/tests/random_native.py"
 python3 "$root/tests/http_native.py"
+python3 "$root/tests/deflate_native.py"
 python3 "$root/tests/mqtt_native.py"
 python3 "$root/tests/ap_native.py"
 python3 "$root/tests/mdns_native.py"
@@ -35,7 +36,7 @@ fi
 cmake -S "$root/examples" -B "$out/bare" -G Ninja -DPICO_BOARD=$board -DCYW_GUARD=1 -DCYW_NET_BARE=ON -DCYW_NET_HTTP=ON -DCYW_NET_MQTT=ON
 cmake --build "$out/bare" --target net_test
 n=0
-for o in "-DCYW_NET_AP=ON -DCYW_NET_REKEY=ON -DCYW_NET_HTTP=ON -DCYW_NET_MDNS=ON -DCYW_FIRMWARE_COMPRESSED=ON" "-DCYW_NET_ESPHOME=ON" "-DCYW_NET_HOMEKIT=ON" \
+for o in "-DCYW_NET_AP=ON -DCYW_NET_REKEY=ON -DCYW_NET_HTTP=ON -DCYW_NET_HTTP_GZIP=ON -DCYW_NET_MDNS=ON -DCYW_FIRMWARE_COMPRESSED=ON" "-DCYW_NET_ESPHOME=ON" "-DCYW_NET_HOMEKIT=ON" \
   "-DCYW_BT_HOMEKIT=ON -DCYW_BT_BONDING=OFF" "-DCYW_BT_HOMEKIT=ON -DCYW_BT_BONDING=OFF -DCYW_NET_BLUETOOTH=ON" \
   "-DCYW_NET_ESPNOW=ON -DCYW_NET_MQTT=ON"; do
   cmake -S "$root/examples" -B "$out/option$((++n))" -G Ninja -DPICO_BOARD=$board -DCYW_GUARD=1 $o

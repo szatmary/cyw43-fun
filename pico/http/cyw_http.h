@@ -56,6 +56,19 @@ int http_open_verify(const char *method, const char *url, const char *headers, i
 // the body, 0 = its end. With cyw_nonblock() -1 and EAGAIN until POLLIN. Redirects are not followed
 int http_status(int fd, http_head_t *head);
 
+// With the CMake option CYW_NET_HTTP_GZIP: replies may come packed, which often makes a text four times smaller. From this
+// call on a request asks for it ("Accept-Encoding: gzip, deflate") and cyw_recv() gives the unpacked body; `length` of
+// its head is -1 then, and what the server said is in its headers "Content-Encoding" and "Content-Length".
+//   memory   where the body is unpacked, until this is called again. Servers copy from up to 32768 bytes back, and they
+//            cannot be asked for less. With less memory a body that needs more ends with EMSGSIZE, after the bytes
+//            before that place. NULL and 0 take it away
+// One request at a time uses the memory, from http_open() until it is closed. Others that are opened meanwhile, and those
+// with an "Accept-Encoding" of their own, are as without this: they ask for nothing, and get a body as it came.
+// cyw_recv() returns 0 only for a body that was complete and had the right checksum, else EPROTO; the bytes before may be
+// wrong then. Also EPROTO: http_status() for a reply packed in a way that was not asked for.
+// Returns -1 with EBUSY while a request uses the memory, or EINVAL
+int http_unpack_window(void *memory, size_t bytes);
+
 // ---- Server -------------------------------------------------------------------------------------
 
 // Connections, keep-alive, time limits and replies to malformed requests are up to the library. Connections take

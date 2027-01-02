@@ -44,14 +44,28 @@ enum {
     LAST_LF,
 };
 
+// Both lists have at most 8 entries: http_in_t.match has a bit for each
+#ifdef CYW_NET_HTTP_GZIP
+enum { CONTENT_LENGTH, TRANSFER_ENCODING, HOST, CONNECTION, EXPECT, CONTENT_ENCODING, NAMES };
+enum { CLOSE, CHUNKED, CONTINUE, GZIP, X_GZIP, DEFLATE, IDENTITY, WORDS };
+#else
 enum { CONTENT_LENGTH, TRANSFER_ENCODING, HOST, CONNECTION, EXPECT, NAMES };
-
-static const char *const names[NAMES] = {"content-length", "transfer-encoding", "host",
-                                         "connection", "expect"};
-
 enum { CLOSE, CHUNKED, CONTINUE, WORDS };
+#endif
 
-static const char *const words[WORDS] = {"close", "chunked", "100-continue"};
+static const char *const names[NAMES] = {
+    "content-length", "transfer-encoding", "host", "connection", "expect",
+#ifdef CYW_NET_HTTP_GZIP
+    "content-encoding",
+#endif
+};
+
+static const char *const words[WORDS] = {
+    "close", "chunked", "100-continue",
+#ifdef CYW_NET_HTTP_GZIP
+    "gzip", "x-gzip", "deflate", "identity",
+#endif
+};
 
 static char lower(char c) {
     return c >= 'A' && c <= 'Z' ? c + 32 : c;
@@ -294,6 +308,16 @@ static int value_end(http_in_t *in) {
     case EXPECT:
         in->expects = word == CONTINUE;
         return in->expects ? VALUE_LF : -417;
+#ifdef CYW_NET_HTTP_GZIP
+    case CONTENT_ENCODING: {
+        static const uint8_t codings[WORDS + 1] = {[GZIP] = HTTP_CODING_GZIP,       [X_GZIP] = HTTP_CODING_GZIP,
+                                                   [DEFLATE] = HTTP_CODING_DEFLATE, [IDENTITY] = HTTP_CODING_NONE,
+                                                   [CLOSE] = HTTP_CODING_OTHER,     [CHUNKED] = HTTP_CODING_OTHER,
+                                                   [CONTINUE] = HTTP_CODING_OTHER,  [WORDS] = HTTP_CODING_OTHER};
+        in->coding = in->coding ? HTTP_CODING_OTHER : codings[word];  // a second such header packs it once more
+        return VALUE_LF;
+    }
+#endif
     default:
         return VALUE_LF;
     }

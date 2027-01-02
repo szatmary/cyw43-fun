@@ -9,6 +9,7 @@ import http.client
 import http.server
 import os
 from pathlib import Path
+import random
 import select
 import shutil
 import socket
@@ -18,6 +19,7 @@ import tempfile
 import threading
 import time
 import unittest
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 HTTP = ROOT / "pico/http"
@@ -39,15 +41,17 @@ def setUpModule():
     flags += [f"-DHTTP_{name}_MS={ms}" for name, ms in MS.items()]
     flags += ["-DCYW_NET_HTTP=1", "-DCYW_NET_SOCKETS=5", "-DCYW_NET_RX_BYTES=4096"]
     test = ROOT / "tests/http"
-    common = [str(p) for p in [*HTTP.glob("*.c"), *PC.glob("*.c"), ROOT / "pico/sockets/others.c", ROOT / "firmware/sockets/ping.c"]]
+    unpack = [HTTP / "http_unpack.c", ROOT / "pico/inflate/inflate.c"]  # option CYW_NET_HTTP_GZIP
+    common = [p for p in [*HTTP.glob("*.c"), *PC.glob("*.c"), ROOT / "pico/sockets/others.c", ROOT / "firmware/sockets/ping.c"] if p not in unpack]
 
-    def make(name, *files):
-        subprocess.run(["cc", *flags, *(str(test / f) for f in files), *common, "-o", str(build / name)], check=True)
+    def make(name, file, *more):
+        subprocess.run(["cc", *flags, test / file, *common, *more, "-o", build / name], check=True)
 
     with concurrent.futures.ThreadPoolExecutor() as pool:
         for job in [
-            pool.submit(make, "program", "program.c"),
-            pool.submit(make, "fuzz", "fuzz.c"),
+            pool.submit(make, "program", "program.c", "-DCYW_NET_HTTP_GZIP=1", *unpack),
+            pool.submit(make, "fuzz", "fuzz.c", "-DCYW_NET_HTTP_GZIP=1", *unpack),
+            pool.submit(make, "plain", "program.c"),
         ]:
             job.result()
 
@@ -449,9 +453,9 @@ class ServerInSmallPieces(Server):
 
 
 class Client(unittest.TestCase):
-    def run_client(self, *args, data=b"", slow=""):
-        env = {**os.environ, "SLOW": slow} if slow else None
-        r = subprocess.run([build / "program", *map(str, args)], input=data, capture_output=True, timeout=20, env=env)
+    def run_client(self, *args, data=b"", slow="", window=0, program="program"):
+        env = {**os.environ, **({"SLOW": slow} if slow else {}), **({"WINDOW": str(window)} if window else {})}
+        r = subprocess.run([build / program, *map(str, args)], input=data, capture_output=True, timeout=20, env=env)
         self.assertNotIn(b"Sanitizer", r.stderr)
         return r.stdout, r.stderr.decode()
 
@@ -596,6 +600,119 @@ class Client(unittest.TestCase):
         with self.peer(b"HTTP/1.1 413 No\r\nContent-Length: 0\r\n\r\n", pause=0.3) as (port, _):
             out, err = self.run_client("fetch", "POST", f"http://127.0.0.1:{port}/", "", 2000, data=bytes(2000))
         self.assertTrue(out.startswith(b"413 0\n"), (out, err))
+
+    def fetch(self, *parts, **kw):
+        """-> what the client sent, the first line of what it printed (status and length), the body, its errors"""
+        with self.peer(*parts, pause=0.002) as (port, got):
+            out, err = self.run_client("fetch", "GET", f"http://127.0.0.1:{port}/", kw.pop("headers", ""), 0, **kw)
+        head, _, body = out.partition(b"\n\n")
+        return got[0], head.split(b"\n")[0], body, err
+
+    def test_packed(self):
+        """Replies with gzip and deflate, CYW_NET_HTTP_GZIP"""
+        ok, asks = b"HTTP/1.1 200 OK\r\n", b"\r\nAccept-Encoding: gzip, deflate\r\n"
+        noise = random.Random(1).randbytes(50000)
+        gzip = lambda data: zlib.compress(data, 9, 31)
+        chunks = lambda data, n: b"".join(b"%x\r\n%s\r\n" % (len(data[i : i + n]), data[i : i + n]) for i in range(0, len(data), n))
+        last = b"0\r\n\r\n"
+        for plain in (BIG, noise, b"a", b""):
+            for coding, body in (("gzip", gzip(plain)), ("x-gzip", gzip(plain)), ("deflate", zlib.compress(plain)), ("GZip", gzip(plain))):
+                for head, parts in [
+                    (b"Content-Length: %d\r\n" % len(body), [body]),
+                    (b"", [body]),
+                    (b"Transfer-Encoding: chunked\r\n", [chunks(body, 1000) + last]),
+                    (b"Transfer-Encoding: chunked\r\n", [bytes([b]) for b in chunks(body[:300], 7)] + [chunks(body[300:], 5000) + last] if len(body) > 300 else None),
+                ]:
+                    if parts is None:
+                        continue
+                    for slow in ("", "7") if len(body) < 2000 else ("",):
+                        with self.subTest((len(plain), coding, head, slow)):
+                            sent, first, got, err = self.fetch(ok + b"Content-Encoding: %s\r\n" % coding.encode() + head + b"\r\n", *parts,
+                                                               window=32768, slow=slow)
+                            self.assertEqual((err, first, got), ("", b"200 -1", plain))
+                            self.assertIn(asks, sent)
+        # not packed, although it could be: the length stays
+        self.assertEqual(self.fetch(ok + b"Content-Length: 5\r\nContent-Encoding: identity\r\n\r\nhello", window=32768)[1:], (b"200 5", b"hello", ""))
+        self.assertEqual(self.fetch(ok + b"Content-Length: 5\r\n\r\nhello", window=32768)[1:], (b"200 5", b"hello", ""))
+        # no body at all
+        for reply in (b"HTTP/1.1 204 No\r\nContent-Encoding: gzip\r\n\r\n", b"HTTP/1.1 304 No\r\nContent-Encoding: gzip\r\nContent-Length: 10\r\n\r\n",
+                      ok + b"Content-Encoding: gzip\r\nContent-Length: 0\r\n\r\n"):
+            self.assertEqual(self.fetch(reply, window=32768)[2:], (b"", ""))
+
+    def test_packed_not_asked_for(self):
+        """Without a window, or with an Accept-Encoding of the program, nothing is asked for and the body is given as it came"""
+        packed = zlib.compress(BIG, 9, 31)
+        reply = b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: %d\r\n\r\n" % len(packed) + packed
+        for program, kw in (("program", {}), ("plain", {}), ("plain", dict(window=32768))):
+            sent, first, got, err = self.fetch(reply, program=program, **kw)
+            self.assertEqual((err, first, got), ("", b"200 %d" % len(packed), packed))
+            self.assertNotIn(b"accept-encoding", sent.lower())
+        sent, first, got, err = self.fetch(reply, window=32768, headers="accept-encoding: gzip\r\n")
+        self.assertEqual((err, first, got), ("", b"200 %d" % len(packed), packed))
+        self.assertEqual(sent.lower().count(b"accept-encoding"), 1)
+
+    def test_packed_one_at_a_time(self):
+        asked, page = [], BIG[:50000]
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *_):
+                pass
+
+            def do_GET(self):
+                packed = "gzip" in self.headers.get("Accept-Encoding", "")
+                asked.append(self.headers["X"] + " packed" * packed)
+                body = zlib.compress(page, 9, 31) if packed else page
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                if packed:
+                    self.send_header("Content-Encoding", "gzip")
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        out, err = self.run_client("three", f"http://127.0.0.1:{server.server_port}/", window=32768)
+        self.assertEqual((err, out), ("", (b"%d\n" % len(page) + page) * 4))
+        # the first of two at once has the window; after it, with no window, nobody; with it again, the next one
+        self.assertEqual(sorted(asked), ["a packed", "b", "c", "d packed"])
+
+    def test_packed_errors(self):
+        ok = b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n"
+        noise = random.Random(2).randbytes(40000)
+        far = noise[:20000] * 2 + BIG[:5000]  # with copies from 20000 bytes back
+        packed, packed_far = zlib.compress(BIG, 9, 31), zlib.compress(far, 9, 31)
+        sized = lambda body: ok + b"Content-Length: %d\r\n\r\n" % len(body) + body
+        half = len(packed) // 2
+        damaged = packed[:half] + bytes([packed[half] ^ 4]) + packed[half + 1 :]
+        for what, reply, error, window in [
+            ("damaged", sized(damaged), "Protocol error", 32768),
+            ("a wrong checksum", sized(packed[:-5] + bytes([packed[-5] ^ 1]) + packed[-4:]), "Protocol error", 32768),
+            ("too short", sized(packed[:-1]), "Protocol error", 32768),
+            ("too short and chunked", ok + b"Transfer-Encoding: chunked\r\n\r\n5\r\n" + packed[:5] + b"\r\n0\r\n\r\n", "Protocol error", 32768),
+            ("something after its end", sized(packed + b"x"), "Protocol error", 32768),
+            ("twice", sized(packed + packed), "Protocol error", 32768),
+            ("deflate without its wrapper", sized(zlib.compress(BIG, 9, -15)).replace(b"gzip", b"deflate", 1), "Protocol error", 32768),
+            ("not gzip", sized(b"hello"), "Protocol error", 32768),
+            ("another way", sized(packed).replace(b"gzip", b"br", 1), "Protocol error", 32768),
+            ("two ways", sized(packed).replace(b"gzip", b"gzip, gzip", 1), "Protocol error", 32768),
+            ("two headers", b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n" + sized(packed)[17:], "Protocol error", 32768),
+            ("a window of 16 KB", sized(packed_far), "Message too long", 16384),
+            ("a window of 1000 bytes", sized(packed_far), "Message too long", 1000),
+            ("a window of 1 byte", sized(packed), "Message too long", 1),
+        ]:
+            with self.subTest(what):
+                sent, first, got, err = self.fetch(reply, window=window)
+                self.assertIn(error, err)
+                if what != "damaged":  # there the checksum at the end tells, after bytes that are wrong
+                    self.assertTrue((far if reply.endswith(packed_far) else BIG).startswith(got), len(got))
+        # A smaller window is enough for what does not reach farther back
+        for window, body, plain in ((32768, packed_far, far), (4096, zlib.compress(BIG, 9, 16 + 12), BIG), (300, zlib.compress(b"abc" * 9000, 9, 31), b"abc" * 9000),
+                                    (1, zlib.compress(noise, 0, 31), noise)):
+            self.assertEqual(self.fetch(sized(body), window=window)[1:], (b"200 -1", plain, ""))
 
     def test_arguments(self):
         for url, error in [

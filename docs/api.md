@@ -65,6 +65,7 @@ All are off at first. `cmake -DCYW_NET_HTTP=ON`, for example, switches one on.
 | Option | What it adds | Described in |
 |---|---|---|
 | `CYW_NET_HTTP` | HTTP client and server | [cyw_http.h](../pico/http/cyw_http.h) |
+| `CYW_NET_HTTP_GZIP` | the HTTP client takes replies packed with gzip. Needs 32 KB of RAM while it does | `http_unpack_window()` in [cyw_http.h](../pico/http/cyw_http.h) |
 | `CYW_NET_TLS` | TLS 1.2 client for HTTPS, MQTT and sockets. Needs BearSSL and micro-ecc | [cyw_tls.h](../pico/tls/cyw_tls.h) |
 | `CYW_NET_MQTT` | MQTT client | [cyw_mqtt.h](../pico/mqtt/cyw_mqtt.h) |
 | `CYW_NET_MDNS` | a name such as `lamp.local`, and services that others find | [cyw_mdns.h](../addons/mdns/cyw_mdns.h) |
@@ -132,6 +133,16 @@ Get a page, with `https://` too if `CYW_NET_TLS` is on:
 static char page[4096];
 int status = http_get("http://example.com/", page, sizeof page);
 printf("%d: %s\n", status, status < 0 ? strerror(errno) : page);
+```
+
+Get it packed, with `CYW_NET_HTTP_GZIP`. Most servers send text four times smaller then, so the radio is on for a quarter of the
+time. The 32 KB are what a server may copy from; [compression.md](compression.md#gzip-for-http) says what happens with less:
+
+```c
+static uint8_t window[32768];
+http_unpack_window(window, sizeof window);
+int status = http_get("http://example.com/", page, sizeof page);  // as before: the page is unpacked
+http_unpack_window(NULL, 0);                                      // the memory is yours again
 ```
 
 Talk only to a server with a known key, whoever has signed its certificate; [cyw_tls.h](../pico/tls/cyw_tls.h) says how to
