@@ -15,7 +15,7 @@ brcmsmac, **names** = only strings in the firmware, which prove little, **guess*
 | 2 | [Sleep between beacons](#2-sleep-between-beacons), first with the clocks on | **now** | the largest saving of all, and it needs no PSM program |
 | 3 | [Calibration with the temperature](#3-calibration-with-the-temperature) | **now** | small, and without it nobody knows what happens after hours |
 | 4 | [PSM wakes the CPU for a frame](#4-acknowledgement-in-the-psm), then the acknowledgement in the PSM | experiment now, the rest after 2 | helps only while data flows. The experiment is small and answers an open question |
-| 5a | [48 and 54 Mb/s without losses](#5-80211n-with-aggregation) | **in work** | many of these frames are lost at 8 dBm, on one board more than on the other, and few at 2 dBm (measured). Half the time on air of 24 Mb/s, for old and new rates alike, so it comes before aggregation |
+| 5a | [48 and 54 Mb/s without losses](#5-80211n-with-aggregation) | **in work** | our sender loses more of them than the vendor's, our receiver is good (measured). Half the time on air of 24 Mb/s, for old and new rates alike, so it comes before aggregation |
 | 5b | [802.11n with aggregation](#5-80211n-with-aggregation) | after 5a | another fifth to a quarter less time on air for bulk (calculated), much more for small packets |
 | 6 | Sleep with the clocks off | after 2 | saves more, but only 2 shows if it is worth it |
 | 7 | [Protected management frames, open networks, WPA3](#7-security-of-joining) | later | needed for networks with only WPA3, saves nothing |
@@ -219,8 +219,9 @@ On chip-sockets-11n; only the relation to the rest here.
 
 - **Stock** sends and receives aggregates with Block Ack (code). **We** have single frames of 802.11g. In a test: single HT frames both ways, and the
   Block Ack in time, 6.4 us after the frame, where about 7 are allowed (measured).
-- **64-QAM first.** 48 and 54 Mb/s and MCS 5 to 7 use it. At 8 dBm the vendor firmware got 93 of 100 frames at 54 Mb/s from board b, but 26 of 99 from board a, and 91 of 100 from it at 2 dBm.
-  Our receiver took the vendor's frames at 54 Mb/s on board a, 96 of 99 for example. All measured with 1500 bytes. More in [80211n.md](80211n.md#who-loses-64-qam).
+- **64-QAM first.** 48 and 54 Mb/s and MCS 5 to 7 use it. Our receiver took 94 % of the vendor's short frames at 54 Mb/s, but 84 % of ours (both boards
+  in both roles), and its gain is not the cause. So it is mostly our sender (measured). Long frames lose more, and board a more at 8 dBm than at 5. More
+  in [80211n.md](80211n.md#who-loses-64-qam).
 - **Cost** (calculated, without repeats; the quality of the rates is measured):
 
 | | 1 MB on air | with pauses | rate usable today |
@@ -231,15 +232,15 @@ On chip-sockets-11n; only the relation to the rest here.
 | 36 Mb/s, A-MSDU of 2 | 269 ms | 307 ms | yes |
 | MCS 4, A-MSDU of 2 (short guard interval) | 256 ms (233) | 294 ms (271) | yes |
 | MCS 4, A-MPDU of 4 | 245 ms | 264 ms | yes |
-| 48 Mb/s | 230 ms | 306 ms | at 2 dBm |
-| 54 Mb/s | 210 ms | 286 ms | at 2 dBm |
+| 48 Mb/s | 230 ms | 306 ms | at 5 dBm, about 1 of 10 is lost |
+| 54 Mb/s | 210 ms | 286 ms | at 5 dBm, about 1 of 4 is lost |
 | MCS 7, A-MSDU of 2 | 165 ms | 203 ms | no |
 | MCS 7, A-MPDU of 4 | 153 ms | 172 ms | no |
 
 - **Small packets gain most**: 360 TCP acknowledgements take 30 ms on air at 36 Mb/s, and 8 ms with 8 of them in one A-MSDU (calculated).
   Only if 8 wait at the same time.
 - **Takes**: QoS headers, and with them another place for the packet number in AES, an agreement for Block Ack, memory in the transmitter.
-- **Recommendation**: 1. Find out why 64-QAM is weak, and until then send it with 5 dBm or less. 2. A-MSDU of 2 for sending: the queue and the acknowledgement stay as they are. 3. A-MPDU: the CPU is
+- **Recommendation**: 1. Our sender at 64-QAM, first its missing correction of I and Q; until then 5 dBm or less. 2. A-MSDU of 2 for sending: the queue and the acknowledgement stay as they are. 3. A-MPDU: the CPU is
   in time for the Block Ack, so it does not have to wait for point 4. But of a received aggregate only the first part is right so far.
 - **Experiment**: the ones in work there.
 
