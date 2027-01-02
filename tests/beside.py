@@ -15,7 +15,7 @@ def ok(name, good, *info):
 
 class Board:
     def __init__(b, port):
-        b.s = serial.Serial(port, 115200, timeout=0.02)
+        b.s = serial.Serial(port, 115200, exclusive=True, timeout=0.02)
         b.s.reset_input_buffer()
 
     def ask(b, letters, limit=30, quiet=False, end="END"):

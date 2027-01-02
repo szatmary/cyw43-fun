@@ -68,7 +68,7 @@ def echo(s, addr, size=300000):
 
 if __name__ == "__main__":
     s = (
-        None if sys.argv[1] == "-" else serial.Serial(sys.argv[1], 115200, timeout=1)
+        None if sys.argv[1] == "-" else serial.Serial(sys.argv[1], 115200, exclusive=True, timeout=1)
     )  # "-" with the address as third argument: without the port
     if s:
         s.dtr = True

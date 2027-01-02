@@ -28,7 +28,7 @@ class Board:
         end = time.time() + 20
         while True:
             try:
-                self.serial = serial.Serial(self.path, 115200, timeout=0.05)
+                self.serial = serial.Serial(self.path, 115200, exclusive=True, timeout=0.05)
                 break
             except OSError:
                 if time.time() > end:
