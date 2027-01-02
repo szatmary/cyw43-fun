@@ -778,11 +778,20 @@ def full_line(d):
             p.connect((d.ip, port))
             p.sendall(pattern(len(s), 500))
             s.append(p)
-        except ConnectionRefusedError:
+        except ConnectionError:
             refused += 1
             longest = max(longest, time.time() - begin)
+    # If the last message of somebody's handshake is still on its way, the next client finds a place that is gone when its own
+    # handshake is complete. Then it is connected for a moment, and gets its reset after that
+    end = time.time() + 1
+    while len(s) > 4 + LINE and time.time() < end:
+        gone = [p for p in s if p.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)]
+        s, refused = [p for p in s if p not in gone], refused + len(gone)
     counted = int(d.do("refused").words[0]) - int(before.words[0])
-    ok("4 are connected, %d wait, and 10 are refused at once" % LINE, len(s) == 4 + LINE and refused == counted == 10 and longest < 1,
+    # The board refuses and counts each time that somebody asks. A Mac asks again after 75 ms without an answer, and if it has asked for
+    # ECN and was refused, once more without ECN after 48 ms. So only quick refusals have to be as many as the clients
+    right = counted == refused if longest < 0.04 else counted >= refused
+    ok("4 are connected, %d wait, and 10 are refused at once" % LINE, len(s) == 4 + LINE and refused == 10 and right and longest < 1,
        len(s), refused, counted, "%.0f ms" % (longest * 1000))
     names, turns = [p.getsockname() for p in s], []
     for _ in s:
