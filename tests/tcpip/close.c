@@ -1,6 +1,6 @@
-// How firmware/sockets/tight.c ends connections, also when the Pico writes nonsense, and gives their sockets to
-// others. TLS itself is only imagined here: one connection at a time may
-// have it, and its goodbye is 31 bytes.
+// How firmware/sockets/tight.c ends connections, also when the Pico writes nonsense, keeps them alive, makes them again, and
+// gives their sockets to others. TLS itself is only imagined here: one connection at a time may have it, and its goodbye is
+// 31 bytes.
 #include "../../firmware/sockets/tight.c"
 #include "frames.h"
 
@@ -18,6 +18,8 @@ net_tls_t *tls_open(const char *name, uint32_t trust) {
     return tls_places;
 }
 void tls_close(net_tls_t *l) { l->used = false; }
+void tls_again(net_tls_t *l) {}
+bool tls_ping(net_tls_t *l, tip_socket_t *s, uint16_t text) { return tip_insert(s, &text, sizeof text); }
 int tls_shake(net_tls_t *l, tip_socket_t *s) { return 1; }
 bool tls_busy(const net_tls_t *l) { return false; }
 uint32_t tls_head(const net_tls_t *l) { return 13; }
@@ -148,6 +150,7 @@ static int connect_plain(got_t *syn) {
     send_segment((seg_t){.from_port = 443, .to_port = syn->from_port, .seq = their_seq, .ack = syn->seq + 1, .flags = S | A,
                          .window = 60000});
     SAME(status[i].state, NET_CONNECTED);
+    control[i].whole = control[i].tx_in;
     sents = 0;
     return i;
 }
@@ -155,6 +158,57 @@ static int connect_plain(got_t *syn) {
 static void plain(const got_t *syn, uint32_t flags, uint32_t at, uint32_t acked, uint32_t bytes) {
     send_segment((seg_t){.from_port = 443, .to_port = syn->from_port, .seq = their_seq + 1 + at, .ack = syn->seq + 1 + acked,
                          .flags = A | flags, .window = 60000, .bytes = bytes});
+}
+
+static void pings(void) {
+    got_t syn;
+    int i = connect_plain(&syn);
+    SAME(chip_ping(i, 1000, 500, 0x00c0), NET_OK);
+    pass(990);
+    SAME(segments(), 0);
+    pass(20);
+    SAME(segments(), 1);
+    SAME(segment(0).bytes, 2);
+    plain(&syn, 0, 0, 2, 2);
+    sents = 0;
+    control[i].rx_out = status[i].rx_in;
+    control[i].whole--;  // the Pico is in the middle of a packet
+    pass(1100);
+    for (uint32_t k = 0; k < segments(); k++)
+        SAME(segment(k).bytes, 0);
+    control[i].whole++;
+    pass(2);
+    SAME(segment(-1).bytes, 2);
+    plain(&syn, 0, 2, 4, 0);  // that the bytes have arrived is not enough
+    pass(600);
+    SAME(status[i].state, NET_ENDED);
+    SAME(status[i].error, NET_E_TIMEOUT);
+    SAME(chip_again(i, THEM, 444), NET_OK);
+    pass(1);
+    SAME(status[i].state, NET_CONNECTS);
+    SAME(segment(-1).flags, S);
+    SAME(segment(-1).to_port, 444);
+    SAME(status[i].rx_in, control[i].rx_out);
+    SAME(chip_close(i), NET_OK);
+    SAME(tip.held, 0);
+}
+
+// The broker still sends when the Pico has closed: no reset, or our last words could get lost
+static void close_with_answers(void) {
+    got_t syn;
+    int i = connect_plain(&syn);
+    SAME(chip_ping(i, 1000, 500, 0x00c0), NET_OK);
+    plain(&syn, 0, 0, 0, 100);  // not read
+    SAME(chip_close(i), NET_OK);
+    plain(&syn, 0, 100, 0, 1000);
+    plain(&syn, 0, 1100, 1, 1000);
+    pass(200);  // for the late acknowledgement
+    for (uint32_t k = 0; k < segments(); k++)
+        MUST(!(segment(k).flags & R));
+    SAME(segment(-1).ack, their_seq + 2101);
+    plain(&syn, F, 2100, 1, 0);
+    SAME(status[i].state, NET_FREE);
+    SAME(tip.held, 0);
 }
 
 // Data that nobody reads: a reset, and the place for TLS is free in the same call
@@ -274,6 +328,8 @@ int main(void) {
     next_connection();
     data_after_goodbye();
     silent_peer();
+    pings();
+    close_with_answers();
     unread();
     wrong_counts();
     more_clients();

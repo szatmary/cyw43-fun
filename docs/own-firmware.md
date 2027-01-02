@@ -212,9 +212,9 @@ firmware.
 | | TLS records of 16 KB | PC: random tests. Board: one connection, and two at once with 300 KB each way. Three or more at once: PC only |
 | TCP/IP | TCP, UDP, DHCP, DNS, ping | board: all with the pool, DNS before it. 1 MB at 195 to 410 KB/s each way, depending on the channel, with lwIP 190 to 290 in one run |
 | sockets | as with the vendor firmware | board: 7 cases of `tests/net.py` with the pool, more before it |
-| TLS | client 1.2, up to three connections | board: all of `tests/tls.py` but MQTT. 1 MB at 110 to 290 KB/s each way in two runs, a handshake in 0.33 s, 0.07 s with an old session. Open: a round of the main loop took up to 175 ms during a transfer |
+| TLS | client 1.2, up to three connections | board: all of `tests/tls.py`. 1 MB at 110 to 290 KB/s each way in two runs, a handshake in 0.33 s, 0.07 s with an old session. Open: a round of the main loop took up to 175 ms during a transfer |
 | HTTP | client, also over TLS, and server | board. Clients for whom there is no socket wait in line: 20 that keep their connections with 8 requests each, all answered in 3 of 5 runs, 156 and 159 of 160 in the others. Open: those were reset, likely because the radio brought nothing for 1.5 s, see [tcpip.md](tcpip.md#more-clients-than-sockets) |
-| MQTT | | not yet with our TCP/IP |
+| MQTT | client, also over TLS; the pings come from the chip | board, with Mosquitto: all 13 cases of `tests/mqtt.py` with and without TLS, in one of them 3000 messages each way and none lost |
 | waiting | signal to the Pico | board: `on_ready`, 300 of 300 signals came |
 | | chip sleeps until the next timer | planned. Of no use before the radio has an interrupt for each frame: today one each 10 us wakes it |
 | others | access point, Bluetooth, ESP-NOW, mDNS, HomeKit, ESPHome | only with the vendor firmware or lwIP |
@@ -222,11 +222,10 @@ firmware.
 ## Next, from the bottom up
 
 1. Less time in the interrupt, which makes a round of the main loop long. The time on air that we reserve, and that others reserve.
-2. MQTT on all of this.
-3. Sleep between beacons, calibration with the temperature.
-4. Later: 802.11n, an interrupt for each frame and not each 10 us, then sleep of the chip between frames.
+2. Sleep between beacons, calibration with the temperature.
+3. Later: 802.11n, an interrupt for each frame and not each 10 us, then sleep of the chip between frames.
 
-The reasons for 1, 3 and 4 are in [stock-gaps.md](stock-gaps.md).
+The reasons are in [stock-gaps.md](stock-gaps.md).
 
 ## Decisions
 

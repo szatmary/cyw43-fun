@@ -17,7 +17,7 @@ option(CYW_NET_HOMEKIT "HomeKit accessory in the chip, see addons/homekit/cyw_ho
 option(CYW_NET_MDNS "Names and services for the local network (multicast DNS), see addons/mdns/cyw_mdns.h" OFF)
 option(CYW_NET_ESPHOME "ESPHome native API for Home Assistant, see addons/esphome/cyw_esphome.h; switches CYW_NET_MDNS on" OFF)
 option(CYW_NET_ESPNOW "ESP-NOW messages next to the sockets, see addons/espnow/espnow.h" OFF)
-option(CYW_NET_TIGHT "New: TCP/IP of our own in place of lwIP, without a copy of received data, see docs/tcpip.md. Only for sockets yet" OFF)
+option(CYW_NET_TIGHT "New: TCP/IP of our own in place of lwIP, without a copy of received data, see docs/tcpip.md" OFF)
 option(CYW_NET_BARE "EXPERIMENT: without the vendor firmware, WPA2 only, see docs/net-without-firmware.md" OFF)
 set(firmware ${CYW_ROOT}/firmware)
 set(side ${CYW_ROOT}/pico)
@@ -55,7 +55,7 @@ endif()
 set(lwip_more)                          # of lwIP, for an option
 set(small)                              # sizes, for an option
 if(CYW_NET_TIGHT)
-  foreach(v BLUETOOTH AP MQTT HOMEKIT MDNS ESPHOME)
+  foreach(v BLUETOOTH AP HOMEKIT MDNS ESPHOME)
     if(CYW_NET_${v})
       message(FATAL_ERROR "CYW_NET_TIGHT with CYW_NET_${v}: not done yet. Switch one of them off.")
     endif()

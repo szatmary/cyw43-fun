@@ -168,14 +168,15 @@ class Forwarder:
                 threading.Thread(target=f.move, args=way, daemon=True).start()
 
     def move(f, a, b):
-        with contextlib.suppress(OSError):
-            while True:
+        with contextlib.suppress(OSError):  # the broker resets a connection if it closes before it has read our goodbye
+            d = True
+            while d:
                 d = a.recv(65536)
                 while f.frozen:
                     time.sleep(0.05)
-                if not d:
-                    return b.shutdown(socket.SHUT_WR)
                 b.sendall(d)
+        with contextlib.suppress(OSError):
+            b.shutdown(socket.SHUT_WR)
 
     def cut(f):
         """Both sides see a connection that broke"""
@@ -445,6 +446,7 @@ def many(t):
         b.publish_many("down/x", [numbered(i, most) for i in range(count)], q)
         r = t.d.finish()
         ok("QoS %d, %d messages of up to %d bytes, board" % (q, count, most), r.ok and got(r)["doubles"] == 0, *r.words, "%.1f s" % (r.us / 1e6))
+        t.d.do("mqtt flush %d" % fd, 60)  # with QoS 1 up to 8 are on their way, and the next ones wait in the Pico
         ok("PC", [m.data for m in s.wait(count)] == [numbered(i, most) for i in range(count)], len(s.messages))
         s.end()
 
