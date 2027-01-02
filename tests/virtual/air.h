@@ -32,7 +32,9 @@
 
 enum { AIR_MAGIC = 0x31524941 };  // "AIR1". Another format gets another number
 enum { AIR_TUNE = 1, AIR_FRAME = 2, AIR_ANSWER = 3 };
-enum { AIR_CUT_OFF = 1, AIR_DAMAGED = 2, AIR_NO_DMA = 3, AIR_SHIFTED = 4 };  // the signal ends somewhere in it; a bit is wrong; the DMA does not bring it, or brings it shifted
+enum { AIR_CUT_OFF = 1, AIR_DAMAGED = 2, AIR_NO_DMA = 3, AIR_SHIFTED = 4, AIR_HEADLESS = 5, AIR_SHRINKS = 6 };
+// The signal ends somewhere in it; a bit is wrong; the DMA does not bring it, or brings it shifted; the MAC never says that the PLCP header is
+// there; at the end it counts fewer bytes than before
 enum { AIR_MOST = 1552, AIR_BUFFER = 1024 * 1024 };
 
 typedef struct {
