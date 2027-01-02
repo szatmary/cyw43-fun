@@ -11,6 +11,7 @@ enum { STATIONS = 4, EVERYBODY = STATIONS, NOBODY, RECEIVERS };
 extern wmac_count_t count;
 int start(const uint8_t address[6], int dbm);
 int tune(uint32_t channel);
+int visit(uint32_t channel, bool is_away);  // see wmac.c
 void slot(bool is_short);
 void join(const uint8_t address[6], uint32_t rates);
 // For the frames between the access point and us. number: 1 to 255, another one for every key; 0 = no key. While there is
@@ -28,6 +29,7 @@ void mac_rest(bool on);
 void mac_doze(uint32_t number, uint32_t interval);  // see doze_begin(); join() and tune() end it
 void mac_doze_group(bool more);  // see doze_group()
 doze_wish_t mac_doze_wish(void);
+bool mac_asleep(void);  // the access point has acknowledged that we sleep
 
 // As an access point, with CYW_NET_AP. It answers the frames of everybody that are for us, sends the beacon by itself, and keeps the
 // frames of stations that sleep, see queue.h. key() sets the key of a station then, 0 to STATIONS - 1, or of EVERYBODY, and mac_send()

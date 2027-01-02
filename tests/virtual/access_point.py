@@ -122,6 +122,7 @@ class AccessPoint:
         p.as_vendor = as_vendor
         p.point = sae.hashed(name, password) if security != "wpa2" and by_hash else None
         p.on, p.sequence, p.stations, p.count = False, 0, {}, collections.Counter()
+        p.fake = False  # somebody else with this name, who has no password: he tells that he is there, and hears nothing else
         pairwise = [AES, TKIP] if mixed else [AES]
         p.group_cipher = TKIP if mixed else AES
 
@@ -156,6 +157,9 @@ class AccessPoint:
         for s in p.stations.values():
             p.stop_waiting(s)
             p.stop_query(s)
+
+    def hears(p, frame):
+        return p.on and (not p.fake or frame[0] == PROBE)
 
     def clock(p):
         return int((time.monotonic() - p.began) * 1e6)

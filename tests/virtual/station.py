@@ -47,7 +47,7 @@ def build(folder):
     subprocess.run(["cc", "-std=gnu11", "-g", "-O1", "-shared", "-fPIC", "-Wall", "-Werror", "-DCYW_NET_BARE=1", "-DWPA_OF_TEST",
                     "-DMAC_AES_OF_TEST", "-Wno-unused", "-I", os.environ["MICRO_ECC_PATH"], "-I", ROOT / "firmware/crypto", "-DTIP_ASKERS=2", "-I", folder, "-I", ROOT / "firmware/radio", "-I", ROOT / "firmware/wifi",
                     "-I", ROOT / "firmware/ip", ROOT / "tests/virtual/station.c", ROOT / "tests/tcpip/tip_endpoint.c",
-                    *(ROOT / f"firmware/wifi/{f}.c" for f in ("join", "parts", "wpa", "wpa_parts", "wpa_key", "ccmp", "tkip", "cmac", "kdf", "kept", "protect",
+                    *(ROOT / f"firmware/wifi/{f}.c" for f in ("join", "roam", "parts", "wpa", "wpa_parts", "wpa_key", "ccmp", "tkip", "cmac", "kdf", "kept", "protect",
                                                             "query", "sae", "sae_curve", "sae_join", "sae_work")),
                     *(ROOT / f"firmware/crypto/{f}.c" for f in ("ecc", "sha256", "monocypher")), ROOT / "tests/sha256_blocks.c", *(ROOT / "firmware/ip").glob("*.c"),
                     "-o", library], check=True)
@@ -58,7 +58,7 @@ class Station:
     def __init__(s, loop, folder, library, index, name, password, finished=True):
         """finished: it gets the key of WPA2 in place of the password"""
         s.loop, s.address, s.ip = loop, bytes([2, 0x11, 0x22, 0x33, 0x44, index]), "192.0.2.%d" % (100 + index)
-        s.up, s.joins, s.channel, s.number, s.frames, s.waits = False, 0, 0, 0, collections.deque(), None
+        s.up, s.links, s.channel, s.number, s.frames, s.waits = False, 0, 0, 0, collections.deque(), None
         s.keys, s.opens, s.seals, s.sequence = [(bytes(16), 0)] * 2, 0, 0, None  # the second key: the one before, see mac.h
         s.count = collections.Counter()
         own = shutil.copy(library, os.path.join(folder, "station%d.so" % index))  # the same file would be loaded only once
@@ -125,7 +125,12 @@ class Station:
 
     def c_link(s, up):
         s.up = up
-        s.joins += up
+        s.links += up
+
+    @property
+    def joins(s):
+        """How often it got keys from an access point. At the same one again its network is not lost: `links` counts that"""
+        return ctypes.c_uint32.in_dll(s.c, "join_times").value
 
     def c_packet(s, at, n):
         s.ip_stack.input(string_at(at, n), n, s.ms())

@@ -185,7 +185,7 @@ offered for normal use.
 |---|---|---:|---|---|
 | mixed mode of WPA and WPA2 | **done**: `tkip.c` reads the frames to everybody. TKIP is never used for sending, nor accepted for frames to us alone | | TKIP is weak: somebody near can forge single broadcasts. After two forgeries its key is off | |
 | reconnecting | **done**: searches again after 5 s without a beacon or after a goodbye, in the chip | | | |
-| roaming | none: stays until the signal is lost | 3 | medium: looking at other channels while connected | later |
+| roaming | **done** on the PC, not yet on a board: see "Another access point" in [own-firmware.md](own-firmware.md) | | | |
 | PMF | with WPA3 | 4 | medium: AES-CMAC, SHA-256 keys, SA Query. Software only | done, see [own-firmware.md](own-firmware.md#wpa3) |
 | open networks | refused | 0.5 | low | later |
 | WPA3 | yes | 8 | high: SAE with P-256, the same work for each password, in slices | done, see [own-firmware.md](own-firmware.md#wpa3) |

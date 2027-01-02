@@ -48,6 +48,7 @@ static struct {
 } keys[RECEIVERS];  // as the access point one for each station, for EVERYBODY, and none for NOBODY. Else KEY and KEY_BEFORE
 static uint8_t opens, seals;  // with which of them, not as the access point
 static bool runs;
+static bool away;  // on another channel, to hear who is there, as in a search. The access point and its keys wait
 static bool rests;  // nobody wants a network now
 static wmac_frame_t *next;  // for the next frame, NULL = there was no room
 _Static_assert(offsetof(wmac_frame_t, data) == CYW_RX_FRAME, "where the DMA puts a frame");
@@ -145,7 +146,12 @@ static bool same(const uint8_t *a, const uint8_t *b) {
 
 static bool searching(void) {
     static const uint8_t none[6];
-    return same(home, none);
+    return away || same(home, none);
+}
+
+// What a search takes: beacons, and the answers to our question who is there
+static bool tells_of_itself(const uint8_t *f) {
+    return f[0] == BEACON || f[0] == HERE;
 }
 
 static uint32_t station_of(const uint8_t *address) {  // NOBODY = not one of ours
@@ -163,7 +169,7 @@ static bool is_known(const uint8_t *address) {
 
 // Of the good frames. ours: for us alone, as all are that a station sends to an access point, but for the question which networks there are
 static bool wanted(const uint8_t *f, bool ours) {
-    return searching() ? f[0] == BEACON : serves ? ours || f[0] == SEARCHES : same(f + 10, home) && (ours || f[4] & 1);
+    return searching() ? tells_of_itself(f) : serves ? ours || f[0] == SEARCHES : same(f + 10, home) && (ours || f[4] & 1);
 }
 
 // Its checksum is known 12 to 14 us after its end, too late for the CTS: then the access point often asks again. So it is answered
@@ -228,9 +234,10 @@ static int way_of(const uint8_t *b, uint32_t bytes, bool ours, uint32_t with) { 
     const uint8_t *f = b + HEAD;
     if (bytes > HEAD + WMAC_MOST + 4 || !wanted(f, ours))
         return READ;
-    if (ours)
-        return keys[with].number && f[0] & IS_DATA && f[1] & HIDDEN && bytes >= OPEN_FROM ? OPEN : READ;
-    return bytes > WHOLE && f[4] & 1 && have_place() ? CHECK : READ;
+    if (ours && keys[with].number && f[0] & IS_DATA && f[1] & HIDDEN && bytes >= OPEN_FROM)
+        return OPEN;
+    // A long answer in a search comes this way too. It gets no acknowledgement then, and comes again, which is noticed
+    return bytes > WHOLE && (f[4] & 1 || (searching() && tells_of_itself(f))) && have_place() ? CHECK : READ;
 }
 
 enum { NOTHING, HEARD, ACK, PART };  // PART: the rest of it is still on air
@@ -593,7 +600,8 @@ static void over(bool sent) {
         stations[sends->who].seen = cyw_time_us();
 #endif
     count.lost += !sent;
-    doze_acknowledged(sent && p[7] & SLEEPS, cyw_time_us());
+    if (!(p[10] & 1))  // one to everybody, like the question who is there, tells the access point nothing
+        doze_acknowledged(sent && p[7] & SLEEPS, cyw_time_us());
     queue_done(sends);
 }
 
@@ -655,7 +663,7 @@ static bool listens(void) {
         return true;
     uint32_t now = cyw_time_us();
     bool sends = queue_count();
-    bool on = sends || step != NEXT || in.is != QUIET || (!rests && doze_listens(now));
+    bool on = away || sends || step != NEXT || in.is != QUIET || (!rests && doze_listens(now));
     if (off)
         count.off_us += now - since;
     since = now;
@@ -722,9 +730,7 @@ static void turn(void) {
 
 // ---- for the Pico ------------------------------------------------------------------------------
 
-CYW_CALL(int, tune, uint32_t channel) {  // 1 to 13
-    queue_clear(), step = NEXT;  // they were for the other channel
-    doze_end();
+static int retune(uint32_t channel) {
     cyw_ccmp_stop();
     int e = cyw_radio_tune(2407 + 5 * channel);
     mac_drop();
@@ -732,6 +738,21 @@ CYW_CALL(int, tune, uint32_t channel) {  // 1 to 13
         cyw_rx_start();  // without its end
     in.is = QUIET;
     return e < 0 ? e : CYW_OK;
+}
+
+CYW_CALL(int, tune, uint32_t channel) {  // 1 to 13
+    queue_clear(), step = NEXT;  // they were for the other channel
+    doze_end();
+    away = false;
+    return retune(channel);
+}
+
+// To another channel for a short time, and back with is_away = false. The access point, its keys and the times of its beacons
+// stay. Only when nothing waits to be sent, and the access point should know that we sleep: what it sends meanwhile is lost.
+// There the frames of a search are taken, and what is sent must be for that channel
+CYW_CALL(int, visit, uint32_t channel, bool is_away) {
+    away = is_away;
+    return retune(channel);
 }
 
 CYW_CALL(int, start, const uint8_t address[6], int dbm) {
@@ -796,6 +817,10 @@ doze_wish_t mac_doze_wish(void) {
         return DOZE_NOTHING;
     uint32_t now = cyw_time_us();
     return doze_called(now) ? DOZE_AWAKE : doze_can(now) ? DOZE_SLEEP : DOZE_NOTHING;
+}
+
+bool mac_asleep(void) {
+    return doze_asleep();
 }
 
 #if CYW_NET_AP

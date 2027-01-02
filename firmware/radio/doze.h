@@ -16,7 +16,7 @@ void doze_beacon(const uint8_t *f, uint32_t bytes, uint32_t began);
 void doze_group(bool more);           // a frame to everybody, if its proof is good, and if it says that more follow. If the last
                                       // one is missed, the receiver stays on until the next beacon
 void doze_acknowledged(bool sleeps, uint32_t now);  // the access point has a frame of ours that says so
-bool doze_asleep(void);
+bool doze_asleep(void);            // it believes that we sleep, also if we never switch the receiver off
 bool doze_listens(uint32_t now);  // must the receiver be on? Always if not asleep
 bool doze_can(uint32_t now);     // awake for at least one interval, and the time of the beacons is known
 // Tell the access point that we are awake: something waits for us, or no beacon says if so, or it is long ago that we were

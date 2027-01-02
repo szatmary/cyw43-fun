@@ -143,6 +143,40 @@ static void rounds_arp(void) {
     }
 }
 
+static struct {
+    bool known;      // the router had an address before
+    uint8_t mac[6];  // that one
+} moved[TIP_NETS];
+
+void tip_moved(uint32_t net) {
+    const tip_net_t *n = &tip.nets[net];
+    if (!n->ip)
+        return;
+    if (!n->gateway) {
+        ask_everybody(net, n->ip);  // only tells the others
+        return;
+    }
+    tip_arp_t *a = find_arp(net, n->gateway);
+    if (!a)
+        a = new_arp(net, n->gateway);
+    moved[net].known = a->known;
+    memcpy(moved[net].mac, a->mac, 6);
+    a->tries = 0, a->used = tip.now;
+    ask(a);  // what it had goes on until the answer or until nobody answers
+}
+
+tip_router_t tip_router(uint32_t net) {
+    const tip_net_t *n = &tip.nets[net];
+    const tip_arp_t *a = n->gateway ? find_arp(net, n->gateway) : NULL;
+    if (!n->gateway)
+        return TIP_ROUTER_SAME;
+    if (!a || a->tries > ARP_TRIES)
+        return TIP_ROUTER_OTHER;
+    if (a->tries)
+        return TIP_ROUTER_ASKED;
+    return !moved[net].known || !memcmp(moved[net].mac, a->mac, 6) ? TIP_ROUTER_SAME : TIP_ROUTER_OTHER;
+}
+
 void tip_mac_learn(uint32_t net, uint32_t ip, const uint8_t *mac) {
     const tip_net_t *n = &tip.nets[net];
     if ((ip ^ n->ip) & n->mask || find_arp(net, ip))

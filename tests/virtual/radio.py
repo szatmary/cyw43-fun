@@ -9,6 +9,8 @@ FAULTS = {"cut": 1, "damaged": 2, "no_dma": 3, "shifted": 4, "headless": 5, "shr
 AGAIN, HIDDEN, TRIES, DBM, MBIT, MBIT_SLOW = 8, 0x40, 7, -40, 24, 6
 RTS, CTS, PROBE, STRANGER = 0xb4, 0xc4, 0x40, bytes.fromhex("020000000099")
 NUMBER_END = 32  # of the packet number in a frame
+KINDS = {0x00: "asks to join", 0x20: "asks to join, from another", 0x40: "who is there", 0xb0: "authentication", 0xa0: "goodbye",
+         0xc0: "goodbye", 0x08: "data", 0x48: "empty"}
 
 
 @dataclass
@@ -202,8 +204,9 @@ class Air:
         for other in list(a.boards.values()):
             if other is not b and (group or to == other.address) and a.pass_on(b, other, number, frame, mbit) and not group:
                 return  # it answers
-        points = [p for p in a.points if p.on and p.channel == b.channel and (frame[0] == PROBE if group else to == p.address)]
+        points = [p for p in a.points if p.hears(frame) and p.channel == b.channel and (frame[0] == PROBE if group else to == p.address)]
         a.count["from boards"] += 1
+        a.count["from boards: " + KINDS.get(frame[0], "other")] += 1
         a.count["from boards again"] += bool(frame[1] & AGAIN)
         if frame[0] == CTS:
             a.count["CTS"] += 1

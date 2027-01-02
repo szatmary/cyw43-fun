@@ -49,7 +49,7 @@ if(CYW_NET_BARE)
   cyw_add_library(cyw_net_wmac SOURCES ${firmware}/radio/wmac.c ${firmware}/radio/doze.c ${firmware}/radio/queue.c
     OPTIONS -O3 -DCYW_NET_BARE=1 ${small})  # it has to answer a frame within 10 us
   set(mode RADIO)
-  foreach(f link join parts wpa wpa_parts ccmp tkip cmac kdf kept protect query sae sae_curve sae_join sae_work)
+  foreach(f link join roam parts wpa wpa_parts ccmp tkip cmac kdf kept protect query sae sae_curve sae_join sae_work)
     list(APPEND chip ${firmware}/wifi/${f}.c)
   endforeach()
   list(APPEND chip ${firmware}/base/side.c)

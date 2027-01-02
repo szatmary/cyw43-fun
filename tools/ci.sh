@@ -111,15 +111,17 @@ if [ "$(uname)" = Darwin ]; then
   python3 "$root/tests/virtual/air.py" --board "$board_of_pc" -- "$root/tests/virtual/full_queue.py" PORT
   python3 "$root/tests/virtual/air.py" --board "$board_of_pc" -- "$root/tests/virtual/stranger.py" PORT
   python3 "$root/tests/virtual/air.py" --board "$board_of_pc" -- "$root/tests/virtual/new_keys.py" PORT
+  python3 "$root/tests/virtual/air.py" --board "$board_of_pc" --point 11:-50 -- "$root/tests/virtual/roam.py" PORT
   python3 "$root/tests/virtual/air.py" --boards 3 \
     --board "$(python3 "$root/tests/virtual/build.py" --sanitize --out "$out/virtual_ap" -DCYW_NET_AP=1 -DCYW_NET_HTTP=1)" -- \
     "$root/tests/ap.py" PORT PORT2 --third PORT3 join tcp udp http asleep between wrong_password leave vanishes
   python3 "$root/tests/virtual/at_once.py" --board "$board_of_pc" --rounds 1 --end board
   python3 "$root/tests/virtual/last_words.py" --board "$board_of_pc"
 else
-  left_out "tests/net.py, tests/ap.py, tests/virtual/full_queue.py, stranger.py and new_keys.py with virtual boards" "tests/virtual/build.py needs a Mac"
+  left_out "tests/net.py, tests/ap.py, tests/virtual/full_queue.py, stranger.py, new_keys.py and roam.py with virtual boards" "tests/virtual/build.py needs a Mac"
 fi
 python3 "$root/tests/join_native.py"
+python3 "$root/tests/roam_native.py"
 python3 "$root/tests/doze_native.py"
 python3 "$root/tests/queue_native.py"
 cmake -S "$root/examples" -B "$out/examples" -G Ninja -DPICO_BOARD=$board -DCYW_GUARD=1

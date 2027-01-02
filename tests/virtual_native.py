@@ -136,6 +136,7 @@ class Joining(Tests):
             t.assertEqual(s.joins, 1)
 
     async def test_goes_and_comes_back(t):
+        """The station joins the same access point once more, and its network was never lost"""
         async with world() as w:
             s, = w.stations
             w.point.switch_off()
@@ -146,6 +147,7 @@ class Joining(Tests):
             w.point.throw_out(w.point.stations[s.address], 2)
             await s.until(lambda: s.joins == 3, 20)
             await t.exchange(w, s, 20000)
+            t.assertEqual(s.links, 1)
 
     async def test_keeps_packets_for_a_sleeping_station(t):
         """Until a frame of it says that it is awake"""
@@ -214,7 +216,8 @@ class Wpa3(Tests):
                         t.assertIsNotNone(await w.network.ping(s.ip))
                     t.assertEqual((s.joins, w.point.count["wrong"]), (1, 0))
                     w.point.manage_all(0xc0, b"\2\0")
-                    await s.until(lambda: not s.up, 1)
+                    # At the same one again. This one here has not forgotten us: as the vendor's it answers without SAE then, and we search
+                    await s.until(lambda: s.joins == 2 or not s.up, 6)
 
     async def test_kept_key(t):
         """The next join with the same access point needs no SAE. An access point that has started again knows nothing of it, so that is
@@ -223,7 +226,6 @@ class Wpa3(Tests):
             s, count = w.stations[0], w.point.count
             for n in range(1, 4):
                 w.point.manage_all(0xc0, b"\2\0")
-                await s.until(lambda: not s.up, 1)
                 await t.joined(w, s, n + 1)
                 t.assertEqual((count["commits by hash"], count["kept keys"], count["forgotten keys"]), (1, n, 0))
             t.assertIsNotNone(await w.network.ping(s.ip))
@@ -264,7 +266,6 @@ class Wpa3(Tests):
         async with world(security="wpa3") as w:
             s, = w.stations
             w.point.throw_out(next(iter(w.point.stations.values())), 5)
-            await s.until(lambda: not s.up, 1)
             await t.joined(w, s, 2)
             s.start_again(NAME.encode(), PASSWORD.encode())  # leaves, with protection too
             await t.joined(w, s, 3)

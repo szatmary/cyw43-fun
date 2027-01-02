@@ -5,8 +5,9 @@
 #include "../radio/frame.h"
 
 enum { HEAD = 24, SNAP = 6, ETHERNET = 12 };  // bytes: the header of a frame, what comes before the type in it, and in Ethernet
-// The first byte of a frame. Also BEACON and SEARCHES
+// The first byte of a frame. Also BEACON, SEARCHES and HERE
 enum { AUTH = 0xb0, ASK = 0x00, ASKED = 0x10, BYE = 0xa0, OUT = 0xc0, ACTION = 0xd0, DATA = 0x08, EMPTY = 0x48 };
+enum { ASK_AGAIN = 0x20, ASKED_AGAIN = 0x30 };  // ASK and ASKED when we come from another access point of the network
 enum { TO_NET = 1, FROM_NET = 2, MORE = 4, HIDDEN = 0x40 };  // the second one. Also SLEEPS and FOLLOWS
 enum { NAME = 0, RATES = 1, CHANNEL = 3, RSN = 48, MORE_RATES = 50, WAIT = 56, RSNX = 244 };  // parts
 enum { AES = 4, TKIP = 2, GROUP_CIPHER = 7 };  // the last: where the part RSN has the cipher of the frames to everybody

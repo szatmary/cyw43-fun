@@ -8,7 +8,6 @@
 #include "../radio/mac.h"
 #include "../radio/radio.h"
 
-enum { FOUND = 0x50, ASK_AGAIN = 0x20, ASKED_AGAIN = 0x30 };  // more types: who asked for networks gets this; a station comes back
 enum { WAITING = 5, ERP = 42 };                               // more parts: which stations have to fetch something; for 802.11g
 enum { FULL = 17, NOT_THIS_WAY = 13, NOT_THIS_NAME = 1, NOT_THIS_RSN = 40 };  // why a station is not let in
 enum { WE_LEAVE = 3, SILENT = 4, NOT_IN = 7, NO_KEYS = 15 };                  // why we send it away
@@ -134,7 +133,7 @@ static void searches(const wmac_frame_t *m) {
     const uint8_t *p = part(m->data + HEAD, m->data + m->bytes, NAME);
     if (!p || (p[1] && !is_name(p)))
         return;
-    uint8_t *f = frame(FOUND, m->data + 10);
+    uint8_t *f = frame(HERE, m->data + 10);
     radio_send(f, about_us(f + HEAD, NULL) - f, false);
 }
 

@@ -1,5 +1,5 @@
-// Joins a network with WPA3 or WPA2 and stays in it: search, the requests, the keys with sae_join.h and wpa.h, and another
-// search when it was lost. It knows no IP
+// Joins a network with WPA3 or WPA2 and stays in it: search, the requests, the keys with sae_join.h and wpa.h, a move to a
+// better access point of the network when roam.h wants one, and another search when it was lost. It knows no IP
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
@@ -17,13 +17,14 @@ bool join_frame(wmac_frame_t *m);  // with each that comes. The result of join_p
 void join_step(void);              // call it all the time
 bool join_busy(void);  // it calculates and needs the next join_step() soon
 bool join_wanted(void);  // join_network() was called, and join_leave() not since then
-bool join_up(void);    // the keys are there
+bool join_up(void);    // the keys are there, or we are between two access points of the network
 bool join_ready(void);  // and no answer about new ones waits, which has to go first
 // content: from the LLC header on. False = nobody acknowledged it
 bool join_send(const uint8_t to[6], const uint8_t *content, uint32_t bytes);
 void join_head(uint8_t *f, const uint8_t to[6]);  // only the 24 bytes before it, for who has the content in place
 
-// The user of it has these two
+// The user of it has these three
 void join_link(bool up);  // the network is there, or lost
+void join_moved(void);    // it is there through another access point now, and was never lost
 // Received and decrypted, the content is inside of m. True = it keeps m
 bool join_packet(wmac_frame_t *m, uint8_t *content, uint32_t bytes);

@@ -117,7 +117,7 @@ def build(out, options, tests_tls, sanitize):
 
     # The chip
     sources = [F / "sockets/tight.c", *(F / f"ip/{n}.c" for n in ("dhcp", "dns", "ip", "pool", "tcp")),
-               *(F / f"wifi/{n}.c" for n in ("key", "wpa_key", "link", "join", "parts", "wpa", "wpa_parts", "ccmp", "tkip", "cmac",
+               *(F / f"wifi/{n}.c" for n in ("key", "wpa_key", "link", "join", "roam", "parts", "wpa", "wpa_parts", "ccmp", "tkip", "cmac",
                                             "kdf", "kept", "protect", "query", "sae", "sae_curve", "sae_join", "sae_work")),
                F / "base/side.c", *(F / f"crypto/{n}.c" for n in ("sha256", "sha256_rom", "monocypher"))]
     headers = [P / "sockets/cyw_net_types.h", F / "wifi/link.h"]

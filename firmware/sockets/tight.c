@@ -667,6 +667,7 @@ CYW_CALL(void, begin, const net_setup_t *setup) {
 }
 
 static net_address_t fixed;  // ip 0 = ask DHCP
+static bool moved;  // to another access point, and the router has not answered there yet
 
 #if CYW_NET_AP
 void net_serve(uint32_t ip, uint32_t mask) {
@@ -677,6 +678,7 @@ void net_serve(uint32_t ip, uint32_t mask) {
 
 int net_link(bool up) {
     tip.now = cyw_time_ms();
+    moved = false;
     tip_dhcp_stop();
     use_address(&(tip_lease_t){0});
     if (up && fixed.ip)
@@ -684,6 +686,22 @@ int net_link(bool up) {
     else if (up)
         tip_dhcp_start("cyw43-fun");
     return NET_OK;
+}
+
+void net_moved(void) {
+    tip.now = cyw_time_ms();
+    tip_moved(0);
+    moved = address.ip;
+}
+
+// After a move: the same router answers, so address and connections stay. Else it is another network, and we ask for an address anew
+static void look_for_router(void) {
+    tip_router_t router = moved ? tip_router(0) : TIP_ROUTER_SAME;
+    moved = router == TIP_ROUTER_ASKED;
+    if (router == TIP_ROUTER_OTHER) {
+        net_link(false);
+        net_link(true);
+    }
 }
 
 // The Pico has joined a network or lost it, or changes the fixed address. address->ip 0 = ask DHCP
@@ -1026,6 +1044,7 @@ static bool idle(void) {
 static void do_round(void) {
     tip.now = cyw_time_ms();
     link_round();
+    look_for_router();
     tip_dhcp_round();
     tip_dns_round();
 #if CYW_NET_AP

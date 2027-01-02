@@ -161,6 +161,8 @@ class World:
                 w.air.junk(b)
         elif command == "signal":
             p.dbm = int(v["dbm"])
+        elif command == "fake":
+            p.fake = bool(int(v["on"]))
         elif command == "goodbye":
             p.forge_goodbye()
         elif command == "goodbye_all":

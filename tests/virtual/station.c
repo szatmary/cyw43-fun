@@ -34,6 +34,11 @@ void radio_tune(uint32_t channel) {
     python.tune(channel);
 }
 
+void radio_visit(uint32_t channel, bool away) {
+    (void)away;
+    python.tune(channel);
+}
+
 void radio_slot(bool is_short) {
     (void)is_short;
 }
@@ -50,6 +55,20 @@ doze_wish_t radio_doze_wish(void) {  // this one never sleeps by itself
     return DOZE_NOTHING;
 }
 
+static bool asleep;  // the last frame said so. Here each one arrives
+
+bool radio_asleep(void) {
+    return asleep;
+}
+
+uint32_t radio_waiting(void) {
+    return 0;
+}
+
+uint32_t radio_lost(void) {
+    return 0;
+}
+
 void radio_join(const uint8_t address[6], uint32_t rates) {
     (void)address, (void)rates;
 }
@@ -59,6 +78,7 @@ bool radio_send(uint8_t *f, uint32_t bytes, bool fast) {
     static uint16_t number;
     number += 16;
     memcpy(f + 22, &number, 2);
+    asleep = f[1] & SLEEPS;
     python.send(f, bytes);
     return true;
 }
@@ -89,6 +109,9 @@ void mac_aes_key(mac_aes_t *k, const uint8_t key[16]) {
 
 void mac_aes(const mac_aes_t *k, uint8_t *block) {
     python.aes((const uint8_t *)k->schedule, block, false);
+}
+
+void join_moved(void) {
 }
 
 // A calculation runs to its end here, on the same stack, and then jumps back

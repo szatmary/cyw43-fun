@@ -193,7 +193,8 @@ The access point may change the key for our frames at any time, with the same fo
 
 ## Another access point
 
-A network can have several access points with one name. Moving from one to another is not built yet, only what it stands on:
+A network can have several access points with one name, and we move to another one when ours gets bad. `roam.c` decides when, and
+knows nothing of frames; `join.c` does it. IP and the sockets keep everything. It stands on two things:
 
 - **One way to an access point.** `approach()` in `join.c` takes what a beacon said about one (`point_t`: address, channel, rates, interval,
   clock, its offer of ciphers), tunes to it and authenticates, and `ask_to_join()` goes on when it has answered. The first join and every
@@ -202,6 +203,80 @@ A network can have several access points with one name. Moving from one to anoth
   messages and their counters, in `ccmp.c` the keys of the frames with their numbers. There are two sets and one is in use
   (`wpa_select()`, which also tells the MAC its keys). So another access point can be tried with the second set, and if it does not prove
   the password, the first is as it was. The number that the MAC gives a key counts on over both sets.
+
+**When we look for another one.** Three signs, and each is enough:
+
+| sign | limit | why |
+|---|---|---|
+| weak | the strongest of the last 8 beacons of ours is below -68 dBm | we send with 10 dBm and an access point with about 20, so it hears us some 10 dB weaker than we hear it: about -78 dBm, near the limit for 24 Mb/s. The strongest, as anybody can send beacons in its name: so he can make it look stronger, never weaker |
+| lossy | 2 frames given up within 10 s, each after 8 times on air | nobody can forge that an acknowledgement is missing |
+| silent | no beacon for 1 s | ten in a row are not lost by chance |
+
+A good link is never searched: the beacons come anyway, as the sleep needs them, so watching costs nothing.
+
+**The search.** One channel at a time. We tell the access point that we sleep, so it keeps what comes for us, tune away (43 us),
+ask who is there with a probe request on channels 1 to 11 and wait 30 ms for answers, counted from when the question is out, or listen for 110 ms on 12 and 13, and come
+back. Then we wait for a beacon of ours, which says what was kept, before the next channel. If the receiver slept anyway, no frame
+to the access point is needed. First only the channels where others of our name were ever heard, all 13 the next time, and so in turns.
+After a search that found nothing better the next one comes after 5 s, then 10 s, up to 320 s, and after 60 s of a good link
+it starts at 5 s again. If ours is silent, or does not acknowledge that we sleep, there is nothing to lose: then the rest of the
+channels follows at once, and there is no pause.
+
+The first search, when we are not joined, asks the same way: 11 channels of 30 ms and two of 110 ms, 0.55 s, where it
+listened for 13 times 150 ms before. Joining takes 0.8 s with it, 2.1 s before (PC).
+
+Asking or only listening was measured both ways, with the same test. Listening for 110 ms on every channel: joining 1.6 s, a move
+113 ms without an answer where asking has 33 ms, a vanished access point 0.36 s (UDP) and 0.76 s (TCP) where asking has 0.28 and
+0.5 s. Asking costs one frame of ours for each channel and saves 80 ms of receiver there, so it is what we do.
+
+**The move.** The other one must be 8 dB stronger than ours, only as strong if our frames got lost, and anything will do if ours is
+silent. Then: authentication, a request to join that names the old access point (reassociation), the four messages about keys.
+It has 200 ms to answer and 1 s for the keys. If it does not, we are back at the old one with the old keys, and leave this one alone
+for 60 s, twice as long each time, up to 16 minutes. After a move we stay for 30 s, unless the new one is silent, so two that are
+equal cannot send us there and back.
+
+After the move `net_moved()` tells the network where we are: the chip's IP asks everybody for the address of the router, which
+teaches the switches our new place at once and shows that it is the same network. If another router answers, or none to 4 questions
+in 4 s, the link goes down and up as after a new join, and DHCP asks again. With lwIP on the Pico it is one ARP frame about ourselves.
+Sockets are not told: for them the link was there all the time (`join_up()`).
+
+**With WPA3** the same way is taken, and `approach()` begins with SAE instead of the open authentication, which costs a move about
+0.24 s of CPU and two frames each way more (measured for a join, see "WPA3"). A network that we joined with WPA3 has no
+candidates with WPA2 only. A move between two access points with WPA3 runs on the PC (`air.py --security wpa3`).
+
+**Our own access point throws us out, or starts again.** We join it once more, without a search and without telling IP. A goodbye
+is not protected in WPA2, so anybody can send it: it costs us these 4 frames and 30 ms, and not the 1.8 to 2.5 s with a new search and DHCP of before. A
+goodbye that comes before it has answered our new request is about the past and is ignored. With WPA3 a goodbye without
+protection, a clock that went back or frames that do not open only make us ask the access point (see "WPA3"), and one with
+protection leads to the same new join.
+
+**What somebody else can do with forged frames.**
+
+| he sends | what happens |
+|---|---|
+| weak beacons in the name of our access point | nothing: the strongest counts |
+| strong beacons in its name, while it is weak or gone | he hides the signs "weak" and "silent". The frames that get lost still start the search, and the access point that does not acknowledge that we sleep makes it a search for anything. If we send nothing, there is nothing to lose either, until 5 s without a good packet end the connection as before |
+| beacons of a strong access point with our name | one try of 200 ms every 60 s, then rarer: it cannot prove the password. We are back at ours, which kept our packets |
+| a goodbye in the name of ours | one new join at the same access point, see above. He can repeat that: each one costs 4 frames of ours |
+
+Not built: a check that beacons come at the times that the clock of the access point says. It would tell a forged beacon from a
+real one only if the forger does not listen, and the signs above do not need it.
+
+**Measured**, on the PC only (`tests/virtual/roam.py`, two access points on channels 6 and 11, a message every 5 ms and its echo):
+
+| | before | now |
+|---|---|---|
+| the access point vanishes: longest time without an answer | 6.8 s | 0.28 s with UDP, 0.5 s with TCP |
+| ours gets weak and another one is strong | stays | moves, 33 ms without an answer, no message lost with TCP |
+| frames that a move costs | | 1 question who is there, 1 authentication, 1 request, 2 messages about keys, 2 to 3 empty ones for the sleep, 1 ARP |
+| a goodbye that somebody forged | 1.8 s with UDP, 2.5 s with TCP | 33 ms |
+| both are weak, 12 s | | stays; longest time without an answer 117 ms, while it listens on 12 and 13 |
+| joining | 2.1 s | 0.8 s |
+| receiver off with nothing to do, 30 s, good access point | 98 % | 97 to 98 %, and no frame more |
+| the same next to two weak ones | 97 % | 96 %: two searches in that time, one of all channels, and no frame to the access point, as it knows that we sleep. Later one search each 320 s |
+
+Not tested on boards yet. Not built: keeping the key of the network per access point (nothing to gain with WPA2, where it is the
+same everywhere; worth it with WPA3), 802.11r, and 802.11k and v, see [stock-gaps.md](stock-gaps.md).
 
 ## Sleep between beacons
 
@@ -525,11 +600,12 @@ Flash: 195 KB less than with the vendor firmware (both not packed).
 
 The vendor firmware knows the rules of each country. Ours does not, so it stays well below what is usual:
 
-- in a network it sends only on the channel of the access point that it has heard. As an access point it sends on the one channel that the
+- in a network it sends to an access point only on the channel where it has heard it. As an access point it sends on the one channel that the
   program has chosen, 1 to 11, without having heard another one;
 - 10 dBm at most;
 - 20 MHz, and it waits for a free channel and a random time before each frame;
-- while it searches it only listens.
+- while it searches it asks who is there (a probe request) on channels 1 to 11, as the vendor firmware does. On 12 and 13 it only
+  listens, as not every country allows to send there.
 
 These limits are part of the design and not a setting. The radio approval of the Pico W does not cover a program without the vendor
 firmware.
@@ -566,8 +642,9 @@ firmware.
 | | new keys for ours while we send at full speed | board: in 10 of 10 runs of `pair` in `tests/rekey.py`, 526 new keys, the data went on and we never had to join again. Before, 6 of 6 failed. In the 2 that recorded the numbers the access point had begun with the old ones, and 2 more runs showed this for 4 of 108 keys. An answer that waits for the queue, and joining again when the keys do not fit: PC (`tests/join_native.py`, `tests/virtual_native.py`) |
 | | a network that is silent | PC (there, too): we leave after 5 s without a beacon and without a good packet. Before, beacons alone counted: if they did not come, all stood still for 4 to 8 s, and up to 10 s for TCP |
 | main loop | a round should be short | board: at most 2 to 6 ms in all runs without TLS, up to 190 ms before. The CPU had waited in the interrupt for each frame. With TLS only measured without this change: up to 270 ms in 12 transfers and handshakes. The two over 100 ms, 205 and 270 ms, were spent in `link_round()`, which goes on until no received frame is left, and not in TLS. A handshake alone makes rounds of up to 71 ms |
+| | another access point of the network | PC: `tests/roam_native.py` for the decisions, `tests/virtual/roam.py` for the move with traffic, see "Another access point". Not yet on a board |
 | | WPA3, both ways to the point, tokens, lost frames, protected management frames, no step down to WPA2 | PC: against an access point in Python that shares no code with ours (`tests/virtual_native.py`), on a [virtual board](tests.md#virtual-boards), and 300,000 random frames with a sanitizer (`tests/join_native.py`). Board, against the access point of the vendor firmware: WPA3 only 4 of 4 joins in 2.4 to 2.9 s, WPA2 and WPA3 4 of 4 in 2.5 to 4.5 s, each time with WPA3 and with TCP after it; a wrong password and a finished key are refused. 10 new keys for everybody and 10 for the two of us, none without an answer, 8 transfers of 1 MB at 343 to 570 KB/s, and back 2 to 3 s after the access point started again. By hunting only on a PC, and no other access point than that one was tried |
-| | open networks, roaming | missing |
+| | open networks | missing |
 | pool | received packets and data to send | board: all blocks came back. Never without a free one |
 | | TLS records of 16 KB | PC: random tests. Board: one connection, and two at once with 300 KB each way. Three or more at once: PC only |
 | TCP/IP | TCP, UDP, DHCP, DNS, ping | board: all with the pool, DNS before it. 1 MB at 240 to 590 KB/s from the board and 57 to 904 to it, in 36 transfers with three boards; most of those to it above 400. Open: the slow ones to it, 5 of the 18 took below 300, see [Next](#next-from-the-bottom-up). Before the receiver took all frames it was 195 to 410 each way, and 190 to 290 with lwIP in one run. PC ([virtual board](tests.md#virtual-boards)): a DHCP lease of 60 s is renewed at half of its time, 100 s of transfers. Before, each lease below 120 s ran out and was asked for again from the start |
