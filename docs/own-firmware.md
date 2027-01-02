@@ -581,7 +581,7 @@ Long frames of 1500 bytes, `tests/ht.py`, good of 50 at full power: a to b 46 at
 MCS 6 and 7 stay poor: 37 and 23 from a, 0 and 13 from b. Why none of the 50 arrived there is not known, at 14 dBm it was 34.
 
 TCP on board c, old and new firmware in turns, 1 MB: the first run with the old one had 597 to 857 KB/s, all later ones 325 to 465 (new) and
-340 to 413 (old). So the channel changed, and no difference between the two shows.
+340 to 413 (old). Two hours later it was 131 to 418 (old) and 370 to 446 (new). So the channel changes, and the new one is not slower.
 
 The same settings differ by 20 from run to run, so this says "as good as", not "better". The strength from a to b, at 24 to 54 Mb/s: within 1 dB of the vendor's at full power,
 within 2 at 14 and 10 dBm but for one row with 4 (36 Mb/s at 10 dBm). At 1 Mb/s ours was 4 to 6 dB stronger there, and from c to a only 1 dB; why is not known.
