@@ -128,8 +128,9 @@ void tip_mac_learn(uint32_t net, uint32_t ip, const uint8_t *mac) {
 
 tip_sent_t tip_mac(uint32_t net, uint32_t ip, const uint8_t **mac) {
     const tip_net_t *n = &tip.nets[net];
+    bool here = !((ip ^ n->ip) & n->mask);
     *mac = everybody;
-    if (ip == 0xffffffff || (ip | n->mask) == 0xffffffff)
+    if (ip == 0xffffffff || (here && (ip | n->mask) == 0xffffffff))
         return TIP_SENT;
     if ((ip & 0xf0) == 0xe0) {  // a group
         static uint8_t group[6] = {1, 0, 0x5e};
@@ -138,7 +139,7 @@ tip_sent_t tip_mac(uint32_t net, uint32_t ip, const uint8_t **mac) {
         *mac = group;
         return TIP_SENT;
     }
-    if ((ip ^ n->ip) & n->mask)
+    if (!here)
         ip = n->gateway;
     if (!ip || !n->ip)
         return TIP_NO_HOST;

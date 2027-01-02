@@ -112,6 +112,15 @@ def main(folder):
 
     c.wpa_seed(r.randbytes(32))
     nonces = set()
+    ap = begin()
+    c.wpa_forget()
+    c.wpa_begin(AP, ME, rsn(AES), ap.offer)
+    answer, _ = say(ap.message(ACK | PAIRWISE))
+    ap.derive(answer[17:49])
+    forgotten = not ap.signed(answer)
+    ap.pmk = bytes(32)
+    ap.derive(answer[17:49])
+    ok("the key of the network can be forgotten", forgotten and ap.signed(answer))
     for group, size in (AES, 16), (TKIP, 32):
         ap, answer = half(group)
         nonces.add(answer[17:49])

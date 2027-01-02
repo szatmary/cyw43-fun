@@ -29,7 +29,8 @@ set(options -Os -DCYW_PRINTF_NO_FLOAT)
 set(stack 4096)
 include(${CYW_ROOT}/cmake/sizes.cmake)
 set(pico ${side}/sockets/socket.c ${side}/sockets/others.c)  # sources for the Pico
-set(links pico_rand)                    # its libraries
+include(${CYW_ROOT}/pico/random/random.cmake)
+set(links cyw_random)                   # its libraries
 set(definitions)
 if(CYW_NET_BARE)
   foreach(v CYW_NET_AP CYW_NET_BLUETOOTH CYW_NET_ESPNOW)
@@ -202,6 +203,7 @@ if(CYW_NET_BLUETOOTH)
 endif()
 if(CYW_NET_ESPNOW)
   list(APPEND pico ${addons}/espnow/espnow.c)
+  list(APPEND links pico_rand)
 endif()
 
 foreach(v CYW_NET_SOCKETS CYW_NET_RX_BYTES CYW_NET_TX_BYTES CYW_NET_PACKETS CYW_NET_MDNS_SERVICES CYW_NET_TLS_CONNECTIONS CYW_NET_ESPHOME_CLIENTS

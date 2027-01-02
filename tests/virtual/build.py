@@ -134,11 +134,11 @@ def build(out, options, tls):
     (made / (name + ".h")).write_text(chip_build.c_header(name, headers, False, calls, shared, [], address))
     (made / (name + ".c")).write_text(chip_build.c_source(name, False, {}, nothing, None, calls, shared, address))
     sources = [*(P / f"sockets/{n}.c" for n in ("socket", "others", "wifi", "signal", "places")),
-               *(P / f"bus/{n}.c" for n in ("cyw_host", "cyw_program", "cyw_log")), HERE / "pico/sdk.c", made / (name + ".c")]
+               *(P / f"bus/{n}.c" for n in ("cyw_host", "cyw_program", "cyw_log")), P / "random/random.c", F / "crypto/monocypher.c", HERE / "pico/sdk.c", made / (name + ".c")]
     sources += [ROOT / "tests/tls/main.c", P / "tls/tls.c", P / "tls/tls_put.c"] if tls else [ROOT / "tests/net/main.c", ROOT / "tests/net/ops.c"]
     if "CYW_NET_HTTP" in known:
         sources += [P / f"http/{n}.c" for n in ("http", "http_args", "http_conn", "http_helpers", "http_in")]
-    flags = [*HALF, *define, *include, *("-I" + str(d) for d in (made, made / "sdk", HERE / "pico", P / "http", P / "tls")), "-Dmain=pico_main", "-Wno-return-type",
+    flags = [*HALF, *define, *include, *("-I" + str(d) for d in (made, made / "sdk", HERE / "pico", P / "http", P / "tls", P / "random")), "-Dmain=pico_main", "-Wno-return-type", "-Wno-macro-redefined",
              "-include", HERE / "pico/sdk.h"]
     run(*link, *compile_all(made, [*flags, *SWITCH], sources), "-o", out / "pico.bundle")
 

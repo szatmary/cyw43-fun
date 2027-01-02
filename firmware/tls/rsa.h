@@ -5,6 +5,7 @@ uint32_t br_rsa_pkcs1_sig_unpad(const unsigned char *sig, size_t len, const unsi
                                 size_t hash_len, unsigned char *hash);  // of BearSSL
 
 // t[0..n) += a[0..n) * b, returns the carry
+#ifdef __arm__
 static __attribute__((noinline)) uint32_t rsa_row(uint32_t *t, const uint32_t *a, uint32_t b,
                                                   uint32_t n) {
 #ifdef __arm__
@@ -36,6 +37,14 @@ static __attribute__((noinline)) uint32_t rsa_row(uint32_t *t, const uint32_t *a
 #endif
     return c;
 }
+#else  // for tests on a PC
+static uint32_t rsa_row(uint32_t *t, const uint32_t *a, uint32_t b, uint32_t n) {
+    uint64_t c = 0;
+    for (uint32_t i = 0; i < n; i++, c >>= 32)
+        t[i] = c += (uint64_t)a[i] * b + t[i];
+    return c;
+}
+#endif
 
 static uint32_t rsa_sub(uint32_t *r, const uint32_t *a, const uint32_t *b,
                         uint32_t n) {  // returns the borrow

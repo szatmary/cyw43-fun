@@ -2,7 +2,8 @@
 // TLS on the Pico: names, roots and random numbers for the chip, see firmware/tls and firmware/lwip/tls.c, and the text of records that are
 // not complete.
 #include <string.h>
-#include "cyw/oscillator.h"
+#include "../../firmware/crypto/monocypher.h"
+#include "../random/cyw_random.h"
 #include "../sockets/socket.h"
 #include "cyw_tls.h"
 #include "tls_roots.h"
@@ -10,7 +11,7 @@
 static const tls_root_t *trusted = roots;
 static uint32_t trusted_count = sizeof roots / sizeof roots[0];
 static uint32_t trust;     // another number for each set
-static uint32_t answered;  // net_root_t.number
+static uint32_t answered;  // net_question_t.number
 static bool seeded;
 
 void cyw_tls_roots(const tls_root_t *table, uint32_t count) {
@@ -24,15 +25,12 @@ int cyw_tls_time(uint32_t now) {
     return net_outcome(e, r);
 }
 
-// All keys come from it. pico_rand is not made for that: on the RP2040 it has 64 bits of an oscillator, which are
-// not all good, and a generator that can be calculated backwards
-static int seed(void) {
-    uint32_t bits[NET_TLS_SEED_BYTES / 4];
-    bool good = oscillator(bits, NET_TLS_SEED_BYTES * 8);
-    int e = good ? cyw_net_chip_tls_seed((const uint8_t *)bits) : 0;
-    memset(bits, 0, sizeof bits);
-    __asm volatile("" : : "r"(bits) : "memory");  // keeps the clearing
-    seeded = good && !e;
+_Static_assert((int)NET_TLS_SEED_BYTES == (int)CYW_RANDOM_BYTES, "");
+
+static int seed(void) {  // all keys come from it
+    uint8_t random[CYW_RANDOM_BYTES];
+    seeded = cyw_random(random) && !cyw_net_chip_tls_seed(random);
+    crypto_wipe(random, sizeof random);
     return seeded ? 0 : net_fail(EIO);
 }
 
@@ -111,6 +109,8 @@ void net_tls_forget(int fd) {
 
 // ---- Handshake ----------------------------------------------------------------------------------
 
+enum { ERRNO_MOST = 4095 };
+
 int net_tls_name(int fd, const char *name, uint32_t bytes) {
     static const char good[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_";
     char padded[CYW_NET_NAME] = {0};
@@ -127,23 +127,50 @@ int net_tls_name(int fd, const char *name, uint32_t bytes) {
     return net_outcome(e, r) < 0 ? -1 : take_hold(fd);
 }
 
-int net_tls_serve(void) {
+int net_tls_verify(int fd, cyw_tls_verify_t verify, void *arg) {
+    int r = 0;
+    if (!net_valid(fd))
+        return net_fail(EBADF);
+    if (net_outcome(cyw_net_chip_tls_verify(fd, verify != NULL, &r), r) < 0)
+        return -1;
+    net_fds[fd].verify = verify;
+    net_fds[fd].verify_arg = arg;
+    return 0;
+}
+
+int cyw_tls_on_verify(int fd, cyw_tls_verify_t verify, void *arg) {
+    return net_tls_verify(fd, verify, arg);
+}
+
+static int decide(const net_question_t *q) {
+    const net_fd_t *f = &net_fds[q->socket];
+    int e = EPERM;  // the socket was closed meanwhile
+    if (f->open && f->verify)
+        e = f->verify(f->verify_arg, q->fault ? net_errno(q->fault) : 0, q->hash);
+    if (e < 0 || e > ERRNO_MOST)
+        e = EPERM;  // -1 is a refusal too
+    return cyw_net_chip_tls_decide(q->number, e) ? net_fail(EIO) : 0;
+}
+
+static int give_root(net_question_t q) {
     uint8_t key[NET_KEY_BYTES] = {0};
-    net_root_t q;
-    if (cyw_net_chip_read_root(&q))
-        return net_fail(EIO);
-    if (q.number == answered)
-        return 0;
     uint32_t bytes = 0;
     for (uint32_t i = 0; i < trusted_count && !bytes; i++)
-        if (!memcmp(trusted[i].name, q.name, sizeof q.name) && !q.index--) {
+        if (!memcmp(trusted[i].name, q.hash, sizeof q.hash) && !q.index--) {
             bytes = trusted[i].bytes;
             if (bytes > sizeof key)
                 return net_fail(EMSGSIZE);
             memcpy(key, trusted[i].key, bytes);
         }
-    if (cyw_net_chip_tls_root(q.number, bytes, key))
+    return cyw_net_chip_tls_root(q.number, bytes, key) ? net_fail(EIO) : 0;
+}
+
+int net_tls_serve(void) {
+    net_question_t q;
+    if (cyw_net_chip_read_question(&q))
         return net_fail(EIO);
+    if (q.number == answered)
+        return 0;
     answered = q.number;
-    return 0;
+    return q.kind == NET_ASKS_ROOT ? give_root(q) : decide(&q);
 }

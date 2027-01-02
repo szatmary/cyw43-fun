@@ -59,6 +59,11 @@ net_tls_t *tls_open(const char *name, uint32_t trust) {
     return NULL;
 }
 
+void tls_asks(net_tls_t *l, uint32_t socket, bool on) {
+    l->peer.socket = socket;
+    l->peer.decides = on;
+}
+
 void tls_close(net_tls_t *l) {
     if (work.owner == l)
         work_end();
@@ -223,7 +228,8 @@ tls_took_t tls_take(net_tls_t *l, tip_socket_t *s, uint32_t place, uint8_t **tex
         return TLS_PLACE;
     }
     uint32_t n;
-    for (uint8_t *data; !l->error && !l->peer_goodbye && (data = find(l, s, l->in, &n));) {
+    uint8_t *data = l->error || l->peer_goodbye ? NULL : find(l, s, l->in, &n);
+    if (data) {
         uint32_t from = l->in, left = tls_reader_left(&l->reader);
         if (!left && !l->reader.have)
             l->start = from;
@@ -232,8 +238,7 @@ tls_took_t tls_take(net_tls_t *l, tip_socket_t *s, uint32_t place, uint8_t **tex
         look_at(l, found, from);
         if (left && !tls_reader_left(&l->reader) && !l->error)
             record_complete(l, s);
-        if (found == TLS_SURE)
-            return TLS_RECORD;
+        return TLS_PACKET;
     }
     if (l->asked)
         l->asked = !send_alert(l, s, TLS_NO_RENEGOTIATION);

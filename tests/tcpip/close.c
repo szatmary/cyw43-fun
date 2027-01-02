@@ -10,6 +10,7 @@ struct net_tls {
 } tls_places[TLS_PLACES];
 bool work_seeded = true;
 
+void tls_asks(net_tls_t *l, uint32_t socket, bool on) {}
 net_tls_t *tls_open(const char *name, uint32_t trust) {
     if (tls_places[0].used)
         return NULL;
@@ -17,7 +18,8 @@ net_tls_t *tls_open(const char *name, uint32_t trust) {
     return tls_places;
 }
 void tls_close(net_tls_t *l) { l->used = false; }
-int tls_shake(net_tls_t *l, tip_socket_t *s) { return 1; }
+static int shake_result = 1;
+int tls_shake(net_tls_t *l, tip_socket_t *s) { return shake_result; }
 bool tls_busy(const net_tls_t *l) { return false; }
 uint32_t tls_head(const net_tls_t *l) { return 13; }
 tls_took_t tls_take(net_tls_t *l, tip_socket_t *s, uint32_t place, uint8_t **text, uint32_t *bytes) { return TLS_NOTHING; }
@@ -127,6 +129,28 @@ static void data_after_goodbye(void) {
     SAME(tip.held, 0);
 }
 
+// The errno of the program goes through to the Pico as it is, also the largest that it can give
+static void refused_by_the_program(void) {
+    for (int refusal = 1; refusal <= 4095; refusal += 4094) {
+        int i = chip_open(NET_TCP);
+        MUST(i >= 0);
+        SAME(chip_tls_name(i, "server", 1), NET_OK);
+        sents = 0;
+        SAME(chip_connect(i, THEM, 443), NET_OK);
+        pass(1);
+        send_arp_answer(THEM, their_mac);
+        got_t syn = segment(-1);
+        shake_result = NET_E_ERRNO - refusal;
+        send_segment((seg_t){.from_port = 443, .to_port = syn.from_port, .seq = their_seq, .ack = syn.seq + 1, .flags = S | A,
+                             .window = 60000});
+        pass(2);
+        SAME(status[i].error, NET_E_ERRNO - refusal);
+        shake_result = 1;
+        SAME(chip_close(i), NET_OK);
+        pass(2);
+    }
+}
+
 static void silent_peer(void) {
     got_t syn;
     int i = connect_tls(&syn);
@@ -146,6 +170,7 @@ int main(void) {
     chip_link(true, &by_hand);
     next_connection();
     data_after_goodbye();
+    refused_by_the_program();
     silent_peer();
     puts("ok");
 }

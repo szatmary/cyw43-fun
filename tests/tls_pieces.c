@@ -138,10 +138,12 @@ static void look(side_t *d) {  // as list_text() in tight.c
     while (d->next - d->first < NET_RX_PLACES) {
         uint8_t *text;
         uint32_t n;
+        uint32_t before = d->tls->in;
         tls_took_t took = tls_take(d->tls, d->s, d->next, &text, &n);
+        MUST(d->tls->in - before <= TIP_BLOCK_BYTES);  // others have to get their turn in a long record
         if (took == TLS_NOTHING)
             return;
-        if (took == TLS_RECORD)
+        if (took == TLS_PACKET)
             continue;
         MUST(n && d->shown + n <= d->good);
         d->places[d->next++ % NET_RX_PLACES] = (typeof(d->places[0])){text, d->shown, n};

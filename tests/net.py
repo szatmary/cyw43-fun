@@ -1376,6 +1376,18 @@ def dns_silent(d):
 
 
 @case(board=True)
+def leaves(d):
+    """Leaving while frames wait to be sent: with a virtual board one that goes out without a key ends the board"""
+    for i in range(8):
+        fd, _ = d.connect(d.server())
+        d.do("push %d 20000 %d 20000" % (fd, i))  # returns with much still to send
+        d.do("leave")
+        d.join()
+        d.clean()
+    tcp_client(d)
+
+
+@case(board=True)
 def joins(d):
     """Joining fails with the right errno, and works again"""
     d.do("leave")

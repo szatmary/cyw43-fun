@@ -5,6 +5,8 @@
 #include "pico/stdlib.h"
 #define CYW_NET_NO_POSIX_NAMES
 #include "cyw_bt.h"
+#include "../../firmware/crypto/monocypher.h"
+#include "../../pico/random/cyw_random.h"
 #include "homekit_pico.h"
 #include "program.h"
 
@@ -44,7 +46,7 @@ static int put(uint32_t at, const void *data, uint32_t bytes) {
 }
 
 static int start(const homekit_accessory_t *accessory) {
-    homekit_part_t random;
+    uint8_t random[CYW_RANDOM_BYTES];
     int e = homekit_table(accessory, &shared.table), slot = 0;
     if (e)
         return fail(e);
@@ -52,9 +54,12 @@ static int start(const homekit_accessory_t *accessory) {
         return -1;
     memset(&shared, 0, sizeof shared);
     if (storage->load(&shared.store, sizeof shared.store) < 0 ||
-        put(sizeof shared.table, &shared.store, sizeof shared.store) || homekit_random(random.data))
+        put(sizeof shared.table, &shared.store, sizeof shared.store))
         return -1;
-    slot = outcome(CHIP(_bt_homekit_begin)(&random, &slot), slot);
+    if (!cyw_random(random))
+        return fail(EIO);
+    slot = outcome(CHIP(_bt_homekit_begin)(random, &slot), slot);
+    crypto_wipe(random, sizeof random);
     return slot < 0 ? -1 : cyw_bt_adopt(slot);
 }
 

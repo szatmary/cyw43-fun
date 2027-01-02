@@ -8,7 +8,8 @@
 
 enum {
     AROUND = 12,     // what wmac.c counts with a frame: 8 bytes before it, 4 of checksum
-    ROOM = 512,      // up to here frames come without the DMA, and the MAC does not open them
+    ROOM = 512,      // up to here frames come without the DMA
+    OPEN_FROM = 80,  // the MAC opens frames for us from here on
     PROOF = 8,
     HIDDEN = 0x40,   // in the second byte of a frame: it is encrypted
     AGAIN = 8,       // there, too: not the first try
@@ -32,6 +33,7 @@ static struct {
 } waiting[PLACES];
 static volatile uint32_t waiting_in, waiting_out;
 static uint32_t tries, began, number;
+static uint32_t sent, takes;  // us: the last one went out then, and is that long on air, with its answer
 static bool on_air;  // the first of them, and its answer is missing
 
 static bool same(const uint8_t *a, const uint8_t *b) {
@@ -70,13 +72,14 @@ static void give(const uint8_t *f, bool ours) {
 // True = it is good, and the sender gets an acknowledgement if it is for us
 static bool take(const air_t *m, bool ours) {
     const uint8_t *f = m->data;
-    bool by_dma = m->bytes + AROUND > ROOM, opens = by_dma && ours;
     if (!have_place() || m->bytes < 10)
         return false;
-    if (by_dma && !(searching() || same(f + 10, home)))
+    uint32_t bytes = m->bytes + AROUND;
+    bool opens = ours && key_number && f[1] & HIDDEN && bytes >= OPEN_FROM && same(f + 10, home);
+    if (bytes > ROOM && !opens && (ours || !(searching() || same(f + 10, home)))) {
+        count.bad++;
         return false;
-    if (opens && !(key_number && f[1] & HIDDEN))
-        return false;
+    }
     memcpy(next->data, f, m->bytes);
     next->bytes = m->bytes, next->dbm = m->dbm, next->opened = opens ? key_number : 0;
     if (opens && !mac_ccm(&aes_key, next->data, m->bytes - MAC_HEAD - MAC_NUMBER - PROOF, false)) {
@@ -122,6 +125,7 @@ bool mac_send(const uint8_t *f, uint32_t bytes, bool fast) {
 
 static void over(bool good) {
     count.lost += !good;
+    memset(&waiting[waiting_out % PLACES].key, 0, sizeof waiting->key);
     on_air = false;
     tries = 0;
     waiting_out++;
@@ -135,11 +139,21 @@ static void answered(bool good) {
         over(false);
 }
 
+static bool channel_busy(void) {
+    return cyw_time_us() - sent < takes;
+}
+
+static bool no_key(const mac_aes_t *k) {  // wiped, see wpa_forget()
+    return !(k->schedule[0] | k->schedule[1] | k->schedule[2] | k->schedule[3]);
+}
+
 static void transmit(void) {
     uint32_t i = waiting_out % PLACES;
     air_t *m = &waiting[i].message;
     if (!tries) {
         began = cyw_time_us();
+        if (waiting[i].hidden && no_key(&waiting[i].key))
+            vb_fail("a frame goes out that is encrypted with zeros");
         if (waiting[i].hidden)
             mac_ccm(&waiting[i].key, m->data, m->bytes - MAC_HEAD - MAC_NUMBER - PROOF, true);
     } else if (cyw_time_us() - began > LIFE_US) {
@@ -153,6 +167,7 @@ static void transmit(void) {
     memcpy(m->address, me, 6);
     count.sent++;
     on_air = true;
+    sent = cyw_time_us(), takes = 100 + 8 * m->bytes / m->mbit;
     bool there = vb_air_put(m);
     if (m->data[4] & 1)
         over(true);
@@ -169,7 +184,7 @@ void mac_poll(void) {
             hear(&m);
         else if (m.kind == AIR_ANSWER && on_air && m.number == number)
             answered(m.acknowledged);
-    } else if (!on_air && waiting_in != waiting_out)
+    } else if (!on_air && waiting_in != waiting_out && !channel_busy())
         transmit();
 }
 
@@ -179,6 +194,7 @@ int tune(uint32_t to) {
     air_t m = {.kind = AIR_TUNE, .channel = to, .dbm = power};
     memcpy(m.address, me, 6);
     waiting_out = waiting_in, on_air = false, tries = 0;
+    memset(waiting, 0, sizeof waiting);
     channel = to;
     vb_air_put(&m);
     return CYW_OK;
@@ -193,7 +209,7 @@ int start(const uint8_t address[6], int dbm) {
 
 void slot(bool is_short) {}
 
-void join(const uint8_t address[6]) {
+void join(const uint8_t address[6], uint32_t rates) {
     memcpy(home, address, 6);
     key_number = 0;
 }
