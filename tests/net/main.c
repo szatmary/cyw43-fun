@@ -171,6 +171,21 @@ static void do_ap_address(char **a, int n) {  // ip mask
     ops_ok("");
 }
 
+// How the firmware proves the password in the network it has joined: 40000 = WPA3, 80 = WPA2
+static void do_proof(char **a, int n) {
+    enum { IOCTL_GET_WPA_AUTH = 164 << 1 };
+    uint32_t auth = 0;
+    if (cyw43_ioctl(&cyw43_state, IOCTL_GET_WPA_AUTH, sizeof auth, (uint8_t *)&auth, CYW43_ITF_STA))
+        ops_fail("CHIP", "");
+    else
+        ops_ok("%lx", auth);
+}
+
+static void do_ap_security(char **a, int n) {  // a number of cyw_ap.h
+    cyw_net_ap_security(atoi(a[0]));
+    ops_ok("");
+}
+
 static void do_stations(char **a, int n) {
     cyw_net_station_t list[CYW_NET_AP_LEASES];
     char text[32 * CYW_NET_AP_LEASES] = "", ip[INET_ADDRSTRLEN];
@@ -370,6 +385,8 @@ const command_t platform_commands[] = {
     {"ap", 2, do_ap},
     {"ap_stop", 0, do_ap_stop},
     {"ap_address", 2, do_ap_address},
+    {"proof", 0, do_proof},
+    {"ap_security", 1, do_ap_security},
     {"stations", 0, do_stations},
 #endif
 #if CYW_NET_REKEY

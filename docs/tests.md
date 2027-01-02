@@ -34,7 +34,7 @@ to the build of `examples/`. Each Python file says at its top how to start it.
 | `tests/packed.py BUILD_FOLDER...` | every image that a build packed with `CYW_FIRMWARE_COMPRESSED`, unpacked on a PC by the code of the chip and of the Pico, whole, damaged and cut off. Needs a C compiler with sanitizers |
 | `tests/deflate_native.py` | the unpacker of `pico/inflate` on a PC, compared with zlib: all levels and strategies, every size of pieces, streams cut off, damaged and malformed, windows that are too small. `--fuzz MINUTES` runs libFuzzer, with the clang in `$CLANG` or of Homebrew. Needs a C compiler with sanitizers |
 | `tests/mqtt_native.py` | MQTT client of `pico/mqtt` against a broker on the PC, and with random input. Also against Mosquitto if it is in `PATH` |
-| `tests/ap_native.py` | DHCP and DNS server of the access point of `addons/ap` with clients of its own, and with random input. Needs a C compiler with sanitizers |
+| `tests/ap_native.py` | DHCP and DNS server of the access point of `addons/ap` with clients of its own, and how a network with WPA3 is recognised, also with random input. Needs a C compiler with sanitizers |
 | `tests/mdns_native.py` | multicast DNS of `addons/mdns` with lwIP on a PC. Needs `PICO_SDK_PATH` |
 | `tests/tcpip_native.py` | our own TCP/IP ([tcpip.md](tcpip.md)) on a PC: against itself and lwIP through a simulated network, and with random input. Needs `PICO_SDK_PATH` |
 | `tests/esphome_native.py` | ESPHome native API of `addons/esphome` against aioesphomeapi on the PC, and with random input |
@@ -72,7 +72,7 @@ to the build of `examples/`. Each Python file says at its top how to start it.
 | `tests/tls.py` | TLS for the sockets, with `tests/tls` on the board; the PC makes certificates, good and bad ones, and is the server |
 | `tests/stream.py` | TCP next to Bluetooth LE in all its states, bytes both ways as fast as they go, with `tests/stream` on the board and for Bluetooth a second one with `tests/homekit/radio` |
 | `tests/net.py` | sockets, with `tests/net` on the board and the PC as the peer; `--native` checks the tests with the sockets of a Mac. `http_crowd` allows no lost request. `second_computer` needs another board with `tests/net`: `--second PORT` |
-| `tests/ap.py` | access point of `addons/ap` between two boards with `tests/net` |
+| `tests/ap.py` | access point of `addons/ap` between two boards with `tests/net`, also with WPA3 |
 | `tests/rekey.py` | new WPA2 keys while connections are open, between two boards with `tests/net`, built with `-DCYW_NET_AP=ON -DCYW_NET_REKEY=ON`. The second may have our own firmware instead |
 | `tests/api`, `tests/host_log` | host–chip communication tests; `host_log` prints the result on USB |
 | `tests/bt_bus` | passive BLE reception interleaved with RAM transfers. Build with `-DCYW_GUARD=1` and open USB serial to run |

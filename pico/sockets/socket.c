@@ -17,7 +17,7 @@
 #define BLUETOOTH_HAS(fd, call)
 #endif
 
-enum { KEY_MS = 20000, KEY_ASK_US = 5000, ASK_US = 20 };
+enum { KEY_MS = 20000, KEY_ASK_US = 5000, ASK_US = 20, DOUBT_US = 5000000 };
 // A call that waits asks this often if the chip still runs. Where the chip signals each change nothing else is periodic, and
 // a signal that got lost shows as a wait of a second
 #ifdef CYW_NET_SIGNALS
@@ -72,10 +72,18 @@ int net_outcome(int bus, int result) {
 // ---- Network ------------------------------------------------------------------------------------
 
 volatile uint32_t net_link_changes;  // the chip hears of it in the next call of ours
+volatile bool net_link_doubt;
+static uint64_t doubt_at;  // the last time that we asked
 static uint32_t link_seen;
 
 int net_follow_link(void) {
     uint32_t now = net_link_changes;
+    if (net_link_doubt && time_us_64() - doubt_at >= DOUBT_US) {  // somebody else's beacons must not make us send a lot
+        doubt_at = time_us_64();
+        net_link_doubt = false;
+        if (cyw_net_chip_announce())
+            return net_fail(EIO);
+    }
     if (now == link_seen)
         return 0;
     int result = 0, e = cyw_net_chip_link(net_joined(), &fixed, &result);
@@ -103,49 +111,55 @@ int cyw_net_start(void) {
     return e;
 }
 
-static int make_key(net_key_t *k) {  // in the chip
-    if (cyw_net_chip_write_wpa(k) || cyw_net_chip_key_make())
-        return net_fail(EIO);
+int net_key_begin(const char *name, const char *password) {
+    net_key_t k = {strlen(name), strlen(password)};
+    memcpy(k.name, name, k.name_bytes);
+    memcpy(k.text, password, k.text_bytes);
+    int e = cyw_net_chip_write_wpa(&k);
+    crypto_wipe(&k, sizeof k);
+    return e || cyw_net_chip_key_make() ? net_fail(EIO) : 0;
+}
+
+int net_key_end(char key[65]) {
+    net_key_t k;
     net_wait_t w = net_wait_begin(KEY_MS);
     for (w.ask_us = KEY_ASK_US;;) {
-        if (cyw_net_chip_read_wpa(k))
+        if (cyw_net_chip_read_wpa(&k))
             return net_fail(EIO);
-        if (k->text_bytes)
+        if (k.text_bytes)
             break;
         if (net_wait_more(&w, EIO))
             return -1;
     }
+    memcpy(key, k.text, sizeof k.text);
+    key[sizeof k.text] = 0;
+    crypto_wipe(&k, sizeof k);
     return cyw_net_chip_key_wipe() ? net_fail(EIO) : 0;
 }
 
-int net_key(const char *name, const char *password, char key[65]) {
+int net_secret(const char *name, const char *password) {
     size_t name_bytes = strlen(name), bytes = password ? strlen(password) : 0, digits = 0;
     while (digits < bytes && isxdigit((unsigned char)password[digits]))
         digits++;
     if (!name_bytes || name_bytes > 32 || (bytes && bytes < 8) || bytes > 64 || (bytes == 64 && digits < 64))
         return net_fail(EINVAL);
-    if (bytes && bytes < 64) {
-        net_key_t k = {name_bytes, bytes};
-        memcpy(k.name, name, name_bytes);
-        memcpy(k.text, password, bytes);
-        int r = make_key(&k);
-        if (!r)
-            memcpy(key, k.text, sizeof k.text), key[sizeof k.text] = 0;
-        crypto_wipe(&k, sizeof k);
-        return r;
-    }
-    memcpy(key, bytes ? password : "", bytes + 1);  // the key itself
+    return !bytes ? SECRET_NONE : bytes < 64 ? SECRET_PASSWORD : SECRET_KEY;
+}
+
+int net_key(const char *name, const char *password, char key[65]) {
+    int secret = net_secret(name, password);
+    if (secret < 0)
+        return -1;
+    if (secret == SECRET_PASSWORD)
+        return net_key_begin(name, password) ? -1 : net_key_end(key);
+    strcpy(key, secret == SECRET_KEY ? password : "");
     return 0;
 }
 
 int cyw_net_join(const char *ssid, const char *password, uint32_t timeout_ms) {
     if (!started)
         return net_fail(ENETDOWN);
-    absolute_time_t end = make_timeout_time_ms(timeout_ms);
-    char key[65];
-    int r = net_key(ssid, password, key) ? -1 : net_wifi_join(ssid, key, end);
-    crypto_wipe(key, sizeof key);
-    return r;
+    return net_wifi_join(ssid, password ? password : "", make_timeout_time_ms(timeout_ms));
 }
 
 void cyw_net_leave(void) {

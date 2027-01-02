@@ -7,6 +7,7 @@
 
 extern int join_channel, join_dbm;  // of the access point; 0 = not found yet
 extern uint32_t join_times;         // how often it was there
+extern bool join_unfit;             // it is there, but not with WPA2 and AES, for example only with WPA3
 
 void join_begin(const uint8_t address[6]);  // ours. Once, when the radio runs, with wpa_seed()
 void join_network(const char *name);   // after wpa_pmk()

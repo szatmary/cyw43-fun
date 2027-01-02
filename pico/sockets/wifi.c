@@ -38,7 +38,7 @@ int net_wifi_leave(void) {
     return cyw_net_chip_radio_leave() ? net_fail(EIO) : 0;
 }
 
-int net_wifi_join(const char *ssid, const char *key, absolute_time_t end) {
+static int join(const char *ssid, const char *key, absolute_time_t end) {
     link_network_t n = {0};
     if (!*key)
         return net_fail(EOPNOTSUPP);  // open networks
@@ -60,6 +60,13 @@ int net_wifi_join(const char *ssid, const char *key, absolute_time_t end) {
         if (cyw_net_chip_read_joined(&j) || j.error)
             return net_fail(EIO);
         if (net_wait_more(&w, ETIMEDOUT))
-            return errno != ETIMEDOUT ? -1 : net_fail(!j.channel ? ENOENT : j.up ? ETIMEDOUT : EACCES);
+            return errno != ETIMEDOUT ? -1 : net_fail(!j.channel ? ENOENT : j.channel < 0 ? EOPNOTSUPP : j.up ? ETIMEDOUT : EACCES);
     }
+}
+
+int net_wifi_join(const char *ssid, const char *password, absolute_time_t end) {
+    char key[65];
+    int r = net_key(ssid, password, key) ? -1 : join(ssid, key, end);
+    crypto_wipe(key, sizeof key);
+    return r;
 }

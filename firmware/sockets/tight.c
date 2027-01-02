@@ -672,6 +672,12 @@ CYW_CALL(int, link, bool up, const net_address_t *address) {
     return net_link(up);
 }
 
+// The access point may have begun anew and not know us any more. Then it says so to whoever sends something
+CYW_CALL(void, announce, void) {
+    tip.now = cyw_time_ms();
+    tip_announce(0);
+}
+
 CYW_CALL(int, open, uint32_t kind) {
     if (kind != NET_TCP && kind != NET_UDP)
         return NET_E_UNSUPPORTED;
