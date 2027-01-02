@@ -28,8 +28,11 @@ enum {
 #include "mac.h"
 CYW_SHARED(wmac_count_t, count);
 static uint8_t me[6], home[6];  // home: the access point, zeros = searching, beacons of everybody
-static uint16_t aes_key[8];
-static uint8_t key_number;  // 0 = no key
+static struct {
+    uint16_t key[8];
+    uint8_t number;  // 0 = no key
+} keys[MAC_KEYS];
+static uint8_t opens, seals;  // with which of them
 static bool runs;
 static wmac_frame_t *next;  // for the next frame, NULL = there was no room
 _Static_assert(offsetof(wmac_frame_t, data) == CYW_RX_FRAME, "where the DMA puts a frame");
@@ -158,7 +161,7 @@ static int way_of(const uint8_t *b, uint32_t bytes, bool ours) {
     if (bytes <= ROOM || bytes > HEAD + WMAC_MOST + 4 || !(searching() || same(f + 10, home)))
         return READ;
     if (ours)
-        return key_number && f[1] & HIDDEN ? OPEN : READ;
+        return keys[KEY].number && f[1] & HIDDEN ? OPEN : READ;
     return f[4] & 1 && have_place() ? CHECK : READ;
 }
 
@@ -296,8 +299,8 @@ static int hear(void) {  // one look
             due_after(b, in.bytes);
             in.way = way_of(b, in.bytes, in.ours);
             if (in.way == OPEN) {
-                in.opened = key_number;
-                cyw_ccmp_go_on(aes_key, mac_is_ofdm(b + 2), next, sizeof *next);
+                in.opened = keys[opens].number;
+                cyw_ccmp_go_on(keys[opens].key, mac_is_ofdm(b + 2), next, sizeof *next);
             } else if (in.way == CHECK)
                 cyw_rx_go_on(next, sizeof *next);
         }
@@ -336,6 +339,8 @@ static int hear(void) {  // one look
     if (in.way == CHECK)
         good = crc(~0u, (const uint32_t *)f, bytes - HEAD) == GOOD;
     if (!good) {
+        if (in.way == OPEN && keys[KEY_BEFORE].number)  // it comes again, as it was not acknowledged
+            opens ^= KEY ^ KEY_BEFORE;
         count.bad++;
         return HEARD;
     }
@@ -390,7 +395,7 @@ bool mac_send(const uint8_t *f, uint32_t bytes, bool fast) {
         return false;
     waiting_t *w = &waiting[waiting_in % PLACES];
     *w = (waiting_t){.bytes = bytes, .hidden = f[1] & HIDDEN, .fast = fast, .group = f[4] & 1};
-    memcpy(w->key, aes_key, sizeof w->key);
+    memcpy(w->key, keys[seals].key, sizeof w->key);
     memcpy((uint8_t *)w->start + 6, f, 6);
     for (uint32_t at = 2; at < bytes; at += 4) {  // the interrupt writes there too, but only between two words
         uint32_t v = 0;
@@ -530,15 +535,20 @@ CYW_CALL(void, slot, bool is_short) {  // as the access point says: 9 or 20 us
 CYW_CALL(void, join, const uint8_t address[6], uint32_t rates) {
     memcpy(home, address, 6);
     basic = rates;
-    key_number = 0;
+    keys[KEY].number = keys[KEY_BEFORE].number = 0;
+    opens = seals = KEY;
 }
 
-// for the frames between the access point and us. number: 1 to 255, another one for every key; 0 = no key
-CYW_CALL(void, key, const uint8_t k[16], uint32_t number) {
+CYW_CALL(void, key, uint32_t which, const uint8_t k[16], uint32_t number) {
     uint32_t was = cyw_lock();
-    memcpy(aes_key, k, 16);
-    key_number = number;
+    memcpy(keys[which].key, k, 16);
+    keys[which].number = number;
+    opens = KEY;
     cyw_unlock(was);
+}
+
+void key_to_send(uint32_t which) {
+    seals = which;
 }
 
 void mac_poll(void) {

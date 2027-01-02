@@ -41,6 +41,21 @@ class Bad(Exception):
     """A packet that is not right"""
 
 
+class Capture:
+    """A file for tcpdump and Wireshark, with the packets that arrive: those that got lost are not in it"""
+
+    def __init__(c, path):
+        c.file = open(path, "wb")
+        c.file.write(struct.pack("<IHHiIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 1))
+
+    def passes(c, deliver):
+        def both(packet):
+            now = time.time()
+            c.file.write(struct.pack("<IIII", int(now), int(now % 1 * 1e6), len(packet), len(packet)) + packet)
+            deliver(packet)
+        return both
+
+
 class Wire:
     """Between the access point and the network, with trouble. way: "to" or "from" the boards"""
 
@@ -81,11 +96,12 @@ class Wire:
 class Network:
     """send(ethernet) is the way to the access point, receive(ethernet) the one from it"""
 
-    def __init__(n, loop, trouble, send, random, log, lease_s=86400):
+    def __init__(n, loop, trouble, send, random, log, lease_s=86400, capture=None):
         n.loop, n.random, n.log, n.lease_s = loop, random, log, lease_s
         n.count = collections.Counter()
-        n.to_boards = Wire(loop, trouble, n.count, "to", send)
-        n.from_boards = Wire(loop, trouble, n.count, "from", n.take)
+        through = Capture(capture).passes if capture else lambda deliver: deliver
+        n.to_boards = Wire(loop, trouble, n.count, "to", through(send))
+        n.from_boards = Wire(loop, trouble, n.count, "from", through(n.take))
         n.macs, n.waiting, n.leases, n.pings = {}, {}, {}, {}
         n.identity = 0
         n.gateway = Gateway(n)
