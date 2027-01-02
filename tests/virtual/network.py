@@ -146,7 +146,7 @@ class Network:
 
     def send_packet(n, source, to, packet, mac=None):
         rest = MACS[source] + IP + packet
-        mac = mac or n.macs.get(to)
+        mac = mac or (ALL if to in (EVERYBODY, BROADCAST) else n.macs.get(to))
         if mac:
             n.to_boards.send(mac + rest)
         elif to in n.waiting:

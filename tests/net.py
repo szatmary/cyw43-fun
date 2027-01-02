@@ -680,6 +680,11 @@ def connect_timeout(d):
 def many(d):
     """All sockets in use"""
     count, why = d.room()
+    for _ in range(25):  # what the case before has closed still says goodbye for a moment, and is a socket until then
+        time.sleep(0.2)
+        before, (count, why) = count, d.room()
+        if count == before:
+            break
     ok("sockets at once", count >= 4 and why in ("EMFILE", "ENFILE", "ENOBUFS", "ENOMEM"), count, why)
     server = d.server()
     pairs = [d.connect(server) for _ in range(count)]

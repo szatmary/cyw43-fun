@@ -231,4 +231,5 @@ What it cannot show:
 - **RST** comes through in both directions, but data that waits for the other side is lost with it. What matters is when: a program of the PC sees a
   connection as soon as the board asks for it, before the handshake is over.
 - **Time:** the PC is not real time. Speeds and the time on air say nothing about a board.
-- Datagrams of more than 1472 bytes from the PC, pieces of IP packets, and datagrams of the PC to everybody.
+- Datagrams of more than 1472 bytes from the PC, pieces of IP packets, and datagrams of the PC to 255.255.255.255. Those to the
+  broadcast address of the network, 192.0.2.255, reach all boards.
