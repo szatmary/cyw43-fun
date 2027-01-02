@@ -156,7 +156,7 @@ __attribute__((unused)) static const uint8_t cyw_tx_gains[128][8] = {
 // wifi_nvram_43439.h: power for a reading of the detector at the antenna (pa2ga0) and what 1 to 11 Mb/s get more (cckpwroffset0)
 enum { CYW_DETECTOR_SLOPE = -168, CYW_DETECTOR_ZERO = 7161, CYW_DETECTOR_BEND = -820, CYW_DSSS_MORE = 5 };
 
-// The end of the firmware file: the channels where every country lets us send
+// The end of the firmware file: the channels where every country lets us send without having heard a network there
 enum { CYW_CHANNEL_FIRST = 1, CYW_CHANNEL_LAST = 11 };
 
 // Highest power for each rate as the vendor firmware has it, in quarters of a dBm: 1 to 11 Mb/s, 6 to 54 Mb/s, MCS 0 to 7 and two

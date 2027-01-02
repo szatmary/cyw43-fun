@@ -381,16 +381,78 @@ Flash: 195 KB less than with the vendor firmware (both not packed).
 
 ## Radio limits
 
-The vendor firmware knows the rules of each country. Ours does not, so it stays well below what is usual:
+As the vendor firmware, with its tables:
 
-- in a network it sends only on the channel of the access point that it has heard. As an access point it sends on the one channel that the
-  program has chosen, 1 to 11, without having heard another one;
-- 10 dBm at most;
-- 20 MHz, and it waits for a free channel and a random time before each frame;
-- while it searches it only listens.
+- **Power**: 16.5 dBm for all rates, 16 for MCS 5 to 7. The chip measures what goes out and holds it there, see [below](#transmit-power-and-calibration).
+- **Channels**: 1 to 11 (`CYW_CHANNEL_FIRST`, `CYW_CHANNEL_LAST`), as an access point and for anything sent without having heard somebody. On 12 and 13
+  it only listens, and sends only in a network that it has heard there. The vendor firmware does the same with its setting for the whole world,
+  the default of pico-sdk.
+- **Country**: there is no setting, because it would change nothing. The vendor's table has 51 entries, and all of them have the same
+  limit for each rate, 18 dBm on channels 1 to 11. Only the one for the whole world also has 12 and 13, where one has to listen first.
+  `tools/vendor_tables.py` checks that and stops if a later file differs: then a setting is needed.
+- 20 MHz, and it waits for a free channel and a random time before each frame.
+- While it searches it only listens. The vendor firmware also asks (probe requests), and ours may.
 
-These limits are part of the design and not a setting. The radio approval of the Pico W does not cover a program without the vendor
-firmware.
+The radio approval of the Pico W does not cover a program without the vendor firmware.
+
+### Transmit power and calibration
+
+`firmware/radio/cyw_power.c`, with functions in the ROM of the chip. `start()` in `wmac.c` calls it once, on channel 1:
+
+1. **I/Q and carrier correction** (`ROM_TX_IQ_CAL`, 4.4 ms). The chip sends itself a tone and finds what makes the mirror image and the carrier
+   smallest. Without it nothing of 48 and 54 Mb/s arrived at full power.
+2. **The loop that holds the power** (`ROM_TX_POWER_START`). It finds the zero of the detector with a few weak test frames. From then on
+   the chip reads the detector in each frame and picks one of 128 steps of the transmitter for the next. After about 15 frames it is there.
+3. `cyw_power_most()` writes the target and how far each rate stays below it.
+
+The calibration takes about 5 ms and does not wait for a free channel; the vendor firmware does the same.
+
+**Again when it gets warmer.** The main loop looks at the temperature once a second (0.13 ms) between two frames. If the chip is 20 degrees warmer or
+colder than at the last calibration, the limit of the vendor firmware, the zero of the receiver and all of the above is measured again.
+
+**Three values that are in no data sheet** decide if the ROM functions work. They are in a structure that the vendor firmware fills in, found by comparing its memory and
+registers with ours, while its CPU stood still:
+
+| | value | without it |
+|---|---:|---|
+| when the detector looks in a frame, `PHY_TX_DETECT_AT` | 200 | 0: the transmitter is not on yet. It always reads the same, and the loop steers blindly |
+| level of the tone for I/Q, 0x4bf | 0x92 | the correction is 0 |
+| 0x4be, its meaning is not known | 7 | another correction each time, random |
+
+With them 36 calibrations over 9 starts gave the same correction, within 4 steps. In the first try, before the detector worked, the loop was told
+10 dBm and sent 3 to 6 dB more than our old setting of 10 dBm (about 300 short frames). Nothing may use the loop without the detector.
+
+With the loop on the temperature sensor reads with the other sign, and `cyw_radio_temperature()` takes care of it.
+
+**Measured.** Strength at the other board and good frames of 100 at the first try, 450 bytes, channel 11, boards a few cm apart. The second number is with a
+receiver that hears about 50 dB less:
+
+| | vendor firmware, a to b | ours, a to b | ours, b to a |
+|---|---:|---:|---:|
+| 1 Mb/s | 73, 76 at -14 dBm | 77, 65 at -10 | 88, 89 at -9 |
+| 24 Mb/s | 71, 87 at -10 | 84, 70 at -10 | 86, 66 at -10 |
+| 36 Mb/s | 78, 82 at -10 | 100, 83 at -10 | 91, 95 at -10 |
+| 48 Mb/s | 82, 92 at -12 | 80, 99 at -11 | 82, 73 at -11 |
+| 54 Mb/s | 65, 79 at -11 | 90, 73 at -11 | 71, 68 at -12 |
+
+The same settings differ by 20 from run to run, so this says "as good as", not "better". Set to 14 and 10 dBm ours arrives within 2 dB of the
+vendor's as well, and the chip's own reading is within 1 dB of what it was told. Nobody has measured the power in dBm with an instrument.
+
+**Left out: the predistortion of the amplifier**, which the vendor firmware uses. With ours it made frames of 24 Mb/s and more unreadable and the
+loop restless, up to a reading of 21.9 dBm. Why is not known, and without it ours is as good.
+
+### The vendor's tables
+
+`firmware/radio/vendor_tables.h`. `python tools/vendor_tables.py PICO_SDK_PATH` makes it from two files in pico-sdk, `lib/cyw43-driver/firmware`, and with
+`--check` it says if the header is still the same (`tools/ci.sh` does). Only numbers, and only those that we use:
+
+| | from | what |
+|---|---|---|
+| `cyw_chan_tab` | firmware file, 0x2a082 | the oscillator for each channel: registers of the radio |
+| `cyw_tx_gains` | firmware file, 0x2b166 | the 128 steps of the transmitter |
+| `CYW_DETECTOR_...`, `CYW_DSSS_MORE` | `wifi_nvram_43439.h`: `pa2ga0`, `cckpwroffset0` | from the reading of the detector to the power at the antenna of this board |
+| `cyw_tx_most` | the same file: `maxp2ga0`, `cckbw202gpo`, `legofdmbw202gpo`, `mcsbw202gpo`, `txpwrbckof`; and the table of countries at the end of the firmware file | highest power for each rate: the lower one of the board's limit (21 dBm, less for fast rates) and the country's (18), less 1.5 dB |
+| `CYW_CHANNEL_FIRST`, `CYW_CHANNEL_LAST` | the table of countries | where every country lets us send without having heard a network |
 
 ## State
 
@@ -415,7 +477,8 @@ firmware.
 | | choice of the rate | tried, no gain, not built in: 24 Mb/s stays, see [the numbers](net-without-firmware.md#a-choice-of-the-rate-that-was-not-worth-it) |
 | | 802.11n | studied, [80211n.md](80211n.md). Board: single frames go both ways, MCS 0 to 4 with few losses, MCS 5 to 7 with many. Aggregates: the MAC makes them and finds the parts, but only the first part arrives right; the Block Ack is in time |
 | | sleep between beacons | board, two of them, in turns with the same program that never sleeps: receiver off for 76 to 89 % of the time at home without traffic, for 69 to 77 % with one ping each second. All pings came back, after 87 to 99 ms on average and not 11 to 17. Broadcasts heard: 57 to 60 of 60, and 56 to 58 without sleep (4 runs each). What it saves in mW is not measured yet |
-| | calibration with the temperature | missing |
+| | transmit power, I/Q correction | two boards, `firmware/radio/cyw_power.c`: as strong and as clean as the vendor firmware, see [above](#transmit-power-and-calibration) |
+| | calibration with the temperature | board: made to do it each second instead of at 20 degrees, 27 times in transfers of 7 MB, without an error. A real change of 20 degrees was not tried; the transfers went from 30 to 42 degrees |
 | joining | WPA2, mixed WPA/WPA2, in the chip, coming back | board: after 2 and 12 s without the access point, and the Pico did nothing |
 | | new keys for the frames to everybody, and for ours | board: 44 and 27 new keys, one each second, all answered |
 | | the last of the four messages got lost | PC (`tests/virtual_native.py`): the access point has no keys then, and repeats the third without encryption. We answer it the same way, and install nothing again. Only until the first frame with the new key |
@@ -453,7 +516,7 @@ firmware.
    frame of ours begins inside a reservation of somebody else, and how many of those are not acknowledged, against those outside. Then build it
    and show the same counts again. An earlier count found little difference, 29 against 25 %
    ([net-without-firmware.md](net-without-firmware.md#reservations-of-others-are-not-why-our-frames-get-lost)), and did not look at what it costs the others.
-3. Calibration with the temperature.
+3. Rates above 24 Mb/s: our sender is good enough for them now, see [transmit power](#transmit-power-and-calibration).
 4. Slow transfers to the board. They are slow because the access point sends to others, and other networks take the channel. Nothing of ours waits:
    - in between nothing comes for 60 to 200 ms, while our window is open, all blocks are free and our ACK is out. It is not power saving: in
      338 of these gaps no frame of ours said that we sleep, and no beacon that something waits for us;

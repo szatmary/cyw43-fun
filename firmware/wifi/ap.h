@@ -6,7 +6,6 @@
 #include <stdint.h>
 #include "../radio/frame.h"
 
-enum { AP_CHANNELS = 11 };
 
 // key: of the network, made of its name and password. NULL = open. False = the channel or the name is not possible
 bool ap_open(const uint8_t address[6], const char *name, const uint8_t *key, uint32_t channel);

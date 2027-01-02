@@ -18,8 +18,8 @@ board = dict(re.findall(r'"(\w+)=([^"]*)"', (sdk / "wifi_nvram_43439.h").read_te
 
 
 def country_limit():
-    """The limit on channels 1 to 11 in quarters of a dBm. All countries and all rates have the same one, and none lets anybody
-    send on 12 or 13: the setting for the whole world has them for listening only. So there is no table of countries."""
+    """The limit on channels 1 to 11 in quarters of a dBm. All countries and all rates have the same one, and only the
+    setting for the whole world has 12 and 13, where one has to hear a network first. So there is no table of countries."""
     d = image[image.rindex(b"CLM DATA") :]  # its addresses count from here
     word = lambda at: struct.unpack_from("<I", d, at)[0]
     head = word(0x30)
@@ -77,7 +77,7 @@ __attribute__((unused)) static const uint8_t cyw_tx_gains[128][8] = {{
 // wifi_nvram_43439.h: power for a reading of the detector at the antenna (pa2ga0) and what 1 to 11 Mb/s get more (cckpwroffset0)
 enum {{ CYW_DETECTOR_SLOPE = {slope}, CYW_DETECTOR_ZERO = {zero}, CYW_DETECTOR_BEND = {bend}, CYW_DSSS_MORE = {board["cckpwroffset0"]} }};
 
-// The end of the firmware file: the channels where every country lets us send
+// The end of the firmware file: the channels where every country lets us send without having heard a network there
 enum {{ CYW_CHANNEL_FIRST = 1, CYW_CHANNEL_LAST = 11 }};
 
 // Highest power for each rate as the vendor firmware has it, in quarters of a dBm: 1 to 11 Mb/s, 6 to 54 Mb/s, MCS 0 to 7 and two

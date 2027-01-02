@@ -322,7 +322,8 @@ cyw_add_program(chip SOURCES chip.c WIFI STACK 9000 LIBRARIES chip_lwip)
 **Other**
 
 - `cyw_radio_temperature()` reads the chip temperature sensor in degrees Celsius. With the pico-sdk Wi-Fi firmware, read the variable `phy_tempsense` with `cyw43_ioctl()` while the radio is on.
-- `cyw_radio_start()` calls functions in the chip ROM and refuses to run if the ROM fingerprint does not match. The channel table is extracted from the Wi-Fi firmware in your pico-sdk during the build.
+- `cyw_radio_start()` calls functions in the chip ROM and refuses to run if the ROM fingerprint does not match. The channel table is in `firmware/radio/vendor_tables.h`.
+- `cyw_power_start()` (`firmware/radio/cyw_power.h`) measures the I/Q correction and lets the chip hold the transmit power, up to what the vendor firmware sends; `cyw_power_most()` lowers it and `cyw_power_read()` says what the detector measured. `cyw_radio_power()` sets a step by hand instead, without the correction, so 48 and 54 Mb/s are clean only up to about 5 dBm.
 
 ### PSM
 

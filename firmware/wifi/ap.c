@@ -7,6 +7,7 @@
 #include "wpa_ap.h"
 #include "../radio/mac.h"
 #include "../radio/radio.h"
+#include "../radio/vendor_tables.h"
 
 enum { FOUND = 0x50, ASK_AGAIN = 0x20, ASKED_AGAIN = 0x30 };  // more types: who asked for networks gets this; a station comes back
 enum { WAITING = 5, ERP = 42 };                               // more parts: which stations have to fetch something; for 802.11g
@@ -284,7 +285,7 @@ void ap_step(void) {
 
 bool ap_open(const uint8_t address[6], const char *n, const uint8_t *key, uint32_t on) {
     uint8_t *f, *waiting;
-    if (state != OFF || on < 1 || on > AP_CHANNELS || !*n || strlen(n) >= sizeof name)
+    if (state != OFF || on < 1 || on > CYW_CHANNEL_LAST || !*n || strlen(n) >= sizeof name)
         return false;
     strcpy(name, n);
     memcpy(me, address, 6);

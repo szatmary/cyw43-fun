@@ -145,7 +145,8 @@ stays. Acknowledged at the first try, board a on channel 6, -53 dBm:
 | 48 Mb/s | 1 of 64 | 46 of 66 | 55 of 64 |
 | 54 Mb/s | 0 of 64 | 51 of 66 | 52 of 64 |
 
-- So 10 dBm is too much for 48 and 54 Mb/s. With less, the higher rates work on a good channel: the 421 and 374 ms above came with 54 Mb/s.
+- So 10 dBm was too much for 48 and 54 Mb/s. The I/Q correction was missing, and with it that is over
+  ([own-firmware.md](own-firmware.md#transmit-power-and-calibration)). With less, the higher rates work on a good channel: the 421 and 374 ms above came with 54 Mb/s.
 - On board b about half of the frames at 36 Mb/s got lost and nearly all at 48 and 54, at a similar signal. Whether that is the board,
   its place or the channel is not known.
 - TCP acknowledgements, about 90 bytes, got lost at 48 and 54 Mb/s at each power: 10 of 332 were acknowledged. Without encryption, from board
@@ -192,18 +193,16 @@ offered for normal use.
 | 802.11n | none: no MCS, no aggregation, no QoS | 20 or more | high: how the PHY sends HT frames is not known here | later. Routers set to "n only" or newer refuse the client |
 | rate control | starts each frame at 24 Mb/s, after 4 tries 6, then 1 | 2 | low. Tried, no gain near the access point; at the edge of the range not tried | **forbids**: a weak link loses 4 tries of each frame |
 | power saving | the receiver is off between beacons, the clocks stay on | 8 | the clocks: high | later |
-| temperature | the oscillator is calibrated when the radio is tuned, the zero once at the start | 3 | medium: needs tests with cold and heat; 3 h 50 min at room temperature is all there is | **forbids** |
-| region and transmit power | see below | 2, and a laboratory | high: law, not technology | **forbids products** |
+| temperature | **done**: measured again at 20 degrees of change | | needs tests with cold and heat | |
+| region and transmit power | as the vendor firmware, see below | a laboratory | high: law, not technology | **forbids products** |
 | Bluetooth next to it | one antenna, nobody shares it out | 15 or more | high | the normal version has it |
 | access point | none | 10 | medium: beacons on time, one key for each device, buffers for those that sleep | the normal version has it |
 | receiving while sending | **done**: a queue that the interrupt works off | | | |
 
-### Nobody keeps the limits for the radio
+### The limits for the radio
 
-The vendor firmware has a table of countries with their channels and the highest power for each rate, and measures its
-power. Without it **nobody takes care of that**. What `wifi_bare` and the prototype do: channels 1 to 13 and only the one of
-the access point, a fixed 10 dBm, 1, 6 and 24 Mb/s, and they wait for a free channel. Nothing checks the real power at the
-antenna, the spectrum, or that channels 12 and 13 are allowed where the board is. The radio certificates of the
+The power for each rate and the channels are those of the vendor firmware, and the chip measures its power and holds it there, see
+[own-firmware.md](own-firmware.md#radio-limits). Nobody checks the spectrum with an instrument. The radio certificates of the
 Pico W were given for the module with the vendor's firmware; a program without it is not covered by them. Whoever
 sells or installs such a device has to get that himself.
 
@@ -308,7 +307,7 @@ Each can be tested alone, and the work can stop after each.
 2. **Done:** broadcasts with TKIP, so that it gets into mixed networks. Now one board and a home network are enough for most tests.
 3. **Done:** a queue for sending, and the DMA writes each long frame where TCP/IP reads it.
 4. **Done:** joining and keys in the chip.
-5. The calibrations repeated with the temperature. Test: days, at the edge of the range, warm and cold.
+5. **Done:** the calibrations repeated with the temperature. Not tested yet: days, at the edge of the range, warm and cold.
 6. PMF, then WPA3.
 7. Only if somebody needs it: power saving, 802.11n, access point.
 
