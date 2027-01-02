@@ -110,13 +110,17 @@ if [ "$(uname)" = Darwin ]; then
   python3 "$root/tests/virtual/air.py" --board "$board_of_pc" -- "$root/tests/virtual/full_queue.py" PORT
   python3 "$root/tests/virtual/air.py" --board "$board_of_pc" -- "$root/tests/virtual/stranger.py" PORT
   python3 "$root/tests/virtual/air.py" --board "$board_of_pc" -- "$root/tests/virtual/new_keys.py" PORT
+  python3 "$root/tests/virtual/air.py" --boards 3 \
+    --board "$(python3 "$root/tests/virtual/build.py" --sanitize --out "$out/virtual_ap" -DCYW_NET_AP=1 -DCYW_NET_HTTP=1)" -- \
+    "$root/tests/ap.py" PORT PORT2 --third PORT3 join tcp udp http asleep between wrong_password leave vanishes
   python3 "$root/tests/virtual/at_once.py" --board "$board_of_pc" --rounds 1 --end board
   python3 "$root/tests/virtual/last_words.py" --board "$board_of_pc"
 else
-  left_out "tests/net.py, tests/virtual/full_queue.py, stranger.py and new_keys.py with a virtual board" "tests/virtual/build.py needs a Mac"
+  left_out "tests/net.py, tests/ap.py, tests/virtual/full_queue.py, stranger.py and new_keys.py with virtual boards" "tests/virtual/build.py needs a Mac"
 fi
 python3 "$root/tests/join_native.py"
 python3 "$root/tests/doze_native.py"
+python3 "$root/tests/queue_native.py"
 cmake -S "$root/examples" -B "$out/examples" -G Ninja -DPICO_BOARD=$board -DCYW_GUARD=1
 cmake --build "$out/examples" --target all bt_echo
 if wanted unicorn; then
@@ -146,6 +150,8 @@ if wanted tls; then
 fi
 cmake -S "$root/examples" -B "$out/bare" -G Ninja -DPICO_BOARD=$board -DCYW_GUARD=1 -DCYW_NET_BARE=ON -DCYW_NET_HTTP=ON -DCYW_NET_MQTT=ON
 cmake --build "$out/bare" --target net_test web_server
+cmake -S "$root/examples" -B "$out/bare_bt" -G Ninja -DPICO_BOARD=$board -DCYW_GUARD=1 -DCYW_NET_BARE=ON -DCYW_NET_TIGHT=ON -DCYW_NET_BLUETOOTH=ON
+cmake --build "$out/bare_bt" --target net_test  # for tests/bt_own.py
 n=0
 for o in "-DCYW_NET_AP=ON -DCYW_NET_REKEY=ON -DCYW_NET_HTTP=ON -DCYW_NET_HTTP_GZIP=ON -DCYW_NET_MDNS=ON -DCYW_FIRMWARE_COMPRESSED=ON" "-DCYW_NET_ESPHOME=ON" "-DCYW_NET_HOMEKIT=ON" \
   "-DCYW_BT_HOMEKIT=ON -DCYW_BT_BONDING=OFF" "-DCYW_BT_HOMEKIT=ON -DCYW_BT_BONDING=OFF -DCYW_NET_BLUETOOTH=ON" \

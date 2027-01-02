@@ -1,0 +1,21 @@
+// The frames of 802.11 that a station and an access point both need: their types, and the parts ("elements") in them
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+#include "../radio/frame.h"
+
+enum { HEAD = 24, SNAP = 6, ETHERNET = 12 };  // bytes: the header of a frame, what comes before the type in it, and in Ethernet
+// The first byte of a frame. Also BEACON and SEARCHES
+enum { AUTH = 0xb0, ASK = 0x00, ASKED = 0x10, BYE = 0xa0, OUT = 0xc0, DATA = 0x08, EMPTY = 0x48 };
+enum { TO_NET = 1, FROM_NET = 2, MORE = 4, HIDDEN = 0x40 };  // the second one. Also SLEEPS and FOLLOWS
+enum { NAME = 0, RATES = 1, CHANNEL = 3, RSN = 48, MORE_RATES = 50 };  // parts
+enum { AES = 4, TKIP = 2, GROUP_CIPHER = 7 };  // the last: where the part RSN has the cipher of the frames to everybody
+
+enum { RATES_FIRST = 10, RATES_BYTES = 13, RSN_BYTES = 22 };  // the first: of the part RATES
+extern const uint8_t snap[SNAP];
+extern const uint8_t our_rates[RATES_BYTES];  // two parts, RATES and MORE_RATES
+extern const uint8_t our_rsn[RSN_BYTES];      // WPA2 with a password, AES for everything
+
+// p: the part RSN of the other side without its first two bytes. Does it take what we want? It may offer more, have AES or TKIP
+// for everybody, and it must not insist on protected management frames
+bool rsn_fits(const uint8_t *p, uint32_t n);

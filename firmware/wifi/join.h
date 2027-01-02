@@ -13,6 +13,7 @@ void join_network(const char *name);   // after wpa_pmk()
 void join_leave(void);
 bool join_frame(wmac_frame_t *m);  // with each that comes. The result of join_packet(), or false
 void join_step(void);              // call it all the time
+bool join_wanted(void);  // join_network() was called, and join_leave() not since then
 bool join_up(void);    // the keys are there
 bool join_ready(void);  // and no answer about new ones waits, which has to go first
 // content: from the LLC header on. False = nobody acknowledged it

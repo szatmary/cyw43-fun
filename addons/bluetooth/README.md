@@ -5,6 +5,7 @@ The Bluetooth host stack ([BTstack](https://github.com/bluekitchen/btstack), fro
 | | Wi-Fi and TCP/IP | classic Bluetooth | chip memory |
 |---|---|---|---|
 | option `CYW_NET_BLUETOOTH` of [the sockets](../../docs/api.md) | yes | no | 171 KB with TCP/IP, 4 sockets with rings of 4 KB |
+| the same with our own Wi-Fi firmware, `-DCYW_NET_BARE=ON -DCYW_NET_TIGHT=ON` | yes | no | 196 KB of 505 KB with 8 sockets. [Who has the antenna](../../docs/own-firmware.md#bluetooth-next-to-wi-fi): Wi-Fi when it listens or sends, else Bluetooth |
 | alone | no | with `-DCYW_BT_CLASSIC=ON` | 78 KB of 512 KB, more with classic |
 
 `-DCYW_BT_BONDING=OFF` leaves pairing and bonding out, 23 KB less. `-DCYW_BT_HOMEKIT=ON` adds a [HomeKit accessory](../homekit).
@@ -58,4 +59,4 @@ The start and a pairing stop everything else in the chip for up to 5.4 ms at a t
 
 ## Tests
 
-`tests/bt_pairing.py` runs the chip program in an emulator against [Bumble](https://github.com/google/bumble). `tests/wifi_bt/pair.py` pairs two boards, the other one with BTstack on its Pico. `tests/bt_mac.py` is for a Mac and has not been run yet: no phone or computer was paired so far.
+`tests/bt_pairing.py` runs the chip program in an emulator against [Bumble](https://github.com/google/bumble). `tests/wifi_bt/pair.py` pairs two boards, the other one with BTstack on its Pico. `tests/bt_own.py` does it with our own Wi-Fi firmware on the first board, and measures both radios next to each other. `tests/bt_mac.py` is for a Mac and has not been run yet: no phone or computer was paired so far.

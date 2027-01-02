@@ -355,7 +355,7 @@ static void damaged(void) {
         uint8_t *copy = malloc(n ? n : 1);  // so that the sanitizer sees what is read after the end
         memcpy(copy, message, n);
         tip_ends_t e = {.ip = US, .to_ip = SERVER, .port = port, .to_port = names ? 53 : 67};
-        tip_datagram(&e, copy, n);
+        tip_datagram(&e, &(tip_in_t){.data = copy, .bytes = n});
         free(copy);
         step(10);
     }

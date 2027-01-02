@@ -14,7 +14,8 @@ typedef struct {     // the DMA puts a long frame here itself, see cyw_rx.h
     uint8_t checksum[4];
 } __attribute__((aligned(16))) wmac_frame_t;
 
-enum { SLEEPS = 0x10 };  // in the second byte of a frame: after it we sleep
+enum { BEACON = 0x80, SEARCHES = 0x40 };  // the first byte of a frame: of an access point, and who asks which ones there are
+enum { SLEEPS = 0x10, FOLLOWS = 0x20 };  // in the second one: after it its sender sleeps, and more is kept for who gets it
 // What an empty frame should tell the access point: nothing now, that we sleep, or that we are awake as something waits
 typedef enum { DOZE_NOTHING, DOZE_SLEEP, DOZE_AWAKE } doze_wish_t;
 
@@ -27,11 +28,14 @@ typedef struct {
     uint32_t strange;       // the same, and it brought another frame
     uint32_t sent;          // times on air, without our acknowledgements
     uint32_t lost;          // not sent, or nobody acknowledged it
-    uint32_t beacon_at;     // us, the last one of our access point
+    uint32_t beacons;       // of our access point, good ones
+    uint32_t beacon_at;     // us, the last one of them
     uint32_t ours_at;       // us, the last good frame for us, not counting acknowledgements
     uint32_t rates[12];     // data for us that began, good or not, at 48, 24, 12, 6, 54, 36, 18, 9, 1, 2, 5.5, 11 Mb/s
-    uint32_t off_us;        // the receiver was off, as we slept between beacons
+    uint32_t off_us;        // the receiver was off, as we slept between beacons or wanted no network. Bluetooth had the antenna
     uint32_t rts, cts;      // somebody asked if it may send to us, and we answered
     uint32_t rts_bad;       // answered, as that cannot wait for the checksum, and it was wrong
     uint32_t rts_again;     // asked once more, as no data began after the last time
+    uint32_t served;        // beacons of our own access point
+    uint32_t late_us, latest_us;  // they were so late, all together and the worst
 } wmac_count_t;

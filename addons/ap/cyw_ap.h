@@ -11,6 +11,9 @@
 //
 // The access point has a MAC of its own, that of cyw_net_info() with another first byte.
 //
+// With our own firmware (CYW_NET_BARE and CYW_NET_TIGHT) up to 4 devices can join, the board is an access point or in
+// a network, not both at a time, and it has only one MAC.
+//
 // Functions return -1 and set errno on failure.
 #pragma once
 #include "ap_config.h"
@@ -25,7 +28,7 @@ extern "C" {
 //             "" = open network, everybody can join and listen
 //   channel   1 to 11, 0 = the board chooses. While joined to a network, it is always that network's channel
 // EINVAL = a wrong argument or address. EADDRINUSE = a UDP socket has port 67, or 53 with the portal. EIO = the chip
-// has not started it
+// has not started it. EBUSY, with our own firmware = the board is in a network or searches one: cyw_net_leave() first
 int cyw_net_ap(const char *ssid, const char *password, int channel);
 int cyw_net_ap_stop(void);  // also ends the connections with its devices
 

@@ -93,8 +93,8 @@ static inline bool cyw_radio_busy(void) {
 }
 
 // Switches the shared antenna between Wi-Fi and Bluetooth. cyw_radio_start() selects Wi-Fi;
-// Bluetooth can then still receive, but its transmissions do not get out. With the antenna on
-// Bluetooth, signals in this receiver are 23 dB weaker.
+// Bluetooth then still works over a short distance: a board next to it heard it 32 dB weaker. With
+// the antenna on Bluetooth, signals in this receiver are 23 dB weaker.
 static inline void cyw_radio_antenna(bool wifi) {
     REG16(MAC_ANT_A) = (REG16(MAC_ANT_A) & ~MAC_ANT_A_WIFI_M) | (wifi ? MAC_ANT_A_WIFI_M : 0);
     REG16(MAC_ANT_B) = (REG16(MAC_ANT_B) & ~MAC_ANT_B_WIFI_M) | (wifi ? MAC_ANT_B_WIFI_M : 0);
