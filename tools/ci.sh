@@ -45,7 +45,7 @@ package() {
 }
 
 tls_paths() {
-  [ -f "${BEARSSL_PATH:-}/inc/bearssl.h" ] && [ -f "${MICRO_ECC_PATH:-}/uECC.h" ]
+  [ -f "${BEARSSL_PATH:-}/inc/bearssl.h" ]
 }
 
 vectors() {  # they are for TLS, so nobody misses them without it
@@ -56,11 +56,12 @@ fuzz_clang() {
   ! wanted tls || [ -x "${FUZZ_CLANG:-}" ]
 }
 
+[ -f "${MICRO_ECC_PATH:-}/uECC.h" ] || { echo "tools/ci.sh: MICRO_ECC_PATH must be the folder of micro-ecc, for WPA3 and TLS" >&2; exit 1; }
 need aioesphomeapi "30 cases of tests/esphome_native.py" "needs aioesphomeapi" package aioesphomeapi
 need unicorn "tests/emulate.py, tests/hs_chip.py, tests/bt_pairing.py and tests/homekit_ble.py" "" package unicorn
 need bumble "tests/bt_pairing.py and tests/homekit_ble.py" "" package bumble
 need mosquitto "the cases of tests/mqtt_native.py against Mosquitto" "mosquitto is not in PATH" command -v mosquitto
-need tls "tests/tls_native.py, tests/tls_client_native.py, tests/hs_native.py, tests/wycheproof.py, tests/hs_fuzz.py and all builds with TLS, which want BEARSSL_PATH and MICRO_ECC_PATH," "" tls_paths
+need tls "tests/tls_native.py, tests/tls_client_native.py, tests/hs_native.py, tests/wycheproof.py, tests/hs_fuzz.py and all builds with TLS, which want BEARSSL_PATH," "" tls_paths
 need wycheproof "tests/wycheproof.py, which wants a copy of the vectors in WYCHEPROOF_PATH," "" vectors
 need fuzz "tests/hs_fuzz.py, which wants a clang with libFuzzer in FUZZ_CLANG," "" fuzz_clang
 for name in $without; do
@@ -97,6 +98,7 @@ unit homekit_native.py
 unit homekit_ble_native.py
 python3 "$root/tests/ccmp_native.py"
 python3 "$root/tests/wpa_native.py"
+unit sae_native.py
 unit virtual_native.py
 if [ "$(uname)" = Darwin ]; then
   board_of_pc=$(python3 "$root/tests/virtual/build.py" --out "$out/virtual")
@@ -110,14 +112,18 @@ if [ "$(uname)" = Darwin ]; then
   python3 "$root/tests/virtual/air.py" --board "$board_of_pc" -- "$root/tests/virtual/stranger.py" PORT
   python3 "$root/tests/virtual/air.py" --board "$board_of_pc" -- "$root/tests/virtual/new_keys.py" PORT
   python3 "$root/tests/virtual/air.py" --board "$board_of_pc" --point 11:-50 -- "$root/tests/virtual/roam.py" PORT
+  python3 "$root/tests/virtual/air.py" --boards 3 \
+    --board "$(python3 "$root/tests/virtual/build.py" --sanitize --out "$out/virtual_ap" -DCYW_NET_AP=1 -DCYW_NET_HTTP=1)" -- \
+    "$root/tests/ap.py" PORT PORT2 --third PORT3 join tcp udp http asleep between wrong_password leave vanishes
   python3 "$root/tests/virtual/at_once.py" --board "$board_of_pc" --rounds 1 --end board
   python3 "$root/tests/virtual/last_words.py" --board "$board_of_pc"
 else
-  left_out "tests/net.py, tests/virtual/full_queue.py, stranger.py, new_keys.py and roam.py with a virtual board" "tests/virtual/build.py needs a Mac"
+  left_out "tests/net.py, tests/ap.py, tests/virtual/full_queue.py, stranger.py, new_keys.py and roam.py with virtual boards" "tests/virtual/build.py needs a Mac"
 fi
 python3 "$root/tests/join_native.py"
 python3 "$root/tests/roam_native.py"
 python3 "$root/tests/doze_native.py"
+python3 "$root/tests/queue_native.py"
 cmake -S "$root/examples" -B "$out/examples" -G Ninja -DPICO_BOARD=$board -DCYW_GUARD=1
 cmake --build "$out/examples" --target all bt_echo
 if wanted unicorn; then
@@ -145,8 +151,11 @@ if wanted tls; then
     cmake --build "$out/tight_$o" --target tls_test tls web_server
   done
 fi
-cmake -S "$root/examples" -B "$out/bare" -G Ninja -DPICO_BOARD=$board -DCYW_GUARD=1 -DCYW_NET_BARE=ON -DCYW_NET_HTTP=ON -DCYW_NET_MQTT=ON
+cmake -S "$root/examples" -B "$out/bare" -G Ninja -DPICO_BOARD=$board -DCYW_GUARD=1 -DCYW_NET_BARE=ON -DCYW_NET_HTTP=ON -DCYW_NET_MQTT=ON \
+  -DMICRO_ECC_PATH="$MICRO_ECC_PATH"
 cmake --build "$out/bare" --target net_test web_server
+cmake -S "$root/examples" -B "$out/bare_bt" -G Ninja -DPICO_BOARD=$board -DCYW_GUARD=1 -DCYW_NET_BARE=ON -DCYW_NET_TIGHT=ON -DCYW_NET_BLUETOOTH=ON
+cmake --build "$out/bare_bt" --target net_test  # for tests/bt_own.py
 n=0
 for o in "-DCYW_NET_AP=ON -DCYW_NET_REKEY=ON -DCYW_NET_HTTP=ON -DCYW_NET_HTTP_GZIP=ON -DCYW_NET_MDNS=ON -DCYW_FIRMWARE_COMPRESSED=ON" "-DCYW_NET_ESPHOME=ON" "-DCYW_NET_HOMEKIT=ON" \
   "-DCYW_BT_HOMEKIT=ON -DCYW_BT_BONDING=OFF" "-DCYW_BT_HOMEKIT=ON -DCYW_BT_BONDING=OFF -DCYW_NET_BLUETOOTH=ON" \

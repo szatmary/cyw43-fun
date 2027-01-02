@@ -2,14 +2,18 @@
 #include <string.h>
 #include "ccmp.h"
 #include "parts.h"
+#include "protect.h"
+#include "query.h"
 #include "../radio/radio.h"
 #include "roam.h"
+#include "sae_join.h"
+#include "sae_work.h"
+#include "wipe.h"
 #include "wpa.h"
+#include "wpa_key.h"
 
 enum { CHANNELS = 13 };
 static const uint8_t none[6];
-// What we want, our_rsn. The frames to everybody have what the access point uses, AES or TKIP
-static uint8_t rsn[RSN_BYTES];
 
 typedef struct {  // an access point, as its beacon tells
     uint8_t address[6];
@@ -18,20 +22,29 @@ typedef struct {  // an access point, as its beacon tells
     uint32_t interval;  // of its beacons, in 1024 us
     uint64_t clock;
     uint8_t offer[2 + 255];  // its part RSN
+    uint8_t offer_more[2 + 16];  // and RSNX, 0 bytes of content if it has none
+    wpa_way_t way;  // the better one of those that it offers
 } point_t;
 static point_t home, found;  // ours, and the best one of the search
 static point_t old;          // where we come from, and go back to if the new one does not prove the password
 
 int join_channel, join_dbm;
 uint32_t join_times;
-static enum { OFF, SEARCH, WAIT_AUTH, WAIT_JOIN, WAIT_KEYS, UP } state;
+static enum { OFF, SEARCH, MAKE_KEY, WAIT_SAE, WAIT_AUTH, WAIT_JOIN, WAIT_KEYS, UP } state;
 static uint32_t since, last_beacon, last_packet;  // us. The packet was from the access point, with a good proof
 enum { GONE_US = 5000000 };          // without one of them for so long
 static bool misfit;                  // the last frame for us did not open, or only with the key before the newest
 static uint32_t misfit_since;        // us
 static char name[33];
+static char password[65];   // for WPA3 and until `key` is made. It stays here as long as we are in the network, for the next join
+static uint8_t key[32];     // of a WPA2 network, made of name and password
+static bool key_made;
+static bool finished;       // the user gave the key of WPA2 and not the password, so it can not be WPA3
+static wpa_key_t work;
+static char strong[33];     // a network that we have joined with WPA3: never again with WPA2, until the board starts again
+static uint32_t come_back;  // the access point wants the request to join once more after so long, us. 0 = no
 static uint8_t me[6];
-static bool told;               // that the network is there, but not for us
+bool join_unfit;
 static uint32_t looked;         // when the last channel was set, us
 // On a channel we ask who is there, and the answers come within ANSWERS_US. On 12 and 13 we only listen, for one interval of
 // beacons and a little more, as not every country allows to send there
@@ -85,6 +98,18 @@ void join_head(uint8_t *f, const uint8_t to[6]) {
     head(f, DATA, to);
 }
 
+// A management frame to the access point, encrypted, which it needs to believe it
+static bool send_managed(uint8_t type, const uint8_t *content, uint32_t n) {
+    uint8_t *f = frame(type);
+    memcpy(f + HEAD + CCMP_HEAD, content, n);
+    traffic = radio_us();
+    return radio_send(f, ccmp_seal(f, n), false);
+}
+
+bool query_send(const uint8_t content[4]) {
+    return send_managed(ACTION, content, 4);
+}
+
 static bool send_data(const uint8_t to[6], const uint8_t *content, uint32_t n, bool encrypt,
                       bool fast) {
     uint8_t *f = buffer;
@@ -95,6 +120,18 @@ static bool send_data(const uint8_t to[6], const uint8_t *content, uint32_t n, b
 
 // ---- joining -----------------------------------------------------------------------------------
 
+static void say_goodbye(void) {
+    static const uint8_t reason[2] = {8};
+    if (state == UP && home.way == WPA3)
+        send_managed(BYE, reason, 2);
+    else {
+        uint8_t *f = frame(BYE);
+        memcpy(f + HEAD, reason, 2);
+        radio_send(f, HEAD + 2, false);
+    }
+    looked = radio_us();  // it goes out before the radio changes the channel
+}
+
 static void search(void) {
     if (state == UP || moving)
         join_link(false);
@@ -102,8 +139,10 @@ static void search(void) {
     roam_search();
     home = found = (point_t){.dbm = -128};
     radio_join(none, 0);
-    join_channel = 0, join_dbm = -128, told = false;
-    answer.bytes = 0;
+    join_channel = 0, join_dbm = -128, join_unfit = false;
+    answer.bytes = 0, come_back = 0;
+    query_forget();
+    sae_work_end();
     go(SEARCH);
 }
 
@@ -117,7 +156,7 @@ static void look_at(uint32_t channel, bool away) {
     if (channel > ASK_CHANNELS)
         return;
     memset(f, 0, HEAD);
-    f[0] = WHO;
+    f[0] = SEARCHES;
     memset(f + 4, 0xff, 6), memcpy(f + 10, me, 6), memset(f + 16, 0xff, 6);
     *p++ = NAME, *p++ = strlen(name);
     memcpy(p, name, strlen(name)), p += strlen(name);
@@ -129,6 +168,24 @@ static uint32_t look_us(uint32_t channel) {  // for so long
     return channel > ASK_CHANNELS ? LISTEN_US : ANSWERS_US;
 }
 
+static bool by_hash(void) {  // hash-to-element, if the access point knows it
+    return home.offer_more[1] && home.offer_more[2] & RSNX_BY_HASH;
+}
+
+// What we want: our_rsn, and with WPA3 what differs there. The frames to everybody have what the access point uses, AES or TKIP
+static uint32_t our_parts(uint8_t p[WPA_OURS]) {
+    enum { WAY = 19, ABILITIES = 20, SAE = 8 };  // the first two: where they are in our_rsn
+    memcpy(p, our_rsn, RSN_BYTES);
+    p[GROUP_CIPHER] = home.offer[GROUP_CIPHER];
+    if (home.way != WPA3)
+        return RSN_BYTES;
+    p[WAY] = SAE, p[ABILITIES] = RSN_MUST_PROTECT | RSN_CAN_PROTECT;  // the vendor firmware refuses us without the first
+    if (!by_hash())
+        return RSN_BYTES;
+    memcpy(p + RSN_BYTES, (uint8_t[3]){RSNX, 1, RSNX_BY_HASH}, 3);
+    return RSN_BYTES + 3;
+}
+
 static void ask_to_join(void) {
     uint8_t *f = frame(moving == MOVES ? ASK_AGAIN : ASK), *p = f + HEAD;
     *p++ = 0x11, *p++ = 4;  // encrypted, short slots
@@ -138,12 +195,29 @@ static void ask_to_join(void) {
     *p++ = NAME, *p++ = strlen(name);
     memcpy(p, name, strlen(name)), p += strlen(name);
     memcpy(p, our_rates, sizeof our_rates), p += sizeof our_rates;
-    memcpy(rsn, our_rsn, sizeof rsn);
-    rsn[GROUP_CIPHER] = home.offer[GROUP_CIPHER];
-    memcpy(p, rsn, sizeof rsn), p += sizeof rsn;
-    wpa_begin(home.address, me, rsn, home.offer);
+    wpa_join_t j = {.way = home.way, .protects = home.way == WPA3};
+    memcpy(j.ap, home.address, 6), memcpy(j.me, me, 6);
+    memcpy(j.offer, home.offer, sizeof j.offer), memcpy(j.offer_more, home.offer_more, sizeof j.offer_more);
+    j.ours_bytes = our_parts(j.ours);
+    memcpy(p, j.ours, j.ours_bytes), p += j.ours_bytes;
+    wpa_begin(&j);
+    come_back = 0;
     go(WAIT_JOIN);
     radio_send(f, p - f, false);
+}
+
+static void authenticate(void) {  // WPA2: it says nothing, the keys come later
+    wpa_pmk(key);
+    uint8_t *f = frame(AUTH);
+    memset(f + HEAD, 0, 6), f[HEAD + 2] = 1;  // open, first message
+    go(WAIT_AUTH);
+    radio_send(f, HEAD + 6, false);
+}
+
+bool sae_join_send(const uint8_t *content, uint32_t bytes) {
+    uint8_t *f = frame(AUTH);
+    memcpy(f + HEAD, content, bytes);
+    return radio_send(f, HEAD + bytes, false);
 }
 
 // The way to an access point begins here, the first time and each later one, and goes on with ask_to_join() when it has answered
@@ -151,13 +225,30 @@ static void approach(const point_t *p) {
     home = *p;
     place = HOME, forced = false;
     answer.bytes = 0;
+    query_forget();
+    sae_work_end();
     join_channel = home.channel, join_dbm = home.dbm;
     radio_tune(home.channel);
     radio_join(home.address, home.basic);
-    uint8_t *f = frame(AUTH);
-    memset(f + HEAD, 0, 6), f[HEAD + 2] = 1;  // open, first message
-    go(WAIT_AUTH);
-    radio_send(f, HEAD + 6, false);
+    if (home.way == WPA3) {
+        go(WAIT_SAE);
+        sae_join_begin(name, password, by_hash(), me, home.address);
+    } else if (key_made)
+        authenticate();
+    else {
+        go(MAKE_KEY);
+        wpa_key_start(&work, (const uint8_t *)name, strlen(name), (const uint8_t *)password, strlen(password));
+    }
+}
+
+static void make_key(void) {
+    if (!wpa_key_step(&work))
+        return;
+    for (int i = 0; i < 32; i++)
+        key[i] = work.key[i / 4] >> (24 - i % 4 * 8);
+    wipe(&work, sizeof work);
+    key_made = true;
+    authenticate();
 }
 
 // To another access point of our network, `found`. The keys of ours stay in their set
@@ -166,7 +257,6 @@ static void move(void) {
     old = home, old_number = number;
     moving = MOVES;
     wpa_select(keys ^= 1);
-    wpa_same_network();
     approach(&found);
 }
 
@@ -198,6 +288,7 @@ static void failed(void) {
     }
     printf("back to channel %d\n", old.channel);
     wpa_forget();
+    sae_work_end();
     moving = STAYS;
     home = old, number = old_number;
     join_channel = home.channel, join_dbm = home.dbm;
@@ -224,7 +315,10 @@ static void arrived(void) {
         wpa_forget();
         wpa_select(keys);
     }
-    printf("%s on channel %d, %d dBm\n", moving == MOVES ? "moved" : "joined", join_channel, join_dbm);
+    if (home.way == WPA3)
+        memcpy(strong, name, sizeof strong);
+    printf("%s with %s on channel %d, %d dBm\n", moving == MOVES ? "moved" : "joined", home.way == WPA3 ? "WPA3" : "WPA2", join_channel,
+           join_dbm);
     if (moving == STAYS)
         join_link(true);
     else if (moving == MOVES)
@@ -263,6 +357,24 @@ static void about_keys(const uint8_t *in, uint32_t bytes, bool hidden) {
     send_answer();
 }
 
+// The ways of an access point that we take. WPA3 is there only with protected management frames and AES for everything
+static bool way_to(const uint8_t *security, wpa_way_t *way) {
+    uint32_t offers = security ? rsn_offers(security + 2, security[1]) : 0;
+    bool sae_fits = offers & OFFERS_WPA3 && offers & OFFERS_PROTECTION && security[GROUP_CIPHER] == AES;
+    *way = sae_fits && !finished ? WPA3 : WPA2;
+    return *way == WPA3 || (offers & OFFERS_WPA2 && (finished || strcmp(name, strong)));
+}
+
+// The access point seems not to know us any more. With WPA3 that is only true if it does not answer encrypted either: everybody can
+// send a beacon, or frames that do not open. Else we join it once more
+static void lost(const char *why) {
+    printf("%s\n", why);
+    if (home.way == WPA3)
+        query_begin();
+    else
+        again();
+}
+
 static void our_beacon(const wmac_frame_t *m, uint64_t clock) {
     bool now = m->data[HEAD + 11] & 4, anew = state == UP && clock < home.clock;
     last_beacon = radio_us();
@@ -274,15 +386,13 @@ static void our_beacon(const wmac_frame_t *m, uint64_t clock) {
         short_slots = now;
         radio_slot(now);
     }
-    if (anew) {  // it does not know us any more
-        printf("the access point has started again\n");
-        again();
-    }
+    if (anew)
+        lost("the access point has started again");
 }
 
 // A beacon, or the answer to our question who is there, which says the same
 static void beacon(const wmac_frame_t *m) {
-    const uint8_t *p = m->data + HEAD + 12, *end = m->data + m->bytes, *security = NULL;
+    const uint8_t *p = m->data + HEAD + 12, *end = m->data + m->bytes, *security = NULL, *more = NULL;
     bool ours = false;
     int channel = 0;
     uint32_t rates = 0;
@@ -307,16 +417,29 @@ static void beacon(const wmac_frame_t *m) {
                 rates |= p[i] == (0x80 | 12) ? 1 : p[i] == (0x80 | 24) ? 2 : p[i] == (0x80 | 48) ? 4 : 0;
         else if (p[0] == RSN)
             security = p;
+        else if (p[0] == RSNX && p[1] <= sizeof found.offer_more - 2)
+            more = p;
     if (!ours || channel < 1 || channel > CHANNELS)
         return;
-    if (!security || !rsn_fits(security + 2, security[1])) {
-        if (!told)
-            printf("the network is there, but not with a password, WPA2 and AES\n");
-        told = true;
-    } else if (roam_heard(m->data + 10, channel, m->dbm, radio_us())) {
-        found = (point_t){.channel = channel, .dbm = m->dbm, .basic = rates, .clock = clock,
-                          .interval = m->data[HEAD + 8] | m->data[HEAD + 9] << 8};
+    point_t one = {.channel = channel, .dbm = m->dbm, .basic = rates, .clock = clock,
+                     .interval = m->data[HEAD + 8] | m->data[HEAD + 9] << 8};
+    if (!way_to(security, &one.way)) {
+        if (!join_unfit)
+            printf("the network is there, but not in a way that we take\n");
+        join_unfit = true;
+        return;
+    }
+    // Not joined: one with WPA3 before any with WPA2, which could be forged to get at the password. Then the stronger signal
+    bool other_way = state == SEARCH && found.channel && one.way != found.way;
+    if (other_way && one.way != WPA3)
+        return;
+    if (other_way)
+        roam_search();  // those before it do not count any more
+    if (roam_heard(m->data + 10, channel, m->dbm, radio_us())) {
+        found = one;
         memcpy(found.address, m->data + 10, 6), memcpy(found.offer, security, 2 + security[1]);
+        if (more)
+            memcpy(found.offer_more, more, 2 + more[1]);
         if (state == SEARCH)
             join_channel = channel, join_dbm = m->dbm;
     }
@@ -399,6 +522,23 @@ void join_step(void) {
             approach(&found);
         else
             look_at(channel, false);
+    } else if (state == MAKE_KEY) {
+        make_key();
+    } else if (state == WAIT_SAE) {
+        sae_join_t s = sae_join_step();
+        if (s == SAE_JOIN_FAILED) {
+            if (moving != MOVES)  // the vendor firmware answers the next commit only after that. After a move we do not come again soon
+                say_goodbye();
+            failed();
+        }
+        if (s != SAE_JOIN_DONE)
+            return;
+        wpa_pmk(sae.pmk);
+        sae_work_end();
+        ask_to_join();
+    } else if (state == WAIT_JOIN && come_back) {
+        if (us > come_back)
+            ask_to_join();
     } else if ((state == WAIT_AUTH || state == WAIT_JOIN) && us > (moving == MOVES ? MOVE_ANSWER_US : ANSWER_US)) {
         printf("no answer\n");
         failed();
@@ -408,6 +548,9 @@ void join_step(void) {
     } else if (state == UP && radio_us() - last_beacon > GONE_US && radio_us() - last_packet > GONE_US) {
         printf("the network is gone: last beacon %u ms ago, last packet %u ms ago\n", (unsigned)(radio_us() - last_beacon) / 1000,
                (unsigned)(radio_us() - last_packet) / 1000);
+        search();
+    } else if (state == UP && !query_step()) {
+        printf("the access point has lost our keys\n");
         search();
     } else if (state == UP)
         stay();
@@ -423,8 +566,8 @@ static void look_at_keys(bool fits_now) {
     else if (!misfit)
         misfit = true, misfit_since = radio_us();
     else if (radio_us() - misfit_since > GONE_US) {
-        printf("the keys do not fit any more\n");
-        search();
+        misfit = false;
+        lost("the keys do not fit any more");
     }
 }
 
@@ -456,6 +599,57 @@ static bool got_data(wmac_frame_t *m) {
     return state == UP && hidden && join_packet(m, p, n);
 }
 
+static void thrown_out(const uint8_t *reason) {
+    printf("thrown out, reason %d\n", reason[0] | reason[1] << 8);
+    if (state == UP)
+        again();
+    else
+        failed();
+}
+
+// With protection, once the keys are there. Without it anybody can send the same, and then we ask the access point
+static void got_managed(wmac_frame_t *m) {
+    uint8_t *f = m->data, *p = f + HEAD, reply[4];
+    bool bye = f[0] == OUT || f[0] == BYE;
+    if (f[4] & 1) {
+        if (protect_proved(f, m->bytes) && bye)  // others count, too: then none before them is good any more
+            thrown_out(p);
+        return;
+    }
+    if (!(f[1] & HIDDEN)) {
+        if (bye)
+            query_begin();
+        return;
+    }
+    int n = ccmp_open(f, m->bytes, 0);
+    p += CCMP_HEAD;
+    if (n < 0)
+        return;
+    last_packet = radio_us();
+    if (bye && n >= 2)
+        thrown_out(p);
+    else if (f[0] == ACTION && query_frame(p, n, reply))
+        query_send(reply);
+}
+
+// The answer to our request to join. An access point that protects management frames believes that we are still there when we have
+// lost our keys. It asks us first, and tells how long that takes
+static void asked(const uint8_t *p, const uint8_t *end) {
+    enum { COME_BACK = 30, TIME = 3, MOST = 5000 };  // status, kind of time, and the longest one, in 1024 us
+    uint32_t status = p[2] | p[3] << 8;
+    if (!status) {
+        number = (p[4] | p[5] << 8) & 0x3fff;
+        go(WAIT_KEYS);
+        return;
+    }
+    printf("refused, status %u\n", (unsigned)status);
+    for (p += 6; status == COME_BACK && p + 2 <= end && p + 2 + p[1] <= end; p += 2 + p[1])
+        if (p[0] == WAIT && p[1] == 5 && p[2] == TIME) {
+            uint32_t t = p[3] | p[4] << 8 | p[5] << 16 | (uint32_t)p[6] << 24;
+            come_back = (t < MOST ? t + 1 : MOST) * 1024;
+        }
+}
+
 bool join_frame(wmac_frame_t *m) {
     const uint8_t *f = m->data, *p = f + HEAD;
     if (state == OFF)
@@ -465,19 +659,15 @@ bool join_frame(wmac_frame_t *m) {
     else if (f[0] == AUTH && state == WAIT_AUTH && m->bytes >= HEAD + 6) {
         if (p[2] == 2 && !p[4] && !p[5])
             ask_to_join();
-    } else if ((f[0] == ASKED || f[0] == ASKED_AGAIN) && state == WAIT_JOIN && m->bytes >= HEAD + 6) {
-        if (!p[2] && !p[3])
-            number = (p[4] | p[5] << 8) & 0x3fff, go(WAIT_KEYS);
-        else
-            printf("refused, status %d\n", p[2] | p[3] << 8);
-    } else if ((f[0] == OUT || f[0] == BYE) && state > WAIT_AUTH && m->bytes >= HEAD + 2) {
-        // Not while it has not answered our new request: access points say it several times, and the later ones are about the past
-        printf("thrown out, reason %d\n", p[0] | p[1] << 8);
-        if (state == UP)
-            again();
-        else
-            failed();
-    } else if ((f[0] & 0xcf) == DATA && state >= WAIT_KEYS)
+    } else if (f[0] == AUTH && state == WAIT_SAE)
+        sae_join_frame(p, m->bytes - HEAD);
+    else if ((f[0] == ASKED || f[0] == ASKED_AGAIN) && state == WAIT_JOIN && m->bytes >= HEAD + 6)
+        asked(p, f + m->bytes);
+    else if (state == UP && home.way == WPA3 && (f[0] == OUT || f[0] == BYE || f[0] == ACTION))
+        got_managed(m);
+    else if ((f[0] == OUT || f[0] == BYE) && state > WAIT_AUTH && m->bytes >= HEAD + 2)
+        thrown_out(p);  // not while it has not answered our new request: access points say it several times, and the later ones are about the past
+    else if ((f[0] & 0xcf) == DATA && state >= WAIT_KEYS)
         return got_data(m);
     return false;
 }
@@ -497,24 +687,35 @@ bool join_send(const uint8_t to[6], const uint8_t *content, uint32_t n) {
 }
 
 void join_leave(void) {
-    if (state > SEARCH) {
-        uint8_t *f = frame(BYE);
-        f[HEAD] = 8, f[HEAD + 1] = 0;
-        radio_send(f, HEAD + 2, false);
-        looked = radio_us();  // it goes out before the radio changes the channel
-    }
+    if (state > MAKE_KEY)
+        say_goodbye();
     search();
     for (int both = 0; both < CCMP_SETS; both++) {
         wpa_forget();
         wpa_select(keys ^= 1);
     }
+    sae_work_forget();
+    wipe(password, sizeof password), wipe(key, sizeof key), wipe(&work, sizeof work);
+    key_made = finished = false;
     go(OFF);
 }
 
-void join_network(const char *n) {
+void join_network(const char *n, const char *secret) {
     strncpy(name, n, sizeof name - 1);
     roam_forget();
+    strncpy(password, secret, sizeof password - 1);
+    finished = key_made = strlen(password) == 64;
+    for (int i = 0; finished && i < 64; i++)
+        key[i / 2] = key[i / 2] << 4 | ((password[i] & 15) + (password[i] > '9' ? 9 : 0));
     go(SEARCH);
+}
+
+bool join_busy(void) {
+    return state == MAKE_KEY || (state == WAIT_SAE && sae_join_busy());
+}
+
+bool join_wanted(void) {
+    return state != OFF;
 }
 
 bool join_up(void) {

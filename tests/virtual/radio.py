@@ -7,7 +7,7 @@ HEADER = struct.Struct("<IBBbBQIHBB6s")  # air_t
 BUFFER, MOST = 1 << 20, 1552
 FAULTS = {"cut": 1, "damaged": 2, "no_dma": 3, "shifted": 4, "headless": 5, "shrinks": 6}  # of air_t
 AGAIN, HIDDEN, TRIES, DBM, MBIT, MBIT_SLOW = 8, 0x40, 7, -40, 24, 6
-RTS, CTS, STRANGER = 0xb4, 0xc4, bytes.fromhex("020000000099")
+RTS, CTS, PROBE, STRANGER = 0xb4, 0xc4, 0x40, bytes.fromhex("020000000099")
 NUMBER_END = 32  # of the packet number in a frame
 KINDS = {0x00: "asks to join", 0x20: "asks to join, from another", 0x40: "who is there", 0xb0: "authentication", 0xa0: "goodbye",
          0xc0: "goodbye", 0x08: "data", 0x48: "empty"}
@@ -105,6 +105,7 @@ class Air:
     def __init__(a, loop, path, trouble, log):
         a.loop, a.path, a.trouble, a.log = loop, path, trouble, log
         a.boards, a.number, a.points = {}, 0, []
+        a.passed = {}  # number of a frame from one board to another: (sender, its number, receiver, will the sender hear the answer)
         a.count = collections.Counter()
         a.s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
         for option in socket.SO_RCVBUF, socket.SO_SNDBUF:
@@ -153,7 +154,7 @@ class Air:
                 message, path = a.s.recvfrom(4096)
             except BlockingIOError:
                 return
-            magic, kind, channel, _, _, _, number, size, acknowledged, _, address = HEADER.unpack_from(message)
+            magic, kind, channel, _, mbit, _, number, size, acknowledged, _, address = HEADER.unpack_from(message)
             data = message[HEADER.size:]
             if magic != MAGIC or size != len(data):
                 raise ValueError("a message that is not as in air.h, from %s" % path)
@@ -161,11 +162,15 @@ class Air:
                 a.tuned(path, address, channel)
             elif b := a.boards.get(path):
                 if kind == FRAME:
-                    a.heard(b, number, data)
+                    a.heard(b, number, data, mbit)
+                elif kind == ANSWER and number in a.passed:
+                    a.answer_passed(number, acknowledged)
                 elif kind == ANSWER and number == b.waits:
                     a.answered(b, acknowledged and not b.unheard)
 
     def tuned(a, path, address, channel):
+        for number in [n for n, (_, _, to, _) in a.passed.items() if to.path == path]:
+            a.answer_passed(number, False)
         if not channel:
             a.boards.pop(path, None)
             return
@@ -175,10 +180,31 @@ class Air:
 
     # ---- frames
 
-    def heard(a, b, number, frame):
+    def pass_on(a, b, to, number, frame, mbit):
+        """From one board to another. False = it does not hear it"""
+        if not frame[4] & 1 and any(waiting is b for _, _, waiting, _ in a.passed.values()):
+            a.count["at the same time"] += 1  # both would wait for each other's answer. On air neither hears the other
+            return False
+        if to.channel != b.channel or a.trouble.hits("lost_from", b.address) or a.trouble.hits("lost_to", to.address):
+            return False
+        a.number += 1
+        if not frame[4] & 1:
+            a.passed[a.number] = b, number, to, not a.trouble.hits("unheard_from", b.address)
+        a.put(to, FRAME, frame, a.number, mbit=mbit, point=Stranger(b.address, DBM))
+        a.count["between boards"] += 1
+        return True
+
+    def answer_passed(a, number, acknowledged):
+        b, theirs, _, heard = a.passed.pop(number)
+        a.put(b, ANSWER, number=theirs, acknowledged=acknowledged and heard)
+
+    def heard(a, b, number, frame, mbit):
         to = frame[4:10]
         group = to[0] & 1
-        points = [p for p in a.points if p.hears(frame) and p.channel == b.channel and (group or to == p.address)]
+        for other in list(a.boards.values()):
+            if other is not b and (group or to == other.address) and a.pass_on(b, other, number, frame, mbit) and not group:
+                return  # it answers
+        points = [p for p in a.points if p.hears(frame) and p.channel == b.channel and (frame[0] == PROBE if group else to == p.address)]
         a.count["from boards"] += 1
         a.count["from boards: " + KINDS.get(frame[0], "other")] += 1
         a.count["from boards again"] += bool(frame[1] & AGAIN)

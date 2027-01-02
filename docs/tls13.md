@@ -52,11 +52,11 @@ A message of another level than the expected one is refused. That also covers a 
 
 ### Steps
 
-There are no steps in the state machine. As today it runs on the stack of `tls_work.c`, and long calculations call `tls_pause()`.
+There are no steps in the state machine. As today it runs on the stack of `tls_work.c`, and long calculations call `side_pause()`.
 What a step would have to keep is inside of micro-ecc and BearSSL, which can only be cut in this way.
 
 Instructions in the emulator. The time assumes 3.07 cycles for each, so that the check of a P-256 signature takes the 63 ms that a board
-needed before it had pauses; SHA-256 of the ROM is added with its 68 cycles per byte. The longest stretch is the one without `tls_pause()`.
+needed before it had pauses; SHA-256 of the ROM is added with its 68 cycles per byte. The longest stretch is the one without `side_pause()`.
 
 | ms, calculated | X25519, chain with P-256 | retry with P-256, chain with P-384, SHA-384 | X25519, chain with RSA-4096 and 2048 |
 |---|---:|---:|---:|

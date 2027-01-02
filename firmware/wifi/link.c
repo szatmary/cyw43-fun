@@ -13,6 +13,9 @@ enum { PACKETS = TIP_BLOCKS };
 #include "../lwip/net.h"
 enum { PACKETS = 8 };
 #endif
+#if CYW_NET_AP
+#include "ap.h"
+#endif
 #include "ccmp.h"
 #include "join.h"
 #include "link.h"
@@ -32,6 +35,7 @@ static volatile uint32_t queue_in, queue_out;
 _Static_assert((int)QUEUE >= (int)PACKETS, "");
 static volatile bool busy;  // the main loop has the radio
 static uint32_t looked;     // cycles, end of the last look
+static uint8_t me[6];       // our address
 
 // ---- The radio ----------------------------------------------------------------------------------
 
@@ -168,6 +172,10 @@ static uint8_t *const ethernet_out = out + HEAD + CCMP_HEAD + SNAP - ETHERNET;  
 // It is changed, and needs room around it as there is in out[]
 static bool send_ethernet(uint8_t *ethernet, uint32_t bytes) {
     uint8_t to[6], *f = ethernet - (ethernet_out - out);
+#if CYW_NET_AP
+    if (ap_on())
+        return ap_send(ethernet, me, ethernet + ETHERNET, bytes - ETHERNET);
+#endif
     if (!join_ready())
         return false;
     memcpy(to, ethernet, 6);  // the places overlap
@@ -179,9 +187,17 @@ static bool send_ethernet(uint8_t *ethernet, uint32_t bytes) {
 #ifdef CYW_NET_TIGHT
 static uint32_t out_bytes;
 
+static bool ready(void) {
+#if CYW_NET_AP
+    if (ap_on())
+        return true;
+#endif
+    return join_ready();
+}
+
 uint8_t *link_frame(uint32_t bytes) {
     out_bytes = bytes;
-    return mac_full() || !join_ready() ? NULL : ethernet_out;
+    return mac_full() || !ready() ? NULL : ethernet_out;
 }
 
 bool link_send(void) {
@@ -212,13 +228,24 @@ static bool net_input(uint8_t *frame, uint32_t bytes, uint32_t room, void *packe
 }
 #endif
 
-bool join_packet(wmac_frame_t *m, uint8_t *content, uint32_t bytes) {
-    uint8_t *ethernet = content + SNAP - ETHERNET;
-    memcpy(ethernet + 6, m->data + 16, 6);  // from. First, the places overlap
-    memcpy(ethernet, m->data + 4, 6);
-    bytes += ETHERNET - SNAP;
+// content: from the type on, and before it in m is room for two addresses
+static bool got_packet(wmac_frame_t *m, const uint8_t to[6], const uint8_t from[6], uint8_t *content, uint32_t bytes) {
+    uint8_t *ethernet = content - ETHERNET;
+    memmove(ethernet + 6, from, 6);  // first, the places overlap
+    memmove(ethernet, to, 6);
+    bytes += ETHERNET;
     return net_input(ethernet, bytes, m->data + sizeof m->data - (ethernet + bytes), m);
 }
+
+bool join_packet(wmac_frame_t *m, uint8_t *content, uint32_t bytes) {
+    return got_packet(m, m->data + 4, m->data + 16, content + SNAP, bytes - SNAP);
+}
+
+#if CYW_NET_AP
+bool ap_packet(wmac_frame_t *m, const uint8_t to[6], const uint8_t from[6], uint8_t *content, uint32_t n) {
+    return got_packet(m, to, from, content, n);
+}
+#endif
 
 void join_link(bool up) {
     int e = net_link(up);
@@ -230,21 +257,33 @@ void join_moved(void) {
     net_moved();
 }
 
+static bool got_frame(wmac_frame_t *m) {
+#if CYW_NET_AP
+    if (ap_on())
+        return ap_frame(m);
+#endif
+    return join_frame(m);
+}
+
 void link_round(void) {
     while (queue_in != queue_out) {
         wmac_frame_t *m = queue[queue_out % QUEUE];
         queue_out++;
-        if (!join_frame(m))
+        if (!got_frame(m))
             give_back(m);
     }
+#if CYW_NET_AP
+    ap_step();
+#endif
     join_step();
     if (join_channel)  // after a try that failed it is searched again, and was found all the same
         joined.channel = join_channel, joined.dbm = join_dbm;
+    joined.unfit |= join_unfit;
     joined.up = join_up();
 }
 
 bool link_idle(void) {
-    return queue_in == queue_out;
+    return queue_in == queue_out && !join_busy();
 }
 
 uint32_t link_told(void) {
@@ -257,24 +296,64 @@ CYW_CALL(int, radio_start, const link_start_t *s) {
     cyw_stack_mark();
     packets_begin();
     int e = start(s->address, WMAC_DBM);
-    join_begin(s->address);
+    memcpy(me, s->address, 6);
+    mac_rest(true);
+    join_begin(me);
     wpa_seed(s->seed);
     looked = cyw_cycles();
     cyw_timer(LOOK_US, look);
     return e;
 }
 
+static bool serves(void) {
+#if CYW_NET_AP
+    return ap_on();
+#else
+    return false;
+#endif
+}
+
 CYW_CALL(void, radio_leave) {
+    if (serves())
+        return;
     join_leave();
+    mac_rest(true);
     joined = (link_joined_t){0};
 }
 
-CYW_CALL(void, radio_enter, const link_network_t *n) {
-    radio_leave();
-    wpa_pmk(n->key);
-    join_network(n->name);
+// NET_E_STATE = we are an access point
+CYW_CALL(int, radio_enter, const link_network_t *n) {
+    bool can = !serves();
+    if (can) {
+        radio_leave();
+        mac_rest(false);
+        join_network(n->name, n->password);
+    }
     wipe((void *)n, sizeof *n);  // the arguments stay until the next call that has some
+    return can ? NET_OK : NET_E_STATE;
 }
+
+#if CYW_NET_AP
+// NET_E_STATE = we are in a network, or search one, or are an access point already. secret: with the key in n, else open to all
+CYW_CALL(int, radio_open, const link_open_t *n, uint32_t channel, bool secret) {
+    bool can = !join_wanted() && !ap_on();
+    int e = !can ? NET_E_STATE : ap_open(me, n->name, secret ? n->key : NULL, channel) ? NET_OK : NET_E_ARGUMENT;
+    wipe((void *)n, sizeof *n);
+    return e;
+}
+
+CYW_CALL(void, radio_close) {
+    ap_close();
+}
+
+CYW_CALL(bool, radio_is_open) {  // also while it says goodbye
+    return ap_on();
+}
+
+CYW_CALL(uint32_t, radio_stations, link_stations_t *s) {
+    return ap_stations(s->address);
+}
+#endif
 
 CYW_CALL(void, radio_count, link_frames_t *f) {  // since the start
     *f = (link_frames_t){.mac = count, .old = ccmp_old, .wrong = ccmp_wrong, .waiting = mac_waiting(),

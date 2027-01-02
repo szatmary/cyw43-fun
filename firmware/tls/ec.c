@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "ec.h"
 #include <string.h>
-#include "ecc.h"
-#include "tls_client.h"
+#include "../base/side.h"
+#include "../crypto/ecc.h"
 
 static uECC_Curve ec_curve(int curve) {
     return curve == BR_EC_secp256r1   ? ecc_p256()
@@ -26,7 +26,7 @@ uint32_t ec_verify(const br_ec_impl *im, const void *h, size_t hl, const br_ec_p
     memset(raw, 0, sizeof raw);
     memcpy(raw + size - k, a, k);
     memcpy(raw + 2 * size - k, a + k, k);
-    tls_pause();
+    side_pause();
     return uECC_verify(pk->q + 1, h, hl, raw, c);  // checks the key too
 }
 
@@ -42,7 +42,7 @@ static uint32_t ec_mul(unsigned char *G, size_t gl, const unsigned char *x, size
     uECC_Curve c = ec_curve(curve);
     uint8_t s[48], k[32];
     uint32_t ok = 0;
-    tls_pause();
+    side_pause();
     if (c) {
         if (xl == (size_t)uECC_curve_private_key_size(c) && gl == 1 + 2 * xl && G[0] == 4 &&
             uECC_shared_secret(G + 1, x, s, c)) {
@@ -63,7 +63,7 @@ static uint32_t ec_mul(unsigned char *G, size_t gl, const unsigned char *x, size
 
 static size_t ec_mulgen(unsigned char *R, const unsigned char *x, size_t xl, int curve) {
     uECC_Curve c = ec_curve(curve);
-    tls_pause();
+    side_pause();
     if (c) {
         R[0] = 4;
         return xl == (size_t)uECC_curve_private_key_size(c) && uECC_compute_public_key(x, R + 1, c)

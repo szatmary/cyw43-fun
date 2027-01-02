@@ -2,7 +2,7 @@
 // The MAC of the chip, as far as firmware/radio/wmac.c, cyw_rx.c and cyw_ccmp.c use it: registers, shared memory, sample memory,
 // the DMA for received frames, AES, and one channel on which the frames of ../virtual/air.h take their time. See docs/registers.md.
 //
-// It knows nothing of its own accord: at each access of the chip play() brings everything up to the time of the chip. The times
+// It knows nothing of its own accord: at each access and each interrupt of the chip play() brings everything up to the time of the chip. The times
 // below are measured on boards, or as the comments in wmac.c have them. Not known, and only assumed here: a frame that begins
 // before the last one was dropped is lost.
 //
@@ -571,6 +571,10 @@ void vb_mac_receive(bool on) {
     if (!on && now >= rx.begins && now < rx.shows)  // that one is not noticed
         rx.shows = rx.hides = now;
     deaf = !on;
+}
+
+void vb_mac_pass(void) {
+    play();
 }
 
 void vb_mac_hear(void) {

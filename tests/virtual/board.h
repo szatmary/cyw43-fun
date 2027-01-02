@@ -24,7 +24,7 @@ void vb_chip_unlock(uint32_t was);
 void vb_chip_timer(uint32_t us, void (*handler)(void));
 void vb_chip_sleep(void);
 void vb_chip_signal(void);
-uint8_t *vb_chip_second_stack(void);  // its end
+uint8_t *vb_chip_side_stack(int number);  // its end. There are two next to the one of the main loop
 // Goes on with what stopped at `to`, or with begin() on the stack that ends at `to`. Comes back when somebody changes to *from
 void vb_switch_stack(void **from, void *to, void (*begin)(void));
 enum { VB_REGISTERS = 0x1000 };
@@ -81,6 +81,7 @@ uint32_t vb_dice(void);     // the same again with the same seed
 void vb_mac_reset(void);
 void vb_mac_read(uint32_t at);  // before the chip reads it: puts the value there
 void vb_mac_written(uint32_t at, uint32_t bytes);
+void vb_mac_pass(void);  // time goes on, also for a chip that rests and looks at none of its registers
 void vb_mac_hear(void);  // takes what came over the air
 
 // outside.c: all that comes from outside goes through here, so that it can be recorded and given once more

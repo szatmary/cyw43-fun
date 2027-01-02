@@ -26,6 +26,9 @@
 #if CYW_NET_MQTT
 #include "mqtt_ops.h"
 #endif
+#if CYW_NET_BLUETOOTH
+#include "bt_ops.h"
+#endif
 #include "ops.h"
 #include "../limit.h"
 #if CYW_NET_BARE
@@ -195,7 +198,7 @@ static void do_tell(char **a, int n) {
 
 #if CYW_NET_BARE
 static void do_radio(char **a, int n) {
-    char text[600];
+    char text[700];
     if (radio_line(text, sizeof text))
         ops_ok("%s", text);
     else
@@ -383,6 +386,9 @@ const command_t platform_commands[] = {
 #endif
 #if CYW_NET_MQTT
     {"mqtt", 1, mqtt_command},
+#endif
+#if CYW_NET_BLUETOOTH
+    {"bt", 1, bt_command},
 #endif
 #if CYW_NET_BARE
     {"radio", 0, do_radio},

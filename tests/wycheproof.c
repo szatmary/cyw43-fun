@@ -15,7 +15,7 @@ typedef struct {
     uint32_t n;
 } bytes_t;
 
-void tls_pause(void) {}
+void side_pause(void) {}
 
 static int numbers(uint8_t *to, unsigned n) {
     arc4random_buf(to, n);

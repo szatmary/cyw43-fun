@@ -18,10 +18,10 @@ brcmsmac, **names** = only strings in the firmware, which prove little, **guess*
 | 5a | [48 and 54 Mb/s without losses](#5-80211n-with-aggregation) | **in work** | our sender loses more of them than the vendor's, our receiver is good (measured). Half the time on air of 24 Mb/s, for old and new rates alike, so it comes before aggregation |
 | 5b | [802.11n with aggregation](#5-80211n-with-aggregation) | after 5a | another fifth to a quarter less time on air for bulk (calculated), much more for small packets |
 | 6 | Sleep with the clocks off | after 2 | saves more, but only 2 shows if it is worth it |
-| 7 | [Protected management frames, open networks, WPA3](#7-security-of-joining) | later | needed for networks with only WPA3, saves nothing |
+| 7 | [Protected management frames, WPA3](#7-security-of-joining) | **done** | open networks are still missing |
 | 8 | [Choice of the rate](#8-choice-of-the-rate) | later, at the edge of the range | tried near the access point, no gain (measured) |
 | 9 | [Roaming](#9-roaming) | **done** on the PC | boards next |
-| 10 | [Bluetooth next to Wi-Fi](#10-bluetooth-next-to-wi-fi) | later | needs the work on the Bluetooth ROM |
+| 10 | [Bluetooth next to Wi-Fi](#10-bluetooth-next-to-wi-fi) | **done** the easy way: Bluetooth has the antenna while Wi-Fi sleeps | giving way during transfers needs the signals between the radios |
 | 11 | [Access point](#11-access-point) | later | low priority, and it wants 4 first |
 | | [Channel access and retries in the PSM](#channel-access-and-retries-in-the-psm) | never for itself | the hardware does the waiting already |
 | | [Country limits](#country-limits-and-power) | no change | stays as it is |
@@ -252,14 +252,11 @@ On chip-sockets-11n; only the relation to the rest here.
 
 ## 7. Security of joining
 
-- **Stock** joins open networks, WPA2 and WPA3, with protected management frames (PMF). Read in its code only: on chip-sockets-wpa3 the joining with WPA3 is
-  written for the vendor firmware, but has not run on a board yet.
-- **We** (`fits()` in `join.c`): only WPA2 with a password and AES, and refuse networks that insist on PMF.
-- **Cost**: networks with only WPA3 stay closed. And anybody near can throw us out with a forged goodbye. No cost in air time.
-- **Takes**: PMF: AES-CMAC and keys by SHA-256 (the ROM has SHA-256 and AES), SA Query. WPA3: on top SAE on P-256 in constant time and in slices. `micro-ecc` and the slices of `firmware/crypto` are there for
-  TLS; whether they fit is open. Open networks: no keys, but frames without encryption must then be let in, and only there.
-- **Recommendation**: later, in the order PMF, WPA3. Open networks last or never: each exception from "never without encryption" is a risk.
-- **Experiment**: PMF on a PC in `tests/wpa_native.py`, then one access point of ours with PMF required.
+- **Stock** joins open networks, WPA2 and WPA3, with protected management frames (PMF). Read in its code.
+- **We** join WPA2 and WPA3, the latter always with PMF: see [own-firmware.md](own-firmware.md#wpa3). With WPA2 there is no PMF: a network that insists on it
+  there stays closed, and anybody near can throw us out of one with a forged goodbye.
+- **Open networks** are missing. No keys, but frames without encryption must then be let in, and only there.
+- **Recommendation**: open networks last or never: each exception from "never without encryption" is a risk.
 
 ## 8. Choice of the rate
 
@@ -292,16 +289,18 @@ On chip-sockets-11n; only the relation to the rest here.
 
 - **Stock** shares the antenna, `btc_mode=1` in the board's table. The microcode takes part: it reads requests and switches `MAC_ANT_A` and `MAC_ANT_B` (code, `L145C` to
   `L14B8`). When which side wins was not read.
-- **We**: one of them has the antenna (`cyw_radio_antenna()`).
-- **Cost**: no Bluetooth next to our own Wi-Fi.
-- **Takes**: the signals between both radios, see the work on the Bluetooth ROM. An easier way without them: with point 2 we know when Wi-Fi sleeps, and can give Bluetooth the antenna for that time.
-- **Recommendation**: later, and then the easier way first.
-- **Experiment**: after 2, the antenna on Bluetooth between beacons; count beacons, and advertisements heard by a second board.
+- **We**: the antenna follows the Wi-Fi receiver: Bluetooth has it while no network is wanted and between the beacons, Wi-Fi whenever it
+  listens or sends. See [own-firmware.md](own-firmware.md#bluetooth-next-to-wi-fi) for the rule and the numbers.
+- **Cost**: with Wi-Fi awake, so while it searches, joins and transfers, Bluetooth is 32 dB weaker (measured). Next to each other a
+  connection lives through a transfer of 1 MB each way (5 of 5), across a room it would not (calculated).
+- **Takes**, to give way to a Bluetooth connection during a transfer: to know when Bluetooth is on air. A proposal with its cost is in
+  own-firmware.md; the vendor's way is in the microcode and was not read.
+- **Recommendation**: leave it until somebody needs a connection across a room during long transfers.
 
 ## 11. Access point
 
 - **Stock**: beacons from the microcode at their time, a key for each station, packets kept for those that sleep (code, partly names).
-- **We**: nothing. `addons/ap` needs the vendor firmware.
+- **We**: there for 4 stations, see [own-firmware.md](own-firmware.md#access-point): beacons by the interrupt, a key for each station, frames for those that sleep in the memory of the transmitter. Left: WPA3, the board in a network at the same time, new keys while the network is open, 802.11n.
 - **Takes**: beacons by a timer are possible on the CPU. But each of several stations may send at any time, so there is no sleep, and the steps of point 4 pay off.
 - **Recommendation**: later, as wanted. Nothing above makes it harder.
 - **Experiment**: a beacon each 102.4 ms from `mac_send()` for a minute, and a second board notes how late they are.

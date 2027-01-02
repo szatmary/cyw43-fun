@@ -5,7 +5,8 @@
 | | for |
 |---|---|
 | `PICO_SDK_PATH`, `arm-none-eabi-gcc`, CMake, Ninja, a C compiler with sanitizers | all of it |
-| `BEARSSL_PATH` and `MICRO_ECC_PATH` | TLS: its tests and builds (`tls`) |
+| `BEARSSL_PATH` | TLS: its tests and builds (`tls`) |
+| `MICRO_ECC_PATH` | TLS as well, and WPA3, which is in every build with `CYW_NET_BARE` and in every virtual board |
 | `WYCHEPROOF_PATH`, a copy of [Wycheproof](https://github.com/C2SP/wycheproof) | `tests/wycheproof.py` (`wycheproof`) |
 | `FUZZ_CLANG`, a clang with libFuzzer, which that of Apple is not | `tests/hs_fuzz.py` (`fuzz`) |
 | Python package `cryptography` | HomeKit, TLS, CCMP, WPA and the virtual boards |
@@ -51,9 +52,11 @@ to the build of `examples/`. Each Python file says at its top how to start it.
 | `tests/bt_pairing.py` | chip program of `addons/bluetooth` in an emulator, pairing with Bumble. Needs `unicorn` and `bumble` |
 | `tests/doze_native.py` | when our own Wi-Fi client switches its receiver off between beacons, on a PC: late and missing beacons, a wrong clock, waiting packets, broadcasts. Needs a C compiler with sanitizers |
 | `tests/roam_native.py` | when our own Wi-Fi client looks for another access point of its network, on a PC: good, weak, equal and vanished ones, one of somebody else, forged beacons. It counts searches, channels and moves. Needs a C compiler with sanitizers |
+| `tests/queue_native.py` | which frame our own access point sends next, on a PC: stations that sleep, ask for a frame, wake up or go, and frames to everybody after a beacon. Needs a C compiler with sanitizers |
 | `tests/join_native.py` | joining a network with our own Wi-Fi client on a PC: frames that are short, in pieces, repeated, not encrypted or out of order, and random ones. Then an access point that repeats, throws out, starts again, gives new keys and stops its beacons, while frames get lost: both sides must find back to each other, and no number of a frame may be used twice with one key. Needs a C compiler with sanitizers |
-| `tests/ccmp_native.py`, `tests/wpa_native.py` | encryption and keys of our own Wi-Fi client on a PC. Need the Python package `cryptography` |
-| `tests/virtual_native.py` | the access point and the network for [virtual boards](#virtual-boards), with our own Wi-Fi client and TCP/IP as the station. Needs `PICO_SDK_PATH` and the Python package `cryptography` |
+| `tests/ccmp_native.py`, `tests/wpa_native.py` | encryption and keys of our own Wi-Fi client on a PC, with WPA2 and WPA3: messages that were changed or repeated, AES-CMAC of RFC 4493, proofs of protected frames. Need the Python package `cryptography` |
+| `tests/sae_native.py` | the handshake of WPA3 (`firmware/wifi/sae.c`) on a PC: the examples of IEEE 802.11 (annex J.10) and RFC 9380, a second implementation in Python (`tests/virtual/sae.py`), wrong passwords, tokens, our own commit sent back, points and numbers that are not allowed, and that each password takes as many multiplications. Needs a C compiler and `MICRO_ECC_PATH` |
+| `tests/virtual_native.py` | the access point and the network for [virtual boards](#virtual-boards), with our own Wi-Fi client and TCP/IP as the station. Its class `Wpa3`: both ways to the point, tokens, a wrong password, our commit sent back, lost frames, forged and real goodbyes, new keys, an access point or a board that starts again, no step down to WPA2. Needs `PICO_SDK_PATH`, `MICRO_ECC_PATH` and the Python package `cryptography` |
 
 ## With a board
 
@@ -74,11 +77,12 @@ to the build of `examples/`. Each Python file says at its top how to start it.
 | `tests/tls.py` | TLS for the sockets, with `tests/tls` on the board; the PC makes certificates, good and bad ones, and is the server |
 | `tests/stream.py` | TCP next to Bluetooth LE in all its states, bytes both ways as fast as they go, with `tests/stream` on the board and for Bluetooth a second one with `tests/homekit/radio` |
 | `tests/net.py` | sockets, with `tests/net` on the board and the PC as the peer; `--native` checks the tests with the sockets of a Mac. `http_crowd` allows no lost request. `second_computer` needs another board with `tests/net`: `--second PORT` |
-| `tests/ap.py` | access point of `addons/ap` between two boards with `tests/net` |
+| `tests/ap.py` | access point of `addons/ap` between two boards with `tests/net`, built with `-DCYW_NET_AP=ON -DCYW_NET_HTTP=ON`: addresses, transfers, broadcasts, a wrong password, a station that sleeps, leaves or vanishes, 64 digits as the key. Each of the two may have our own firmware; what that one cannot do is left out. `--third PORT` for two stations that talk to each other |
 | `tests/rekey.py` | new WPA2 keys while connections are open, between two boards with `tests/net`, built with `-DCYW_NET_AP=ON -DCYW_NET_REKEY=ON`. The second may have our own firmware instead |
 | `tests/api`, `tests/host_log` | host–chip communication tests; `host_log` prints the result on USB |
 | `tests/bt_bus` | passive BLE reception interleaved with RAM transfers. Build with `-DCYW_GUARD=1` and open USB serial to run |
 | `tests/bt_ram.py` | how much RAM the vendor Bluetooth firmware leaves free, with a board running the monitor. Does not work with this firmware: it refuses the command to read its RAM (status 0x12) for every address and length |
+| `tests/bt_own.py` | Bluetooth LE next to our own Wi-Fi firmware, with `tests/net` built with `-DCYW_NET_BARE=ON -DCYW_NET_TIGHT=ON -DCYW_NET_BLUETOOTH=ON` on one board (its commands `bt ...` are in `tests/net/bt_ops.c`), `tests/wifi_bt/peer` as the central on a second one, and the PC for TCP. Parts: `alone` (no network wanted: advertise, connect, pair with a passkey, values), `antenna` (how strong the peer hears the board with the antenna on Wi-Fi and on Bluetooth), `idle` (joined: beacons heard and receiver off, without Bluetooth, advertising, connected), `transfer` (1 MB each way in turns without Bluetooth and with a connection that is read all the time). It prints the numbers; it fails when a connection is lost, a value is not read or fewer than 9 of 10 beacons come |
 | `tests/wifi_bt` | `addons/bluetooth` on a board; `pair.py` pairs it with a second one that runs `peer`. `-DALONE=ON` builds it without Wi-Fi and TCP/IP, and then `-DCYW_BT_CLASSIC=ON` adds classic Bluetooth |
 | `tests/bt_mac.py` | pairs a Mac with `tests/wifi_bt`. Not run yet |
 | `tests/bt.py` | connects from a Windows PC to `tests/bt_echo` |
@@ -101,6 +105,10 @@ answers must wait for one, and what does not go out must be counted. `tests/virt
 came from the access point. `tests/virtual/new_keys.py` is the third: new pairwise keys while data goes
 both ways, also if frames or the last message about the keys get lost, or the access point goes on with its old numbers.
 
+`air.py --security wpa3` or `both` gives the access points WPA3, `--hunting` without hash-to-element, as older ones are, and `--token` with a token for each join:
+
+    python tests/virtual/air.py --security wpa3 -- tests/net.py PORT tcp_client
+
 `air.py --point CHANNEL:DBM` adds an access point with the same name, password and network on another channel, as often as it is given, and says
 how strong the boards hear it. `tests/virtual/roam.py` is the test for a board between two of them, with a message every 5 ms by UDP
 and by TCP: the one in use vanishes or gets weak, both are weak, the old one is the better one right after a move, somebody forges
@@ -108,10 +116,16 @@ weak beacons or a goodbye, and the strong one belongs to somebody else. For each
 the frames that the board sent apart from data, and where it is afterwards, and at the end the share of the time with the receiver
 off while nothing happens. The board joins anew before each case, so none depends on the one before.
 
+A board can also be the access point for others. `air.py` passes frames between boards on the same channel, and the one that gets
+it gives the answer. Two that send to each other at the same moment do not hear each other, as on air:
+
+    python tests/virtual/build.py -DCYW_NET_AP=1 -DCYW_NET_HTTP=1
+    python tests/virtual/air.py --boards 3 -- tests/ap.py PORT PORT2 --third PORT3
+
 Without a command the boards run until Ctrl-C, and `tests/virtual/control.py` gives commands: trouble, new keys, the access point goes
 away and comes back. `air.py --help` and `control.py` list everything. `--capture FILE` keeps
 the packets of the network for `tcpdump -r` and Wireshark. On a Mac `tools/ci.sh` runs some cases
-of `tests/net.py`, `tests/virtual/full_queue.py`, `stranger.py`, `new_keys.py` and `roam.py` this way.
+of `tests/net.py` and `tests/ap.py`, `tests/virtual/full_queue.py`, `stranger.py`, `new_keys.py` and `roam.py` this way.
 
 Many runs can go on at the same moment. The port of a board is a `/dev/ttys...` of the system, and when it closes the next board of any run may
 get the same name. So a run ends when one of its boards ends, and the board and the command end with their `air.py`, even if that is killed. Our
@@ -170,7 +184,7 @@ and shows the longest gap and what the board's command `radio` has counted. To f
 HTTP, `-DCYW_NET_MQTT=1` MQTT for `tests/mqtt.py`, with `-DCYW_NET_TLS=1` also for its `--tls`. `--tls` makes a board with TLS and `tests/tls`. They go
 to `air.py --board`. Needs clang on a Mac. The broker of `tests/mqtt.py` is a real Mosquitto on the PC.
 
-- **Real code:** of the chip `wmac.c`, `doze.c`, `cyw_rx.c` and `cyw_ccmp.c` of `firmware/radio` and everything from `firmware/wifi` up (joining, keys,
+- **Real code:** of the chip `wmac.c`, `doze.c`, `queue.c`, `cyw_rx.c` and `cyw_ccmp.c` of `firmware/radio` and everything from `firmware/wifi` up (joining, keys,
   encryption, TCP/IP, sockets, TLS), of the Pico everything from `pico/bus/cyw_host.c` up. In place of the rest are `chip/main.c` (start, main
   loop, the functions of the ROM), `chip/radio.c` (tuning), `mac.c` (the hardware of the MAC), `bus.c` (bus, registers, mailbox) and
   `pico/sdk.c` (pico-sdk).

@@ -15,7 +15,7 @@ any difference is within the scatter.
 
 - **Gained:** about 285 KB of free memory in the chip instead of 17, and 195 KB of flash (93 KB if both are packed). No
   vendor code runs on the Wi-Fi CPU, and we decide when a frame is sent and where a received one is put.
-- **Lost:** much of what makes a normal Wi-Fi device: sleep with the clocks off, 802.11n with its aggregation, WPA3 and PMF,
+- **Lost:** much of what makes a normal Wi-Fi device: sleep with the clocks off, 802.11n with its aggregation,
   the access point, Bluetooth next to it, and somebody who keeps the radio within the law.
 - **For efficiency the vendor firmware is the better one today**, see [Pipeline](#pipeline): it can switch its clocks off between beacons, and
   it can send more data in less time on air. What we could do better is memory and copies.
@@ -57,10 +57,10 @@ What the network stack uses of the radio side, and what there is without the fir
 | multicast | a filter that the driver sets | all of the access point arrive, `wanted_group()` chooses | there |
 | reasons why joining failed | events | too few, `EACCES` is a guess | missing |
 | power saving | `cyw43_wifi_pm()` | | missing |
-| access point, stations, signing off | ioctls in `addons/ap/ap.c` | | missing |
+| access point, stations, signing off | ioctls in `addons/ap/ap_vendor.c` | `firmware/wifi/ap.c` | there, with `CYW_NET_TIGHT` |
 | LED and the other two pins | `cyw43_arch_gpio_put()` | `cyw_pin_out()`, in the chip and on the Pico | there, with another name |
 | bus, locking, interrupts on the Pico | `pico_cyw43_arch_none`, `cyw_wifi` | `cyw_host`, no lock, one core | there. Programs that call `cyw43_arch_...()` themselves must change |
-| Bluetooth next to it | the combined firmware arbitrates the antenna | only one of them has it | missing |
+| Bluetooth next to it | the combined firmware arbitrates the antenna | Bluetooth has it while the Wi-Fi receiver is off | there since 2027-01-02, see [own-firmware.md](own-firmware.md#bluetooth-next-to-wi-fi) |
 | ESP-NOW next to it | `addons/espnow` | the original has `espnow_bare`, a program of its own | missing |
 
 The calls of the driver were all in `socket.c`. They are in `pico/sockets/wifi_vendor.c` now, and those of the firmware in the
@@ -186,9 +186,9 @@ offered for normal use.
 | mixed mode of WPA and WPA2 | **done**: `tkip.c` reads the frames to everybody. TKIP is never used for sending, nor accepted for frames to us alone | | TKIP is weak: somebody near can forge single broadcasts. After two forgeries its key is off | |
 | reconnecting | **done**: searches again after 5 s without a beacon or after a goodbye, in the chip | | | |
 | roaming | **done** on the PC, not yet on a board: see "Another access point" in [own-firmware.md](own-firmware.md) | | | |
-| PMF | refused if required | 4 | medium: AES-CMAC, SHA-256 keys, SA Query. Software only | later; WPA3 needs it |
+| PMF | with WPA3 | 4 | medium: AES-CMAC, SHA-256 keys, SA Query. Software only | done, see [own-firmware.md](own-firmware.md#wpa3) |
 | open networks | refused | 0.5 | low | later |
-| WPA3 | none | 8 | high: SAE with P-256 in constant time, in slices | later. Networks with only WPA3 stay out |
+| WPA3 | yes | 8 | high: SAE with P-256, the same work for each password, in slices | done, see [own-firmware.md](own-firmware.md#wpa3) |
 | 802.11n | none: no MCS, no aggregation, no QoS | 20 or more | high: how the PHY sends HT frames is not known here | later. Routers set to "n only" or newer refuse the client |
 | rate control | starts each frame at 24 Mb/s, after 4 tries 6, then 1 | 2 | low. Tried, no gain near the access point; at the edge of the range not tried | **forbids**: a weak link loses 4 tries of each frame |
 | power saving | the receiver is off between beacons, the clocks stay on | 8 | the clocks: high | later |
@@ -309,7 +309,7 @@ Each can be tested alone, and the work can stop after each.
 3. **Done:** a queue for sending, and the DMA writes each long frame where TCP/IP reads it.
 4. **Done:** joining and keys in the chip.
 5. The calibrations repeated with the temperature. Test: days, at the edge of the range, warm and cold.
-6. PMF, then WPA3.
+6. Done: PMF, then WPA3.
 7. Only if somebody needs it: power saving, 802.11n, access point.
 
 The acknowledgements can go to the PSM at any time after 3, see [psm.md](psm.md); it would take the radio's 10 us

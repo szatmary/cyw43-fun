@@ -75,8 +75,8 @@ All are off at first. `cmake -DCYW_NET_HTTP=ON`, for example, switches one on.
 | `CYW_NET_ESPNOW` | ESP-NOW messages next to the sockets | [espnow.h](../addons/espnow/espnow.h) |
 | `CYW_NET_BLUETOOTH` | Bluetooth LE with pairing next to the sockets | [bluetooth](../addons/bluetooth) |
 | `CYW_FIRMWARE_COMPRESSED` | packs the firmware: less flash, a slower start | [Less flash](#less-flash) |
-| `CYW_NET_TIGHT` | our own TCP/IP in place of lwIP. Sockets, HTTP and TLS; not with MQTT, mDNS, the access point, HomeKit, ESPHome or Bluetooth | [tcpip.md](tcpip.md) |
-| `CYW_NET_BARE` | an experiment: our own firmware in place of the vendor's, WPA2 only. Not with the access point, Bluetooth or ESP-NOW | [own-firmware.md](own-firmware.md) |
+| `CYW_NET_TIGHT` | our own TCP/IP in place of lwIP. Sockets, HTTP and TLS; not with MQTT, mDNS, HomeKit or ESPHome, and with Bluetooth only together with `CYW_NET_BARE` | [tcpip.md](tcpip.md) |
+| `CYW_NET_BARE` | an experiment: our own firmware in place of the vendor's, WPA2 only. Not with ESP-NOW, and the access point only together with `CYW_NET_TIGHT`. With `CYW_NET_TIGHT` and `CYW_NET_BLUETOOTH`: [Bluetooth LE next to it](own-firmware.md#bluetooth-next-to-wi-fi), the same calls of [cyw_bt.h](../addons/bluetooth/cyw_bt.h) | [own-firmware.md](own-firmware.md) |
 
 Bluetooth has its own options, described in [bluetooth.cmake](../addons/bluetooth/bluetooth.cmake):
 
@@ -327,12 +327,29 @@ uses it does not link.
 
 ## When something goes wrong
 
-- `cyw_net_join()` tells the reason with `errno`: `EACCES` is a wrong password, `ENOENT` means that there is no such network.
+- `cyw_net_join()` tells the reason with `errno`: `EACCES` is a wrong password, `ENOENT` means that there is no such network. With `CYW_NET_BARE`, `EOPNOTSUPP` means
+  that it is there, but not in a way that the board takes: see [WPA3](#wpa3).
 - After a loss the board gets back into the network on its own. Connections can end with an error meanwhile; make new ones.
 - Most calls wait for as long as it takes. `SO_RCVTIMEO` and `SO_SNDTIMEO` set a limit.
 - `EIO` means that the program in the chip has stopped or does not answer. `cyw_print_log()` tells more.
 
 [protocols.md](protocols.md) explains how it works inside, and what was measured.
+
+## WPA3
+
+With our own firmware (`CYW_NET_BARE`) `cyw_net_join()` needs nothing more for a network with WPA3:
+
+```c
+if (cyw_net_join("My network", "secret password", 30000))
+    printf("%s\n", errno == EOPNOTSUPP ? "the network wants something else" : strerror(errno));
+```
+
+- A network that offers WPA2 and WPA3 is joined with WPA3. After that the board does not take WPA2 from a network of this name until it starts again.
+- 64 hexadecimal digits in place of the password are the finished key of WPA2. Then WPA3 is not used, and a network with only WPA3 gives `EOPNOTSUPP`. So they
+  are also the way to stay with WPA2 on purpose.
+- The chip needs the password for each new join and keeps it in its RAM until `cyw_net_leave()` or the next `cyw_net_join()`.
+
+With the vendor firmware it is WPA2 only. How it works: [own-firmware.md](own-firmware.md#wpa3).
 
 ## All calls
 
@@ -343,7 +360,7 @@ Network, from [cyw_net.h](../pico/sockets/cyw_net.h):
 | call | what it does |
 |---|---|
 | `cyw_net_start()` | starts the chip and the stack. Returns 0 or an error of `cyw_err_t`, whose text `cyw_strerror()` has |
-| `cyw_net_join()` | joins a network and waits for an address from DHCP, until the time is over. `EACCES` = wrong password, `ENOENT` = no such network, `ETIMEDOUT` |
+| `cyw_net_join()` | joins a network and waits for an address from DHCP, until the time is over. `EACCES` = wrong password, `ENOENT` = no such network, `ETIMEDOUT`. With `CYW_NET_BARE` [WPA3](#wpa3) too, and `EOPNOTSUPP` |
 | `cyw_net_leave()` | leaves the network |
 | `cyw_net_info()` | fills a `cyw_net_info_t`: address, mask, gateway, DNS server, MAC, and `up` if joined with an address |
 | `cyw_net_static()` | a fixed address in place of DHCP, in network byte order; `ip` 0 = DHCP again. Before `cyw_net_join()`, or later: then it takes effect at once |
@@ -436,6 +453,20 @@ Access point, from [cyw_ap.h](../addons/ap/cyw_ap.h), with `CYW_NET_AP`:
 | `cyw_net_ap_address()` | address and mask of the board from the next `cyw_net_ap()` on; without this call 192.168.4.1 and 255.255.255.0. No return value |
 | `cyw_net_ap_portal()` | for a login page: from the next `cyw_net_ap()` on the board is gateway and DNS server and answers every name with its own address. No return value |
 | `cyw_net_ap_stations()` | who is there now, with MAC and address. Returns their number |
+
+    cyw_net_start();
+    if (cyw_net_ap("My lamp", "secret password", 6))  // channel 6, http://192.168.4.1/
+        printf("no access point: %s\n", strerror(errno));
+
+What is different with our own firmware (`CYW_NET_BARE` and `CYW_NET_TIGHT`):
+
+| | vendor firmware | our own |
+|---|---|---|
+| stations | as many as the firmware lets in | 4, a fifth one is refused |
+| in another network at the same time | yes, on its channel | no: `cyw_net_ap()` and `cyw_net_join()` fail with `EBUSY` while the other is in use, until `cyw_net_leave()` or `cyw_net_ap_stop()` |
+| MAC of the access point | one of its own | that of `cyw_net_info()` |
+| `cyw_net_info()` | tells of the other network | has the address of the access point, and `up` stays 0 |
+| `cyw_net_ap_stop()` | at once | 0.3 s, as it says goodbye |
 
 mDNS, from [cyw_mdns.h](../addons/mdns/cyw_mdns.h), with `CYW_NET_MDNS`:
 

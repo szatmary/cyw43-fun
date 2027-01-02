@@ -321,6 +321,7 @@ typedef enum { TIP_SENT, TIP_LATER, TIP_NO_HOST } tip_sent_t;
 tip_sent_t tip_send_datagram(tip_socket_t *s, uint32_t ip, uint16_t port, uint32_t bytes);
 // For the protocols in the chip: a frame for a datagram, which tip_datagram_go() sends
 uint8_t *tip_datagram_new(const tip_ends_t *e, uint32_t bytes, tip_sent_t *why);
+uint8_t *tip_datagram_to(const uint8_t mac[6], uint32_t bytes);  // the same to who has no address yet
 bool tip_datagram_go(const tip_ends_t *e, uint32_t bytes, uint32_t ttl);
 
 // ---- Services (dhcp.c, dns.c, time.c) ------------------------------------------------------------
@@ -329,7 +330,7 @@ typedef struct {
     uint32_t ip, mask, gateway, dns[2];  // 0 = none
 } tip_lease_t;
 
-// Address of the network 0. The functions with _in get what tip_datagram() gets. True = it was for them
+// Address of the network 0. The functions with _in get what tip_datagram() has in `in`. True = it was for them
 void tip_dhcp_start(const char *name);  // name of this device for the router
 void tip_dhcp_stop(void);
 void tip_dhcp_round(void);
@@ -354,6 +355,14 @@ void tip_leased(const tip_lease_t *lease);  // by tip_dhcp_round() and tip_dhcp_
 
 void tip_time_is(uint32_t seconds);         // by tip_time_in(): Unix time
 
+typedef struct {  // the packet in work
+    uint8_t *frame;
+    void *packet;
+    uint8_t *data;
+    uint32_t bytes, room;
+    bool kept;  // by tip_keep(), it is not free again. Else that has copied it
+} tip_in_t;
+
 uint8_t *tip_frame_new(uint32_t bytes);   // one at a time, 2 bytes before a multiple of 4. NULL = not now
 bool tip_frame_send(uint32_t net);        // the one from tip_frame_new(). False = it got lost
 bool tip_frame_back(uint32_t net, uint8_t *frame, uint32_t bytes);  // sends a received one that was changed in its place.
@@ -370,7 +379,7 @@ tip_socket_t *tip_accepts(tip_socket_t *listener);
 uint32_t tip_wants(const tip_socket_t *listener);
 uint32_t tip_waiting(const tip_socket_t *listener);  // so many clients wait for a socket, in the order they came
 // A datagram before the sockets get it. True = it was for a protocol in the chip
-bool tip_datagram(const tip_ends_t *e, const uint8_t *data, uint32_t bytes);
+bool tip_datagram(const tip_ends_t *e, const tip_in_t *in);
 
 // ---- Between the files ---------------------------------------------------------------------------
 
@@ -399,14 +408,6 @@ static inline uint32_t swap32(uint32_t v) { return __builtin_bswap32(v); }
 static inline int32_t after(uint32_t a, uint32_t b) { return (int32_t)(a - b); }  // > 0: a is later than b
 static inline uint32_t least(uint32_t a, uint32_t b) { return a < b ? a : b; }
 static inline uint32_t most(uint32_t a, uint32_t b) { return a > b ? a : b; }
-
-typedef struct {  // the packet in work
-    uint8_t *frame;
-    void *packet;
-    uint8_t *data;
-    uint32_t bytes, room;
-    bool kept;  // by tip_keep(), it is not free again. Else that has copied it
-} tip_in_t;
 
 bool tcp_segment(const tip_ends_t *e, const tcp_t *h, uint32_t header_bytes, tip_in_t *in);  // true = kept
 void tcp_round(tip_socket_t *s);

@@ -16,7 +16,7 @@ static uint32_t root_bytes, now;
 static bool by_pin;
 static char told[400];
 
-void tls_pause(void) {}
+void side_pause(void) {}
 
 static uint32_t from_hex(const char *text, uint8_t *to, uint32_t size) {
     uint32_t n = 0;
