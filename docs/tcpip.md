@@ -134,10 +134,11 @@ fewer than what is guaranteed and one more. 8 sockets:
 The radio takes blocks in its interrupt with `tip_block_take()`. Sockets never have more than all but `TIP_RADIO` of them, so
 it always finds one while it holds fewer. It may hold more while they are free.
 
-**A ping** is answered in the frame it came in, and needs no block: with `CYW_NET_BARE` that is changed and copied into the
+**A ping** of somebody else is answered in the frame it came in, and needs no block: with `CYW_NET_BARE` that is changed and copied into the
 memory of the radio, with the vendor firmware into a packet to send. If there is no place for it,
 it waits in its frame, as nobody sends it again: up to 200 ms, 10 of them at most, and only in memory that no window was promised.
 The same goes for answers of ARP.
+A ping of our own, for `cyw_ping()`, is one frame from `tip_echo_ask()`: [own-firmware.md](own-firmware.md#pings-of-our-own).
 
 ### Records that have to be complete
 

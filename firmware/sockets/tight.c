@@ -36,12 +36,14 @@ _Static_assert(TIP_SOCKETS == CYW_NET_SOCKETS && TIP_SENDING <= NET_TX_PLACES, "
 _Static_assert(offsetof(net_received_t, ip) == offsetof(tip_piece_t, ip) && offsetof(net_received_t, start) ==
                offsetof(tip_piece_t, start) && offsetof(net_received_t, port) == offsetof(tip_piece_t, port), "");
 _Static_assert((int)NAME_WAITS == TIP_NAME_WAITS && (int)NAME_NO_ANSWER == TIP_NAME_NO_ANSWER, "");
+_Static_assert((int)NET_ECHO_WAITS == TIP_ECHO_WAITS && (int)NET_ECHO_NO_HOST == TIP_ECHO_NO_HOST, "");
 
 CYW_SHARED(net_status_t, status[CYW_NET_SOCKETS]);
 CYW_SHARED(net_control_t, control[CYW_NET_SOCKETS]);
 CYW_SHARED(net_places_t, places[CYW_NET_SOCKETS]);
 CYW_SHARED(net_address_t, address);
 CYW_SHARED(net_name_t, name);
+CYW_SHARED(net_echo_t, echo);
 CYW_SHARED(net_health_t, health);
 CYW_SHARED(volatile uint32_t, loss);  // for tests: drops this many of 256 frames in each direction
 
@@ -104,6 +106,10 @@ uint32_t net_random(void) {
     uint32_t x[4] = {++random_state, cyw_cycles(), ~0u, 0};
     digest(x, x);
     return x[0];
+}
+
+uint32_t tip_us(void) {
+    return cyw_time_us();
 }
 
 uint32_t net_hash(const uint32_t x[4]) {
@@ -1001,6 +1007,21 @@ CYW_CALL(int, time_read, net_clock_t *c) {
     return clock_read(c) ? NET_OK : NET_E_TIME;  // c->answers also then
 }
 
+static void tell_echo(void) {
+    if (echo.state != NET_ECHO_WAITS || tip.echo.state == TIP_ECHO_WAITS)
+        return;
+    echo.us = tip.echo.us;
+    publish();
+    echo.state = tip.echo.state;
+}
+
+CYW_CALL(int, echo_ask, uint32_t ip, uint32_t limit_ms) {
+    tip.now = cyw_time_ms();
+    tip_echo_ask(ip, limit_ms);
+    echo.state = NET_ECHO_WAITS;
+    return NET_OK;
+}
+
 // ---- Main loop -----------------------------------------------------------------------------------
 
 static void wake(void) {}  // the timer only ends cyw_sleep()
@@ -1021,11 +1042,12 @@ static bool news(void *told, const void *now, size_t bytes) {
 }
 
 // Signals once for each number, if something that a call of the Pico can wait for has changed in a round that was not over
-// when the number came: the status of a socket, the answer for a name, our address, the link, a key made of a password, a
-// question of TLS
+// when the number came: the status of a socket, the answer for a name or to a ping, our address, the link, a key made of a
+// password, a question of TLS
 static void tell_change(void) {
     static net_status_t told[CYW_NET_SOCKETS];
     static net_name_t told_name;
+    static net_echo_t told_echo;
     static net_address_t told_address;
     static uint32_t told_rest[3], answered;
 #ifdef CYW_NET_TLS
@@ -1035,6 +1057,7 @@ static void tell_change(void) {
 #endif
     bool any = news(told, status, sizeof told);  // each part has to be remembered, so no ||
     any |= news(&told_name, &name, sizeof name);
+    any |= news(&told_echo, &echo, sizeof echo);
     any |= news(&told_address, &address, sizeof address);
     any |= news(told_rest, rest, sizeof rest);
     if (!any)
@@ -1081,6 +1104,7 @@ static void do_round(void) {
             step_tcp(i);
     }
     tip_round();
+    tell_echo();
     health.tcp_timeouts = tip.timeouts;
     health.tcp_fast = tip.fast;
     health.no_room = tip.no_room;

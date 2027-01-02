@@ -109,6 +109,19 @@ int cyw_net_on_ready(void (*f)(void *context), void *context);
 // IPv4 address of a name, in network byte order. Names with .local are asked from all devices in the network.
 // errno ENOENT = no such name, ETIMEDOUT = no answer from the server
 int cyw_resolve(const char *name, uint32_t *address);
+// Pings a host: address in network byte order, and *us gets the time until its answer came, in microseconds. The chip sends
+// the question, with 32 bytes of data, and measures by itself, so the bus and the Pico are not in the number; the time to find the
+// host in the network (ARP) is not in it either, but counts for timeout_ms. One at a time. Only with CYW_NET_TIGHT.
+// POSIX has no call for this. While the radio sleeps between beacons an answer waits for the next beacon, up to 0.1 s.
+//
+//   cyw_net_info_t info;
+//   uint32_t us;
+//   if (!cyw_net_info(&info) && !cyw_ping(info.gateway, 1000, &us))
+//       printf("the router answers after %lu us\n", (unsigned long)us);
+//
+// -1 and errno: ETIMEDOUT = no answer in time, EHOSTUNREACH = nobody in the network has the address (or the router is
+// not there, for an address outside), or we have none, ENETDOWN = before cyw_net_start()
+int cyw_ping(uint32_t address, uint32_t timeout_ms, uint32_t *us);
 // ---- The time of day, only with CYW_NET_TIGHT -----------------------------------------------------
 // The chip asks a time server (SNTP) and counts on by itself; the Pico only reads its clock. With CYW_NET_TLS it asks as soon
 // as there is a network, else from the first call of one of these on.
