@@ -7,6 +7,8 @@
     signal dbm=-70                  how strong the boards hear the access point
     goodbye                         somebody else tells all boards that they are thrown out
     fake on=1                       the access point is somebody else's: it says that it is there, and answers nothing more
+    channel to=1 beacons=3 frame=0  the access point goes to another channel, and so many beacons say it before. frame: and a frame of its own
+    beacon times=5 early_ms=50 channel=1   somebody else sends beacons in the name of the access point, which say that it changes its channel
     goodbye_all forged=1            a goodbye to everybody with a proof (WPA3), or with a wrong one
     throw_out reason=2              all boards, with a message
     asleep                          the access point believes it of all boards, until the next frame from one

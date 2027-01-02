@@ -13,6 +13,7 @@
 #include "wpa_key.h"
 
 enum { CHANNELS = 13 };
+enum { SPECTRUM = 0, SWITCHES = 4 };  // an action frame: its kind, and that the channel changes
 static const uint8_t none[6];
 
 typedef struct {  // an access point, as its beacon tells
@@ -65,6 +66,19 @@ static bool heard_home;         // a beacon of ours since we are back. It tells 
 static uint32_t lost_seen;      // radio_lost() at the last look
 // An access point that we move to has so long to answer, and to prove the password. Ours waits meanwhile
 enum { ANSWER_US = 500000, KEYS_US = 3000000, MOVE_ANSWER_US = 200000, MOVE_KEYS_US = 1000000 };
+// The access point goes to another channel and says so before, in its beacons and in a frame of its own (802.11h). We follow at
+// the time that it names, and join nothing again. Anybody can send such a beacon. So on the new channel we send nothing until a
+// beacon of it came, then it must acknowledge a frame of ours, and else we go back and believe no such news for a while
+static struct {
+    bool on;
+    uint32_t channel, since, us;  // where to, and when: so long after `since`
+} change;
+static uint32_t came_from;      // the channel before, while the new one is not proved. 0 = none
+static enum { LISTENS, TELLS, WAITS } proof;  // for a beacon there, with a frame of ours, for the acknowledgement of it
+static uint32_t proof_since, proof_lost;      // us, and radio_lost() when our frame went into the queue
+static bool wary;               // the news was wrong
+static uint32_t wary_since;     // us
+enum { EARLY_US = 20000, PROOF_US = 350000, WARY_US = 60000000 };  // there before its beacon; three beacons and a little; no news
 
 static struct {  // to a message about keys. It waits until the queue has a place for it
     uint8_t content[SNAP + 2 + 256];
@@ -76,6 +90,7 @@ static struct {  // to a message about keys. It waits until the queue has a plac
 static void go(int s) {
     state = s, since = radio_us();
     misfit = false;
+    change.on = false, came_from = 0;
 }
 
 // ---- sending -----------------------------------------------------------------------------------
@@ -375,7 +390,53 @@ static void lost(const char *why) {
         again();
 }
 
-static void our_beacon(const wmac_frame_t *m, uint64_t clock) {
+// count: so many beacons from now on, the last of them is on the new channel. base: when the beacon before this news came
+static void announced(uint32_t channel, uint32_t count, uint32_t base) {
+    if (wary || state != UP || channel < 1 || channel > CHANNELS || channel == (uint32_t)home.channel)
+        return;
+    uint32_t interval = home.interval * 1024, beacons = interval ? (radio_us() - base) / interval + count : 0;
+    change.on = true, change.channel = channel, change.since = base;
+    change.us = beacons ? beacons * interval - EARLY_US : 0;
+}
+
+static void follow(uint32_t channel, bool heard) {  // heard: a beacon of it came there
+    printf("the access point goes to channel %u\n", (unsigned)channel);
+    came_from = home.channel;
+    home.channel = join_channel = channel;
+    change.on = false;
+    radio_visit(channel, false);
+    at_home();
+    proof = heard ? TELLS : LISTENS, proof_since = radio_us();
+}
+
+static void prove(void) {
+    uint32_t now = radio_us();
+    if (proof == LISTENS && heard_home)
+        proof = TELLS;
+    if (proof == TELLS && say(false))
+        proof = WAITS, proof_lost = radio_lost();
+    bool answered = proof == WAITS && !radio_waiting();
+    if (answered && radio_lost() == proof_lost)
+        came_from = 0;
+    else if (answered || (proof == LISTENS && now - proof_since > PROOF_US)) {
+        printf("it is not there, back to channel %u\n", (unsigned)came_from);
+        home.channel = join_channel = came_from;
+        came_from = 0;
+        radio_visit(home.channel, false);
+        at_home();
+        wary = true, wary_since = now;
+    }
+}
+
+// channel: where it says to be, 0 = it does not say. to, count: the news of another channel, to = 0: none
+static void our_beacon(const wmac_frame_t *m, uint64_t clock, uint32_t channel, uint32_t to, uint32_t count) {
+    if (channel && channel != (uint32_t)home.channel) {  // silent here, and found there in a search: the news did not reach us
+        if (place == AWAY && channel == visited && !wary)
+            follow(channel, true);
+        return;
+    }
+    if (place == AWAY || m->data[0] != BEACON)  // heard from a channel next to its own; an answer to our question
+        return;
     bool now = m->data[HEAD + 11] & 4, anew = state == UP && clock < home.clock;
     last_beacon = radio_us();
     home.clock = clock;
@@ -386,32 +447,41 @@ static void our_beacon(const wmac_frame_t *m, uint64_t clock) {
         short_slots = now;
         radio_slot(now);
     }
+    if (to)
+        announced(to, count, last_beacon);
+    else
+        change.on = false;
     if (anew)
         lost("the access point has started again");
+}
+
+// The same news in a frame of its own, between two beacons. p: after the two bytes that say so
+static void switch_told(const uint8_t *p, uint32_t n) {
+    if (n >= 5 && p[0] == SWITCH && p[1] == 3)
+        announced(p[3], p[4], last_beacon);
 }
 
 // A beacon, or the answer to our question who is there, which says the same
 static void beacon(const wmac_frame_t *m) {
     const uint8_t *p = m->data + HEAD + 12, *end = m->data + m->bytes, *security = NULL, *more = NULL;
-    bool ours = false;
-    int channel = 0;
+    bool ours = false, of_home = state != SEARCH && !memcmp(m->data + 10, home.address, 6);
+    int channel = 0, to = 0, count = 0;
     uint32_t rates = 0;
     uint64_t clock;
     if (p > end)
         return;
     memcpy(&clock, m->data + HEAD, 8);
-    if (state != SEARCH && !memcmp(m->data + 10, home.address, 6)) {
-        if (m->data[0] == BEACON)
-            our_beacon(m, clock);
-        return;
-    }
-    if (state != SEARCH && place != AWAY)  // still from a search
+    if (state != SEARCH && place != AWAY && !of_home)  // still from a search
         return;
     for (; p + 2 <= end && p + 2 + p[1] <= end; p += 2 + p[1])
         if (p[0] == NAME)
             ours = p[1] == strlen(name) && !memcmp(p + 2, name, p[1]);
         else if (p[0] == CHANNEL && p[1] == 1)
             channel = p[2];
+        else if (p[0] == SWITCH && p[1] == 3)
+            to = p[3], count = p[4];
+        else if (p[0] == SWITCH_MORE && p[1] == 4)
+            to = p[4], count = p[5];
         else if (p[0] == RATES || p[0] == MORE_RATES)
             for (int i = 2; i < 2 + p[1]; i++)  // in 500 kb/s, the highest bit: everybody must know it
                 rates |= p[i] == (0x80 | 12) ? 1 : p[i] == (0x80 | 24) ? 2 : p[i] == (0x80 | 48) ? 4 : 0;
@@ -419,6 +489,10 @@ static void beacon(const wmac_frame_t *m) {
             security = p;
         else if (p[0] == RSNX && p[1] <= sizeof found.offer_more - 2)
             more = p;
+    if (of_home) {
+        our_beacon(m, clock, channel, to, count);
+        return;
+    }
     if (!ours || channel < 1 || channel > CHANNELS)
         return;
     point_t one = {.channel = channel, .dbm = m->dbm, .basic = rates, .clock = clock,
@@ -487,6 +561,16 @@ static void stay(void) {
         if (deaf)
             roam_silent(now);
         visit();
+        return;
+    }
+    if (wary && now - wary_since > WARY_US)
+        wary = false;
+    if (came_from) {
+        prove();
+        return;
+    }
+    if (change.on && now - change.since >= change.us) {
+        follow(change.channel, false);
         return;
     }
     bool settled = heard_home || deaf || now - place_since > 2 * home.interval * 1024;
@@ -628,6 +712,8 @@ static void got_managed(wmac_frame_t *m) {
     last_packet = radio_us();
     if (bye && n >= 2)
         thrown_out(p);
+    else if (f[0] == ACTION && n >= 2 && p[0] == SPECTRUM && p[1] == SWITCHES)
+        switch_told(p + 2, n - 2);
     else if (f[0] == ACTION && query_frame(p, n, reply))
         query_send(reply);
 }
@@ -665,6 +751,8 @@ bool join_frame(wmac_frame_t *m) {
         asked(p, f + m->bytes);
     else if (state == UP && home.way == WPA3 && (f[0] == OUT || f[0] == BYE || f[0] == ACTION))
         got_managed(m);
+    else if (f[0] == ACTION && state == UP && m->bytes >= HEAD + 2 && p[0] == SPECTRUM && p[1] == SWITCHES)
+        switch_told(p + 2, m->bytes - HEAD - 2);  // not protected in this network, as its beacons
     else if ((f[0] == OUT || f[0] == BYE) && state > WAIT_AUTH && m->bytes >= HEAD + 2)
         thrown_out(p);  // not while it has not answered our new request: access points say it several times, and the later ones are about the past
     else if ((f[0] & 0xcf) == DATA && state >= WAIT_KEYS)
@@ -679,7 +767,7 @@ void join_begin(const uint8_t address[6]) {
 }
 
 bool join_ready(void) {
-    return state == UP && place == HOME && !answer.bytes;
+    return state == UP && place == HOME && !answer.bytes && !came_from;
 }
 
 bool join_send(const uint8_t to[6], const uint8_t *content, uint32_t n) {
@@ -703,6 +791,7 @@ void join_leave(void) {
 void join_network(const char *n, const char *secret) {
     strncpy(name, n, sizeof name - 1);
     roam_forget();
+    wary = false;
     strncpy(password, secret, sizeof password - 1);
     finished = key_made = strlen(password) == 64;
     for (int i = 0; finished && i < 64; i++)

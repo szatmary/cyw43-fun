@@ -11,7 +11,7 @@ from cipher import HEAD, HIDDEN, Wrong, bip_seal, ccmp_number, ccmp_open, ccmp_s
 ASSOCIATE, ASSOCIATED, REASSOCIATE, REASSOCIATED, PROBE, PROBED, BEACON = 0x00, 0x10, 0x20, 0x30, 0x40, 0x50, 0x80
 DISASSOCIATE, AUTHENTICATE, DEAUTHENTICATE, ACTION, DATA = 0xa0, 0xb0, 0xc0, 0xd0, 0x08
 TO_NET, FROM_NET, AGAIN, SLEEPS = 1, 2, 8, 0x10
-NAME, RATES, CHANNEL, WAITING, MORE_RATES, RSN, TIMEOUT, RSNX = 0, 1, 3, 5, 50, 48, 56, 244
+NAME, RATES, CHANNEL, WAITING, SWITCH, MORE_RATES, RSN, TIMEOUT, RSNX = 0, 1, 3, 5, 37, 50, 48, 56, 244
 TU, INTERVAL = 1024e-6, 100
 ALL, SNAP, EAPOL = b"\xff" * 6, b"\xaa\xaa\x03\0\0\0", b"\x88\x8e"
 AES, TKIP, SUITE, OLD_SUITE = 4, 2, b"\0\x0f\xac", b"\0\x50\xf2"
@@ -22,6 +22,11 @@ KEY_TRIES, KEY_WAIT = 4, 1.0
 PREVIOUS_GONE, NOT_AUTHENTICATED, NOT_ASSOCIATED, HANDSHAKE_TIMEOUT, GROUP_TIMEOUT, OTHER_ELEMENT = 3, 6, 7, 15, 16, 17
 PASSWORD, SAE, MUST_PROTECT, CAN_PROTECT, BIP = b"\2", b"\x08", 0x40, 0x80, b"\6"
 QUERY_TU = 400  # a station that does not answer for so long has lost its keys
+
+
+def switch_element(channel, beacons):
+    """The access point goes to that channel (9.4.2.18). The last of so many beacons is there"""
+    return element(SWITCH, bytes([0, channel, beacons]))
 
 
 def element(number, data):
@@ -146,6 +151,7 @@ class AccessPoint:
         p.slot, p.group_key, p.group_number, p.old_group = 1, p.new_group_key(), 0, None
         p.protect_slot, p.protect_key, p.protect_number = 4, p.random.randbytes(16), 0
         p.forged = iter(())  # beacons of somebody else, see forge()
+        p.moves = None  # to another channel: (channel, beacons until then), see move()
         p.kept = []  # packets to everybody, while one sleeps: they go out behind a beacon
         p.beacon()
 
@@ -210,17 +216,34 @@ class AccessPoint:
         for early, make, dbm in p.forged:
             p.loop.call_at(p.beacon_timer.when() - early, lambda: p.air.send_all(p, make(), dbm))
             break
+        news = b""
+        if p.moves:
+            channel, left = p.moves
+            p.moves = (channel, left - 1) if left else None
+            if left:
+                news = switch_element(channel, left)
+            else:
+                p.channel = channel
         if p.air.trouble.hits("no_beacon"):
             return
-        p.air.send_all(p, p.head(BEACON, ALL) + p.about() + p.waiting() + p.more())
+        p.air.send_all(p, p.head(BEACON, ALL) + p.about() + p.waiting() + news + p.more())
         kept, p.kept = p.kept, []
         for packet in kept:
             p.to_all_now(*packet)
 
-    def forge(p, times, early_ms, interval=INTERVAL, dbm=None):
-        """So long before each of the next beacons comes one of somebody else, for whom nothing ever waits. dbm: and so strong"""
-        p.forged = iter([(early_ms / 1000, lambda: p.head(BEACON, ALL) + p.about(interval) + element(WAITING, bytes(4)) + p.more(),
+    def forge(p, times, early_ms, interval=INTERVAL, dbm=None, channel=None):
+        """So long before each of the next beacons comes one of somebody else, for whom nothing ever waits. dbm: and so strong.
+        channel: and it says that the access point goes there with its next beacon"""
+        news = switch_element(int(channel), 1) if channel else b""
+        p.forged = iter([(early_ms / 1000, lambda: p.head(BEACON, ALL) + p.about(interval) + element(WAITING, bytes(4)) + news + p.more(),
                           dbm if dbm is None else int(dbm))] * int(times))
+
+    def move(p, channel, beacons=3, frame=False):
+        """To another channel. beacons: so many say it before, 0 = none. frame: and a frame of its own says it, to each station"""
+        p.moves = channel, beacons
+        if frame:
+            for s in p.stations.values():
+                p.manage_station(s, ACTION, bytes([0, 4]) + switch_element(channel, beacons))
 
     def forge_goodbye(p, reason=2):
         """Somebody else tells every station that it is thrown out. The access point knows nothing of it"""

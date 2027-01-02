@@ -163,6 +163,8 @@ class World:
             p.dbm = int(v["dbm"])
         elif command == "fake":
             p.fake = bool(int(v["on"]))
+        elif command == "channel":
+            p.move(int(v["to"]), int(v.get("beacons", 3)), bool(int(v.get("frame", 0))))
         elif command == "goodbye":
             p.forge_goodbye()
         elif command == "goodbye_all":

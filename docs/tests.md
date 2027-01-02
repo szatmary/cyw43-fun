@@ -112,7 +112,8 @@ both ways, also if frames or the last message about the keys get lost, or the ac
 `air.py --point CHANNEL:DBM` adds an access point with the same name, password and network on another channel, as often as it is given, and says
 how strong the boards hear it. `tests/virtual/roam.py` is the test for a board between two of them, with a message every 5 ms by UDP
 and by TCP: the one in use vanishes or gets weak, both are weak, the old one is the better one right after a move, somebody forges
-weak beacons or a goodbye, and the strong one belongs to somebody else. For each case it shows the longest time without an answer,
+weak beacons or a goodbye, the strong one belongs to somebody else, and the access point goes to another channel: with the news
+in three beacons, also in a frame of its own, without a word, and as news that somebody forged. For each case it shows the longest time without an answer,
 the frames that the board sent apart from data, and where it is afterwards, and at the end the share of the time with the receiver
 off while nothing happens. The board joins anew before each case, so none depends on the one before.
 

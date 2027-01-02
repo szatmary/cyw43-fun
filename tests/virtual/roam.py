@@ -12,6 +12,7 @@ import net, stalls
 
 air = stalls.air
 GOOD, OTHER, WEAK = -40, -50, -75  # how strong they are heard. Below -68 the board looks for another one
+HOME, ELSEWHERE = 6, 1  # the channel of access point 0, and the one that it goes to
 FRAMES = "from boards: "
 
 
@@ -38,6 +39,8 @@ def settle(d):
         air.ask("signal", point=point, dbm=dbm)
         air.ask("fake", point=point, on=0)
         switch(point, True)
+    air.ask("channel", point=0, to=HOME, beacons=0)
+    time.sleep(0.2)
     d.join()
     time.sleep(0.5)
     return where() == 0
@@ -97,6 +100,35 @@ def fake(pause):
     time.sleep(12)
 
 
+def channel(pause):
+    """The one in use goes to another channel, and three beacons say so before. There is no other access point"""
+    air.ask("off", point=1)
+    air.ask("channel", point=0, to=ELSEWHERE)
+    time.sleep(4)
+
+
+def channel_frame(pause):
+    """The same, and a frame to the board says it first"""
+    air.ask("off", point=1)
+    air.ask("channel", point=0, to=ELSEWHERE, frame=1)
+    time.sleep(4)
+
+
+def channel_unannounced(pause):
+    """It goes without a word, or the board has missed the news"""
+    air.ask("off", point=1)
+    air.ask("channel", point=0, to=ELSEWHERE, beacons=0)
+    time.sleep(4)
+
+
+def forged_channel(pause):
+    """Somebody says in the name of the access point that it changes its channel, five times"""
+    air.ask("beacon", times=5, early_ms=95, channel=ELSEWHERE)  # right behind a beacon, so the next real one does not take it back
+    time.sleep(4)
+
+
+SAME_KEYS = {"channel", "channel_frame", "channel_unannounced", "forged_channel"}  # the board must not join anew in these
+
 CASES = {
     # name: (what happens, where the board is after it, the longest time without an answer that is allowed in s,
     #        the most questions "who is there" that it may send)
@@ -107,6 +139,10 @@ CASES = {
     "both_weak": (both_weak, 0, 0.5, 30),
     "there_and_back": (there_and_back, 1, 1.0, 30),
     "fake": (fake, 0, 1.0, 30),
+    "channel": (channel, 0, 0.3, 0),
+    "channel_frame": (channel_frame, 0, 0.3, 0),
+    "channel_unannounced": (channel_unannounced, 0, 2.5, 30),
+    "forged_channel": (forged_channel, 0, 0.6, 0),
 }
 
 
@@ -135,9 +171,11 @@ def measure(d, name, kind):
     gap = max((b - a for a, b in zip(times, times[1:])), default=0)
     missing = sent - len({n for _, n in came})
     asked = now.get(FRAMES + "who is there", 0) - was.get(FRAMES + "who is there", 0)
+    joins = after["joins"] - before["joins"]
     good = answer.ok and at == goal and gap <= limit and asked <= questions and not (kind == "tcp" and missing)
+    good = good and not (name in SAME_KEYS and joins)
     net.ok("%s %s" % (name, kind), good, "longest gap %.0f ms, %d of %d did not come, now at access point %s, joins=%d; sent: %s" % (
-        gap * 1000, missing, sent, at, after["joins"] - before["joins"], frames(was, now)),
+        gap * 1000, missing, sent, at, joins, frames(was, now)),
         *(() if answer.ok else ("the board: " + " ".join(answer.words),)))
     d.clean()
 

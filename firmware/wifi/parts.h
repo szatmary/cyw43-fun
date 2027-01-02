@@ -10,6 +10,7 @@ enum { AUTH = 0xb0, ASK = 0x00, ASKED = 0x10, BYE = 0xa0, OUT = 0xc0, ACTION = 0
 enum { ASK_AGAIN = 0x20, ASKED_AGAIN = 0x30 };  // ASK and ASKED when we come from another access point of the network
 enum { TO_NET = 1, FROM_NET = 2, MORE = 4, HIDDEN = 0x40 };  // the second one. Also SLEEPS and FOLLOWS
 enum { NAME = 0, RATES = 1, CHANNEL = 3, RSN = 48, MORE_RATES = 50, WAIT = 56, RSNX = 244 };  // parts
+enum { SWITCH = 37, SWITCH_MORE = 60 };  // the access point goes to another channel, in two forms
 enum { AES = 4, TKIP = 2, GROUP_CIPHER = 7 };  // the last: where the part RSN has the cipher of the frames to everybody
 
 enum { RATES_FIRST = 10, RATES_BYTES = 13, RSN_BYTES = 22 };  // the first: of the part RATES

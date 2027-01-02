@@ -250,6 +250,15 @@ goodbye that comes before it has answered our new request is about the past and 
 protection, a clock that went back or frames that do not open only make us ask the access point (see "WPA3"), and one with
 protection leads to the same new join.
 
+**The access point changes its channel** (802.11h, channel switch announcement). It says so in its beacons, with the number of
+beacons that are left, and in a frame of its own. We tune to the new channel 20 ms before the first beacon there and join nothing
+again; keys, address and connections stay. Anybody can send such a beacon, so on the new channel we send nothing until a beacon of
+the access point came, and then it has to acknowledge an empty frame of ours. If no beacon comes within 350 ms, or no acknowledgement,
+we go back and believe no such news for 60 s. A real beacon without the news takes it back. If the news did not reach us, the
+access point is silent, the search asks on the other channels, and its answer from there is followed the same way: we
+do not join again then either. Only the channel that a frame names for itself counts, as a beacon is also heard faintly on the
+channels next to its own.
+
 **What somebody else can do with forged frames.**
 
 | he sends | what happens |
@@ -258,6 +267,7 @@ protection leads to the same new join.
 | strong beacons in its name, while it is weak or gone | he hides the signs "weak" and "silent". The frames that get lost still start the search, and the access point that does not acknowledge that we sleep makes it a search for anything. If we send nothing, there is nothing to lose either, until 5 s without a good packet end the connection as before |
 | beacons of a strong access point with our name | one try of 200 ms every 60 s, then rarer: it cannot prove the password. We are back at ours, which kept our packets |
 | a goodbye in the name of ours | one new join at the same access point, see above. He can repeat that: each one costs 4 frames of ours |
+| the news that ours changes its channel | 0.36 s without traffic (0.57 s until TCP goes on), once in 60 s: we go there, hear no beacon and come back. Nothing, if the next real beacon comes before the time that he names |
 
 Not built: a check that beacons come at the times that the clock of the access point says. It would tell a forged beacon from a
 real one only if the forger does not listen, and the signs above do not need it.
@@ -271,6 +281,8 @@ real one only if the forger does not listen, and the signs above do not need it.
 | frames that a move costs | | 1 question who is there, 1 authentication, 1 request, 2 messages about keys, 2 to 3 empty ones for the sleep, 1 ARP |
 | a goodbye that somebody forged | 1.8 s with UDP, 2.5 s with TCP | 33 ms |
 | both are weak, 12 s | | stays; longest time without an answer 117 ms, while it listens on 12 and 13 |
+| the access point changes its channel and says so | no answer for the 4 s that the test goes on | 24 to 35 ms, no new join, 2 to 3 empty frames |
+| it changes its channel without a word | the same: the search asked on all channels 8 times and took no answer of our own access point | 0.7 to 0.8 s with UDP, 0.8 to 1.2 s with TCP, no new join: the search finds it |
 | joining | 2.1 s | 0.8 s |
 | receiver off with nothing to do, 30 s, good access point | 98 % | 97 to 98 %, and no frame more |
 | the same next to two weak ones | 97 % | 96 %: two searches in that time, one of all channels, and no frame to the access point, as it knows that we sleep. Later one search each 320 s |
