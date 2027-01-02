@@ -1,19 +1,18 @@
 // SPDX-License-Identifier: MIT
-// micro-ecc with a P-256 and a P-384 that call tls_pause() after each multiplication. On the chip a signature takes long enough
+// micro-ecc with a P-256 and a P-384 that call side_pause() after each multiplication. On the chip a signature takes long enough
 // to hold up everything else. X25519 has no place for a pause.
-#define uECC_P256_MONTGOMERY 0  // with it P-256 is a quarter faster, but multiplies without mmod_fast
-#include "uECC.c"
 #include "ecc.h"
-#include "tls_client.h"
+#include "uECC.c"
+#include "../base/side.h"
 
 static void reduce_p256(uECC_word_t *result, uECC_word_t *product) {
     vli_mmod_fast_secp256r1(result, product);
-    tls_pause();
+    side_pause();
 }
 
 static void reduce_p384(uECC_word_t *result, uECC_word_t *product) {
     vli_mmod_fast_secp384r1(result, product);
-    tls_pause();
+    side_pause();
 }
 
 uECC_Curve ecc_p256(void) {

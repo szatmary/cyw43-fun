@@ -6,7 +6,7 @@
 PORT in the command is the serial port of the first board, PORT2 that of the second. The sockets of a Python program are in the
 network of the boards (sockets.py), and its home folder has the made-up name and password of this network. Nothing reaches a real
 network. Needs PICO_SDK_PATH, and the Python packages cryptography and, for the tests, pyserial. control.py gives commands while it runs."""
-import argparse, asyncio, contextlib, errno, json, os, pathlib, random, resource, shutil, signal, socket, struct, sys, tempfile, time
+import argparse, asyncio, collections, contextlib, errno, json, os, pathlib, random, resource, shutil, signal, socket, struct, sys, tempfile, time
 from access_point import AccessPoint
 from network import LOOPBACK, Network, build
 from radio import Air, Trouble
@@ -18,16 +18,33 @@ END_S = 10  # so long a program has to end by itself
 
 
 class World:
-    """Air, access point and network in one event loop, with a folder for their sockets: air, control"""
+    """Air, access points and network in one event loop, with a folder for their sockets: air, control"""
 
-    def __init__(w, loop, folder, trouble, log, **options):
+    def __init__(w, loop, folder, trouble, log, more_points=(), **options):
+        """more_points: (channel, dbm) of each access point after the first. All have one name and one network behind them"""
         w.loop, w.folder, w.trouble, w.log = loop, folder, trouble, log
         numbers = random.Random("%d keys" % trouble.seed)
         w.air = Air(loop, os.path.join(folder, "air"), trouble, log)
-        w.network = Network(loop, trouble, lambda packet: w.point.send_packet(packet), numbers, log, options.pop("lease_s", 86400),
-                            options.pop("capture", None))
-        w.point = AccessPoint(loop, w.air, numbers, NAME.encode(), PASSWORD.encode(), w.network.receive, log, **options)
+        w.network = Network(loop, trouble, w.to_boards, numbers, log, options.pop("lease_s", 86400), options.pop("capture", None))
+        alike = {n: options[n] for n in ("mixed", "security", "by_hash", "wants_token", "as_vendor") if n in options}
+        places = [options] + [dict(alike, channel=channel, dbm=dbm, address=bytes.fromhex("021a110001%02x" % n))
+                              for n, (channel, dbm) in enumerate(more_points)]
+        w.points = []
+        for place in places:
+            w.points.append(AccessPoint(loop, w.air, numbers, NAME.encode(), PASSWORD.encode(), w.network.receive, log,
+                                        has_keys=lambda s, n=len(w.points): w.has_joined(n, s), **place))
+        w.point = w.points[0]
         w.tasks = set()
+
+    def to_boards(w, packet):
+        for p in w.points:
+            p.send_packet(packet)
+
+    def has_joined(w, n, station):
+        """The others hear of it through the network, as access points of one network do"""
+        for p in w.points[:n] + w.points[n + 1:]:
+            if old := p.stations.get(station.address):
+                p.forget(old)
 
     async def start(w, library):
         w.network.gateway.start(library)
@@ -35,7 +52,8 @@ class World:
         w.proxy = socket.create_server((LOOPBACK, 0), backlog=128)
         w.proxy.setblocking(False)
         w.keep(w.proxy_accepts())
-        w.point.switch_on()
+        for p in w.points:
+            p.switch_on()
 
     def keep(w, work):
         task = w.loop.create_task(work)
@@ -48,8 +66,9 @@ class World:
             raise e
 
     def close(w):
-        if w.point.on:
-            w.point.switch_off()
+        for p in w.points:
+            if p.on:
+                p.switch_off()
         w.network.gateway.close()
         w.air.close()
         w.control.close()
@@ -113,12 +132,13 @@ class World:
         writer.close()
 
     def command(w, bound, command, **v):
-        g, p = w.network.gateway, w.point
+        g, p = w.network.gateway, w.points[int(v.pop("point", 0))]
         if command == "set":
             for name, value in v.items():
                 w.trouble.set(name, value)
         elif command == "status":
-            return dict(w.air.count | p.count | w.network.count, stations=sum(s.up for s in p.stations.values()))
+            return dict(w.air.count | sum((q.count for q in w.points), collections.Counter()) | w.network.count,
+                        stations=[sum(s.up for s in q.stations.values()) for q in w.points], on=[q.on for q in w.points])
         elif command == "group_keys":
             p.change_group_key()
         elif command == "pair_keys":
@@ -139,6 +159,12 @@ class World:
         elif command == "junk":
             for b in w.air.boards.values():
                 w.air.junk(b)
+        elif command == "signal":
+            p.dbm = int(v["dbm"])
+        elif command == "goodbye":
+            p.forge_goodbye()
+        elif command == "goodbye_all":
+            p.manage_all(0xc0, struct.pack("<H", 2), bytes(16) if v.get("forged") else None)
         elif command == "beacon":
             p.forge(**v)
         elif command == "ping":
@@ -234,7 +260,8 @@ async def run(a, folder):
     trouble.set("seed", a.seed)
     for one in a.trouble:
         trouble.set(*one.split("=", 1))
-    w = World(loop, folder, trouble, log, channel=a.channel, mixed=a.mixed, lease_s=a.lease, capture=a.capture)
+    more = [tuple(int(x) for x in one.split(":")) for one in a.point]
+    w = World(loop, folder, trouble, log, more, channel=a.channel, mixed=a.mixed, security=a.security, by_hash=not a.hunting, wants_token=a.token, lease_s=a.lease, capture=a.capture)
     await w.start(build(folder))
     boards, commands, ports, held, code = [], [], [], [], 1
     try:
@@ -287,7 +314,12 @@ def main():
     p.add_argument("--boards", type=int, default=1)
     p.add_argument("--board", default=str(ROOT / "build/virtual/board"), metavar="PROGRAM", help="made by tests/virtual/build.py")
     p.add_argument("--channel", type=int, default=6)
+    p.add_argument("--point", action="append", default=[], metavar="CHANNEL:DBM",
+                   help="one more access point of the same name and network, and how strong the boards hear it. The first has -40")
     p.add_argument("--mixed", action="store_true", help="WPA and WPA2, with TKIP for the frames to everybody")
+    p.add_argument("--security", choices=("wpa2", "wpa3", "both"), default="wpa2", help="of all access points")
+    p.add_argument("--hunting", action="store_true", help="WPA3 without hash-to-element, as older access points have it")
+    p.add_argument("--token", action="store_true", help="WPA3 wants a token back from each station first, as if it had much to do")
     p.add_argument("--lease", type=int, default=86400, metavar="SECONDS", help="of DHCP")
     p.add_argument("--seed", type=int, default=1, help="of keys, trouble and the order in the boards")
     p.add_argument("--capture", metavar="FILE", help="the packets of the network, for tcpdump -r and Wireshark")

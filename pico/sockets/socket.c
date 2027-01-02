@@ -118,12 +118,19 @@ static int make_key(net_key_t *k) {  // in the chip
     return cyw_net_chip_key_wipe() ? net_fail(EIO) : 0;
 }
 
-int net_key(const char *name, const char *password, char key[65]) {
-    size_t name_bytes = strlen(name), bytes = password ? strlen(password) : 0, digits = 0;
+static bool password_fits(const char *name, const char *password) {
+    size_t name_bytes = strlen(name), bytes = strlen(password), digits = 0;
     while (digits < bytes && isxdigit((unsigned char)password[digits]))
         digits++;
-    if (!name_bytes || name_bytes > 32 || (bytes && bytes < 8) || bytes > 64 || (bytes == 64 && digits < 64))
+    return name_bytes && name_bytes <= 32 && (!bytes || bytes >= 8) && bytes <= 64 && (bytes < 64 || digits == 64);
+}
+
+int net_key(const char *name, const char *password, char key[65]) {
+    if (!password)
+        password = "";
+    if (!password_fits(name, password))
         return net_fail(EINVAL);
+    size_t name_bytes = strlen(name), bytes = strlen(password);
     if (bytes && bytes < 64) {
         net_key_t k = {name_bytes, bytes};
         memcpy(k.name, name, name_bytes);
@@ -134,18 +141,16 @@ int net_key(const char *name, const char *password, char key[65]) {
         crypto_wipe(&k, sizeof k);
         return r;
     }
-    memcpy(key, bytes ? password : "", bytes + 1);  // the key itself
+    memcpy(key, password, bytes + 1);  // the key itself
     return 0;
 }
 
 int cyw_net_join(const char *ssid, const char *password, uint32_t timeout_ms) {
     if (!started)
         return net_fail(ENETDOWN);
-    absolute_time_t end = make_timeout_time_ms(timeout_ms);
-    char key[65];
-    int r = net_key(ssid, password, key) ? -1 : net_wifi_join(ssid, key, end);
-    crypto_wipe(key, sizeof key);
-    return r;
+    if (!password)
+        password = "";
+    return password_fits(ssid, password) ? net_wifi_join(ssid, password, make_timeout_time_ms(timeout_ms)) : net_fail(EINVAL);
 }
 
 void cyw_net_leave(void) {

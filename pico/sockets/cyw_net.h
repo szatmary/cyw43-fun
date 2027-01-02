@@ -19,10 +19,12 @@ extern "C" {
 // Starts the chip and the stack. Returns 0, or an error of cyw_err_t (cyw_strerror() has its text).
 int cyw_net_start(void);
 // Joins a network and waits for an address from DHCP. password NULL or "" = open network. 64 hexadecimal digits are the
-// finished WPA2 key of the network (PBKDF2 of name and password).
+// finished WPA2 key of the network (PBKDF2 of name and password). With CYW_NET_BARE a network with WPA3 is joined with that, also if it
+// offers WPA2 as well. Not with a finished key, which is for WPA2 only.
 // Tries again until the time is over, except with a wrong password. Leaves the network before, also if it is the same.
 // 0, or -1 with errno EINVAL (a name has 1 to 32 bytes, a password 8 to 63 characters or those 64 digits),
-// EACCES (wrong password), ENOENT (no such network), ETIMEDOUT, EOPNOTSUPP (an open network with CYW_NET_BARE),
+// EACCES (wrong password), ENOENT (no such network), ETIMEDOUT, EOPNOTSUPP (only with CYW_NET_BARE: the network is open, has
+// only WPA3 and the key is a finished one, or offers only WPA2 after it was joined with WPA3),
 // ENETDOWN (before cyw_net_start())
 int cyw_net_join(const char *ssid, const char *password, uint32_t timeout_ms);
 void cyw_net_leave(void);

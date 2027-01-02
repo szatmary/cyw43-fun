@@ -2,7 +2,7 @@
 #include "tls_client.h"
 #include <string.h>
 #include "ec.h"
-#include "ecc.h"
+#include "../crypto/ecc.h"
 #include "rsa.h"
 
 static br_ssl_engine_context *engine;  // of the handshake in work
