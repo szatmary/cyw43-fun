@@ -220,8 +220,8 @@ anything yet. If the radio brings nothing for that long, a client that did ask l
 |---|---|---|
 | before, on a board | 155 of 160 | 60 s |
 | now, on a virtual board, 3 runs | all | 3.0 s |
-| now, on a board, 3 of 5 runs | all | 3.9 s |
-| the other 2 runs | 156 and 159 of 160, the others were reset | 10.8 s |
+| now, on a board, 4 of 5 runs | all | 3.3 s |
+| the other run | 159 of 160, one was reset | 7.0 s |
 
 ## Sleeping
 
