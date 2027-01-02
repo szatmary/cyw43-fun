@@ -377,6 +377,13 @@ static void half_open(void) {
     pass(60000);
     SAME(segments(), 5);
     SAME(tip.half[0].ends.to_port, 0);
+    listen_();  // he asks again and again, and then no more
+    for (uint32_t i = 0; i < 40; i++)
+        send_segment(in(HIS, 0, S, 0));
+    forget_sent();
+    pass(60000);
+    SAME(segments(), 0);
+    SAME(tip.half[0].ends.to_port, 0);
     listen_();
     send_segment(in(HIS, 0, S, 0));
     SAME(segment(-1).window, 2 * TIP_MSS);

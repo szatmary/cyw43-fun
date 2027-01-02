@@ -643,7 +643,7 @@ static void answer_half(tip_half_t *p) {
     segment_t g = {p->iss, p->irs + 1, SYN | ACK, listener ? window_of_request(listener, requests(listener, false) - 1) : 0};
     if (transmit(&p->ends, p->mac, &g)) {
         p->at = tip.now;
-        p->tries++;
+        p->tries += p->tries < HALF_TRIES;  // also when he asks again
     }
 }
 
