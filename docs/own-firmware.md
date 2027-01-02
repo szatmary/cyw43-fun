@@ -435,7 +435,22 @@ receiver that hears about 50 dB less:
 | 48 Mb/s | 82, 92 at -12 | 80, 99 at -11 | 82, 73 at -11 |
 | 54 Mb/s | 65, 79 at -11 | 90, 73 at -11 | 71, 68 at -12 |
 
-The same settings differ by 20 from run to run, so this says "as good as", not "better". Set to 14 and 10 dBm ours arrives within 2 dB of the
+From b to a it is the second of two runs; the first had 40 to 91 in the same places. The vendor firmware on b stopped in the middle of its run, so there is no full comparison for b.
+
+Board c to a, farther apart, at the first number:
+
+| | 1 Mb/s | 24 | 36 | 48 | 54 |
+|---|---:|---:|---:|---:|---:|
+| vendor firmware | 78 at -23 dBm | 60 at -20 | 58 at -19 | 74 at -19 | 73 at -20 |
+| ours | 82 at -22 | 94 at -22 | 90 at -23 | 84 at -17 | 81 at -22 |
+
+Long frames of 1500 bytes, `tests/ht.py`, good of 50 at full power: a to b 46 at 48 Mb/s and 37 at 54, b to a 42 and 30. At 8 to 14 dBm 54 Mb/s had 42 to 44 and 29 to 42.
+MCS 6 and 7 stay poor: 37 and 23 from a, 0 and 13 from b. Why none of the 50 arrived there is not known, at 14 dBm it was 34.
+
+TCP on board c, old and new firmware in turns, 1 MB: the first run with the old one had 597 to 857 KB/s, all later ones 325 to 465 (new) and
+340 to 413 (old). So the channel changed, and no difference between the two shows.
+
+The same settings differ by 20 from run to run, so this says "as good as", not "better". From a to b, set to 14 and 10 dBm, ours arrives within 2 dB of the
 vendor's as well, and the chip's own reading is within 1 dB of what it was told. Nobody has measured the power in dBm with an instrument.
 
 **Left out: the predistortion of the amplifier**, which the vendor firmware uses. With ours it made frames of 24 Mb/s and more unreadable and the

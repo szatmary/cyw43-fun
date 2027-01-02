@@ -8,7 +8,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "python"))
 from cyw import *
 
-DBM = int(os.environ.get("DBM", 8))
+DBM = int(os.environ.get("DBM", 17))
 MBPS = (6.5, 13, 19.5, 26, 39, 52, 58.5, 65)
 CODING = (0x00, 0x08, 0x0A, 0x10, 0x12, 0x19, 0x1A, 0x1C)  # as in MAC_TX_OFDM, from brcmsmac
 LEGACY = {6: (0xB, 0x00), 24: (0x9, 0x10), 36: (0xD, 0x12), 48: (0x8, 0x19), 54: (0xC, 0x1A)}
@@ -146,14 +146,15 @@ def legacy(mbps, f):
     return struct.pack("<IH", v | (bin(v).count("1") & 1) << 17, 0) + f
 
 
-def power(a, b):  # only downwards
+def power(a, b):  # the detector of the transmitter sees nothing below 7 dBm
     for size in (480, 1500):  # the short ones come without DMA
         print("%d bytes, good of 50, by the transmit power" % size)
         f = mpdu(1, size)
         what = [("%d Mb/s" % r, legacy(r, f), 0x41, 2 | LEGACY[r][1] << 8, 0) for r in (24, 36, 48, 54)]
         what += [("MCS %d" % m, ht_sig(m, 0, size + 4, 0) + f, 0x42, 2 | CODING[m] << 8, l_sig(m, 0, size + 4)) for m in (4, 5, 6, 7)]
-        for dbm in (8, 5, 2, -1):
+        for dbm in (DBM, 14, 11, 8):
             a.power(dbm)
+            send(a, *what[0][1:], count=30)  # until the chip has found the power
             line = ""
             for name, *w in what:
                 heard(b)
