@@ -315,6 +315,32 @@ that the firmware leaves. It refuses the next join for the moment (reason 30), w
 8.7 s. So `wifi_vendor.c` sends a deauthentication before it leaves: the access point hears it after 5 ms, and the next join takes 1.5 s.
 After it, or a disassociation with address and reason, does not help.
 
+**An access point that begins anew.** One that is back within a second does not know its devices any more, and nothing tells
+them. It answers whoever sends with a deauthentication, so a device with WPA2 that only waited for data did not notice in
+45 s. The firmware has an event for it, number 22: the clock in the beacons went back. It came in 69 of 70 restarts, at most
+1.3 s after them. Then our program in the chip announces our address once (ARP), and the answer to that ends the link.
+Measured from the event, with an access point that went without a word:
+
+| | the link is down | and up again | tries |
+|---|---|---|---|
+| WPA2 | after 1 to 20 ms | after 7.1 s | 8 of 8 |
+| WPA3, alone or with WPA2 | after 5.2 s | after 13.1 s | 10 of 10 |
+
+Without our frame WPA2 noticed in 3 of 12 tries. With WPA3 a deauthentication is not protected and so not believed: the
+firmware first asks the access point itself, for 5 s. The firmware does not call the link down while it asks to be taken
+back, so `wifi_vendor.c` does when the deauthentication comes. Our program on the Pico hears of the event in the next call of
+ours, so up to a second later while one waits. The time until the link is up again is lost because the firmware asks to be
+taken back first, and gets no keys.
+
+Our own access point says goodbye to everybody before it closes, if it has devices. It then stays open for one DTIM interval,
+which it asks the firmware for (102 ms), as sleeping devices only listen then: after 20 ms 1 of 6 had heard it, after 60 ms
+3 of 6, from 110 ms on 18 of 18. Devices with WPA3 mostly do not believe it, and notice as above.
+
+The event only counts with the address of our access point, and we ask at most once in 5 s. Beacons are not protected, so
+somebody in range can forge that address too. All they get from us is that one frame each 5 s: the real access point
+still knows us and has no reason to end the link. They cannot make us join again with it. With WPA2 they can do that
+without us, with a forged deauthentication; only protected management frames, as with WPA3, help against it.
+
 ## Access point
 
 - The firmware has one interface object for each network. Where received packets go to the Pico, the sender is the device
