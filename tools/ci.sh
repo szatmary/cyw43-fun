@@ -1,6 +1,7 @@
 #!/bin/bash
 # Builds everything from nothing: tools/ci.sh pico_w|pico2_w. Needs PICO_SDK_PATH. TLS in the chip is built too with
-# BEARSSL_PATH and MICRO_ECC_PATH. The vectors of Wycheproof are checked with WYCHEPROOF_PATH.
+# BEARSSL_PATH and MICRO_ECC_PATH. The vectors of Wycheproof are checked with WYCHEPROOF_PATH,
+# and TLS 1.3 gets random messages for a minute with FUZZ_CLANG, a clang with libFuzzer.
 # The tests of HomeKit, TLS and CCMP need the Python package cryptography.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd) board=$1 out=$(mktemp -d)
@@ -26,6 +27,7 @@ if [ -n "${BEARSSL_PATH:-}" ]; then
   python3 "$root/tests/tls_client_native.py"
   python3 "$root/tests/hs_native.py"
   [ -z "${WYCHEPROOF_PATH:-}" ] || python3 "$root/tests/wycheproof.py"
+  [ -z "${FUZZ_CLANG:-}" ] || python3 "$root/tests/hs_fuzz.py"
   cmake -S "$root/examples" -B "$out/tls" -G Ninja -DPICO_BOARD=$board -DCYW_GUARD=1 -DCYW_NET_TLS=ON -DCYW_NET_HTTP=ON -DCYW_NET_MQTT=ON \
     -DBEARSSL_PATH="$BEARSSL_PATH" -DMICRO_ECC_PATH="$MICRO_ECC_PATH"
   cmake --build "$out/tls" --target tls tls_test web_server

@@ -16,29 +16,36 @@ FINE, PROTOCOL, DAMAGED, NAME, DATE, TRUST, RANDOM = range(7)  # hs_error_t
 CHANGE_CIPHER_SPEC, ALERT, MESSAGES, DATA = 20, 21, 22, 23  # records
 
 
-def build(folder, main="hs_native.c", without=None):
-    """Returns the program. without: a file of the handshake that main includes itself"""
-    folder, bear, ecc, tls = Path(folder), Path(os.environ["BEARSSL_PATH"]), os.environ["MICRO_ECC_PATH"], ROOT / "firmware/tls"
-    flags = ["-g", "-O1", "-DBR_USE_UNIX_TIME=0", "-DBR_USE_URANDOM=0", f"-I{bear}/inc", f"-I{bear}/src", f"-I{ecc}", f"-I{tls}",
+def build(folder, main="hs_native.c", without=(), fuzz=None):
+    """Returns the program. without: files of the handshake that main includes itself. fuzz: a clang with libFuzzer, which
+    watches BearSSL too, but not the curves: they have no branches worth it, and take most of the time"""
+    program = Path(folder) / Path(main).stem
+    objects, bear, ecc, tls = program.with_suffix(".o"), Path(os.environ["BEARSSL_PATH"]), os.environ["MICRO_ECC_PATH"], ROOT / "firmware/tls"
+    objects.mkdir()
+    flags = ["-g", "-O2" if fuzz else "-O1", "-DBR_USE_UNIX_TIME=0", "-DBR_USE_URANDOM=0", f"-I{bear}/inc", f"-I{bear}/src", f"-I{ecc}", f"-I{tls}",
              f"-I{tls}/hs", f"-I{ROOT}/firmware/crypto", "-DuECC_SUPPORTS_secp384r1=1", "-DuECC_SUPPORTS_x25519=1"]
     ours = ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-Wno-unused-function", "-Wno-sign-compare",
             "-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
-    program = folder / Path(main).stem
+    theirs = ["-fsanitize=address,fuzzer-no-link"] if fuzz else []
+    if fuzz:
+        ours.append("-fsanitize=fuzzer-no-link")
     # What the ROM of the chip does is BearSSL's here
-    library = [(f, []) for f in (bear / "src").rglob("*.c") if f.name != "sysrng.c"]
+    library = [(f, theirs) for f in (bear / "src").rglob("*.c") if f.name != "sysrng.c"]
     jobs = [(f, []) for f in (tls / "ecc.c", ROOT / "firmware/crypto/monocypher.c")]
-    jobs += [(f, ours) for f in (tls / "certificates.c", tls / "ec.c", tls / "rsa.c", ROOT / "tests" / main, *(f for f in (tls / "hs").glob("*.c") if f.name != without))]
+    jobs += [(f, ours) for f in (tls / "certificates.c", tls / "ec.c", tls / "rsa.c", ROOT / "tests" / main)]
+    jobs += [(f, ours) for f in (tls / "hs").glob("*.c") if f.name not in without]
 
     def compile(job):
         source, more = job
-        to = folder / (source.stem + ".o")
-        subprocess.run(["cc", *flags, *more, "-c", source, "-o", to], check=True)
+        to = objects / (source.stem + ".o")
+        subprocess.run([fuzz or "cc", *flags, *more, "-c", source, "-o", to], check=True)
         return to
 
     with concurrent.futures.ThreadPoolExecutor(3) as pool:
-        bear_objects, objects = list(pool.map(compile, library)), list(pool.map(compile, jobs))
-    subprocess.run(["ar", "rcs", folder / "bear.a", *bear_objects], check=True)  # only what is needed of it: not its handshake
-    subprocess.run(["cc", "-fsanitize=address,undefined", *objects, folder / "bear.a", "-o", program], check=True)
+        bear_objects, our_objects = list(pool.map(compile, library)), list(pool.map(compile, jobs))
+    subprocess.run(["ar", "rcs", objects / "bear.a", *bear_objects], check=True)  # only what is needed of it: not its handshake
+    subprocess.run([fuzz or "cc", "-fsanitize=address,undefined" + (",fuzzer" if fuzz else ""), *our_objects, objects / "bear.a",
+                    "-o", program], check=True)
     return program
 
 

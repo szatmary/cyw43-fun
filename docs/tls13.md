@@ -136,7 +136,8 @@ then a connection is for 1.2 or for 1.3, chosen by the program. So the next step
 ClientHello, curves and check, and another order of messages and another way to the keys.
 
 **Downgrade.** A server that answers with 1.2 or less gets `protocol_version`. If its random number has the mark that it could have
-done 1.3, somebody has changed our message: `illegal_parameter`. Once 1.2 is offered too, this mark is the protection and must be checked.
+done 1.3, somebody has changed our message: `illegal_parameter`. Once 1.2 is offered too, this mark is the protection and must be checked. `tls_client.c` does not look at it, so nothing may go back
+from 1.3 to 1.2 by itself before that, by a second connection either.
 
 **Small records: not in general.** With `record_size_limit` (RFC 8449) a record could fit into one packet: 1439 bytes, one block of the
 pool, no reservation of 13 blocks, no wait for the tag of 16 KB. But none of eight public servers agreed (measured), nor does OpenSSL
@@ -160,7 +161,8 @@ a message. It has no new key either, so a stolen ticket opens it. Each program w
 The gain is one round trip, 20 to 100 ms, next to 60 ms for X25519.
 
 **New keys: answered, never asked for.** AES-GCM should have new ones after 2^24.5 records, 24 GB in our records of 1 KB. The answer needs
-room in the send queue for one message of 5 bytes, at any time; the carrier has to keep it until there is some.
+room in the send queue for one message of 5 bytes, at any time; the carrier has to keep it until there is some. A server can ask without
+end, and each time costs a calculation and an answer, so the carrier needs a limit too.
 
 **No hybrid key exchange after quantum computers** (X25519MLKEM768) yet: 1.2 KB more in the ClientHello, which then needs two packets, and
 some KB of code. All servers still take X25519. To be looked at again each year.
@@ -190,11 +192,16 @@ longer 8 bytes of a number.
 8 signatures with ECDSA that are not DER to the letter: BearSSL takes them. They have the right numbers, so nobody can forge one that way.
 Not for HMAC and HKDF.
 
-Not done: a fuzzer that follows the coverage, other peers than OpenSSL (GnuTLS, NSS).
+`tests/hs_fuzz.py`: libFuzzer with lists of messages that start from good handshakes. It leaves out, repeats and changes messages and keeps
+their lengths right. To get past the signature of the server, which no fuzzer can make, it takes each one as good in most runs; in the
+others there is no root, and nobody may get to the end. Besides the sanitizers it checks that only a right Finished ends a handshake,
+after a chain and a signature or with an old session, and that nothing is read after the end of a message. It does not see a read
+too far inside of the memory of BearSSL or `certificates.c`. Curves are not watched.
+
+Not done: other peers than OpenSSL (GnuTLS, NSS).
 
 ## What remains
 
-1. The fuzzer.
-2. Records for 1.3, then a first connection on a board.
-3. TLS 1.2 in this handshake. Then BearSSL's handshake can go.
-4. Our own check of certificates.
+1. Records for 1.3, then a first connection on a board.
+2. TLS 1.2 in this handshake. Then BearSSL's handshake can go.
+3. Our own check of certificates.

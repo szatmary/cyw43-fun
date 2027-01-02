@@ -6,7 +6,7 @@
 #include <string.h>
 #include "chain.h"
 #include "hs.h"
-#include "monocypher.h"
+#include "hs_numbers.h"
 
 enum { ROOT = 1, START, TAKE, LATER, SCHEDULE, PIN };     // jobs
 enum { MESSAGE = 1, SECRET, STATE, NUMBERS, DECISION };  // events
@@ -26,8 +26,7 @@ static struct {
     uint32_t bytes;
 } roots[16];
 static uint32_t root_count;
-static uint8_t seed[32], pin[32];  // pin: the key that decide() allows
-static uint64_t drawn;
+static uint8_t pin[32];  // pin: the key that decide() allows
 static tls_peer_t peer;
 static hs_t h;
 static later_t later;
@@ -58,13 +57,6 @@ static void tell_secret(void *to, hs_level_t level, bool ours, uint16_t suite, c
 }
 
 static const hs_carrier_t carrier = {tell_message, tell_secret};
-
-static int numbers(uint8_t *to, unsigned n) {  // the same for the same seed, so that a handshake can be repeated
-    static const uint8_t nonce[8];
-    crypto_chacha20_djb(to, NULL, n, seed, nonce, drawn);
-    drawn += n / 64 + 1;
-    return 1;
-}
 
 static uint32_t find_root(const uint8_t wanted[32], uint32_t index, uint8_t key[TLS_KEY_BYTES]) {
     for (uint32_t i = 0; i < root_count; i++)

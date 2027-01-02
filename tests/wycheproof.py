@@ -20,7 +20,7 @@ CURVES = {"secp256r1": "17", "secp384r1": "18"}  # as in TLS, and in BearSSL
 def setUpModule():
     global folder, program
     folder = tempfile.TemporaryDirectory()
-    program = build(folder.name, "wycheproof.c", without="chain.c")
+    program = build(folder.name, "wycheproof.c", without=["chain.c"])
 
 
 def tearDownModule():

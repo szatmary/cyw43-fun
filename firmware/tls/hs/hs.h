@@ -35,7 +35,7 @@ typedef struct {
 typedef struct {
     hs_setup_t setup;
     bool done;
-    hs_fault_t fault;     // alert: the carrier sends it, and the connection is over
+    hs_fault_t fault;     // alert: the carrier sends it, and the connection is over. Can come with done: look here first
     hs_level_t level;     // of the next message
     uint16_t suite;
     bool resumed;         // the server goes on with an old session, and has shown no certificate
