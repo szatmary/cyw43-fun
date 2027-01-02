@@ -63,6 +63,7 @@ S = {  # space: (added to the address, name prefix in C, title, how to reach it)
 LEVEL = {
     "measured": "confirmed by a measurement on a board",
     "public": "from public source code or the datasheet, and used by this library",
+    "emulated": "run in an emulator on the PC against test vectors and the standard (tests/rom.py)",
     "code": "derived from code that runs on the chip, not tested separately",
     "guess": "unconfirmed assumption",
 }

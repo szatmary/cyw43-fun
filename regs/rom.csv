@@ -38,6 +38,14 @@ addr,name,args,meaning,sure
 0x874bb8,TX_PREDISTORT,(phy),"predistortion of the power amplifier, with a tone of its own. Ours made every frame of 24 Mb/s and more unreadable, so nobody calls it",measured
 0x873310,TX_POWER_CURVE,"(phy, 0)",fills the table from detector to power,code
 0x872e5c,POWER_MEASURE,,"sums of I*I, Q*Q, I*Q",code
+0x806f7c,MEMCMP,"(a, b, bytes)","as in C, returns -1, 0 or 1; stops at the first difference, so not for secrets; 12 cycles per byte",emulated
+0x806fa4,MEMCPY,"(to, from, bytes)","as in C; 0.7 cycles per byte if both addresses are off a multiple of 4 by the same, else 9",emulated
+0x807064,MEMMOVE,"(to, from, bytes)",as in C; the speed of MEMCPY in both directions,emulated
+0x8071c4,STRCMP,"(a, b)","as in C, returns -1, 0 or 1; 13 cycles per byte",emulated
+0x807204,STRLEN,(text),as in C; 7 cycles per byte,emulated
+0x807214,STRNCMP,"(a, b, bytes)","as in C, returns -1, 0 or 1",emulated
+0x80725c,STRNCPY,"(to, from, bytes)","as in C, fills the rest with zeros",emulated
+0x807284,STRRCHR,"(text, character)",as in C,emulated
 0x807dfc,CRC32,"(data, bytes, crc)","initial value ~0, invert the result; 13 cycles per byte",measured
 0x80c2d8,MD5_INIT,(context),context: 104 bytes,measured
 0x80c300,MD5_UPDATE,"(context, data, bytes)",28 cycles per byte,measured
@@ -53,4 +61,14 @@ addr,name,args,meaning,sure
 0x80d6c4,AES_KEY_DECRYPT,"(schedule, key, bits)",same for decryption,measured
 0x80d320,AES_ENCRYPT,"(schedule, rounds, from, to)","one block, 1190 cycles with a 128-bit key",measured
 0x80cf98,AES_DECRYPT,"(schedule, rounds, from, to)",one block,measured
+0x80ce40,HMAC_SHA1,"(data, bytes, key, key bytes, digest)","HMAC-SHA-1 (RFC 2104), 20 bytes; keys of any length; 36000 cycles for up to 55 bytes of data",emulated
+0x80cd0c,PRF_SHA1,"(key, key bytes, label, label bytes, data, bytes, to, bytes wanted)","PRF of IEEE 802.11 (12.7.1.2): HMAC-SHA-1 over label, a zero, data and a counter; the label without its zero; keys of at most 64 bytes, label and data together at most 120, else the result is wrong or missing",emulated
+0x809c94,HMAC_SHA256,"(key, key bytes, data, bytes, digest, digest bytes)","HMAC-SHA-256, 32 bytes; keys of at most 64 bytes, longer ones give a wrong result; the last argument is 0 or points to a word that gets 32",emulated
+0x809c48,KDF_SHA256,"(key, key bytes, label, label bytes, data, bytes, to, bytes wanted)","KDF of IEEE 802.11 (12.7.1.6.2): HMAC-SHA-256 over a counter, label, data and the length in bits; the limits of PRF_SHA1",emulated
+0x8007e4,AES_WRAP,"(key bytes, key, bytes, from, to)","AES key wrap (RFC 3394), 8 bytes longer; 16, 24 or 32 bytes of key, at most 384 of data; returns 0; 670 bytes of stack",emulated
+0x8006dc,AES_UNWRAP,"(key bytes, key, bytes, from, to)","the way back, 8 bytes shorter; returns 0, or 1 if the data was changed",emulated
+0x80056c,AES_CMAC,"(data, bytes, key, key bytes, mac)","AES-CMAC (RFC 4493), 16 bytes",emulated
+0x80cc14,PASSHASH_START,"(state, password, password bytes, name, name bytes)","PBKDF2 with HMAC-SHA-1 and 4096 rounds, the key of WPA2, in slices; state: 84 bytes; the password also ends with a zero and has 8 to 63 characters, else -1",emulated
+0x80cb70,PASSHASH_STEP,"(state, rounds)","that many of the 8192 rounds; returns 1 while there is more, then 0; 24000 cycles per round, wpa_key.c needs 6600",emulated
+0x80cbec,PASSHASH_GET,"(state, key, bytes)",the key after the last step,emulated
 0x8738ac,SENSE,"(phy, 1)","raw temperature sensor value; modifies PHY 0x4a4, 0x480 and 0x6da. 2 selects another input that changes immediately with the CPU clock, purpose unknown",measured

@@ -576,6 +576,9 @@ or the direction makes it again. ChaCha20 needs none.
 
 Flash: 195 KB less than with the vendor firmware (both not packed).
 
+What the ROM of the chip has that our program can call instead of carrying it in RAM (C library, hashes, HMAC, key derivation,
+AES modes), what was checked and what cannot be used: [rom.md](rom.md).
+
 ## Radio limits
 
 As the vendor firmware, with its tables:

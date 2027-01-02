@@ -40,6 +40,14 @@
 #define ROM_TX_PREDISTORT    0x874bb8u  // (phy) predistortion of the power amplifier, with a tone of its own. Ours made every frame of 24 Mb/s and more unreadable, so nobody calls it
 #define ROM_TX_POWER_CURVE   0x873310u  // (phy, 0) fills the table from detector to power
 #define ROM_POWER_MEASURE    0x872e5cu  // sums of I*I, Q*Q, I*Q
+#define ROM_MEMCMP           0x806f7cu  // (a, b, bytes) as in C, returns -1, 0 or 1; stops at the first difference, so not for secrets; 12 cycles per byte
+#define ROM_MEMCPY           0x806fa4u  // (to, from, bytes) as in C; 0.7 cycles per byte if both addresses are off a multiple of 4 by the same, else 9
+#define ROM_MEMMOVE          0x807064u  // (to, from, bytes) as in C; the speed of MEMCPY in both directions
+#define ROM_STRCMP           0x8071c4u  // (a, b) as in C, returns -1, 0 or 1; 13 cycles per byte
+#define ROM_STRLEN           0x807204u  // (text) as in C; 7 cycles per byte
+#define ROM_STRNCMP          0x807214u  // (a, b, bytes) as in C, returns -1, 0 or 1
+#define ROM_STRNCPY          0x80725cu  // (to, from, bytes) as in C, fills the rest with zeros
+#define ROM_STRRCHR          0x807284u  // (text, character) as in C
 #define ROM_CRC32            0x807dfcu  // (data, bytes, crc) initial value ~0, invert the result; 13 cycles per byte
 #define ROM_MD5_INIT         0x80c2d8u  // (context) context: 104 bytes
 #define ROM_MD5_UPDATE       0x80c300u  // (context, data, bytes) 28 cycles per byte
@@ -55,4 +63,14 @@
 #define ROM_AES_KEY_DECRYPT  0x80d6c4u  // (schedule, key, bits) same for decryption
 #define ROM_AES_ENCRYPT      0x80d320u  // (schedule, rounds, from, to) one block, 1190 cycles with a 128-bit key
 #define ROM_AES_DECRYPT      0x80cf98u  // (schedule, rounds, from, to) one block
+#define ROM_HMAC_SHA1        0x80ce40u  // (data, bytes, key, key bytes, digest) HMAC-SHA-1 (RFC 2104), 20 bytes; keys of any length; 36000 cycles for up to 55 bytes of data
+#define ROM_PRF_SHA1         0x80cd0cu  // (key, key bytes, label, label bytes, data, bytes, to, bytes wanted) PRF of IEEE 802.11 (12.7.1.2): HMAC-SHA-1 over label, a zero, data and a counter; the label without its zero; keys of at most 64 bytes, label and data together at most 120, else the result is wrong or missing
+#define ROM_HMAC_SHA256      0x809c94u  // (key, key bytes, data, bytes, digest, digest bytes) HMAC-SHA-256, 32 bytes; keys of at most 64 bytes, longer ones give a wrong result; the last argument is 0 or points to a word that gets 32
+#define ROM_KDF_SHA256       0x809c48u  // (key, key bytes, label, label bytes, data, bytes, to, bytes wanted) KDF of IEEE 802.11 (12.7.1.6.2): HMAC-SHA-256 over a counter, label, data and the length in bits; the limits of PRF_SHA1
+#define ROM_AES_WRAP         0x8007e4u  // (key bytes, key, bytes, from, to) AES key wrap (RFC 3394), 8 bytes longer; 16, 24 or 32 bytes of key, at most 384 of data; returns 0; 670 bytes of stack
+#define ROM_AES_UNWRAP       0x8006dcu  // (key bytes, key, bytes, from, to) the way back, 8 bytes shorter; returns 0, or 1 if the data was changed
+#define ROM_AES_CMAC         0x80056cu  // (data, bytes, key, key bytes, mac) AES-CMAC (RFC 4493), 16 bytes
+#define ROM_PASSHASH_START   0x80cc14u  // (state, password, password bytes, name, name bytes) PBKDF2 with HMAC-SHA-1 and 4096 rounds, the key of WPA2, in slices; state: 84 bytes; the password also ends with a zero and has 8 to 63 characters, else -1
+#define ROM_PASSHASH_STEP    0x80cb70u  // (state, rounds) that many of the 8192 rounds; returns 1 while there is more, then 0; 24000 cycles per round, wpa_key.c needs 6600
+#define ROM_PASSHASH_GET     0x80cbecu  // (state, key, bytes) the key after the last step
 #define ROM_SENSE            0x8738acu  // (phy, 1) raw temperature sensor value; modifies PHY 0x4a4, 0x480 and 0x6da. 2 selects another input that changes immediately with the CPU clock, purpose unknown
