@@ -129,6 +129,9 @@ class World:
         elif command == "throw_out":
             for s in list(p.stations.values()):
                 p.throw_out(s, int(v.get("reason", 2)))
+        elif command == "asleep":
+            for s in p.stations.values():
+                p.sleeps(s, True)
         elif command == "ping":
             return w.ping(**v)
         elif command == "mac":
