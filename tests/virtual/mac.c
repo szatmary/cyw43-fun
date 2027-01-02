@@ -19,7 +19,7 @@ enum {
     ACCESS = 150,                   // a register, at 96 MHz
     HEAD = 6,                       // the PLCP header
     CHECKSUM = 4,
-    ACK = 0xd4, ACK_BYTES = 10,
+    ACK = 0xd4, CTS = 0xc4, ACK_BYTES = 10,
     CALM = 34, SLOT = 9, SLOTS = 16,  // us, the access point waits so long before a frame, and some slots more
     ANSWER_MOST = 25,               // us after the end of a frame its answer may begin
     AES_READY = 3,                  // us after its start, before that the frame that is sent gets spoiled
@@ -378,12 +378,12 @@ static void our_frame(uint64_t at) {
     occupy(tx.begins, tx.ends);
     bool spoiled = seals && at < aes.since + AES_READY US;
     if (rx.asks)
-        tell(f[0] == ACK && !memcmp(f + 4, rx.data + HEAD + 10, 6) && at <= rx.ends + ANSWER_MOST US);
+        tell((f[0] == ACK || f[0] == CTS) && !memcmp(f + 4, rx.data + HEAD + 10, 6) && at <= rx.ends + ANSWER_MOST US);
     if (f[0] == ACK)
         return;
     if (seals)
         run_aes(f, bytes, true);
-    tx.asks = !(f[4] & 1);
+    tx.asks = !(f[4] & 1) && f[0] != CTS;
     tx.answered = spoiled, tx.heard = false;
     if (spoiled)
         return;

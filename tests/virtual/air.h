@@ -11,12 +11,13 @@
 //   AIR_FRAME   both ways. data: the 802.11 frame as on air, from the frame control on, without the checksum (FCS) and without what
 //               comes before it on air. Encrypted ones are really encrypted, with CCMP header and proof.
 //               Every try is a message with a `number` of its own, and repeats have the retry bit in the frame.
-//   AIR_ANSWER  both ways, for every AIR_FRAME whose first address is not a group (data[4] & 1 is 0), and only for those.
+//   AIR_ANSWER  both ways, for every AIR_FRAME whose first address is not a group (data[4] & 1 is 0) and that is no CTS, and only for those.
 //               `number` is that of the frame. acknowledged: 1 = the acknowledgement was heard, 0 = it was not.
 //
 // It stands for the acknowledgement and for the silence without one, so nobody guesses from the time that something was lost,
 // however busy the PC is. Who sends such a frame waits for its answer before the next one to the same receiver, and repeats
-// it after a 0. A receiver without memory for a frame answers 0. RTS, CTS and acknowledgements are never sent as frames.
+// it after a 0. A receiver without memory for a frame answers 0. Acknowledgements are never sent as frames, an RTS only as
+// a test, and the CTS of a board comes as a frame.
 //
 // Loss is made by the air, so there is one place with one seed for it:
 //   to a board: the frame is not sent, or the board's answer 1 is taken as 0;

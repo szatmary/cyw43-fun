@@ -6,6 +6,7 @@
     off, on                         the access point goes away without a word, and comes back
     throw_out reason=2              all boards, with a message
     asleep                          the access point believes it of all boards, until the next frame from one
+    rts us=300 more=0 hidden=0 stranger=0   for all boards, see ask() in radio.py
     ping to=192.0.2.10              a board
     mac to=192.0.2.10               its hardware address, or "no entry"""
 import json, os, socket, sys

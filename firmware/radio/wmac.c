@@ -21,7 +21,7 @@ enum {
     PROOF = 8,       // bytes at the end of an encrypted frame
     HIDDEN = 0x40,   // in the second byte of a frame: it is encrypted
     AGAIN = 8,       // there, too: not the first try
-    RTS = 0xb4,
+    RTS = 0xb4, RTS_BYTES = 20,  // with the checksum
     ANSWER = MAC_TX_CONTROL_START_M | MAC_TX_CONTROL_CHECKSUM_M,
     SIGNAL = MAC_RX_STATUS_SIGNAL_M,
     HEADER = MAC_RX_STATUS_HEADER_M,
@@ -135,9 +135,10 @@ static bool searching(void) {
     return same(home, none);
 }
 
-// For us. Of the control frames only RTS: an access point that loses frames asks with it if it may send
-static bool wants_answer(const uint8_t *f) {
-    return same(f + 4, me) && ((f[0] & 0x0c) != 4 || f[0] == RTS);
+// For us. Of the control frames only RTS: an access point that loses frames asks with it if it may send. It has only one length,
+// and nothing else may pass for one, as it is answered before its checksum is known. bytes: with HEAD
+static bool wants_answer(const uint8_t *f, uint32_t bytes) {
+    return same(f + 4, me) && ((f[0] & 0x0c) != 4 || (f[0] == RTS && bytes == HEAD + RTS_BYTES));
 }
 
 // Its checksum is known 12 to 14 us after its end, too late for the CTS: then the access point often asks again. So it is answered
@@ -331,7 +332,7 @@ static int hear(void) {  // one look
         }
         if (words == ASK && !in.asked) {
             in.asked = true, stays = false;
-            in.ours = wants_answer(f) && have_place();  // without room it must not be acknowledged, then it comes again
+            in.ours = wants_answer(f, in.bytes) && have_place();  // without room it must not be acknowledged, then it comes again
             if (more && foreign(f, in.ours)) {
                 in.is = SKIPPED;
                 return HEARD;

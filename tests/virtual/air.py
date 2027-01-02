@@ -133,6 +133,9 @@ class World:
         elif command == "asleep":
             for s in p.stations.values():
                 p.sleeps(s, True)
+        elif command == "rts":
+            for b in w.air.boards.values():
+                w.air.ask(b, **v)
         elif command == "ping":
             return w.ping(**v)
         elif command == "mac":

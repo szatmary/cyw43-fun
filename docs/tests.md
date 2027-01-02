@@ -96,12 +96,13 @@ network, and runs the tests for a board with it. They need no change. For exampl
     python tests/virtual/air.py --trouble lost_to=10 --trouble drop=1 -- tests/net.py PORT tcp_client udp_address
 
 `tests/virtual/full_queue.py` is a test of its own, run the same way: many pings while all places for frames to send are taken. Their
-answers must wait for one, and what does not go out must be counted.
+answers must wait for one, and what does not go out must be counted. `tests/virtual/stranger.py` is another: frames that only look as if they
+came from the access point.
 
 Without a command the boards run until Ctrl-C, and `tests/virtual/control.py` gives commands: trouble, new keys, the access point goes
 away and comes back. `air.py --help` and `control.py` list everything. `--capture FILE` keeps
 the packets of the network for `tcpdump -r` and Wireshark. On a Mac `tools/ci.sh` runs some cases
-of `tests/net.py` and `tests/virtual/full_queue.py` this way.
+of `tests/net.py`, `tests/virtual/full_queue.py` and `tests/virtual/stranger.py` this way.
 
 Many runs can go on at the same moment. The port of a board is a `/dev/ttys...` of the system, and when it closes the next board of any run may
 get the same name. So a run ends when one of its boards ends, and the board and the command end with their `air.py`, even if that is killed. Our

@@ -81,8 +81,8 @@ within 7. So 4 to 17 % of these answers never got on air, as somebody else had b
 checked their proof in time.
 
 **RTS is answered without waiting for its checksum.** Too late, our CTS often does not count, and the access point asks again. So the CPU tells the
-transmitter as soon as the address of the sender is there, and the MAC begins at the right time by itself. What is not checked then is limited: both
-addresses must be right, the access point's and ours, and the time that it reserves at most 13.3 ms. That is what the longest frame that we take needs
+transmitter as soon as the address of the sender is there, and the MAC begins at the right time by itself. What is not checked then is limited: it must have
+the length of an RTS, 20 bytes, both addresses must be right, the access point's and ours, and the time that it reserves at most 13.3 ms. That is what the longest frame that we take needs
 at 1 Mb/s, with CTS, acknowledgement and pauses; the CTS repeats that time to everybody around, and a damaged one could say 33 ms. With more, we wait
 for the checksum as before. `rts_bad` counts the RTS that were answered and damaged. We do not look whether others have reserved the channel (the
 standard asks for that before a CTS); that was so before, too, see [net-without-firmware.md](net-without-firmware.md#reservations-of-others-are-not-why-our-frames-get-lost).
