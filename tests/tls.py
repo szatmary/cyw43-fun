@@ -34,6 +34,9 @@ BIG = pattern(0, MB)
 # ---- Servers ----------------------------------------------------------------------------------------------------
 
 
+echoed = []  # bytes of each read, with TLS a record
+
+
 def commands(c, n):
     """What the board asks for, until it says goodbye"""
     f = c.makefile("rb")
@@ -52,6 +55,7 @@ def commands(c, n):
                     raise EOFError
                 c.sendall(data)
                 size -= len(data)
+                echoed.append(len(data))
         elif what == "end":  # with a goodbye
             c.sendall(BIG[:size])
             c.unwrap() if isinstance(c, ssl.SSLSocket) else None
@@ -483,12 +487,15 @@ class Test:
                 ok("open, " + cipher, False, "errno %d" % t.b.errno, *t.b.tell())
                 continue
             for what in "give", "take", "echo":
+                echoed.clear()
                 r = t.b.do("%s %d %d" % (what, fd, size))
                 name, ms = "%d KB %s, %s" % (size / 1024, what, s.cipher), t.b.us / 1000
                 if r == 0:
                     ok(name, True, "%d KB/s" % (size / 1.024 / ms))
                 else:
                     ok(name, False, "errno %d after %d ms" % (t.b.errno, ms), *t.b.text, *t.b.tell())
+            # The board writes 1000 bytes at a time
+            ok("its records are not small", r or sum(echoed) >= 600 * len(echoed), "%d bytes each" % (sum(echoed) / max(1, len(echoed))))
             t.b.do("close %d" % fd)
         print("    ", t.b.state())
 

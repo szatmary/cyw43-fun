@@ -444,10 +444,27 @@ busy with other networks, so only numbers of the same table can be compared. Fra
 
 - **A plain echo waits for the round trip.** Nearly all the time our data is on its way and not acknowledged: 15 to 150 ms on this channel, with what the
   Mac waits before its ACK. No more than 6 packets are on their way in each direction. More would need memory, and save no frame.
-- **With TLS the CPU is the limit**: these runs are with AES-GCM, and the chip worked on records for 8.9 of 12 s. Since then it has become 15 % less, and
-  ChaCha20 needs half as much.
+- **With TLS the CPU is the limit**: these runs are with AES-GCM, and the chip worked on records for 8.9 of 12 s. Since then it has become less, see below.
 - The PC sent nothing again in most runs. In the one with 51 KB/s it did so 24 times, each after a pause of its timer: frames that our radio did not
   get. Of ours none was lost.
+
+What 1 MB costs with our own firmware, measured later in the program of the chip, two or three runs each. Air is the time of all tries with their
+acknowledgements, and for what comes in also RTS and CTS, calculated from the length and the rate of each frame. Rate: 24 Mb/s both ways. The vendor
+firmware tells neither tries nor rates, so there is no such number for it.
+
+| | KB/s | TCP frames out + in | tries | air out + in, ms | CPU for records and TCP, ms |
+|---|---|---|---|---|---|
+| the PC sends | 321, 436 | 370 + 730 | 440 to 510 | 50 + 650 | 120 |
+| the board sends | 204, 324 | 730 + 370 | 910 to 1040 | 530 + 170 | 220 to 330 |
+| echo | 152, 164 | 930 + 1100 | 1200 to 1300 | 620 to 830 + 820 | 310 |
+| ChaCha20, echo | 188, 174, 144 | 940 + 970 | 1280 | 620 to 840 + 790 | 3000 to 3500 |
+| AES-GCM, echo | 122, 121, 110 | 940 + 1000 | 1140 to 1440 | 590 to 990 + 830 | 6400 to 6600 |
+
+- **A third of the air for incoming data is RTS and CTS**: the access point asked before more than half of its frames, at 1 Mb/s, about 0.7 ms each time.
+  When it did not, 1 MB took 420 ms and not 650.
+- **Small records** made the echo with ChaCha20 slower than with AES-GCM, 61 to 139 KB/s, and it took 2400 frames from the PC in place of 970. A program that
+  sends 1000 bytes without waiting got 512 of room, the rest it still wanted fitted into the next 512, and so on: each was a record of its own, and the PC
+  answered each with one. Now a TLS connection with data on its way gets whole packets, others a part as before.
 
 ## Tests
 
