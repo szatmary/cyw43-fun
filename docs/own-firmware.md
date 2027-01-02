@@ -137,13 +137,18 @@ The receiver takes nearly all the power while nothing happens, so it is off then
    acknowledged, as the access point keeps our packets only from then on.
 2. The receiver goes on 0.5 ms before the time at which beacons usually come, and off after the beacon. Some come late, 2 % by 10 ms or
    more, so it waits for 20 ms. After three beacons missed in a row it stays on, and the
-   access point hears that we are awake, as no beacon tells us what waits. We sleep again after the next one that comes.
+   access point hears that we are awake, as no beacon tells us what waits. We sleep again after the next one that comes at the usual time, or
+   when three in a row came at the same other time and none at the usual one: then the access point has changed it.
 3. The beacon says that something waits for us: an empty frame tells that we are awake, and the access point sends it all. Anything that we
    send ourselves says the same.
 4. The beacon says that broadcasts follow: the receiver stays on until the last of them, or until the next beacon. On a full channel the first came up to 53 ms after the beacon.
 
 Anybody can send a beacon with the address of our access point, as they have no proof. So their interval is taken once, when we join, and a
-beacon with another one does not count. If the access point really changes it, we stay awake until we join again.
+beacon with another one does not count. If the access point really changes it, we stay awake until we join again. One that comes too early changes
+nothing, and we listen on for the real one. What is left: who sends one less than 0.2 ms before each real beacon, or in its place, can hide from
+us that something waits. So 30 s after we last said that we sleep we say that we are awake, for one whole interval, and the access point sends
+what it has kept. That is the longest time that such a stranger can hold up a packet, if the access point keeps it for so long. It costs 0.1 of 30 s, so 0.3 to 0.4 % of
+receiver-off time (calculated). And who says in forged beacons that something waits keeps us awake, which takes power but loses nothing.
 
 The price: a packet that comes first after a pause waits for the next beacon, up to 102 ms. Only the receiver is off. The clocks go on, and
 the CPU looks each 10 us as before.

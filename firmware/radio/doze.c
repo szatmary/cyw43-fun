@@ -3,8 +3,11 @@
 #include <string.h>
 
 enum { HEAD = 24, INTERVAL = HEAD + 8, PARTS = HEAD + 12, TIM = 5 };
-// EARLY: before the time at which beacons usually come. They may be late if the channel is full
-enum { EARLY = 500, LATE = 20000, DRIFT = 20, MISSES = 3 };
+// We listen from EARLY before the time at which beacons usually come, and until LATE after it if the channel is full. If one comes more than
+// SOON before it, we listen on
+enum { EARLY = 500, SOON = 200, LATE = 20000, DRIFT = 20, MISSES = 3 };
+enum { SAME = 500, ENOUGH = 3 };  // so many beacons at the same other time, at most SAME apart, are the access point
+enum { CHECK_US = 30000000 };     // after so long we are awake for one interval: what we missed comes then
 
 static struct {
     bool on, asleep, called;
@@ -13,6 +16,9 @@ static struct {
     bool heard;        // one of them, so the next line is known
     uint32_t due;      // when the next one usually comes
     uint32_t misses;   // one after the other
+    uint32_t other;    // the last one at another time
+    uint32_t others;   // so many at that time
+    uint32_t told;     // when the access point last heard from us if we sleep
     bool group;        // broadcasts follow. On a full channel the first one came up to 53 ms after the beacon
 } doze;
 
@@ -23,6 +29,12 @@ void doze_end(void) {
 void doze_begin(uint32_t number, uint32_t interval) {
     doze_end();
     doze.number = number, doze.period = interval * 1024, doze.on = interval >= 50 && interval <= 1000;
+}
+
+// From b to a, without whole intervals
+static int32_t apart(uint32_t a, uint32_t b) {
+    int32_t period = doze.period, us = (int32_t)(a - b) % period;
+    return us > period / 2 ? us - period : us < -period / 2 ? us + period : us;
 }
 
 // The list of those for whom something waits. everybody: broadcasts come right after this beacon
@@ -42,38 +54,43 @@ void doze_beacon(const uint8_t *f, uint32_t bytes, uint32_t began) {
     uint32_t period = doze.period;
     if (period != (f[INTERVAL] | f[INTERVAL + 1] << 8) * 1024u)
         return;
-    if (!doze.heard) {
-        doze.heard = true, doze.due = began + period;
-    } else {
-        // Most come at the same time of each interval, some later as the channel was full. So an earlier one counts at once,
-        // and a late one only as much as two clocks can differ
-        int32_t late = (int32_t)(began - doze.due) % (int32_t)period;
-        if (late > (int32_t)period / 2)
-            late -= period;
-        else if (late < -(int32_t)period / 2)
-            late += period;
-        doze.due = began - late + (late < DRIFT ? late : DRIFT) + period;
+    if (!doze.heard)
+        doze.heard = true, doze.due = began;
+    int32_t late = apart(began, doze.due);
+    // One at another time does not change anything, somebody else may have sent it. But if the next ones come at the same time as this one,
+    // and none at the usual time, it is the access point
+    if (late >= -SOON && late <= SAME)
+        doze.others = 0;
+    else {
+        int32_t from_last = apart(began, doze.other);
+        doze.others = doze.others && from_last >= -SAME && from_last <= SAME ? doze.others + 1 : 1;
+        doze.other = began;
+        if (doze.others == ENOUGH)
+            doze.due = began, doze.others = late = 0;
     }
-    doze.misses = 0;
+    if (late >= -SOON && late <= LATE) {  // some come later, as the channel was full. So they count only as much as two clocks can differ
+        doze.due = began - late + (late > DRIFT ? DRIFT : late < -DRIFT ? -DRIFT : late) + period;
+        doze.misses = 0, doze.group = false;
+    }
     bool everybody = false;
     doze.called = doze.asleep && (waits(f + PARTS, f + bytes, doze.number, &everybody) || doze.called);
-    doze.group = everybody;
+    doze.group |= everybody;
 }
 
 void doze_group(bool more) {
     doze.group &= more;
 }
 
-void doze_acknowledged(bool sleeps) {
-    doze.asleep = sleeps && doze.on, doze.called = false;
+void doze_acknowledged(bool sleeps, uint32_t now) {
+    doze.asleep = sleeps && doze.on, doze.called = false, doze.told = now;
 }
 
 bool doze_asleep(void) {
     return doze.asleep;
 }
 
-bool doze_called(void) {
-    return doze.called || (doze.asleep && doze.misses >= MISSES);
+bool doze_called(uint32_t now) {
+    return doze.asleep && (doze.called || doze.misses >= MISSES || now - doze.told > CHECK_US);
 }
 
 bool doze_listens(uint32_t now) {
@@ -81,9 +98,9 @@ bool doze_listens(uint32_t now) {
         return true;
     while ((int32_t)(now - doze.due) > LATE && doze.misses < MISSES)
         doze.due += doze.period, doze.misses++;
-    return doze.group || doze_called() || (int32_t)(now - doze.due) > -EARLY;
+    return doze.group || doze_called(now) || (int32_t)(now - doze.due) > -EARLY;
 }
 
-bool doze_can(void) {
-    return doze.heard && doze.misses < MISSES && !doze.asleep;
+bool doze_can(uint32_t now) {
+    return doze.heard && doze.misses < MISSES && !doze.asleep && now - doze.told >= doze.period;
 }

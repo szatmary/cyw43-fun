@@ -470,7 +470,7 @@ bool mac_send(const uint8_t *f, uint32_t bytes, bool fast) {
 static void over(int times) {
     const uint8_t *p = (const uint8_t *)waiting[waiting_out % PLACES].start;
     count.lost += !times;
-    doze_acknowledged(times && p[7] & SLEEPS);
+    doze_acknowledged(times && p[7] & SLEEPS, cyw_time_us());
     memset(waiting[waiting_out % PLACES].key, 0, sizeof waiting->key);
     mac_backoff(1);
     step = NEXT;
@@ -644,7 +644,8 @@ void mac_doze(uint32_t number, uint32_t interval) {
 doze_wish_t mac_doze_wish(void) {
     if (waiting_out != waiting_in)
         return DOZE_NOTHING;
-    return doze_called() ? DOZE_AWAKE : doze_can() ? DOZE_SLEEP : DOZE_NOTHING;
+    uint32_t now = cyw_time_us();
+    return doze_called(now) ? DOZE_AWAKE : doze_can(now) ? DOZE_SLEEP : DOZE_NOTHING;
 }
 
 void mac_poll(void) {

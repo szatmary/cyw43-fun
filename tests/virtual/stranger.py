@@ -62,6 +62,8 @@ def main():
     asked(air)
     asleep(air, d, "nothing forged", times=0, early_ms=0)
     asleep(air, d, "a beacon that says the next comes in 67 s", times=1, early_ms=0.2, interval=65535)
+    asleep(air, d, "one 40 ms early", times=1, early_ms=40)
+    asleep(air, d, "each time one 5 ms early", times=60, early_ms=5)
     d.end()
     sys.exit(net.bad > 0)
 
