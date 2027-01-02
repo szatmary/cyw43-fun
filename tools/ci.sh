@@ -61,9 +61,9 @@ need aioesphomeapi "30 cases of tests/esphome_native.py" "needs aioesphomeapi" p
 need unicorn "tests/emulate.py, tests/hs_chip.py, tests/bt_pairing.py and tests/homekit_ble.py" "" package unicorn
 need bumble "tests/bt_pairing.py and tests/homekit_ble.py" "" package bumble
 need mosquitto "the cases of tests/mqtt_native.py against Mosquitto" "mosquitto is not in PATH" command -v mosquitto
-need tls "tests/tls_native.py, tests/tls_client_native.py, tests/hs_native.py, tests/wycheproof.py, tests/hs_fuzz.py and all builds with TLS, which want BEARSSL_PATH," "" tls_paths
+need tls "tests/tls_native.py, tests/tls_client_native.py, tests/hs_native.py, tests/hs_serve_native.py, tests/wycheproof.py, tests/hs_fuzz.py, tests/hs_serve_fuzz.py and all builds with TLS, which want BEARSSL_PATH," "" tls_paths
 need wycheproof "tests/wycheproof.py, which wants a copy of the vectors in WYCHEPROOF_PATH," "" vectors
-need fuzz "tests/hs_fuzz.py, which wants a clang with libFuzzer in FUZZ_CLANG," "" fuzz_clang
+need fuzz "tests/hs_fuzz.py and tests/hs_serve_fuzz.py, which want a clang with libFuzzer in FUZZ_CLANG," "" fuzz_clang
 for name in $without; do
   case " $known " in *" $name "*) ;; *) echo "tools/ci.sh: --without $name is not known. Known:$known" >&2; exit 2 ;; esac
 done
@@ -130,6 +130,8 @@ if wanted tls; then
   unit tls_native.py
   unit tls_client_native.py
   unit hs_native.py
+  unit hs_serve_native.py
+  unit identity_native.py
   if wanted unicorn; then
     python3 "$root/tests/hs_chip.py"
   fi
@@ -138,6 +140,7 @@ if wanted tls; then
   fi
   if wanted fuzz; then
     python3 "$root/tests/hs_fuzz.py"
+    python3 "$root/tests/hs_serve_fuzz.py"
   fi
   cmake -S "$root/examples" -B "$out/tls" -G Ninja -DPICO_BOARD=$board -DCYW_GUARD=1 -DCYW_NET_TLS=ON -DCYW_NET_HTTP=ON -DCYW_NET_MQTT=ON \
     -DBEARSSL_PATH="$BEARSSL_PATH" -DMICRO_ECC_PATH="$MICRO_ECC_PATH"

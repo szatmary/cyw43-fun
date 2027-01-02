@@ -18,7 +18,8 @@ from cryptography.hazmat.primitives import serialization
 from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_BLOCK
 from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_SP
 
-from hs_server import P256, Server, message, number, vector
+from hs_serve import P384, Client, identity
+from hs_server import P256, X25519, Server, message, number, vector
 from tls_server import NAME, Authority
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,6 +34,7 @@ WORK_STACK = int(re.search(r"WORK_STACK = (\d+)", (ROOT / "firmware/sockets/tls_
 OLD = """tls_client_setup tls_client_begin tls_client_remember br_ssl_engine_inject_entropy
     br_ssl_engine_sendrec_buf br_ssl_engine_sendrec_ack br_ssl_engine_recvrec_buf br_ssl_engine_recvrec_ack""".split()
 NEW = "hs_start hs_take hs_wipe later_take".split()
+SERVER = "serve_start serve_take serve_wipe serve_identity_fits".split()
 RECORDS = "tls_record_keys tls_reader_take tls_reader_left tls_seal tls_seal_begin tls_seal_text tls_seal_end br_hmac_drbg_init".split()
 
 
@@ -89,7 +91,8 @@ def link(to, objects, wanted):
 
 def sizes(folder, objects):
     owners = {(name, size): part for part, files in objects.items() for name, size, _ in symbols(*files)}
-    for title, wanted in (("TLS 1.2 today", OLD + RECORDS), ("TLS 1.3 alone", NEW + RECORDS), ("both", OLD + NEW + RECORDS)):
+    for title, wanted in (("TLS 1.2 today", OLD + RECORDS), ("TLS 1.3 alone", NEW + RECORDS), ("both", OLD + NEW + RECORDS),
+                          ("TLS 1.3 alone, client and server", NEW + SERVER + RECORDS)):
         elf = folder / "size.elf"
         link(elf, objects, wanted)
         total = collections.defaultdict(collections.Counter)
@@ -172,6 +175,9 @@ class Chip:
     def number(c, name):
         return int.from_bytes(c.get(name, 4), "little")
 
+    def stack(c):
+        return len(bytes(c.cpu.mem_read(STACK - 0x8000, 0x8000)).lstrip(b"\xa5"))
+
     def call(c, name, *args):
         for i, x in enumerate(args):
             c.cpu.reg_write(UC_ARM_REG_R0 + i, x)
@@ -196,7 +202,7 @@ def steps(elf, title, files, ca, suite, retry):
     total, now = [0, 0], int(time.time())
 
     def told(what, longest):
-        stack = len(bytes(c.cpu.mem_read(STACK - 0x8000, 0x8000)).lstrip(b"\xa5"))
+        stack = c.stack()
         assert stack < WORK_STACK, "%s: %d bytes of stack" % (what, stack)
         ms = (c.count * CPI + c.rom) / MHZ / 1000
         total[0] += c.count
@@ -246,6 +252,42 @@ def steps(elf, title, files, ca, suite, retry):
     all_steps()
 
 
+def serve_steps(elf, title, files, suite, groups):
+    """The server, with a client of hs_serve.py: each call, and then the same with the session of the first"""
+    c = Chip(elf)
+    secret, chain = identity(files)
+    c.put("chip_key", secret)
+    c.put("chip_chain", b"".join(vector(x, 2) for x in chain))
+    c.put("chip_identity", struct.pack("<II", c.at["chip_chain"], sum(2 + len(x) for x in chain)))
+    print("\n%-34s %10s %10s %10s %12s %8s" % (title, "million", "ROM, ms", "about ms", "longest, ms", "stack"))
+    now, ticket = int(time.time()), None
+
+    def take(what, level, message):
+        c.put("chip_data", message)
+        c.cpu.mem_write(STACK - 0x8000, b"\xa5" * 0x8000)
+        c.call("chip_serve_take", level, len(message))
+        ms, stack = (c.count * CPI + c.rom) / MHZ / 1000, c.stack()
+        assert stack < WORK_STACK, "%s: %d bytes of stack" % (what, stack)
+        print("  %-32s %10.2f %10.1f %10.0f %12.0f %8d" % (what, c.count / 1e6, c.rom / MHZ / 1000, ms, c.longest * CPI / MHZ / 1000, stack))
+        state = c.call("chip_serve_state")
+        assert not state & 255, "%s: alert %d" % (what, state & 255)
+        return c.get("chip_sent", c.number("chip_sent_bytes")), ms, state >> 8
+
+    for name in "", ", old session":
+        c.call("chip_serve_start", now)
+        client, total = Client(), 0
+        flight, ms, _ = take("ClientHello" + name, 0, client.hello(suites=(suite,), groups=groups, ticket=ticket))
+        total += ms
+        if client.take(flight) == ["retry"]:
+            flight, ms, _ = take("second ClientHello", 0, client.hello(suites=(suite,), groups=(client.group,), ticket=ticket))
+            total += ms
+            client.take(flight)
+        sent, ms, done = take("Finished", 1, client.finished())
+        assert done
+        print("  %-32s %10s %10s %10.0f" % ("all", "", "", total + ms))
+        ticket = client.tickets(sent)[0]
+
+
 # Cycles for each instruction: to check a P-256 signature took 63 ms on a board (docs/protocols.md), and 1.97 million here, when it
 # had no pauses
 CPI = 63000 * MHZ / 1.97e6
@@ -256,8 +298,10 @@ if __name__ == "__main__":
         objects = compile_all(folder)
         sizes(folder, objects)
         elf = folder / "steps.elf"
-        link(elf, objects, ["chip_start", "chip_take", "chip_later_take", "chip_state"])
+        link(elf, objects, ["chip_start", "chip_take", "chip_later_take", "chip_state", "chip_serve_start", "chip_serve_take", "chip_serve_state"])
         ca, rsa = Authority(folder, "root", "P-256"), Authority(folder, "rsa", "rsa4096")
         steps(elf, "X25519, P-256", ca.server(), ca, 0x1301, False)
         steps(elf, "HelloRetryRequest, P-256, SHA-384", ca.server(intermediate="P-384"), ca, 0x1302, True)
         steps(elf, "X25519, RSA-2048 by RSA-4096", rsa.server("rsa2048", intermediate="rsa2048"), rsa, 0x1303, False)
+        serve_steps(elf, "server: X25519, its chain of 2", ca.server(intermediate="P-256"), 0x1303, (X25519,))
+        serve_steps(elf, "server: after a retry P-256, SHA-384", ca.server(), 0x1302, (P384, P256))

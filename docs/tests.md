@@ -47,6 +47,9 @@ to the build of `examples/`. Each Python file says at its top how to start it.
 | `tests/hs_native.py` | on the PC: the handshake of TLS 1.3 ([tls13.md](tls13.md)) against RFC 8448, OpenSSL and a server that breaks rules. Needs `openssl`, `BEARSSL_PATH`, `MICRO_ECC_PATH` and the Python package cryptography |
 | `tests/wycheproof.py` | on the PC: X25519, P-256, ECDSA and RSA of the chip against the vectors of [Wycheproof](https://github.com/C2SP/wycheproof), a copy of which is at `WYCHEPROOF_PATH`. Needs `BEARSSL_PATH` and `MICRO_ECC_PATH` too |
 | `tests/hs_fuzz.py` | on the PC: random messages for the handshake of TLS 1.3, led by the coverage (libFuzzer). `FUZZ_CLANG` is a clang that has it, which that of Apple is not. Needs what `hs_native.py` needs |
+| `tests/hs_serve_native.py` | on the PC: the server's side of that handshake against OpenSSL's `s_client`, curl, Python's `ssl`, our own client and a client that breaks rules. Needs what `hs_native.py` needs, and `curl` |
+| `tests/hs_serve_fuzz.py` | on the PC: the same as `hs_fuzz.py` for the server's side |
+| `tests/identity_native.py` | on the PC: certificates and a key in PEM or DER, as a program gives them for the board's own certificate. Needs `openssl` and the Python package cryptography |
 | `tests/hs_chip.py` | size of that handshake on the chip, and its instructions in an emulator: it must end without an alert and within its stack. Needs `unicorn` too |
 | `tests/bt_pairing.py` | chip program of `addons/bluetooth` in an emulator, pairing with Bumble. Needs `unicorn` and `bumble` |
 | `tests/doze_native.py` | when our own Wi-Fi client switches its receiver off between beacons, on a PC: late and missing beacons, a wrong clock, waiting packets, broadcasts. Needs a C compiler with sanitizers |

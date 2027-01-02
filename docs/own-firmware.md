@@ -589,6 +589,7 @@ firmware.
 | sockets | as with the vendor firmware | board: 7 cases of `tests/net.py` with the pool, more before it. PC: all of `tests/net.py` with a [virtual board](tests.md#virtual-boards), which has the real `wmac.c` on a model of the MAC |
 | TLS | client 1.2, up to three connections | board: all of `tests/tls.py`, and the program that decides about a server (`verify`). 1 MB at 250 to 530 KB/s each way with ChaCha20, 109 in one run, and 155 to 290 with AES-GCM, a handshake in 0.33 s, 0.07 s with an old session. A long record is decrypted one packet at a time, and after 5 ms others get a turn. For 1 MB the CPU works 1.7 to 2.1 s with ChaCha20, which we ask for first, and 3.7 to 3.9 s with AES-GCM (4.4 to 4.6 before GHASH had a table) |
 | | client 1.3 | PC: the handshake alone, [tls13.md](tls13.md) |
+| | server 1.3 | PC: the handshake alone, with OpenSSL, curl, Python and our client; 125 ms calculated for a full handshake, 76 with a session, see [tls13.md](tls13.md#server). Not in the chip yet |
 | HTTP | client, also over TLS, and server | board. Clients for whom there is no socket wait in line: 20 that keep their connections with 8 requests each, all answered in 18 of 18 runs, see [tcpip.md](tcpip.md#more-clients-than-sockets) |
 | MQTT | client, also over TLS; the pings come from the chip | board, with Mosquitto: all 13 cases of `tests/mqtt.py` with and without TLS, in one of them 3000 messages each way and none lost |
 | time of day | SNTP in the chip for programs, the server at run time | board: 2 to 11 ms from the PC's clock, see [The time of day](#the-time-of-day). PC: `tests/tcpip/services.c`, and a virtual board with a second server that is 1000 s ahead |
@@ -656,11 +657,14 @@ ask the client for a certificate, and AWS IoT and many MQTT brokers accept nothi
 
 - **The handshake.** Answer the server's CertificateRequest with our certificate and a signature over the handshake, with RSA or
   P-256. Both are in the chip already, for checking servers.
-- **Keep.** A certificate and a private key for each board, in the store in the flash of the Pico. Like the Wi-Fi password the key is
-  not encrypted there, unless the store learns that.
-- **Load.** A call that takes them in PEM or DER at run time, and a tool that puts them on a board.
+- **Load.** A call that takes the certificate and the private key in PEM or DER at run time and gives them to the chip, where they
+  stay until the power goes off. Where a program keeps them is its own matter (decided 2027-01-02): the library stores nothing, and
+  a program can put any storage behind the call. Reading PEM and DER is written and tested on the PC (`pico/tls/tls_identity.c`);
+  the call and the chip's side are missing.
 
-A TLS server on the board, which does not exist yet either, needs the same storage and the same signature.
+A TLS server on the board needs the same call and the same signature. Its handshake is written, and signs with P-256
+(`key_sign_ecdsa()` in `firmware/tls/key.c`): [tls13.md](tls13.md#server). In the chip it is missing: a listening socket with TLS,
+how many clients at once, and what protects it from clients that open and say nothing.
 
 ### To do: sending a ping
 
