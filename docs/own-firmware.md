@@ -457,18 +457,19 @@ ask the client for a certificate, and AWS IoT and many MQTT brokers accept nothi
 
 A TLS server on the board, which does not exist yet either, needs the same storage and the same signature.
 
-### To do: an NTP server
+### To do: an NTP client for programs
 
-The chip asks a time server already, as certificates need the time. The other side is missing: answering others who ask us, for a
-network of our own behind the access point, where nobody else has the time.
+The chip asks a time server already (`firmware/sockets/clock.c`, `pool.ntp.org` or `CYW_NET_TIME_SERVER`), but only in builds with
+TLS and only for itself, as certificates need the time. A program can tell the chip the time (`cyw_tls_time()`), and cannot ask for
+it. Wanted:
 
-- **Where.** All of it can be in the chip, like ping: a request is one UDP packet of 48 bytes on port 123, and the answer is the
-  same packet with our clock in it, so the Pico need not wake. Or split: the chip answers, and the Pico sets the clock and says how
-  good it is (from its own real-time clock, GPS, or the time the chip fetched).
-- **The clock.** The chip's own, kept going while the radio sleeps. The answer has to say honestly how far from the source it is
-  (stratum) and that it does not know the time while it has none.
-- **Not to be misused.** Answers are never larger than requests, and only the plain client request is answered, so nobody can use the
-  board to flood somebody else.
+- **The time for programs.** A call that gives the Unix time with its fraction, and says when the chip does not know it yet. Also
+  in builds without TLS.
+- **Where.** All in the chip, as today: the request and the answer are one UDP packet of 48 bytes each, so the Pico need not wake,
+  and reads the clock when it wants it. Or split: the chip asks and keeps the offset, the Pico keeps the clock between answers.
+- **Which server and how often.** The server at run time and not only at build time, also the one that DHCP names. Asked again at
+  an interval that keeps the chip's clock within a stated error, and not more often: each question wakes the radio.
+- **The clock between answers.** The chip's own, which goes on while the radio sleeps. Measure its drift, and say how good the time is.
 
 ### Goals for later: TLS 1.3 and what builds on it
 
