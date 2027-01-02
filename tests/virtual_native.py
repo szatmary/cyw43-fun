@@ -133,7 +133,6 @@ class Joining(Tests):
     async def test_goes_and_comes_back(t):
         async with world() as w:
             s, = w.stations
-            await asyncio.sleep(0.3)  # until it has heard a beacon: before that it does not notice a new start
             w.point.switch_off()
             await asyncio.sleep(1)
             w.point.switch_on()
@@ -143,33 +142,47 @@ class Joining(Tests):
             await s.until(lambda: s.joins == 3, 20)
             await t.exchange(w, s, 20000)
 
+    async def test_keeps_packets_for_a_sleeping_station(t):
+        """Until a frame of it says that it is awake"""
+        async with world() as w:
+            s, = w.stations
+            x, = w.point.stations.values()
+            await w.network.ping(s.ip)  # else it is asked for its address, and its answer shows that it is awake
+            w.point.sleeps(x, True)
+            t.assertIsNone(await w.network.ping(s.ip, 56, 0.5))
+            t.assertEqual(w.point.waiting(), bytes([5, 4, 0, 1, 0, 1 << x.id]))
+            await t.exchange(w, s, 20000)
+            t.assertFalse(x.kept or x.asleep)
+
     async def test_several(t):
         async with world(stations=3) as w:
             await asyncio.gather(*(t.exchange(w, s) for s in w.stations))
 
 
 class Faults(Tests):
-    """Known ones of firmware/wifi. Who mends one takes its mark away"""
+    """That firmware/wifi had"""
 
-    @unittest.expectedFailure
+    def lose_message_4(t, w):
+        take, lost = w.point.keys_message, []
+
+        def lose_one(s, message):
+            if s.waits == "4" and not lost:
+                lost.append(message)
+            else:
+                take(s, message)
+        w.point.keys_message = lose_one
+
     async def test_message_4_lost(t):
-        """The access point did not get the last message about keys, and repeats message 3, not encrypted as the first time. The station
-        has its keys already and ignores it, so it is thrown out after 4 s"""
+        """The access point did not get the last message about keys, and repeats message 3, not encrypted as the first time: it has no
+        keys yet"""
         async with world(wait=False) as w:
-            take, lost = w.point.keys_message, []
-
-            def lose_one(s, message):
-                if s.waits == "4" and not lost:
-                    lost.append(message)
-                else:
-                    take(s, message)
-            w.point.keys_message = lose_one
+            t.lose_message_4(w)
             await w.stations[0].until(lambda: w.point.count["pair keys"], 20)
             t.assertEqual(w.stations[0].joins, 1)
+            await t.exchange(w, w.stations[0], 20000)
 
-    @unittest.expectedFailure
     async def test_new_start_before_a_beacon(t):
-        """The access point starts again before the station, just joined, has heard a beacon: it does not notice"""
+        """The access point starts again before the station, just joined, has heard a beacon: it has only that of its search"""
         async with world(wait=False) as w:
             s, = w.stations
             authenticate = w.point.authenticate
@@ -185,9 +198,28 @@ class Faults(Tests):
             await s.until(lambda: s.joins == 2, 8)
 
 
+    async def test_message_4_of_new_keys_lost(t):
+        """The access point repeats message 3 with the old key, as it does not know that the station has the new one"""
+        async with world() as w:
+            t.lose_message_4(w)
+            w.point.new_pair_keys()
+            await w.stations[0].until(lambda: w.point.count["pair keys"] == 2, 20)
+            t.assertEqual(w.stations[0].joins, 1)
+            await t.exchange(w, w.stations[0], 20000)
+
+    async def test_no_beacons_but_data(t):
+        """Who gets packets does not need beacons"""
+        async with world() as w:
+            w.trouble.set("no_beacon", 100)
+            for _ in range(60):
+                await w.network.ping(w.stations[0].ip, 56, 0.1)
+                await asyncio.sleep(0.1)
+            t.assertTrue(w.stations[0].up)
+
+
 class WithTrouble(Tests):
     async def test_on_the_air(t):
-        for trouble in (dict(lost_to=20, lost_from=20), dict(unheard_to=20, unheard_from=20), dict(forged=20)):
+        for trouble in (dict(lost_to=20, lost_from=20), dict(unheard_to=20, unheard_from=20), dict(forged=20), dict(behind=5)):
             async with world(trouble=trouble) as w:
                 s, = w.stations
                 await t.exchange(w, s)

@@ -103,7 +103,8 @@ def build(out, options, tls):
     include = ["-I" + str(ROOT / d) for d in ("include", "pico/sockets", "firmware/wifi")]
     library = []
 
-    run(*FLAGS, *include, HERE / "board.c", HERE / "bus.c", HERE / "outside.c", "-o", out / "board")
+    run(*FLAGS, *include, *("-I" + str(F / d) for d in ("radio", "base")),
+        *(HERE / (n + ".c") for n in ("board", "bus", "mac", "outside")), "-o", out / "board")
     link = ["clang", "-bundle", "-bundle_loader", out / "board"]
 
     # The chip
@@ -124,8 +125,8 @@ def build(out, options, tls):
     measure(made, [*FLAGS, *define, *include], headers, [v for c in calls for v in c[2] if v.pointer] + shared)
     room = chip_build.place(calls)
     (made / "calls.c").write_text(chip_calls(headers, calls, room))
-    objects = compile_all(made, [*flags, *SWITCH], [*sources, F / "base/printf.c", F / "base/div64.c", HERE / "chip/main.c", made / "calls.c"])
-    objects += compile_all(made, flags, [HERE / "chip/wmac.c"])
+    objects = compile_all(made, [*flags, *SWITCH], [*sources, *(F / f"radio/{n}.c" for n in ("wmac", "cyw_rx", "cyw_ccmp")), F / "base/printf.c",
+                                                   F / "base/div64.c", HERE / "chip/main.c", HERE / "chip/radio.c", made / "calls.c"])
     run(*link, *objects, *library, "-o", out / "chip.bundle")
 
     # The Pico, with the calls that chip_build.py makes from those of the chip

@@ -11,8 +11,8 @@ void wpa_pmk(const uint8_t key[32]);     // the key of the network, made of its 
 void wpa_begin(const uint8_t ap[6], const uint8_t me[6], const uint8_t rsn[22], const uint8_t *offer);
 extern bool wpa_ready;  // the keys are there
 
-// A message about keys, from the version on. Puts the answer into out (room for 256 bytes) and
+// A message about keys, from the version on. hidden: it came encrypted, and the answer has to go the same way. Puts the answer into out (room for 256 bytes) and
 // returns its length, 0 = none. new_keys: call wpa_install() after the answer is sent
-int wpa_message(const uint8_t *in, uint32_t bytes, uint8_t *out, bool *new_keys);
+int wpa_message(const uint8_t *in, uint32_t bytes, bool hidden, uint8_t *out, bool *new_keys);
 void wpa_install(void);
 void wpa_forget(void);  // the key of the network and those of the frames
