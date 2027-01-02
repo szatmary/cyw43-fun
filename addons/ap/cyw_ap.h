@@ -41,7 +41,8 @@ void cyw_net_ap_address(uint32_t ip, uint32_t mask);
 void cyw_net_ap_portal(bool on);
 // How devices prove the password. The two with WPA3 need the password itself: EINVAL without one or with a finished key.
 // CYW_AP_WPA2_WPA3: devices that know WPA3 use it, all others WPA2
-// With WPA3 the password stays the first one until the board restarts, as far as the code of the firmware tells
+// Another password than the last one with WPA3 needs the radio off for a moment: EBUSY while the board is in a network itself
+// or tries to get there, cyw_net_leave() first. The access point that is open stays as it is then
 enum { CYW_AP_WPA2, CYW_AP_WPA2_WPA3, CYW_AP_WPA3 };
 void cyw_net_ap_security(int security);  // without this call CYW_AP_WPA2
 

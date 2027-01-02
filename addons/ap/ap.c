@@ -91,12 +91,41 @@ int cyw_net_ap_stop(void) {
     return e || is_open() ? net_fail(EIO) : 0;
 }
 
+// The firmware keeps the first password for WPA3 and refuses another one as long as its radio is on, and the driver does not
+// tell. So the radio goes off for a moment, which would also end a connection of the board to a network
+static char wpa3_password[64];  // that the firmware has
+
+static bool needs_radio_off(const char *password) {
+    return *wpa3_password && strcmp(wpa3_password, password);
+}
+
+static int set_wpa3_password(const char *password) {
+    enum { RADIO_ON = 2 << 1 | 1, RADIO_OFF = 3 << 1 | 1, SETTLE_MS = 50 };  // WLC_UP and WLC_DOWN, which the driver does not name
+    static const char name[] = "sae_password";
+    uint8_t none[4] = {0}, data[sizeof name + 2 + 128] = {0};
+    bool off = needs_radio_off(password);
+    memcpy(data, name, sizeof name);
+    data[sizeof name] = strlen(password);
+    memcpy(data + sizeof name + 2, password, strlen(password));
+    int e = off ? cyw43_ioctl(&cyw43_state, RADIO_OFF, sizeof none, none, CYW43_ITF_STA) : 0;
+    if (off)
+        sleep_ms(SETTLE_MS);
+    e |= cyw43_ioctl(&cyw43_state, CYW43_IOCTL_SET_VAR, sizeof data, data, CYW43_ITF_AP);
+    crypto_wipe(data, sizeof data);
+    if (off) {
+        e |= cyw43_ioctl(&cyw43_state, RADIO_ON, sizeof none, none, CYW43_ITF_STA);
+        sleep_ms(SETTLE_MS);
+    }
+    strcpy(wpa3_password, password);
+    return e ? net_fail(EIO) : 0;
+}
+
 static const uint32_t auth[] = {CYW43_AUTH_WPA2_AES_PSK, CYW43_AUTH_WPA3_WPA2_AES_PSK, CYW43_AUTH_WPA3_SAE_AES_PSK};
 
 static int start_ap(const char *ssid, const char *key, int channel) {
     cyw_net_info_t info;
     uint8_t mac[8] = {0};
-    if (cyw_net_info(&info) || cyw_net_ap_stop())
+    if (cyw_net_info(&info) || cyw_net_ap_stop() || (security != CYW_AP_WPA2 && set_wpa3_password(key)))
         return -1;
     uint32_t on = channel ? channel : DEFAULT_CHANNEL;
     if (net_joined() && station_channel(&on))
@@ -130,6 +159,9 @@ int cyw_net_ap(const char *ssid, const char *password, int channel) {
         return net_fail(EINVAL);
     if (cyw_net_info(&info))
         return -1;
+    if (security != CYW_AP_WPA2 && needs_radio_off(password) &&
+        cyw43_wifi_link_status(&cyw43_state, CYW43_ITF_STA) > CYW43_LINK_DOWN)
+        return net_fail(EBUSY);
     int r = 0;
     if (security != CYW_AP_WPA2)
         strcpy(key, password);  // WPA3 needs it
