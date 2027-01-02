@@ -406,6 +406,38 @@ static void silent_clients(void) {
     pass(LINGER_MS + 100);
 }
 
+// Who never asks for anything has its socket until somebody else wants it, then a place in the line for a minute, and then a reset
+static void silent_for_ever(void) {
+    enum { ROOM = CYW_NET_SOCKETS - 1 };
+    int l = chip_open(NET_TCP);
+    SAME(chip_bind(l, 0, 80), NET_OK);
+    SAME(chip_listen(l, ROOM), NET_OK);
+    for (uint32_t k = 0; k < ROOM; k++) {
+        connects(k);
+        adopt(socket_of(k));
+        pass(1);
+    }
+    pass(YOUNG_MS);
+    uint32_t next = connects(ROOM);
+    SAME(socket_of(0), -1);
+    int i = socket_of(ROOM);
+    client(ROOM, R, 101, next, 0);
+    chip_close(i);
+    forget_sent();
+    pass(59000);
+    SAME(socket_of(0), -1);  // a free socket is not for who asks for nothing
+    SAME(segments(), 0);
+    pass(2000);
+    SAME(segments(), 1);
+    SAME(segment(0).to_port, 6000);
+    SAME(segment(0).flags & R, R);
+    for (i = 0; i < CYW_NET_SOCKETS; i++) {
+        control[i].spare = 0;
+        chip_close(i);
+    }
+    pass(LINGER_MS + 100);
+}
+
 int main(void) {
     net_setup_t setup = {0};
     memcpy(setup.mac, our_mac, 6);
@@ -421,5 +453,6 @@ int main(void) {
     wrong_counts();
     more_clients();
     silent_clients();
+    silent_for_ever();
     puts("ok");
 }
