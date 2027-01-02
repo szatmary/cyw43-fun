@@ -32,7 +32,7 @@ def build(folder, main="hs_native.c", without=(), fuzz=None):
     # What the ROM of the chip does is BearSSL's here
     library = [(f, theirs) for f in (bear / "src").rglob("*.c") if f.name != "sysrng.c"]
     jobs = [(ROOT / "firmware/crypto" / f, []) for f in ("ecc.c", "monocypher.c", "monocypher-ed25519.c")]
-    jobs += [(f, ours) for f in (tls / "certificates.c", tls / "key.c", tls / "rsa.c", ROOT / "firmware/crypto/hash.c",
+    jobs += [(f, ours) for f in (tls / "certificates.c", tls / "key.c", tls / "spki.c", tls / "rsa.c", ROOT / "firmware/crypto/hash.c",
                                  ROOT / "firmware/crypto/sha256.c", ROOT / "tests/sha256_blocks.c", ROOT / "tests" / main)]
     jobs += [(f, ours) for f in (tls / "hs").glob("*.c")]
     jobs = [j for j in jobs if j[0].name not in without]

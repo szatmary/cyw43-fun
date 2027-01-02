@@ -61,7 +61,7 @@ need aioesphomeapi "30 cases of tests/esphome_native.py" "needs aioesphomeapi" p
 need unicorn "tests/emulate.py, tests/hs_chip.py, tests/bt_pairing.py and tests/homekit_ble.py" "" package unicorn
 need bumble "tests/bt_pairing.py and tests/homekit_ble.py" "" package bumble
 need mosquitto "the cases of tests/mqtt_native.py against Mosquitto" "mosquitto is not in PATH" command -v mosquitto
-need tls "tests/tls_native.py, tests/tls_client_native.py, tests/hs_native.py, tests/wycheproof.py, tests/hs_fuzz.py and all builds with TLS, which want BEARSSL_PATH," "" tls_paths
+need tls "tests/tls_native.py, tests/tls_client_native.py, tests/x509_native.py, tests/hs_native.py, tests/wycheproof.py, tests/hs_fuzz.py and all builds with TLS, which want BEARSSL_PATH," "" tls_paths
 need wycheproof "tests/wycheproof.py, which wants a copy of the vectors in WYCHEPROOF_PATH," "" vectors
 need fuzz "tests/hs_fuzz.py, which wants a clang with libFuzzer in FUZZ_CLANG," "" fuzz_clang
 for name in $without; do
@@ -130,6 +130,7 @@ fi
 if wanted tls; then
   unit tls_native.py
   unit tls_client_native.py
+  unit x509_native.py
   unit hs_native.py
   if wanted unicorn; then
     python3 "$root/tests/hs_chip.py"

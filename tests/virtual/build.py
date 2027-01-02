@@ -126,7 +126,7 @@ def build(out, options, tests_tls, sanitize):
         include += ["-I" + str(F / "tls"), *("-I" + str(d) for d in bear)]
         define_chip += ["-DTIP_SHARE_PARTS=2", "-DTIP_RECORD=13"]
         sources += [*(F / f"sockets/{n}.c" for n in ("tls_work", "tls_tight")),
-                    *(F / f"tls/{n}.c" for n in ("tls_client", "certificates", "ec", "rsa", "key", "aead", "tls_record", "rom_crypto")),
+                    *(F / f"tls/{n}.c" for n in ("tls_client", "certificates", "ec", "rsa", "key", "spki", "aead", "tls_record", "rom_crypto")),
                     F / "crypto/hash.c", F / "crypto/monocypher-ed25519.c"]
         library.append(more_library)
     sources += [F / "sockets/ping.c"] if mqtt else []

@@ -4,6 +4,7 @@
 #include "hs/chain.h"
 #include "inner.h"
 #include "rsa.h"
+#include "spki.h"
 
 const br_hash_class *const certificate_hashes[3] = {&br_sha256_vtable, &br_sha384_vtable, &br_sha512_vtable};
 
@@ -29,7 +30,8 @@ static verdict_t verdict;
 
 // ---- Roots --------------------------------------------------------------------------------------
 
-// One DER element: its tag, the content goes to *p up to *end. False if it is not all there
+// The head of one DER element with this tag: *p goes to its content, which ends at *end, maybe behind limit. False if the
+// head is not all there
 static bool der(const uint8_t **p, const uint8_t *limit, uint32_t tag, const uint8_t **end) {
     const uint8_t *a = *p;
     if (limit - a < 2 || a[0] != tag)
@@ -48,45 +50,17 @@ static bool der(const uint8_t **p, const uint8_t *limit, uint32_t tag, const uin
 }
 
 static bool public_key(br_x509_pkey *to, uint8_t *key, uint32_t len) {
-    static const uint8_t rsa[] = {6, 9, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 1};
-    static const uint8_t p256[] = {6, 7,    0x2a, 0x86, 0x48, 0xce, 0x3d, 2, 1, 6,
-                                   8, 0x2a, 0x86, 0x48, 0xce, 0x3d, 3,    1, 7};
-    static const uint8_t p384[] = {6, 7, 0x2a, 0x86, 0x48, 0xce, 0x3d, 2,
-                                   1, 6, 5,    0x2b, 0x81, 4,    0,    0x22};
-    const uint8_t *p = key, *limit = key + len, *end, *kind, *kind_end;
-    if (!der(&p, limit, 0x30, &end) || end > limit)
+    tls_key_t k;
+    if (!spki_key(key, len, &k))
         return false;
-    limit = end;
-    kind = p;
-    if (!der(&kind, limit, 0x30, &kind_end) || kind_end > limit)
-        return false;
-    p = kind_end;
-    if (!der(&p, limit, 3, &end) || end > limit || p >= end || *p++)
-        return false;
-    uint32_t n = kind_end - kind;
-    if (n >= sizeof rsa && !memcmp(kind, rsa, sizeof rsa)) {
-        if (!der(&p, limit, 0x30, &end) || end > limit)
-            return false;
-        limit = end;
-        if (!der(&p, limit, 2, &end) || end > limit)
-            return false;
+    if (k.kind == KEY_RSA) {
         to->key_type = BR_KEYTYPE_RSA;
-        to->key.rsa.n = (uint8_t *)p;
-        to->key.rsa.nlen = end - p;
-        p = end;
-        if (!der(&p, limit, 2, &end) || end > limit)
-            return false;
-        to->key.rsa.e = (uint8_t *)p;
-        to->key.rsa.elen = end - p;
-        return true;
+        to->key.rsa = (br_rsa_public_key){(uint8_t *)k.n, k.n_bytes, (uint8_t *)k.e, k.e_bytes};
+    } else {
+        to->key_type = BR_KEYTYPE_EC;
+        to->key.ec = (br_ec_public_key){k.kind == KEY_P256 ? BR_EC_secp256r1 : BR_EC_secp384r1, (uint8_t *)k.n, k.n_bytes};
     }
-    bool a = n == sizeof p256 && !memcmp(kind, p256, n),
-         b = n == sizeof p384 && !memcmp(kind, p384, n);
-    to->key_type = BR_KEYTYPE_EC;
-    to->key.ec.curve = a ? BR_EC_secp256r1 : BR_EC_secp384r1;
-    to->key.ec.q = (uint8_t *)p;
-    to->key.ec.qlen = end - p;
-    return a || b;
+    return true;
 }
 
 // ---- The key in a certificate --------------------------------------------------------------------
