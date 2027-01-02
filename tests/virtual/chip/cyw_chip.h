@@ -14,6 +14,8 @@
 #undef CYW_LOG
 #undef CYW_ROM
 #undef CYW_WIFI_ADDRESS
+#undef REG16
+#undef REG32
 #define CYW_BOX ((volatile cyw_box_t *)(vb_ram + CYW_BOX_ADDR))
 #define CYW_LOG ((volatile cyw_log_t *)(vb_ram + CYW_LOG_ADDR))
 
@@ -22,13 +24,22 @@ uint32_t chip_address(const volatile void *pointer);
 #define CYW_WIFI_ADDRESS(pointer) chip_address(pointer)
 
 #define cyw_cycles  chip_cycles
+#define cyw_wait_us chip_wait_us
 #define cyw_lock    vb_chip_lock
 #define cyw_unlock  vb_chip_unlock
 #define cyw_sleep   vb_chip_sleep
 #define cyw_signal  vb_chip_signal
 static inline uint32_t chip_cycles(void) {
-    return vb_us() * 96;
+    return vb_ns() * 96 / 1000;
 }
+static inline void chip_wait_us(uint32_t us) {
+    for (uint64_t end = vb_ns() + us * 1000ull; vb_ns() < end;) {
+    }
+}
+
+// Only the MAC has registers here, see ../mac.c
+#define REG16(address) (*(volatile uint16_t *)(vb_registers + ((address) - 0x18001000u)))
+#define REG32(address) (*(volatile uint32_t *)(vb_registers + ((address) - 0x18001000u)))
 
 #define CYW_ROM(function, ...) chip_##function(__VA_ARGS__)
 void chip_ROM_MD5_INIT(uintptr_t context);

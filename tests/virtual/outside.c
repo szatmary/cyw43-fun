@@ -94,7 +94,6 @@ bool vb_air_get(air_t *m) {
     outside(m, n);
     if (n < AIR_HEAD || m->magic != AIR_MAGIC || n != AIR_HEAD + m->bytes)
         vb_fail("a message from the air with %d bytes that is not as in air.h", n);
-    vb_active();
     return true;
 }
 
@@ -104,7 +103,6 @@ bool vb_air_put(air_t *m) {
     m->magic = AIR_MAGIC;
     m->us = clock_us();
     channel = m->channel;
-    vb_active();
     if (!replays) {
         while (sendto(radio, m, AIR_HEAD + m->bytes, 0, (struct sockaddr *)&air, sizeof air) < 0) {
             if (errno == ENOBUFS || errno == EAGAIN) {  // the air is slow
