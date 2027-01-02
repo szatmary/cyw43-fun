@@ -269,6 +269,7 @@ static int udp_says(uint32_t bytes, uint32_t count) {
 // What the Pico says about its data cannot be: this socket ends, and the chip goes on
 static void wrong_counts(void) {
     got_t syn;
+    SAME(chip_open(NET_UDP + NET_TCP + 1), NET_E_UNSUPPORTED);
     int i = connect_plain(&syn);
     control[i].tx_in = status[i].tx_out + 1;
     wrong(i);

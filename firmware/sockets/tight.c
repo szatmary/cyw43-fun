@@ -665,6 +665,8 @@ CYW_CALL(int, link, bool up, const net_address_t *address) {
 }
 
 CYW_CALL(int, open, uint32_t kind) {
+    if (kind != NET_TCP && kind != NET_UDP)
+        return NET_E_UNSUPPORTED;
     int i = find_free(false);
     if (i < 0)
         return i;
