@@ -69,7 +69,7 @@ void ccmp_forget(void) {}
 bool ccmp_heard(void) { return true; }
 ''')
     subprocess.run(["cc", "-shared", "-fPIC", "-Wall", "-Werror", "-DCYW_NET_BARE=1", "-DWPA_OF_TEST",
-                    "-I", ROOT / "firmware/wifi", stub, ROOT / "firmware/wifi/wpa.c", "-o", out], check=True)
+                    "-I", ROOT / "firmware/wifi", stub, ROOT / "firmware/wifi/wpa.c", ROOT / "firmware/wifi/wpa_parts.c", "-o", out], check=True)
     return ctypes.CDLL(out)
 
 

@@ -1,20 +1,14 @@
 #include "join.h"
 #include <string.h>
 #include "ccmp.h"
+#include "parts.h"
 #include "../radio/radio.h"
 #include "wpa.h"
 
-enum { HEAD = 24, SNAP = 6, CHANNELS = 13 };
-enum { BEACON = 0x80, AUTH = 0xb0, ASK = 0x00, ASKED = 0x10, BYE = 0xa0, OUT = 0xc0, DATA = 0x08, EMPTY = 0x48 };
-enum { TO_NET = 1, FROM_NET = 2, MORE = 4, FOLLOWS = 0x20, HIDDEN = 0x40 };  // in the second byte of a frame
-enum { NAME = 0, RATES = 1, CHANNEL = 3, RSN = 48, MORE_RATES = 50 };  // parts of a beacon
-
-static const uint8_t none[6], snap[SNAP] = {0xaa, 0xaa, 3};
-static const uint8_t aes[4] = {0, 0x0f, 0xac, 4}, psk[4] = {0, 0x0f, 0xac, 2};
-// What we want: WPA2, AES, a password. The frames to everybody have what the access point uses, AES or TKIP
-enum { AES = 4, TKIP = 2, GROUP_CIPHER = 7 };
-static uint8_t rsn[22] = {RSN, 20, 1, 0, 0, 0x0f, 0xac, AES, 1, 0, 0,
-                          0x0f, 0xac, AES, 1, 0, 0, 0x0f, 0xac, 2};
+enum { CHANNELS = 13 };
+static const uint8_t none[6];
+// What we want, our_rsn. The frames to everybody have what the access point uses, AES or TKIP
+static uint8_t rsn[RSN_BYTES];
 static uint8_t offer[2 + 255];  // the same of the access point
 static uint32_t basic;          // and the rates that everybody must know, for radio_join()
 
@@ -89,13 +83,12 @@ static void search(void) {
 
 static void ask_to_join(void) {
     uint8_t *f = frame(ASK), *p = f + HEAD;
-    static const uint8_t rates[] = {1,  8,  0x82, 0x84, 0x8b, 0x96, 12,  // 1, 2, 5.5, 11, 6
-                                    18, 24, 36,   50,   1,    48};       // 9, 12, 18, 24 Mb/s
     *p++ = 0x11, *p++ = 4;  // encrypted, short slots
     *p++ = 10, *p++ = 0;
     *p++ = NAME, *p++ = strlen(name);
     memcpy(p, name, strlen(name)), p += strlen(name);
-    memcpy(p, rates, sizeof rates), p += sizeof rates;
+    memcpy(p, our_rates, sizeof our_rates), p += sizeof our_rates;
+    memcpy(rsn, our_rsn, sizeof rsn);
     rsn[GROUP_CIPHER] = offer[GROUP_CIPHER];
     memcpy(p, rsn, sizeof rsn), p += sizeof rsn;
     wpa_begin(home, me, rsn, offer);
@@ -140,27 +133,6 @@ static void about_keys(const uint8_t *in, uint32_t bytes, bool hidden) {
     send_answer();
 }
 
-// Does the network take what we want? It may offer more, and it must not insist on protected management frames
-static bool fits(const uint8_t *p, uint32_t n) {
-    if (n < 8 || memcmp(p + 2, aes, 3) || (p[5] != AES && p[5] != TKIP))
-        return false;
-    uint32_t at = 6;
-    for (int k = 0; k < 2; k++) {
-        if (at + 2 > n)
-            return false;
-        uint32_t count = p[at] | p[at + 1] << 8;
-        bool ok = false;
-        at += 2;
-        if (count > 8 || at + 4 * count > n)
-            return false;
-        for (; count; count--, at += 4)
-            ok |= !memcmp(p + at, k ? psk : aes, 4);
-        if (!ok)
-            return false;
-    }
-    return at + 2 > n || !(p[at] & 0x40);
-}
-
 static void beacon(const wmac_frame_t *m) {
     const uint8_t *p = m->data + HEAD + 12, *end = m->data + m->bytes, *security = NULL;
     bool ours = false;
@@ -199,7 +171,7 @@ static void beacon(const wmac_frame_t *m) {
             security = p;
     if (!ours || channel < 1 || channel > CHANNELS)
         return;
-    if (!security || !fits(security + 2, security[1])) {
+    if (!security || !rsn_fits(security + 2, security[1])) {
         if (!told)
             printf("the network is there, but not with a password, WPA2 and AES\n");
         told = true;

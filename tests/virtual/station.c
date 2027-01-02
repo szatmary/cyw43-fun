@@ -8,6 +8,7 @@
 #include "radio.h"
 #include "wpa.h"
 #include "wpa_crypto.h"
+#include "wpa_parts.h"
 
 typedef struct {
     uint32_t (*us)(void);
