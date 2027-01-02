@@ -1,6 +1,7 @@
 #!/bin/bash
 # Builds everything from nothing: tools/ci.sh pico_w|pico2_w. Needs PICO_SDK_PATH. TLS in the chip is built too with
-# BEARSSL_PATH and MICRO_ECC_PATH. The tests of HomeKit, TLS and CCMP need the Python package cryptography.
+# BEARSSL_PATH and MICRO_ECC_PATH. The tests of HomeKit, TLS and CCMP need the Python package cryptography, and on a Mac
+# that of the virtual board pyserial too.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd) board=$1 out=$(mktemp -d)
 python3 "$root/tools/gen_regs.py" --check
@@ -17,6 +18,10 @@ python3 "$root/tests/homekit_ble_native.py"
 python3 "$root/tests/ccmp_native.py"
 python3 "$root/tests/wpa_native.py"
 python3 "$root/tests/virtual_native.py"
+if [ "$(uname)" = Darwin ]; then
+  board_of_pc=$(python3 "$root/tests/virtual/build.py" --out "$out/virtual")
+  python3 "$root/tests/virtual/air.py" --board "$board_of_pc" -- "$root/tests/net.py" PORT tcp_client tcp_server bulk many udp_ring poll dns
+fi
 cmake -S "$root/examples" -B "$out/examples" -G Ninja -DPICO_BOARD=$board -DCYW_GUARD=1
 cmake --build "$out/examples" --target all bt_echo
 if [ -n "${BEARSSL_PATH:-}" ]; then
