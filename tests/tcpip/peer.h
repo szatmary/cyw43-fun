@@ -72,10 +72,13 @@ void tip_leased(const tip_lease_t *lease) {
     tip_address(0, lease->ip, lease->mask, lease->gateway);
 }
 
-static uint32_t unix_time;
+static uint32_t unix_time, unix_ms, time_way, time_again = 3600000;
 
-void tip_time_is(uint32_t seconds) {
+uint32_t tip_time_is(uint32_t seconds, uint32_t ms, uint32_t way_ms) {
     unix_time = seconds;
+    unix_ms = ms;
+    time_way = way_ms;
+    return time_again;
 }
 
 static void receive(const uint8_t *bytes, uint32_t n) {

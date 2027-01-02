@@ -10,6 +10,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/time.h>  // struct timeval
+#include <time.h>      // struct timespec
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -106,6 +107,41 @@ int cyw_net_on_ready(void (*f)(void *context), void *context);
 // IPv4 address of a name, in network byte order. Names with .local are asked from all devices in the network.
 // errno ENOENT = no such name, ETIMEDOUT = no answer from the server
 int cyw_resolve(const char *name, uint32_t *address);
+// ---- The time of day, only with CYW_NET_TIGHT -----------------------------------------------------
+// The chip asks a time server (SNTP) and counts on by itself; the Pico only reads its clock. With CYW_NET_TLS it asks as soon
+// as there is a network, else from the first call of one of these on.
+//
+//   struct timespec now;
+//   while (cyw_clock_gettime(CLOCK_REALTIME, &now) && errno == ETIME)
+//       sleep_ms(100);                      // the first answer takes 50 ms to some seconds
+//
+// The time since 1970 (UTC). wrong_ms, if not NULL: it is wrong by this at most, if the server was right: half of the time
+// that its answer was on the way, and what the clock of the chip may have drifted since. The chip asks again before that is
+// more than CYW_NET_TIME_GOOD_MS (100): every 15 to 40 minutes, less often the nearer the server is.
+// -1 and errno: ETIME = the chip does not know the time yet, ENETDOWN = before cyw_net_start()
+int cyw_net_time(struct timespec *now, uint32_t *wrong_ms);
+// Whom the chip asks: a name or an address, as "time.example.com" or "192.168.1.1". NULL = the one of the build again, the
+// CMake option CYW_NET_TIME_SERVER, which is pool.ntp.org if nobody sets it. first_of_network: the server that the network
+// itself names (DHCP) is asked first, and this one only if there is none or it does not answer. After cyw_net_start(), at
+// any time; it is asked at once. Not kept over a restart.
+// -1 and errno: EINVAL = no such name can be, ENAMETOOLONG, ENETDOWN
+int cyw_net_time_server(const char *server, bool first_of_network);
+static inline int cyw_clock_gettime(clockid_t clock, struct timespec *now) {  // CLOCK_REALTIME only
+    if (clock != CLOCK_REALTIME) {
+        errno = EINVAL;
+        return -1;
+    }
+    return cyw_net_time(now, NULL);
+}
+static inline time_t cyw_time(time_t *to) {  // seconds, or -1
+    struct timespec now;
+    if (cyw_net_time(&now, NULL))
+        return -1;
+    if (to)
+        *to = now.tv_sec;
+    return now.tv_sec;
+}
+
 int inet_pton(int family, const char *text, void *address);
 const char *inet_ntop(int family, const void *address, char *text, socklen_t bytes);
 

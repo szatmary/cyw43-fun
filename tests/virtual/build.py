@@ -111,14 +111,14 @@ def build(out, options, tests_tls, sanitize):
     link = ["clang", *more, "-bundle", "-bundle_loader", out / "board"]
 
     # The chip
-    sources = [F / "sockets/tight.c", *(F / f"ip/{n}.c" for n in ("dhcp", "dns", "ip", "pool", "tcp")),
+    sources = [F / "sockets/tight.c", F / "sockets/clock.c", *(F / f"ip/{n}.c" for n in ("dhcp", "dns", "ip", "pool", "tcp", "time")),
                *(F / f"wifi/{n}.c" for n in ("key", "wpa_key", "link", "join", "parts", "wpa", "wpa_parts", "ccmp", "tkip"))]
     headers = [P / "sockets/cyw_net_types.h", F / "wifi/link.h"]
     if tls:
         bear, library = bearssl(made / "bearssl", more)
         include += ["-I" + str(F / "tls"), *("-I" + str(d) for d in bear)]
-        define_chip += [*ECC, "-DTIP_ASKERS=2", "-DTIP_SHARE_PARTS=2", "-DTIP_RECORD=13"]
-        sources += [*(F / f"sockets/{n}.c" for n in ("tls_work", "clock", "tls_tight")), F / "ip/time.c",
+        define_chip += [*ECC, "-DTIP_SHARE_PARTS=2", "-DTIP_RECORD=13"]
+        sources += [*(F / f"sockets/{n}.c" for n in ("tls_work", "tls_tight")),
                     *(F / f"tls/{n}.c" for n in ("tls_client", "certificates", "ec", "rsa", "tls_record", "rom_crypto")),
                     *(F / f"crypto/{n}.c" for n in ("sha256", "sha256_rom", "monocypher"))]
         library = [library]

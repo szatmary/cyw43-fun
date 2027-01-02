@@ -102,7 +102,8 @@ Some sizes can be changed the same way, for example `cmake -DHTTP_HEAD_MAX=3072`
 | `HK_SERVICES`, `HK_CHARACTERISTICS` | 8, 32 | of the HomeKit accessory over Wi-Fi, HomeKit's own included. At most 64 characteristics |
 | `HK_TEXT_BYTES` | 384 | all texts of the HomeKit accessory, each with a zero byte |
 | `CYW_NET_BLOCKS` | 32, 56 or 10 | with `CYW_NET_TIGHT`: blocks of 1600 bytes for all data that waits, see [tcpip.md](tcpip.md#one-pool-for-everything-that-waits). 32 with `CYW_NET_BARE`, 56 with TLS too, 10 with the vendor firmware |
-| `CYW_NET_TIME_SERVER` | `pool.ntp.org` | with TLS: the server that the chip asks for the time, which certificates need |
+| `CYW_NET_TIME_SERVER` | `pool.ntp.org` | the server that the chip asks for the time, until the program names another one with `cyw_net_time_server()` |
+| `CYW_NET_TIME_GOOD_MS` | 100 | with `CYW_NET_TIGHT`: the chip asks the time server again before its clock can be wrong by more, see [the time of day](own-firmware.md#the-time-of-day) |
 
 Limits and times that only the code on the Pico uses have their defaults in [http_config.h](../pico/http/http_config.h) and
 [mqtt_config.h](../pico/mqtt/mqtt_config.h) (and `HOMEKIT_PORT` in `cyw_homekit.h`). That code is compiled with the program, so the
@@ -256,6 +257,17 @@ while (cyw_poll(all, 1, 1000) >= 0) {
 }
 ```
 
+The time of day, with `CYW_NET_TIGHT`. The chip asks a time server and keeps the clock, the Pico reads it:
+
+```c
+cyw_net_time_server("time.example.com", true);  // optional: first the server that the router names, then this one
+struct timespec now;
+uint32_t wrong_ms;
+while (cyw_net_time(&now, &wrong_ms) && errno == ETIME)  // the first answer takes 50 ms to a few seconds
+    sleep_ms(100);
+printf("%s, wrong by %lu ms at most\n", ctime(&now.tv_sec), wrong_ms);
+```
+
 Complete programs: [web_server](../examples/web_server), [tls](../examples/tls), [wifi_setup](../examples/wifi_setup), [esphome](../examples/esphome) and [homekit](../examples/homekit).
 
 ## Power saving and broadcasts
@@ -349,6 +361,9 @@ Network, from [cyw_net.h](../pico/sockets/cyw_net.h):
 | `cyw_net_static()` | a fixed address in place of DHCP, in network byte order; `ip` 0 = DHCP again. Before `cyw_net_join()`, or later: then it takes effect at once |
 | `cyw_net_led()` | switches the LED of the board, which is a pin of the Wi-Fi chip. After `cyw_net_start()`, also with `CYW_NET_BARE` |
 | `cyw_net_on_ready()` | has a function called from an interrupt when a `cyw_poll()` that returned 0 may have changed. Only with `CYW_NET_TIGHT` and `CYW_NET_BARE`, else `EOPNOTSUPP` |
+| `cyw_net_time()` | the time since 1970 as a `struct timespec`, and by how many ms it can be wrong at most. `ETIME` = the chip does not know it yet. Only with `CYW_NET_TIGHT` |
+| `cyw_clock_gettime()`, `cyw_time()` | the same with the arguments of `clock_gettime(CLOCK_REALTIME, ...)` and `time()` |
+| `cyw_net_time_server()` | the time server, a name or an address, at run time; `NULL` = `CYW_NET_TIME_SERVER` again. Its second argument: first ask the server that DHCP names. `EINVAL` = no name |
 | `cyw_resolve()` | IPv4 address of a name, in network byte order; names with `.local` are asked from the devices in the network. `ENOENT` = no such name, `ETIMEDOUT` = no answer |
 | `inet_pton()` | an address as text to 4 bytes. Returns 1, or 0 if the text is no address; `AF_INET` only |
 | `inet_ntop()` | 4 bytes to an address as text. Returns the text, or `NULL` if the buffer has less than `INET_ADDRSTRLEN` bytes |
