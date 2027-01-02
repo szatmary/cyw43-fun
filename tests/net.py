@@ -114,11 +114,9 @@ class Device:
     def values(d, command, limit=30):
         return dict(w.split("=", 1) for w in d.do(command, limit).words)
 
-    def show_radio(d):
-        """What our own radio has counted. The vendor firmware and the PC have nothing to show"""
-        r = d.call("radio")
-        if r.ok:
-            note("radio", *r.words)
+    def tell(d):
+        """Shows what the radio, each connection and the memory of the chip are doing. The PC has nothing to show"""
+        d.call("tell")
 
     # Sockets of the device
     def open(d, kind="tcp"):
@@ -549,7 +547,7 @@ def latency(d):
     ok("UDP 64 bytes, from the device, us", not lost, *("%s=%s" % x for x in v.items()),
        "%d of 50 came to the PC" % len(came))
     if lost:
-        d.show_radio()
+        d.tell()
 
 
 @case
@@ -1502,7 +1500,7 @@ def run(d, name, f):
                 for s in d.peers:
                     s.close()
                 d.finish()
-            d.show_radio()
+            d.tell()
             d.clean()
         except Lost as e:
             note("it is back, reset: " + d.recover())

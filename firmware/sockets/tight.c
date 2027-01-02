@@ -716,6 +716,29 @@ CYW_CALL(int, reset, uint32_t i) {  // ends a connection at once. close() has to
     return NET_OK;  // step_tcp() tells it
 }
 
+static uint32_t bytes_of(const tip_piece_t *p) {
+    uint32_t n = 0;
+    for (; p; p = p->next)
+        n += p->bytes;
+    return n;
+}
+
+CYW_CALL(void, inspect, uint32_t i, net_watch_t *w) {
+    const tip_socket_t *s = &tip.sockets[i];
+    uint32_t now = cyw_time_ms();
+    *w = (net_watch_t){
+        .state = s->state, .sent = s->max - s->una, .unsent = s->ready - s->nxt, .window = s->wnd, .congestion = s->cwnd,
+        .tries = s->tries, .rto = s->rto, .stuck = now - s->stuck_at, .heard = now - s->heard_at, .heard_data = now - s->data_at,
+        .offered = s->rcv_adv - s->rcv_nxt, .unread = bytes_of(s->rx), .after_gap = bytes_of(s->later),
+        .rx_in = status[i].rx_in, .rx_out = pico[i].rx_out, .tx_in = pico[i].tx_in, .tx_out = status[i].tx_out,
+        .tx_wanted = pico[i].tx_wanted, .free = tip.free, .out = tip.out, .kept = tip.held, .no_room = tip.no_room,
+        .timeouts = tip.timeouts, .fast = tip.fast, .round = now - tip.now,
+    };
+#if TIP_RECORD
+    w->record = s->record, w->waits = s->turn ? now - s->asked_at : 0, w->owner = tip.owner == s;
+#endif
+}
+
 #ifdef CYW_NET_TLS
 // Before connect(). trust: another number for each set of roots
 CYW_CALL(int, tls_name, uint32_t i, const char name[CYW_NET_NAME], uint32_t trust) {

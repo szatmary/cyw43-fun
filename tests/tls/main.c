@@ -9,6 +9,7 @@
 #include "cyw_net_chip.h"
 #include "cyw_tls.h"
 #include "tls_roots.h"
+#include "../limit.h"
 #ifdef CYW_NET_HTTP
 #include "cyw_http.h"
 #endif
@@ -17,29 +18,17 @@
 #endif
 
 #if CYW_NET_BARE
-#include "../radio_line.h"
 #define cyw_wifi_free() 0ul  // there is no heap
 #endif
 
 enum { LIMIT_S = 60, BLOCK = 4096 };
 
-static volatile uint32_t limit_ms;  // the watchdog is fed until this time
 static uint8_t block[BLOCK + 1], expected[BLOCK];
-
-static bool feed(repeating_timer_t *timer) {
-    if ((int32_t)(limit_ms - to_ms_since_boot(get_absolute_time())) > 0)
-        watchdog_update();
-    return true;
-}
-
-static void new_limit(void) {
-    limit_ms = to_ms_since_boot(get_absolute_time()) + LIMIT_S * 1000;
-}
 
 static void read_line(char *text, uint32_t size) {
     for (uint32_t n = 0;;) {
         int c = getchar_timeout_us(1000);
-        new_limit();
+        limit_set(LIMIT_S);
         if (c == '\n') {
             text[n] = 0;
             return;
@@ -448,26 +437,19 @@ static int command(char *line) {
         cyw_net_chip_write_health(&h);
         return 0;
     }
-#if CYW_NET_BARE
-    if (IS("radio")) {
-        char text[400];
-        if (!radio_line(text, sizeof text))
-            return -1;
-        puts(text);
+    if (IS("tell")) {
+        limit_tell();
         return 0;
     }
-#endif
     errno = ENOSYS;
     return -1;
 }
 
 int main(void) {
-    static repeating_timer_t timer;
     static char line[1600];
     stdio_init_all();
-    new_limit();
-    add_repeating_timer_ms(250, feed, NULL, &timer);
-    watchdog_enable(3000, true);
+    limit_set(LIMIT_S);
+    limit_begin();
     for (;;) {
         read_line(line, sizeof line);
         uint32_t start = time_us_32();

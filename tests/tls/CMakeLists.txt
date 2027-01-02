@@ -1,4 +1,5 @@
-add_executable(tls_test main.c)
+add_executable(tls_test main.c ../limit.c)
+target_link_options(tls_test PRIVATE -Wl,--wrap=net_others)
 target_link_libraries(tls_test cyw_net hardware_watchdog)
 pico_enable_stdio_usb(tls_test 1)
 pico_enable_stdio_uart(tls_test 0)

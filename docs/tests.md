@@ -53,6 +53,9 @@ to the build of `examples/`. Each Python file says at its top how to start it.
 | `tests/bt_mac.py` | pairs a Mac with `tests/wifi_bt`. Not run yet |
 | `tests/bt.py` | connects from a Windows PC to `tests/bt_echo` |
 
+A command of `tests/net` or `tests/tls` over its time limit ends in a restart of the board. Before that, 12 and 4 s ahead of the limit, it shows
+what the radio, each connection and the memory of the chip are doing (`tests/limit.c`). `tell` shows the same at any time.
+
 `tests/net.py` and `tests/tls.py` answer names themselves on port 53 of the PC. Only one of them can have it, the other waits.
 
 ## Virtual boards

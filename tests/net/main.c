@@ -26,20 +26,14 @@
 #include "mqtt_ops.h"
 #endif
 #include "ops.h"
+#include "../limit.h"
 #if CYW_NET_BARE
 #include "../radio_line.h"
 #endif
 
-enum { WATCHDOG_MS = 3000, FEED_MS = 250, IDLE_LIMIT = 10 };
+enum { IDLE_LIMIT = 10 };
 
 static bool restarted, started;
-static volatile uint32_t limit_ms;  // the watchdog is fed until this time
-
-static bool feed(repeating_timer_t *timer) {
-    if ((int32_t)(limit_ms - to_ms_since_boot(get_absolute_time())) > 0)
-        watchdog_update();
-    return true;
-}
 
 // ---- Platform -----------------------------------------------------------------------------------
 
@@ -52,7 +46,7 @@ void platform_wait_ms(uint32_t ms) {
 }
 
 void platform_limit(uint32_t seconds) {
-    limit_ms = to_ms_since_boot(get_absolute_time()) + seconds * 1000;
+    limit_set(seconds);
 }
 
 bool platform_read_line(char *line, size_t size) {
@@ -180,6 +174,11 @@ static void do_stations(char **a, int n) {
         ops_ok("count=%d%s", count, text);
 }
 #endif
+
+static void do_tell(char **a, int n) {
+    limit_tell();
+    ops_ok("");
+}
 
 #if CYW_NET_BARE
 static void do_radio(char **a, int n) {
@@ -348,17 +347,16 @@ const command_t platform_commands[] = {
     {"on_ready", 3, do_on_ready},
     {"frames", 0, do_frames},
     {"loss", 1, do_loss},
+    {"tell", 0, do_tell},
     {"restart", 0, do_restart},
     {"boot", 0, do_boot},
     {NULL, 0, NULL},
 };
 
 int main(void) {
-    static repeating_timer_t timer;
     restarted = watchdog_enable_caused_reboot();
     platform_limit(IDLE_LIMIT);
-    hard_assert(add_repeating_timer_ms(FEED_MS, feed, NULL, &timer));
-    watchdog_enable(WATCHDOG_MS, true);
+    limit_begin();
     stdio_init_all();
     ops_run();
 }
