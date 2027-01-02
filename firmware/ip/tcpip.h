@@ -148,6 +148,7 @@ typedef struct {
     bool first_end : 1;    // we ended before they did: TIME-WAIT is ours
     bool lent : 1;         // somebody knows where the free rest of the blocks is, and will write there
     uint8_t dup_acks, tries;
+    uint8_t opens;         // so often it still hears that its window is open now, at ack_at
     // Sending. una <= nxt <= max; una <= ready
     uint32_t una, nxt, max;  // max: the end of everything that was ever sent
     uint32_t ready;          // the end of the data

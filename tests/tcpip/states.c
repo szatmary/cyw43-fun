@@ -403,6 +403,12 @@ static void line_step(uint16_t port, uint32_t flags, uint32_t ack, uint32_t byte
 }
 
 // More clients than sockets: each gets one in the order they came, and nobody asks in vain
+static uint32_t segments_to(uint16_t port) {
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < segments(); i++)
+        n += segment(i).to_port == port;
+    return n;
+}
 static void line(void) {
     tip_socket_t *l = listen_();
     uint32_t iss[TIP_HALF_OPEN];
@@ -423,7 +429,7 @@ static void line(void) {
     SAME(segment(-1).window, 0);
     line_step(5000, R, 0, 0);  // and the first one gives up
     SAME(tip_waiting(l), TIP_HALF_OPEN - 1);
-    pass(30000);
+    pass(10000);
     for (uint32_t i = 1; i < 4; i++) {
         accept_limit = 1;
         forget_sent();
@@ -432,7 +438,13 @@ static void line(void) {
         SAME(one->ends.to_port, 5000 + i);
         SAME(segment(-1).to_port, 5000 + i);
         MUST(segment(-1).window >= 2 * TIP_MSS);
+        forget_sent();
+        pass(1500);  // he does not hear it
+        SAME(segments_to(5000 + i), 3);
         line_step(5000 + i, A, iss[i] + 1, 20);
+        forget_sent();
+        pass(5000);
+        MUST(segments_to(5000 + i) <= 1);
         SAME(take_all(one, HIS + 1), 20);
         line_step(7000 + i, S, 0, 0);  // who comes now has to wait behind the others
         SAME(segment(-1).window, 0);
@@ -440,7 +452,7 @@ static void line(void) {
         tip_forget(one);
     }
     forget_sent();
-    pass(31000);  // too long: a reset for those of the beginning
+    pass(31500);  // too long: a reset for those of the beginning
     uint32_t resets = 0;
     for (uint32_t i = 0; i < segments(); i++)
         resets += !!(segment(i).flags & R);

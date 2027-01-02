@@ -199,7 +199,8 @@ without an answer while 101 that came after it got theirs (measured). So now
 
 - a request for a connection that will have to wait is answered with a **closed window**. The client keeps its data;
 - when its handshake is complete it stands in line (`tip_half_t.complete`, no socket, no packets), at most for 60 s;
-- a free socket goes to the **first in line**. The open window in the next ACK tells the client to begin;
+- a free socket goes to the **first in line**. The open window in the next ACK tells the client to begin. Nobody
+  acknowledges that, so it is told again after 200 ms, 400 ms and so on, 7 times at most, until the client sends its data;
 - with 32 clients in line the next one gets no answer, and asks again later and later: that one can still be forgotten;
 - the Pico reads in the status of the listener how many wait (`lost`), and a server can let others go earlier, as HTTP does.
 

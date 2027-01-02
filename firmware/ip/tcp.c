@@ -22,6 +22,8 @@ enum {
     KEEPALIVE_TRIES = 9,
     HALF_TRIES = 5,
     PATIENCE_MS = 60000,     // a client does not wait longer than that for a socket
+    OPEN_MS = 200,           // then it hears again that it has one, after 400 ms once more ...
+    OPEN_TRIES = 7,
     COOKIE_MS = 16000,       // they are valid for one to two times as long
     WAIT_MS = 60000,         // TIME-WAIT, and how long their FIN may take after tip_close()
     FIRST_WINDOW = 2 * TIP_MSS,  // with less the other side cuts its segments in half, and that for as long as it lasts
@@ -588,6 +590,8 @@ static bool connection_in(tip_socket_t *s, const tip_ends_t *e, const tcp_t *h, 
         in->bytes -= cut;
         s->ack_now = true;  // a probe of a closed window
     }
+    if (in->bytes > 1 || flags & FIN)  // one byte can be a question if the window is open
+        s->opens = 0;
     if (in->bytes)
         kept = data_in(s, seq, in);
     if (flags & FIN)
@@ -939,6 +943,12 @@ void tcp_round(tip_socket_t *s) {
     if (s->was_read && !s->ended && widen(s, (s->rcv_adv == s->rcv_nxt ? 1 : 2) * TIP_MSS))
         s->ack_now = true;
     s->was_read = false;
+    // Nobody acknowledges that a window is open. If that gets lost, the client only asks after a pause that has doubled
+    // each time while it waited in line
+    if (s->opens && after(tip.now, s->ack_at) >= 0) {
+        s->ack_now = true;
+        s->ack_at = tip.now + (OPEN_MS << (OPEN_TRIES - s->opens--));
+    }
     if (s->ack_now || (s->unacked && after(tip.now, s->ack_at) >= 0))
         send(s, empty_seq(s), 0, 0);
     keep_alive(s);
@@ -962,8 +972,10 @@ void tcp_rounds(void) {
             answer_half(p);
     }
     for (tip_socket_t *l = tip.sockets, *s; l < tip.sockets + TIP_SOCKETS; l++)
-        for (tip_half_t *p; l->state == TIP_LISTENS && (p = first_waiting(l)) && (s = gets_socket(p, l));)
-            s->ack_now = true;  // tells it that the window is open
+        for (tip_half_t *p; l->state == TIP_LISTENS && (p = first_waiting(l)) && (s = gets_socket(p, l));) {
+            s->opens = OPEN_TRIES;
+            s->ack_at = tip.now;
+        }
     for (tip_wait_t *w = tip.waits; w < tip.waits + TIP_WAITS; w++)
         if (after(tip.now, w->at) > WAIT_MS)
             w->ends.to_port = 0;
