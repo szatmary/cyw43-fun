@@ -917,7 +917,7 @@ CYW_CALL(void, inspect, uint32_t i, net_watch_t *w) {
         .timeouts = tip.timeouts, .fast = tip.fast, .round = now - tip.now,
     };
 #if TIP_RECORD
-    w->record = s->record, w->waits = s->turn ? now - s->asked_at : 0, w->owner = tip.owner == s;
+    w->record = s->record, w->waits = s->turn ? now - s->asked_at : 0, w->owner = s->owns;
 #endif
 }
 
@@ -930,15 +930,15 @@ CYW_CALL(int, tls_name, uint32_t i, const char name[CYW_NET_NAME], uint32_t trus
         return NET_E_UNSUPPORTED;
     if (sides[i].tls)
         tls_close(sides[i].tls);
-    sides[i].tls = tls_open(name, trust);
-    return sides[i].tls ? NET_OK : NET_E_SOCKETS;
+    sides[i].tls = tls_open(i, name, trust);
+    return NET_OK;
 }
 
 // After tls_name(): the program decides about the server, or no longer
 CYW_CALL(int, tls_verify, uint32_t i, bool on) {
     if (!used(i) || status[i].state != NET_OPEN || !sides[i].tls)
         return NET_E_STATE;
-    tls_asks(sides[i].tls, i, on);
+    tls_asks(sides[i].tls, on);
     return NET_OK;
 }
 #endif
@@ -1090,6 +1090,9 @@ static void do_round(void) {
     health.no_room = tip.no_room;
     health.refused = tip.refused;
     health.no_send = no_send + tip.answers_lost;
+#if CYW_NET_TLS && TIP_RECORD
+    health.tls_records = tip_records();
+#endif
 }
 
 void cyw_loop(void) {

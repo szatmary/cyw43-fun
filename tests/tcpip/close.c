@@ -1,22 +1,19 @@
 // How firmware/sockets/tight.c ends connections, also when the Pico writes nonsense, keeps them alive, makes them again, and
-// gives their sockets to others. TLS itself is only imagined here: one connection at a time may have it, and its goodbye is
-// 31 bytes.
+// gives their sockets to others. TLS itself is only imagined here: its goodbye is 31 bytes.
 #include "../../firmware/sockets/tight.c"
 #include "frames.h"
 
-enum { GOODBYE = 31, TLS_PLACES = 1 };
+enum { GOODBYE = 31 };
 
 struct net_tls {
     bool used;
-} tls_places[TLS_PLACES];
+} tls_places[CYW_NET_SOCKETS];
 bool work_seeded = true;
 
-void tls_asks(net_tls_t *l, uint32_t socket, bool on) {}
-net_tls_t *tls_open(const char *name, uint32_t trust) {
-    if (tls_places[0].used)
-        return NULL;
-    tls_places[0].used = true;
-    return tls_places;
+void tls_asks(net_tls_t *l, bool on) {}
+net_tls_t *tls_open(uint32_t socket, const char *name, uint32_t trust) {
+    tls_places[socket].used = true;
+    return &tls_places[socket];
 }
 void tls_close(net_tls_t *l) { l->used = false; }
 void tls_again(net_tls_t *l) {}
@@ -42,10 +39,10 @@ uint32_t cyw_stack_left(void) { return 0; }
 // ---- The link ------------------------------------------------------------------------------------
 
 static uint8_t out[1514];
-void link_awake(bool on) {}
 
 void link_round(void) {}
 bool link_idle(void) { return true; }
+void link_awake(bool on) {}
 bool link_back(uint8_t *frame, uint32_t bytes) { return false; }
 uint8_t *link_frame(uint32_t bytes) {
     sent[sents].bytes = bytes;
@@ -113,7 +110,7 @@ static void next_connection(void) {
     answer(&first, F, GOODBYE, 0);
     SAME(status[i].state, NET_FREE);
     SAME(status[k].state, NET_CONNECTED);
-    MUST(tls_places[0].used);
+    MUST(tls_places[k].used && !tls_places[i].used);
     SAME(chip_close(k), NET_OK);
     pass(1);
     answer(&second, F, 0, GOODBYE);
@@ -245,7 +242,7 @@ static void unread(void) {
     SAME(chip_close(i), NET_OK);
     MUST(segment(-1).flags & R);
     SAME(status[i].state, NET_FREE);
-    MUST(!tls_places[0].used);
+    MUST(!tls_places[i].used);
 }
 
 static void wrong(int i) {

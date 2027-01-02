@@ -211,6 +211,7 @@ typedef struct {
 #ifdef CYW_NET_TLS
     uint32_t tls_stack_left;
     uint32_t tls_error;  // the last one, its number in BearSSL; 0 = none
+    uint32_t tls_records;  // CYW_NET_TIGHT: so many connections always have memory for a record of 16 KB at the same time
 #endif
 } net_health_t;
 

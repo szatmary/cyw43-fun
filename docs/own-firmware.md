@@ -368,6 +368,16 @@ for up to 200 ms.
 **For TLS:** a received record of up to 16 KB waits in its packets until its tag has proved it. Its 13 blocks are
 reserved together or not at all, as two halves would wait for each other for ever. The default is then 56 blocks.
 
+**How many TLS connections:** every socket can have TLS, there is no setting for it. What a connection keeps after its handshake are
+its keys and counts, 464 bytes (`links` in `tls_tight.c`, 3.7 KB for 8 sockets); the handshake has its memory once, about 15.8 KB, and
+connections that begin together do theirs one after the other. What differs with the memory is how many connections can get a record of
+16 KB at the same moment without waiting for each other: the pool always keeps 13 blocks for one, and for one more with every 26 blocks
+it has beyond the fewest it needs (`tip_records()`, in `net_health_t.tls_records` for the program). Only every second spare block
+goes there, as what is kept is missing in the windows of all. Connections beyond that number work too: they take from the rest and take turns, and
+one whose program does not read while others wait is ended, as before. With 56 blocks one set is kept. Four sets need 118 blocks with
+8 sockets, 189 KB, and each of the fifth to eighth 26 blocks more, 41.6 KB, and no other memory: all 8 at 222 blocks. That is there
+once the pool has all free memory of the chip.
+
 ## Between chip and Pico
 
 There are no messages. The Pico reads and writes the RAM of the chip over the bus, by DMA on its side. The chip cannot reach the RAM of
@@ -410,6 +420,13 @@ TCP/IP: with TLS from the first address on, as certificates need the time, else 
 - **How often.** Again before the bound reaches 100 ms (`CYW_NET_TIME_GOOD_MS`), and not earlier: the wait is what is left of the 100 ms
   after the last answer, at a drift of 40 ppm, and 64 s at least. That is 36 minutes after an answer that was on its way for 25 ms, and 15
   after one of 125 ms. Without an answer: after 2, 4, ... 128 s, as before.
+- **An answer that was 200 ms or longer on its way** gives a bound of 100 ms or more. It sets the clock, and
+  then counts as no answer: the question comes again after 2, 4, ... s. Each third time the name is asked for again, which gives
+  another server of a pool once the time that the name is valid for is over.
+- **The radio stays awake for the answer**, up to 500 ms. It would sleep 100 ms after the question, and an answer that comes later
+  would wait at the access point for the next beacon, up to 102 ms: the way back is longer than the way there then, so the bound
+  is worse and the time itself too. A board got a first answer after 218 ms this way, with a bound of 109 ms, while the next
+  three had 10, 13 and 51. That this one was asleep is not proved: the round trip fits, and nothing else was recorded.
 - **The clock between answers** is the chip's own, which goes on while the radio sleeps. Measured on one board against the clock of
   the PC, with no server to correct it: -9.1 ppm in 7 minutes without traffic, the receiver off for 53 % of the time, and -2.6 ppm in
   4 minutes with a packet each 20 ms. 40 ppm is four times that, for other boards and temperatures, which are not measured.
@@ -420,13 +437,6 @@ Board, at home with `pool.ntp.org`, `time.cloudflare.com` and an address of `tim
 answers, with bounds of 12 to 63 ms (`clock` of `tests/net.py`).
 
 ## Encryption
-- **An answer that was 200 ms or longer on its way** gives a bound of 100 ms or more. It sets the clock, and
-  then counts as no answer: the question comes again after 2, 4, ... s. Each third time the name is asked for again, which gives
-  another server of a pool once the time that the name is valid for is over.
-- **The radio stays awake for the answer**, up to 500 ms. It would sleep 100 ms after the question, and an answer that comes later
-  would wait at the access point for the next beacon, up to 102 ms: the way back is longer than the way there then, so the bound
-  is worse and the time itself too. A board got a first answer after 218 ms this way, with a bound of 109 ms, while the next
-  three had 10, 13 and 51. That this one was asleep is not proved: the round trip fits, and nothing else was recorded.
 
 | | by | |
 |---|---|---|
@@ -594,7 +604,7 @@ firmware.
 | | TLS records of 16 KB | PC: random tests. Board: one connection, and two at once with 300 KB each way. Three or more at once: PC only |
 | TCP/IP | TCP, UDP, DHCP, DNS, ping | board: all with the pool, DNS before it. 1 MB at 240 to 590 KB/s from the board and 57 to 904 to it, in 36 transfers with three boards; most of those to it above 400. Open: the slow ones to it, 5 of the 18 took below 300, see [Next](#next-from-the-bottom-up). Before the receiver took all frames it was 195 to 410 each way, and 190 to 290 with lwIP in one run. PC ([virtual board](tests.md#virtual-boards)): a DHCP lease of 60 s is renewed at half of its time, 100 s of transfers. Before, each lease below 120 s ran out and was asked for again from the start |
 | sockets | as with the vendor firmware | board: 7 cases of `tests/net.py` with the pool, more before it. PC: all of `tests/net.py` with a [virtual board](tests.md#virtual-boards), which has the real `wmac.c` on a model of the MAC |
-| TLS | client 1.2, up to three connections | board: all of `tests/tls.py`, and the program that decides about a server (`verify`). 1 MB at 250 to 530 KB/s each way with ChaCha20, 109 in one run, and 155 to 290 with AES-GCM, a handshake in 0.33 s, 0.07 s with an old session. A long record is decrypted one packet at a time, and after 5 ms others get a turn. For 1 MB the CPU works 1.7 to 2.1 s with ChaCha20, which we ask for first, and 3.7 to 3.9 s with AES-GCM (4.4 to 4.6 before GHASH had a table) |
+| TLS | client 1.2, on every socket | board: four connections at once with 300 KB each way in 14.1 and 14.6 s (165 KB/s in all, each direction), and four handshakes begun together in 1.29 and 1.35 s, one alone 0.33 and 0.36 s, with 56 blocks, so one kept set of blocks for a record (`tests/tls.py four`, before it had the four downloads in records of 16 KB). All of `tests/tls.py`, and the program that decides about a server (`verify`), before that. 1 MB at 250 to 530 KB/s each way with ChaCha20, 109 in one run, and 155 to 290 with AES-GCM, a handshake in 0.33 s, 0.07 s with an old session. A long record is decrypted one packet at a time, and after 5 ms others get a turn. For 1 MB the CPU works 1.7 to 2.1 s with ChaCha20, which we ask for first, and 3.7 to 3.9 s with AES-GCM (4.4 to 4.6 before GHASH had a table) |
 | | client 1.3 | PC: the handshake alone, [tls13.md](tls13.md) |
 | HTTP | client, also over TLS, and server | board. Clients for whom there is no socket wait in line: 20 that keep their connections with 8 requests each, all answered in 18 of 18 runs, see [tcpip.md](tcpip.md#more-clients-than-sockets) |
 | MQTT | client, also over TLS; the pings come from the chip | board, with Mosquitto: all 13 cases of `tests/mqtt.py` with and without TLS, in one of them 3000 messages each way and none lost |
