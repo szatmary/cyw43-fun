@@ -241,6 +241,7 @@ enum { REST_US = 20 };  // after the signal the last bytes still come, with OFDM
 static struct {
     enum { QUIET, SKIPPED, COMES } is;
     bool timed, asked, ours;
+    bool missed;        // its end, and with it the time for an answer
     bool told;          // the transmitter, without waiting for the checksum
     uint8_t opened;     // the number of the key, 0 = not by the MAC
     int way;
@@ -291,7 +292,7 @@ static int hear(void) {  // one look
         REG16(MAC_RX_QUEUE) = 0x40;
         in.is = COMES;
     } else if (!(s & SIGNAL))
-        in.ours = false;  // the end was missed, and with it the time for an answer
+        in.ours = false, in.missed = true;
     REG32(MAC_MEM_ADDR) = 0x02010000 | (BUFFER / 2 + in.words);  // goes on by itself with every word that is read
     // From its end on 7 us are left for the answer, so nothing slow may be in here, as cyw_time_us()
     uint32_t words = in.words, c = in.c, from = cyw_cycles(), gone = 0;
@@ -332,7 +333,7 @@ static int hear(void) {  // one look
         }
         if (words == ASK && !in.asked) {
             in.asked = true, stays = false;
-            in.ours = wants_answer(f, in.bytes) && have_place();  // without room it must not be acknowledged, then it comes again
+            in.ours = !in.missed && wants_answer(f, in.bytes) && have_place();  // without room it must not be acknowledged, then it comes again
             if (more && foreign(f, in.ours)) {
                 in.is = SKIPPED;
                 return HEARD;
