@@ -1,6 +1,6 @@
 # Packing the Wi-Fi firmware smaller: ideas and measurements
 
-`CYW_FIRMWARE_COMPRESSED` packs with LZMA after a filter for code: targets of calls become absolute, and loads from the literal pool get the distance from the next unused literal (`filter_code()` in `tools/pack.py`). This page lists ideas for a better ratio. The packer may take any time and knows the one file it packs; the unpacker has to stay small (2 KB now), fit in the chip's RAM next to the firmware, and not delay the start much. Apart from that filter, nothing here is built in yet.
+`CYW_FIRMWARE_COMPRESSED` packs with LZMA after a filter for code: targets of calls become absolute, and loads from the literal pool get the distance from the next unused literal (`filter_code()` in `tools/pack.py`). This page lists ideas for a better ratio. The packer may take any time and knows the one file it packs; the unpacker has to stay small (2 KB now), fit in the chip's RAM next to the firmware, and not delay the start much. Apart from that filter and the search for the best setting of the encoder, nothing here is built in yet.
 
 All sizes are bytes for the vendor firmware 7.95.49 without Bluetooth (224,190 bytes), measured on a PC, without the unpacker. Every transform was checked by undoing it. "Idea" means that nothing was measured.
 
@@ -105,6 +105,29 @@ Compilers use the slots of a literal pool mostly in order, so the filter stores 
 The firmware gets 1,166 bytes smaller and the unpacker 218 bytes larger, so 948 bytes of flash are saved. In an emulator the unpacker runs 1.6 % more code. Not measured on a board.
 
 Packing the pools apart would save only 150 bytes more. Not worth the second stream.
+
+## Built in: the best setting of the encoder for each image
+
+The unpackers read any stream of LZMA with `lc`, `lp` and `pb` of 1, so the encoder is free in how it searches. `tools/pack.py` tries 2,152 settings of liblzma for each image and keeps the smallest result: three match finders, six depths of the search for the one that mostly wins, and every "nice length" from 5 to 273. Bytes packed, before and after, with the same filter for code:
+
+| image | bytes | one setting (`bt4`, nice length 273) | the best of all | |
+|---|---:|---:|---:|---:|
+| our own firmware with TCP/IP | 41,952 | 28,916 | 28,773 | −143 |
+| our own firmware with TCP/IP, TLS and HTTP | 92,180 | 60,074 | 59,884 | −190 |
+| network program for the vendor firmware with TLS, HTTP and MQTT | 89,282 | 58,026 | 57,805 | −221 |
+| the same with `CYW_NET_TIGHT`, without MQTT: the Pico unpacks it | 72,316 | 48,709 | 48,515 | −194 |
+| vendor firmware | 224,190 | 114,370 | 114,059 | −311 |
+| vendor firmware with Bluetooth | 231,077 | 118,687 | 118,342 | −345 |
+
+That is 0.3 to 0.5 %, and it is where the encoders end that exist:
+
+- The match finder with hashes of 2 bytes (`bt2`) wins for every image, with a nice length of 20 to 27 for programs and about 50 for the firmware, and mostly not at the deepest search. The longest nice length and the deepest search, which sound best, are the worst of all.
+- 18 depths instead of 6, and the finders with hash chains too (8,600 settings), find 1 byte more for one of these images.
+- The encoder of 7-Zip (`7zz`, with `fb=273` and `mc` up to 1,000,000,000) ends within 20 bytes of liblzma with the same match finder, 3 bytes below it for one image and above for the others. So no other tool is needed, and the build does not depend on one.
+- `lc`, `lp` and `pb`: of all 45 that liblzma allows, 1, 1, 1 is the best for four of seven images, and 2, 1, 1 wins 4 to 13 bytes for the others. They stay constants of the unpacker.
+- A search of our own with the real costs was within 0.2 % of liblzma before (see above), so none was written.
+
+The search takes 4 to 13 s for a program and 31 s for the firmware on three processors. Its result, the setting and not the packed bytes, is kept in `.cache/pack` of the checkout under the hash of the image and of the list of settings. A build of an image that did not change packs once with that setting. The same input gives the same bytes with the same liblzma; another version of liblzma may pack a few bytes differently, and each result is unpacked by the packer before it is used. `tests/packed.py` unpacks every image that a build packed with the code of the chip and of the Pico on a PC.
 
 ## Built in: the Pico unpacks what the chip cannot
 

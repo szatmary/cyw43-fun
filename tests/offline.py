@@ -19,6 +19,7 @@ import chip_build
 import pack
 import rom_dump
 import rom_gain
+import unpackers
 with patch.dict(sys.modules, serial=Mock()):
     from cyw import Chip, Program, CywError, ERR
 
@@ -490,41 +491,46 @@ class Unpack(unittest.TestCase):
 
     def test_unpack(self):
         with tempfile.TemporaryDirectory() as t:
-            exe, file = Path(t) / "unpack", Path(t) / "image"
-            subprocess.run([
-                "gcc", "-std=c11", "-O2", "-Wall", "-Werror", "-fsanitize=address,undefined",
-                "-fno-sanitize-recover=all", "tests/unpack.c", "-o", exe,
-            ], cwd=ROOT, check=True)
+            exe, file = unpackers.build(t), Path(t) / "image"
             for data, rounds in self.images():
                 packed = pack.pack(data)
                 self.assertEqual(packed, pack.pack(data))
-                file.write_bytes(struct.pack("<3I", len(packed), len(data), zlib.crc32(data)) + packed + data)
-                subprocess.run([exe, file, str(rounds)], check=True)
+                pack.keep(file, packed, data)
+                unpackers.chip(exe, file, rounds)
 
     def test_unpack_on_pico(self):
         with tempfile.TemporaryDirectory() as t:
-            exe, file = Path(t) / "unpack_host", Path(t) / "image"
-            subprocess.run([
-                "gcc", "-std=c11", "-O2", "-Wall", "-Werror", "-DCYW_FIRMWARE_COMPRESSED=1", "-Itests/mock", "-Iinclude",
-                "-Ipico/bus", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "tests/unpack_host.c", "-o", exe,
-            ], cwd=ROOT, check=True)
+            exe, file = unpackers.build(t), Path(t) / "image"
             small = [(like_code(n), 20) for n in (4, 8, 252, 256, 260, 512, 516, 4096, 4100, 8192)]
             # instructions of 32 bits over every border of the parts, and a literal over one
             small.append((struct.pack("<H", 0xBF00) + struct.pack("<2H", 0xF000, 0xF87E) * 200 + bytes(2), 20))
             small.append((struct.pack("<H", 0xBF00) * 125 + struct.pack("<H", 0x4801) + struct.pack("<2H", 0xF000, 0xF87E) * 9, 20))
             for data, rounds in [*small, *self.images()]:
                 data += bytes(-len(data) % 4)
-                packed, plain = pack.pack(data, pack.WINDOW), data + b"\x01\0\x07\0"
-                file.write_bytes(struct.pack("<3I", len(packed), len(plain), zlib.crc32(plain)) + packed + plain)
-                subprocess.run([exe, file, str(rounds)], check=True, stdout=None if rounds > 20 else subprocess.DEVNULL)
+                pack.keep(file, pack.pack(data, pack.WINDOW), data + b"\x01\0\x07\0")
+                unpackers.pico(exe, file, rounds, 4)
+
+    def test_smallest(self):
+        """pack() takes the smallest of all settings, and searches once for each image"""
+        data = like_code(3000)
+        code = pack.filter_code(data, True)
+        with tempfile.TemporaryDirectory() as t, patch.object(pack, "CACHE", Path(t) / "cache"):
+            for window in (pack.FAR, pack.WINDOW):
+                packed = pack.pack(data, window)
+                self.assertEqual(len(packed), min(len(pack.encode(code, window, s)) for s in pack.SETTINGS))
+                with patch.object(pack, "search", side_effect=AssertionError("searched again")):
+                    self.assertEqual(pack.pack(data, window), packed)
+            self.assertEqual(len(list(pack.CACHE.iterdir())), 2)
+            next(pack.CACHE.iterdir()).write_text("MF_BT2 1000 4\n")  # no setting that is searched
+            with self.assertRaises(SystemExit):
+                pack.pack(data, pack.FAR), pack.pack(data, pack.WINDOW)
 
     def test_who_unpacks(self):
         image, moved = like_code(40000), [1, 7]
-        packed, crc, who = chip_build.pack_image(image, moved, 100000)
-        self.assertEqual(who, "chip")
-        packed, pico_crc, who = chip_build.pack_image(image, moved, 45000)
-        self.assertEqual((who, pico_crc, len(packed) % 4), ("pico", zlib.crc32(image + bytes([1, 6])), 0))
-        self.assertEqual(crc, zlib.crc32(image + struct.pack("<2H", *moved)))
+        packed, plain, who = chip_build.pack_image(image, moved, 100000)
+        self.assertEqual((who, plain), ("chip", image + struct.pack("<2H", *moved)))
+        packed, plain, who = chip_build.pack_image(image, moved, 45000)
+        self.assertEqual((who, plain, len(packed) % 4), ("pico", image + bytes([1, 6]), 0))
         self.assertIsNone(chip_build.pack_image(like_code(4000), moved, 4500))  # not worth it
 
     def test_literals(self):

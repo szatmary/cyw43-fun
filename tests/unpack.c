@@ -1,5 +1,5 @@
 // The unpacker of the chip on a PC, whole images and damaged ones. See offline.py.
-// unpack FILE ROUNDS; in the file: length of the packed image, length of the plain one, its CRC-32, packed, plain
+// unpack FILE ROUNDS; the file is written by keep() of tools/pack.py
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>

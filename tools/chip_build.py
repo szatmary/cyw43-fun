@@ -232,17 +232,17 @@ def pack_moved(moved):
 
 
 def pack_image(image, moved, room):
-    """-> the packed image, the CRC-32 of the image with the list of moved words, and who unpacks it: "chip", or "pico" if
-    the chip has no room. None: not worth it"""
+    """-> the packed image, the image with its list of moved words as the CRC-32 covers it, and who unpacks it: "chip", or
+    "pico" if the chip has no room. None: not worth it"""
     plain = image + struct.pack(f"<{len(moved)}H", *moved)
     packed = pack.pack(plain)
     packed += bytes(-len(packed) % 4)
     need = len(plain) + len(packed) + pack.CODE + pack.JOB + pack.WORK
     if need <= room:
-        return (packed, zlib.crc32(plain), "chip") if len(packed) < len(plain) else None
+        return (packed, plain, "chip") if len(packed) < len(plain) else None
     packed = pack.pack(image, pack.WINDOW)
     packed += bytes(-len(packed) % 4)
-    return (packed, zlib.crc32(image + pack_moved(moved)), "pico") if len(packed) + PICO_UNPACKER <= len(image) else None
+    return (packed, image + pack_moved(moved), "pico") if len(packed) + PICO_UNPACKER <= len(image) else None
 
 
 def c_source(name, bt, wifi, image, packed, calls, shared, address):
@@ -273,7 +273,7 @@ def c_source(name, bt, wifi, image, packed, calls, shared, address):
         o.append(f"    .wifi = true, .move_count = {len(moved)}, .moved = {'moved' if list_apart else 'NULL'},")
         o.append("    " + " ".join(f".{k} = {v}," for k, v in wifi.items()))
     if packed:
-        o.append(f"    {'.unpacker = &cyw_unpacker' if packed[2] == 'chip' else '.unpack = cyw_unpack'}, .packed_len = sizeof image, .crc = 0x{packed[1]:x},")
+        o.append(f"    {'.unpacker = &cyw_unpacker' if packed[2] == 'chip' else '.unpack = cyw_unpack'}, .packed_len = sizeof image, .crc = 0x{zlib.crc32(packed[1]):x},")
     o.append("};")
     room = address.get("cyw_arguments", 0)
     for ret, fn, args in calls:
@@ -561,9 +561,13 @@ def main():
     if a.c:
         (out / f"{name}.h").write_text(c_header(name, headers, a.wifi, calls, shared, buffers, address))
         packed = None
+        for old in out.glob(f"{name}.*.packed"):
+            old.unlink()
         if a.pack and not a.bt:
             packed = pack_image(image, wifi.get("moved", []), wifi["total"] if a.wifi else HOST_ROOM)
             print(f"{name}: {len(image)} bytes, " + (f"packed {len(packed[0])}" + ", the Pico unpacks it" * (packed[2] == "pico") if packed else "not packed, it would not save enough"))
+            if packed:
+                pack.keep(out / f"{name}.{packed[2]}.packed", packed[0], packed[1])
         if a.wifi:
             print(f"{name}: needs {(wifi['total'] + 1023) // 1024} KB of memory in the chip, {wifi['total'] - len(image)} bytes of it for variables")
         (out / f"{name}.c").write_text(c_source(name, a.bt, wifi, image, packed, calls, shared, address))

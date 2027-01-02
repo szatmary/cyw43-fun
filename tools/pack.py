@@ -2,19 +2,31 @@
 use it; only the standard library is needed. By itself it writes the unpacker for the programs of cyw_host:
 
     python tools/pack.py OUT.c --gcc GCC
+
+The encoder of liblzma has no setting that is the best for every image, so pack() tries them all and keeps the smallest
+result. Which setting won is remembered in .cache/pack of this checkout under the hash of the image: an image that did not
+change is packed once more with that setting only. CYW_PACK_JOBS: how many settings are tried at a time, all processors
+without it.
 """
 
-import argparse, lzma, pathlib, re, struct, subprocess, zlib
+import argparse, concurrent.futures, hashlib, lzma, os, pathlib, re, struct, subprocess, sys, zlib
 
-CHIP = pathlib.Path(__file__).resolve().parent.parent / "firmware/base"
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+CHIP = ROOT / "firmware/base"
 H = (CHIP / "unpack.h").read_text()
 number = lambda name: int(re.search(rf"(?:#define {name}|\b{name} =)\s+(\w+?)u?\b", H)[1], 0)
-FILTERS = [
-    dict(
-        id=lzma.FILTER_LZMA1, lc=number("UNPACK_LC"), lp=number("UNPACK_LP"), pb=number("UNPACK_PB"),
-        dict_size=1 << 20, mode=lzma.MODE_NORMAL, nice_len=273, mf=lzma.MF_BT4, depth=1000,
-    )
-]  # fmt: skip
+MODEL = dict(id=lzma.FILTER_LZMA1, lc=number("UNPACK_LC"), lp=number("UNPACK_LP"), pb=number("UNPACK_PB"))
+FAR = 1 << 20  # how far back the unpacker in the chip can copy from: more than any image is long
+# What the encoder may choose without a change for the unpacker: (match finder, depth of its search, nice length). The
+# finder with hashes of 2 bytes mostly wins, at a depth where it does not find everything; the others are tried at one depth.
+# The first of the smallest wins, so the order is part of the result
+SETTINGS = [
+    (finder, depth, nice)
+    for finder, depths in (("MF_BT2", (1000, 64, 40, 32, 24, 16)), ("MF_BT3", (1000,)), ("MF_BT4", (1000,)))
+    for depth in depths
+    for nice in range(5, 274)
+]
+CACHE = ROOT / ".cache/pack"
 RUNS, START = number("UNPACK_RUNS"), 2
 WINDOW = number("UNPACK_WINDOW")  # of images that the Pico unpacks
 WORK, CODE, JOB = number("UNPACK_WORK"), number("UNPACK_CODE"), 32
@@ -63,13 +75,51 @@ def filter_code(data, packing, base=0):
     return struct.pack(f"<{n}H", *h) + data[2 * n :]
 
 
-def pack(data, window=FILTERS[0]["dict_size"]):
+def encode(data, window, setting):
+    finder, depth, nice = setting
+    filters = [dict(MODEL, dict_size=window, mode=lzma.MODE_NORMAL, mf=getattr(lzma, finder), depth=depth, nice_len=nice)]
+    return lzma.compress(data, lzma.FORMAT_RAW, filters=filters)
+
+
+def search(data, window):
+    """-> the setting of SETTINGS that packs data smallest"""
+    jobs = int(os.environ["CYW_PACK_JOBS"]) if "CYW_PACK_JOBS" in os.environ else os.cpu_count()
+    print(f"pack.py: trying {len(SETTINGS)} settings of the encoder for {len(data)} bytes, once for this image", file=sys.stderr)
+    with concurrent.futures.ThreadPoolExecutor(jobs) as pool:  # liblzma runs without the lock of Python
+        sizes = list(pool.map(lambda setting: len(encode(data, window, setting)), SETTINGS))
+    return SETTINGS[sizes.index(min(sizes))]
+
+
+def best_setting(data, window):
+    """search(), or what it found before for the same bytes, window and settings"""
+    about = repr((MODEL, window, SETTINGS)).encode()
+    file = CACHE / hashlib.sha256(hashlib.sha256(about).digest() + data).hexdigest()
+    if file.exists():
+        setting = tuple(int(word) if word.isdigit() else word for word in file.read_text().split())
+        if setting not in SETTINGS:
+            raise SystemExit(f"pack.py: {file} does not hold a setting of the encoder. Delete it")
+        return setting
+    setting = search(data, window)
+    CACHE.mkdir(parents=True, exist_ok=True)
+    new = file.with_name(f"{file.name}.{os.getpid()}")  # another build may write the same file now
+    new.write_text(" ".join(map(str, setting)) + "\n")
+    new.replace(file)
+    return setting
+
+
+def pack(data, window=FAR):
     """window: how far back the unpacker can copy from"""
-    filters = [dict(FILTERS[0], dict_size=window)]
-    packed = lzma.compress(filter_code(data, True), lzma.FORMAT_RAW, filters=filters)
-    if filter_code(lzma.decompress(packed, lzma.FORMAT_RAW, filters=filters), False) != data:
+    code = filter_code(data, True)
+    packed = encode(code, window, best_setting(code, window))
+    plain = lzma.decompress(packed, lzma.FORMAT_RAW, filters=[dict(MODEL, dict_size=window)])
+    if filter_code(plain, False) != data:
         raise SystemExit("pack.py: the packed image does not unpack to the same bytes")
     return packed
+
+
+def keep(file, packed, plain):
+    """Writes a packed image and what has to come out of it, for the unpackers on a PC in tests/"""
+    file.write_bytes(struct.pack("<3I", len(packed), len(plain), zlib.crc32(plain)) + packed + plain)
 
 
 def build(gcc, out, name, *options):
@@ -90,6 +140,7 @@ def firmware(image, gcc, out):
     """-> (an image for address 0 that unpacks itself and starts, offset of the unpacker in it, its bytes, address of
     the job in the chip)"""
     code, packed = unpacker(gcc, out), pack(image)
+    keep(out / "firmware.chip.packed", packed, image)
     size = len(code) + JOB + len(packed) + 3 & ~3
     to = FIRMWARE_END - size
     if len(image) > to:

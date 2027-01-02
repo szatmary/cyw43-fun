@@ -21,6 +21,11 @@ jobs:
           git init -q ../micro-ecc
           git -C ../micro-ecc fetch -q --depth 1 https://github.com/kmackay/micro-ecc 13d27b5c093ff99246b87bad0b4e496afcd5fa41
           git -C ../micro-ecc checkout -q FETCH_HEAD
+      - uses: actions/cache@v4  # which setting of the encoder packs each image smallest, see tools/pack.py
+        with:
+          path: .cache/pack
+          key: pack-${{ matrix.board }}-${{ github.sha }}
+          restore-keys: pack-${{ matrix.board }}-
       - run: bash tools/ci.sh ${{ matrix.board }}
         env:
           PICO_SDK_PATH: ${{ github.workspace }}/../pico-sdk
