@@ -13,7 +13,7 @@
 #include "fault.h"
 #include "later.h"
 #include "session.h"
-#include "../tls_client.h"
+#include "../certificates.h"
 
 enum {
     HS_MESSAGE_MAX = 1024,  // of one message. Certificates and requests for one are not stored, and may be longer
@@ -28,6 +28,7 @@ typedef struct {
     uint16_t record_max;  // the longest text that we want in a record, with its type (RFC 8449). 0 = we do not say
     uint32_t now;         // Unix time
     tls_find_root_t find_root;
+    tls_decide_t decide;  // NULL = only our own check counts
     curve_random_t random;
 } hs_setup_t;
 
@@ -52,6 +53,7 @@ typedef struct {
 
     uint8_t message[HS_MESSAGE_MAX];  // the one in work, or what we need of a long one
     uint32_t have, size;
+    uint8_t hello[HS_HELLO_MAX];  // not on the stack, which has no room for it
     struct {  // Certificate and CertificateRequest, which are used as they come
         uint8_t type, part;
         uint32_t left;  // of the message after its head

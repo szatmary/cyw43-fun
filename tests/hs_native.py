@@ -1,6 +1,6 @@
 """Tests the handshake of TLS 1.3, firmware/tls/hs, on this PC without a board: python tests/hs_native.py
 Against the examples of RFC 8448, OpenSSL and a server of its own that breaks the rules. Needs a C compiler, openssl with
-TLS 1.3, BEARSSL_PATH, MICRO_ECC_PATH and the Python packages cryptography and pyserial (for tls.py)."""
+TLS 1.3, BEARSSL_PATH, MICRO_ECC_PATH and the Python package cryptography."""
 
 import contextlib
 from pathlib import Path
@@ -18,7 +18,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from hs_client import (APPLICATION, DAMAGED, DATE, HANDSHAKE, NAME as WRONG_NAME, PLAIN, PROTOCOL, TRUST, Connection, Ended,
                        Program, build)
 from hs_server import P256, X25519, Hello, Server, extensions, message, number, vector
-from tls import NAME, Authority, openssl
+from tls_server import NAME, Authority, key_hash, openssl
 
 UNEXPECTED, BAD_CERTIFICATE, UNSUPPORTED_CERTIFICATE, EXPIRED, ILLEGAL, UNKNOWN_CA, DECODE, DECRYPT, VERSION, INTERNAL, MISSING, UNSUPPORTED = (
     10, 42, 43, 45, 47, 48, 50, 51, 70, 80, 109, 110)  # alerts
@@ -633,6 +633,69 @@ class Sessions(Case):
         s = t.full()
         t.ticket(s, b"1", b"first")
         t.old(t.ticket(s, b"2", b"second"))  # the last one counts
+
+
+class Decisions(Case):
+    """The program decides about the server. tls_client_native.py has more, for the part that both handshakes use"""
+
+    NOT_TRUSTED, EXPIRED, OTHER_NAME = 62, 54, 56  # BR_ERR_X509_...
+
+    def talk(t, files, name=NAME, pin=None, key=None, psk=None, **start):
+        """Returns the PSK of the next ticket"""
+        s = Server(t.p.start(name, pin=pin, **start), load_key(key or files[1]), der(files[0]), psk=psk)
+        t.p.take(PLAIN, s.server_hello(more=[(41, b"\0\0")] if psk else []))
+        m = s.encrypted_extensions() + (b"" if psk else s.certificate() + s.verify())
+        t.p.take(HANDSHAKE, m + s.finished())
+        if t.p.state.done:
+            s.add(t.p.messages[-1][1])
+            t.assertEqual(t.p.later(message(4, number(7200, 4) + bytes(4) + vector(b"", 1) + vector(b"x", 2) + bytes(2))).alert, 0)
+            return s.resumption(b"")
+
+    def decided(t):
+        found, t.p.decisions = t.p.decisions, []
+        return found
+
+    def test_allowed(t):
+        at = Path(folder.name)
+        old = {"end": "20251231000000Z"}
+        for files, name, fault in ((ca.server(), NAME, 0), (ca.server("rsa2048"), NAME, 0), (ca.server("P-384"), NAME, 0), (ca.server(), "other.test", t.OTHER_NAME),
+                                   (ca.server(**old), NAME, t.EXPIRED), (Authority.itself(at / "itself"), NAME, t.NOT_TRUSTED),
+                                   (Authority.itself(at / "itself_rsa", "rsa2048"), NAME, t.NOT_TRUSTED)):
+            pin = key_hash(files[0])
+            t.talk(files, name, pin)
+            t.assertTrue(t.p.state.done, t.p.state)
+            t.assertEqual(t.decided(), [(fault, pin)])
+            t.talk(files, name, "00" * 32)
+            t.assertEqual(t.decided()[-1], (fault, pin))
+            t.ends(t.p.state, *{0: (UNKNOWN_CA, TRUST), t.NOT_TRUSTED: (UNKNOWN_CA, TRUST), t.EXPIRED: (EXPIRED, DATE),
+                                t.OTHER_NAME: (BAD_CERTIFICATE, WRONG_NAME)}[fault])
+
+    def test_shown_certificate_without_its_key(t):
+        for mine in ca.server(), Authority.itself(Path(folder.name) / "mine"):
+            t.talk(mine, pin=key_hash(mine[0]), key=ca.server()[1])
+            t.ends(t.p.state, DECRYPT, DAMAGED)
+
+    def test_old_sessions(t):
+        files = ca.server()
+        pin, offers = key_hash(files[0]), lambda **start: 41 in Hello(t.p.start(NAME, **start)).extensions
+        psk = t.talk(files, pin=pin, psk=t.talk(files))
+        t.assertEqual((t.p.state.resumed, t.decided()), (True, [(0, pin)]))
+        t.talk(files, psk=psk)  # one that our own check allows is for all
+        t.assertTrue(t.p.state.resumed)
+        t.assertFalse(offers(pin="00" * 32))
+        t.assertEqual(t.decided(), [(0, pin)])
+
+    def test_allowed_session_is_not_for_others(t):
+        files = Authority.itself(Path(folder.name) / "allowed")
+        pin, offers = key_hash(files[0]), lambda **start: 41 in Hello(t.p.start(NAME, **start)).extensions
+        t.talk(files, pin=pin)
+        t.assertFalse(offers())
+        t.decided()
+        psk = t.talk(files, pin=pin)
+        t.decided()
+        t.talk(files, pin=pin, psk=psk)  # its tickets are not for others either
+        t.assertEqual((t.p.state.resumed, t.decided()), (True, [(t.NOT_TRUSTED, pin)]))
+        t.assertFalse(offers())
 
 
 class Changed(Case):

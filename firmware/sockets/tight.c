@@ -51,7 +51,7 @@ static struct {
 #endif
     bool goodbye;              // that of TLS is on its way
     uint16_t after_goodbye;    // bytes received since then
-    int8_t error;              // NET_E_..., if it is none of tcpip/
+    int16_t error;             // NET_E_..., if it is none of tcpip/
     net_datagram_t datagram;   // the next one to send. bytes 0xffff = not read yet
 } sides[CYW_NET_SOCKETS];
 
@@ -282,7 +282,7 @@ static bool list_text(int i) {  // as list_received()
             publish();
             status[i].rx_in += n;
             break;
-        case TLS_RECORD: break;
+        case TLS_PACKET: break;
         case TLS_NOTHING: return true;
         }
     }
@@ -330,7 +330,9 @@ static void close_tls(int i) {
     tip_socket_t *s = &tip.sockets[i];
     uint8_t *text;
     uint32_t n;
-    while (tls_take(sides[i].tls, s, 0, &text, &n) == TLS_RECORD) {
+    if (tls_take(sides[i].tls, s, 0, &text, &n) == TLS_PACKET) {
+        more = true;
+        return;
     }
     bool unread = sides[i].rx_first != sides[i].rx_next;
     tls_read_all(sides[i].tls, s);
@@ -721,6 +723,14 @@ CYW_CALL(int, tls_name, uint32_t i, const char name[CYW_NET_NAME], uint32_t trus
         tls_close(sides[i].tls);
     sides[i].tls = tls_open(name, trust);
     return sides[i].tls ? NET_OK : NET_E_SOCKETS;
+}
+
+// After tls_name(): the program decides about the server, or no longer
+CYW_CALL(int, tls_verify, uint32_t i, bool on) {
+    if (!used(i) || status[i].state != NET_OPEN || !sides[i].tls)
+        return NET_E_STATE;
+    tls_asks(sides[i].tls, i, on);
+    return NET_OK;
 }
 #endif
 

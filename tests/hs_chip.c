@@ -38,7 +38,7 @@ static uint32_t find_root(const uint8_t name[32], uint32_t index, uint8_t key[TL
 
 void chip_start(uint32_t now) {
     static const hs_carrier_t carrier = {send, secret};
-    hs_start(&chip_hs, &(hs_setup_t){&carrier, NULL, &chip_peer, true, 0, now, find_root, numbers});
+    hs_start(&chip_hs, &(hs_setup_t){&carrier, NULL, &chip_peer, true, 0, now, find_root, NULL, numbers});
 }
 
 void chip_take(hs_level_t level, uint32_t n) {

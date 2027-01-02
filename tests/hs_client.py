@@ -16,17 +16,18 @@ FINE, PROTOCOL, DAMAGED, NAME, DATE, TRUST, RANDOM = range(7)  # hs_error_t
 CHANGE_CIPHER_SPEC, ALERT, MESSAGES, DATA = 20, 21, 22, 23  # records
 
 
-def build(folder, sanitize="address,undefined"):
+def build(folder):
     """Returns the program"""
     folder, bear, ecc, tls = Path(folder), Path(os.environ["BEARSSL_PATH"]), os.environ["MICRO_ECC_PATH"], ROOT / "firmware/tls"
     flags = ["-g", "-O1", "-DBR_USE_UNIX_TIME=0", "-DBR_USE_URANDOM=0", f"-I{bear}/inc", f"-I{bear}/src", f"-I{ecc}", f"-I{tls}",
              f"-I{tls}/hs", f"-I{ROOT}/firmware/crypto", "-DuECC_SUPPORTS_secp384r1=1", "-DuECC_SUPPORTS_x25519=1"]
     ours = ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-Wno-unused-function", "-Wno-sign-compare",
-            f"-fsanitize={sanitize}", "-fno-sanitize-recover=all"]
+            "-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
+    program = folder / "hs_native"
     # What the ROM of the chip does is BearSSL's here
-    jobs = [(f, []) for f in (bear / "src").rglob("*.c") if f.name != "sysrng.c"]
-    jobs += [(f, []) for f in (tls / "ecc.c", ROOT / "firmware/crypto/monocypher.c")]
-    jobs += [(f, ours) for f in (tls / "tls_client.c", ROOT / "tests/hs_native.c", *(tls / "hs").glob("*.c"))]
+    library = [(f, []) for f in (bear / "src").rglob("*.c") if f.name != "sysrng.c"]
+    jobs = [(f, []) for f in (tls / "ecc.c", ROOT / "firmware/crypto/monocypher.c")]
+    jobs += [(f, ours) for f in (tls / "certificates.c", tls / "ec.c", tls / "rsa.c", ROOT / "tests/hs_native.c", *(tls / "hs").glob("*.c"))]
 
     def compile(job):
         source, more = job
@@ -35,9 +36,10 @@ def build(folder, sanitize="address,undefined"):
         return to
 
     with concurrent.futures.ThreadPoolExecutor(3) as pool:
-        objects = list(pool.map(compile, jobs))
-    subprocess.run(["cc", f"-fsanitize={sanitize}", *objects, "-o", folder / "hs_native"], check=True)
-    return folder / "hs_native"
+        bear_objects, objects = list(pool.map(compile, library)), list(pool.map(compile, jobs))
+    subprocess.run(["ar", "rcs", folder / "bear.a", *bear_objects], check=True)  # only what is needed of it: not its handshake
+    subprocess.run(["cc", "-fsanitize=address,undefined", *objects, folder / "bear.a", "-o", program], check=True)
+    return program
 
 
 class State:
@@ -54,7 +56,7 @@ class Program:
 
     def __init__(p, path):
         p.p = subprocess.Popen([path], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-        p.messages, p.secrets, p.state = [], [], None
+        p.messages, p.secrets, p.state, p.decisions = [], [], None, []
 
     def close(p):
         p.p.stdin.close()
@@ -78,6 +80,8 @@ class Program:
                 size = 48 if c == 0x1302 else 32
                 p.secrets.append((a, b, c, data[:size]))
                 p.order.append(("secret", a, b, c, data))
+            elif kind == 5:
+                p.decisions.append((a, data.hex()))
             elif kind == 4:
                 p.numbers = [data[i:i + 48] for i in range(0, n, 48)]
             else:
@@ -88,9 +92,12 @@ class Program:
         """One more that is trusted. name: the hash of its name"""
         p.do(1, name + key)
 
-    def start(p, name, seed=None, now=None, session_id=True, record_max=0, port=443):
-        """Returns the ClientHello"""
-        p.do(2, (seed or os.urandom(32)) + name.encode(), int(now or time.time()), session_id, record_max, port)
+    def start(p, name, seed=None, now=None, session_id=True, record_max=0, port=443, pin=None):
+        """Returns the ClientHello. pin: the program decides, and allows only the key with this hash"""
+        p.decisions = []
+        if pin:
+            p.do(6, bytes.fromhex(pin))
+        p.do(2, (seed or os.urandom(32)) + name.encode(), int(now or time.time()), session_id | (pin is not None) << 1, record_max, port)
         return p.messages[0][1] if p.messages else None
 
     def take(p, level, data, cut=1 << 20):

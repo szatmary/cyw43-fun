@@ -5,7 +5,7 @@ BearSSL, see [protocols.md](protocols.md#tls). "Measured" means on this PC, "boa
 counted and the time calculated from them.
 
 What is ours: the protocol, its states and its parsers. Ciphers, hashes and curves are published implementations. Certificates are
-always checked up to a root, and an error always ends the connection.
+always checked up to a root, unless the program decides itself, and an error always ends the connection.
 
 ## State
 
@@ -18,7 +18,7 @@ always checked up to a root, and an error always ends the connection.
 | new keys (KeyUpdate), both directions | tested with a server of our own, not yet with OpenSSL |
 | sessions (PSK with a new key exchange) | work with OpenSSL, also after a HelloRetryRequest |
 | records of TLS 1.3 on the chip | missing. In the tests Python makes them |
-| the program decides about a certificate (`tls_decide_t`) | missing until `chip-sockets-tls-stream` is merged, see [below](#certificates) |
+| the program decides about a certificate (`tls_decide_t`) | works, also for old sessions |
 | own check of certificates | missing |
 
 ## Parts
@@ -32,7 +32,7 @@ always checked up to a root, and an error always ends the connection.
 | `session.c` | the tickets of the last two servers |
 | `schedule.c` | transcript, HKDF, all secrets |
 | `curve.c` | key exchange, a thin layer on micro-ecc |
-| `chain.c` | certificates and the signature of the server. The only file that knows BearSSL's X.509 |
+| `chain.c` | the certificates of the server, through `../certificates.c` as with TLS 1.2, and its signature |
 | `wire.h` | reading and writing numbers and lists. A read over the end makes all that follows bad, so a parser cannot forget a check |
 
 ### No records in the handshake
@@ -63,16 +63,19 @@ needed; SHA-256 of the ROM is added with its 68 cycles per byte. The longest str
 | ClientHello, makes a key | 28 | 28 | 28 |
 | HelloRetryRequest, makes another | | 39 | |
 | ServerHello, shared secret | 33 | 53 | 33 |
-| Certificate | 71 | 331 | 212 |
-| CertificateVerify | 65 | 62 | 38 |
-| Finished | 4 | 20 | 4 |
-| **all** | **201** | **533** | **316** |
-| longest stretch | 65 | 64 | 33 |
+| Certificate | 70 | 327 | 213 |
+| CertificateVerify | 62 | 63 | 38 |
+| Finished | 5 | 22 | 5 |
+| **all** | **200** | **530** | **317** |
+| longest stretch | 63 | 62 | 34 |
+| **all, with an old session** | **70** | **104** | **70** |
 
 - **Longer than a few ms in one piece:** all of X25519 and P-256. Only P-384 and RSA have pauses inside. This is so today as well.
-  `crypto_slices.h` has X25519 in slices of 2 ms, but it is a second X25519 next to that of micro-ecc. For P-256 micro-ecc needs
-  a place for a pause in its loops, which its fast code for that curve does not offer. With our own firmware the radio goes on
-  meanwhile; what waits is TCP and the other sockets.
+  With our own firmware the radio goes on meanwhile; what waits is TCP and the other sockets. Both can be cut without a change in
+  micro-ecc, on the stack of `tls_work.c` as it is, but not for nothing (emulator, not done yet):
+  - P-256: with `uECC_P256_MONTGOMERY=0` micro-ecc calls a function of the curve after each multiplication, where `ecc.c` can pause as
+    with P-384. Longest stretch 2 ms, 1.1 KB less code, and 25 to 30 % slower: 78 instead of 63 ms for the check of a signature.
+  - X25519: micro-ecc has no such place. `crypto_slices.h` has it in slices of 3 ms, but takes 43 instead of 28 ms and 4 KB more code.
 - The second key after a HelloRetryRequest is the price for sending only X25519 at first. A share for P-256 in each ClientHello would
   cost that time in every connection, and all eight public servers took X25519.
 
@@ -91,39 +94,38 @@ Code and constants in bytes, compiled as for the chip and linked without the res
 
 | | TLS 1.2 today | 1.3 alone | both |
 |---|---:|---:|---:|
-| BearSSL | 26085 | 14737 | 26651 |
+| BearSSL | 26025 | 14677 | 26591 |
 | micro-ecc | 11940 | 12068 | 12068 |
-| our handshake | | 7261 | 7261 |
-| `tls_client.c`, `rom_crypto.c` | 4076 | 3544 | 4076 |
-| records, Poly1305 | 2930 | 2930 | 2930 |
-| **all** | **45031** | **40540** | **52986** |
+| our handshake | | 7693 | 7693 |
+| `tls_client.c` | 620 | | 620 |
+| `certificates.c`, `ec.c`, `rsa.c`, `rom_crypto.c` | 4064 | 4052 | 4064 |
+| records, Poly1305 | 2990 | 2990 | 2990 |
+| **all** | **45639** | **41480** | **54026** |
 
-- TLS 1.3 alone is 4.5 KB smaller than 1.2 today, next to it 8 KB more. 0.75 KB of our handshake is a second copy of `rsa.h`, which goes
-  when both use one file.
+- TLS 1.3 alone is 4.1 KB smaller than 1.2 today, next to it 8.2 KB more.
 - With 1.3 alone BearSSL's handshake (6.9 KB), its engine and its records (3.7 KB) are gone.
 - Of the 14.7 KB then left, 6.1 KB are its check of certificates and 3.8 KB SHA-384 with SHA-512. The rest are small ciphers.
 
 ### Certificates
 
-The check is BearSSL's, through `tls_client_check()` with its search for roots. For that the prototype needs a client of BearSSL that it
-does not use (3.4 KB RAM). Our own would have to read DER, names, dates, the constraints of authorities and the usage of keys, and
+The check is BearSSL's, in `firmware/tls/certificates.c` for both handshakes: the search for roots, the dates, the decision of the
+program (`cyw_tls_on_verify()`), and whether an old session may be used. The hash that the program sees and the key that checks the
+signature come from the same bytes. Our own would have to read DER, names, dates, the constraints of authorities and the usage of keys, and
 check each signature. Most faults of TLS libraries were found there. It comes last, and only with the tests of BearSSL, those
 here, and a comparison with OpenSSL on random damaged certificates.
-
-The decision of the program (`cyw_tls_on_verify()`) belongs to `chain_end()`. Its rule stays: the hash that the program sees and the
-key that checks the signature must come from the same bytes. In `chip-sockets-tls-stream` that logic is inside of `tls_client.c` and
-bound to BearSSL's engine. Before both handshakes can use it, it has to move into a file of its own, which `chain.c` then is.
 
 ## Memory
 
 | | bytes |
 |---|---:|
-| in a handshake, once | 1664 ours, 3048 for BearSSL's check, 2240 for roots, and the stack of 4608, of which 3668 were used (emulator) |
+| in a handshake, once | 4192 ours (1900 for the ClientHello, 1024 for a message, 620 for the ticket), 3048 for BearSSL's check, 2240 for roots, and the stack of 4608, of which 3668 were used (emulator) |
 | of each connection afterwards | 120 for the secrets and the message in work, and 2 x 56 for the keys as today |
-| to go on with a session, each | about 48 and a ticket, usually 200 to 300 bytes (not measured), up to 64 KB allowed. Longer ones than we keep are skipped |
+| to go on with a session, each of 2 | 812, with a ticket of up to 512. Longer ones are skipped |
+| for a ticket that comes in pieces, once | 648 |
 
 A certificate is never stored as a whole, as today, and neither is a request for one, which can have a long list of authorities. Other
-messages may have 1024 bytes.
+messages may have 1024 bytes. Tickets come after the handshake, so they are read on the stack of the main loop: 2208 bytes of it with
+SHA-384 (emulator). That has to fit when the records come.
 
 ## Decisions
 
@@ -178,7 +180,7 @@ longer 8 bytes of a number.
 |---|---|
 | RFC 8448, sections 3, 5 and 7 | all secrets and both Finished |
 | OpenSSL | 5 kinds of keys, 3 ciphers x 2 curves x 3 PSS hashes, chains, padding, cookies, small records, a request for a certificate, cut into single bytes |
-| certificates | all bad ones of `tests/tls.py`, a key that may not sign, a wrong order, and a chain with each byte changed |
+| certificates | all bad ones of `tests/tls.py`, the decision of the program, a key that may not sign, a wrong order, and a chain with each byte changed |
 | rules | each check of the handshake with a transcript that is right all the same, with the alert it has to cause |
 | sessions | each limit of time, one use for each ticket, other servers, a server that does not take it or does not know the secret, damaged tickets |
 | damaged messages | each byte changed, cut at each place, longer, left out, twice, exchanged, and 20000 random changes |
@@ -187,8 +189,7 @@ Not done: Wycheproof vectors for ECDSA, RSA-PSS and X25519, a fuzzer that follow
 
 ## What remains
 
-1. The branch with the certificate callback merged, and the check in one file for both handshakes.
-2. The vectors and the fuzzer.
-3. Records for 1.3, then a first connection on a board.
-4. TLS 1.2 in this handshake. Then BearSSL's handshake can go.
-5. Our own check of certificates.
+1. The vectors and the fuzzer.
+2. Records for 1.3, then a first connection on a board.
+3. TLS 1.2 in this handshake. Then BearSSL's handshake can go.
+4. Our own check of certificates.

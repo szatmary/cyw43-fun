@@ -8,8 +8,8 @@
 #include "hs.h"
 #include "monocypher.h"
 
-enum { ROOT = 1, START, TAKE, LATER, SCHEDULE };  // jobs
-enum { MESSAGE = 1, SECRET, STATE, NUMBERS };     // events
+enum { ROOT = 1, START, TAKE, LATER, SCHEDULE, PIN };     // jobs
+enum { MESSAGE = 1, SECRET, STATE, NUMBERS, DECISION };  // events
 
 typedef struct {
     uint32_t what, bytes;
@@ -26,7 +26,7 @@ static struct {
     uint32_t bytes;
 } roots[16];
 static uint32_t root_count;
-static uint8_t seed[32];
+static uint8_t seed[32], pin[32];  // pin: the key that decide() allows
 static uint64_t drawn;
 static tls_peer_t peer;
 static hs_t h;
@@ -75,6 +75,11 @@ static uint32_t find_root(const uint8_t wanted[32], uint32_t index, uint8_t key[
     return 0;
 }
 
+static bool decide(const uint8_t key_hash[32], int fault) {
+    tell((event_t){DECISION, 32, fault, 0, 0, 0}, key_hash);
+    return !memcmp(key_hash, pin, 32);
+}
+
 static void start(const job_t *j, const uint8_t *data) {
     need(j->bytes >= 32 && j->bytes < 32 + sizeof peer.name);
     memcpy(seed, data, 32);
@@ -83,7 +88,7 @@ static void start(const job_t *j, const uint8_t *data) {
     peer.port = j->d;
     drawn = 0;
     memset(&later, 0, sizeof later);
-    hs_start(&h, &(hs_setup_t){&carrier, &h, &peer, j->b, j->c, j->a, find_root, numbers});
+    hs_start(&h, &(hs_setup_t){&carrier, &h, &peer, j->b & 1, j->c, j->a, find_root, j->b & 2 ? decide : NULL, numbers});
 }
 
 // data is cut into pieces of j->c bytes. Each is in memory of its own, so that the sanitizer sees every byte too many
@@ -147,6 +152,10 @@ int main(void) {
             memcpy(roots[root_count].name, data, 32);
             roots[root_count].bytes = j.bytes - 32;
             memcpy(roots[root_count++].key, data + 32, j.bytes - 32);
+            break;
+        case PIN:
+            need(j.bytes == 32);
+            memcpy(pin, data, 32);
             break;
         case START: start(&j, data); break;
         case TAKE:

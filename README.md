@@ -77,6 +77,7 @@ Hold BOOTSEL while plugging the board in, then copy `build/web_server/web_server
 | **`pico/`** | **runs on the Pico** |
 | `pico/bus` | the bus to the chip, loading programs |
 | `pico/sockets`, `pico/tls` | the calls of POSIX |
+| `pico/random` | random numbers for keys |
 | `pico/http`, `pico/mqtt` | HTTP and MQTT on top of the sockets |
 | **`addons/`** | access point, mDNS, HomeKit, ESPHome, ESP-NOW, Bluetooth. What is in a folder `chip/` there runs only in the chip |
 | `include/cyw` | headers for both sides |

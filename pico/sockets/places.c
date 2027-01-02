@@ -22,10 +22,24 @@ void net_places_begin(int fd) {
     f->tx_wanted = f->tx_in;
 }
 
+// So that `places` is right up to this count
+static void fetch(int fd, int way, uint32_t count) {
+    net_fd_t *f = &net_fds[fd];
+    if ((int32_t)(count - f->lists[way].known) <= 0)
+        return;
+    uint32_t from = cyw_net_chip_places + fd * sizeof(net_places_t);
+    if (way == RX)
+        cyw_read(from + offsetof(net_places_t, rx), f->places.rx, sizeof f->places.rx);
+    else
+        cyw_read(from + offsetof(net_places_t, tx), f->places.tx, sizeof f->places.tx);
+    f->lists[way].known = f->lists[way].listed;
+}
+
 void net_places_used(int fd) {
     net_fd_t *f = &net_fds[fd];
     for (int way = RX; way <= TX; way++) {
         uint32_t count = way == RX ? f->rx_out : f->tx_in, bytes;
+        fetch(fd, way, count);  // the tag of a TLS record can be in a place into which we have written nothing
         // The chip may use a place again as soon as it knows `count`
         while (count != f->lists[way].start &&
                count - f->lists[way].start >= (bytes = net_place_bytes(*place_of(f, way, f->lists[way].first)))) {
@@ -48,14 +62,7 @@ void net_seen(int first, int count, const net_status_t *s) {
 static void move(int fd, int way, uint32_t count, void *data, uint32_t n) {
     net_fd_t *f = &net_fds[fd];
     uint32_t at = count - f->lists[way].start;
-    if ((int32_t)(count + n - f->lists[way].known) > 0) {
-        uint32_t from = cyw_net_chip_places + fd * sizeof(net_places_t);
-        if (way == RX)
-            cyw_read(from + offsetof(net_places_t, rx), f->places.rx, sizeof f->places.rx);
-        else
-            cyw_read(from + offsetof(net_places_t, tx), f->places.tx, sizeof f->places.tx);
-        f->lists[way].known = f->lists[way].listed;
-    }
+    fetch(fd, way, count + n);
     for (uint32_t i = 0; n && i < NET_TX_PLACES; i++) {  // it ends before, if the bus works
         uint32_t place = *place_of(f, way, f->lists[way].first + i), bytes = net_place_bytes(place);
         if (at >= bytes) {

@@ -121,10 +121,14 @@ def main(folder):
     stub = pathlib.Path(folder, "test.c")
     stub.write_text('''#include "mac_ccm.h"
 void (*aes)(const uint8_t *key, uint8_t *block);
-int mac_keys, mac_number;
+int mac_keys, mac_number, mac_sum;
 void mac_aes_key(mac_aes_t *k, const uint8_t key[16]) { memcpy(k->schedule, key, 16); }
 void mac_aes(const mac_aes_t *k, uint8_t *block) { aes((const uint8_t *)k->schedule, block); }
-void key(const uint8_t k[16], uint32_t number) { mac_keys++, mac_number = number; }
+void key(const uint8_t k[16], uint32_t number) {
+    mac_keys++, mac_number = number, mac_sum = 0;
+    for (int i = 0; i < 16; i++)
+        mac_sum += k[i];
+}
 ''')
     library = os.path.join(folder, "test.so")
     subprocess.run(["cc", "-shared", "-fPIC", "-Wall", "-Werror", "-DCYW_NET_BARE=1", "-DMAC_AES_OF_TEST",
@@ -181,7 +185,8 @@ void key(const uint8_t k[16], uint32_t number) { mac_keys++, mac_number = number
     c.ccmp_seal(f, 10)
     ok("another one does", f.raw[24] == 1 and open_(seal(other, header(), 1, b"y")) == b"y")
     c.ccmp_forget()
-    ok("forgotten", open_(seal(other, header(), 2, b"y")) is None)
+    ok("forgotten, also by the MAC", open_(seal(other, header(), 2, b"y")) is None
+       and not ctypes.c_int.in_dll(c, "mac_number").value and not ctypes.c_int.in_dll(c, "mac_sum").value)
     tkip_checks(c)
     sys.exit(f"{bad} failed" if bad else 0)
 

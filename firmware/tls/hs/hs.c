@@ -132,7 +132,7 @@ static void put_extensions(const hs_t *h, writer_t *w, const uint8_t *public, co
 }
 
 // Proves that we have the secret of the ticket, with a MAC over all of the message before the list with this MAC
-static void sign_hello(const hs_t *h, uint8_t *hello, uint32_t n) {
+static void sign_hello(hs_t *h, uint32_t n) {
     const br_hash_class *hash = suite_hash(h->ticket.suite);
     uint32_t size = hash_bytes(hash);
     uint8_t key[HASH_MAX], mac[HASH_MAX];
@@ -143,17 +143,16 @@ static void sign_hello(const hs_t *h, uint8_t *hello, uint32_t n) {
     schedule_start(&s, hash, h->ticket.psk);
     schedule_derive(&s, "res binder", &t, key);
     t = h->transcript;
-    transcript_add(&t, hello, n - size - 3);
+    transcript_add(&t, h->hello, n - size - 3);
     transcript_choose(&t, hash);
     finished_mac(hash, key, &t, mac);
-    memcpy(hello + n - size, mac, size);
+    memcpy(h->hello + n - size, mac, size);
     crypto_wipe(&s, sizeof s);
     crypto_wipe(key, sizeof key);
 }
 
 static void send_hello(hs_t *h, const uint8_t *public, const uint8_t *cookie, uint32_t cookie_bytes) {
-    uint8_t hello[HS_HELLO_MAX];
-    writer_t w = {hello, hello + sizeof hello, false};
+    writer_t w = {h->hello, h->hello + sizeof h->hello, false};
     put_number(&w, CLIENT_HELLO, 1);
     uint8_t *message = put_begin(&w, 3);
     put_number(&w, TLS_1_2, 2);
@@ -170,8 +169,8 @@ static void send_hello(hs_t *h, const uint8_t *public, const uint8_t *cookie, ui
         fail(h, INTERNAL_ERROR, HS_PROTOCOL);  // the cookie is too long
     else {
         if (h->offers)
-            sign_hello(h, hello, w.at - hello);
-        send(h, HS_PLAIN, hello, w.at - hello);
+            sign_hello(h, w.at - h->hello);
+        send(h, HS_PLAIN, h->hello, w.at - h->hello);
     }
 }
 
@@ -189,9 +188,9 @@ void hs_start(hs_t *h, const hs_setup_t *setup) {
     h->setup = *setup;
     h->group = groups[0];
     transcript_start(&h->transcript);
-    chain_begin(setup->peer->name, setup->find_root, setup->now);
+    chain_begin(setup->peer->name, setup->find_root, setup->decide, setup->now);
     curve_random(setup->random);
-    h->offers = session_take(setup->peer, setup->now, &h->ticket);
+    h->offers = session_take(setup->peer, setup->decide, setup->now, &h->ticket);
     if (!setup->random(h->random, sizeof h->random) || !setup->random(h->session, sizeof h->session))
         fail(h, INTERNAL_ERROR, HS_RANDOM);
     else if (make_keys(h, public))
@@ -406,7 +405,7 @@ static void finish(hs_t *h, later_t *l) {
     send(h, HS_HANDSHAKE, finished, 4 + hash_bytes(hash));
     uint8_t resumption[HASH_MAX];
     schedule_derive(&h->schedule, "res master", &h->transcript, resumption);
-    l->session = session_begin(h->setup.peer, h->suite, resumption, h->resumed ? h->ticket.checked : chain_until());
+    l->session = session_begin(h->setup.peer, h->suite, resumption, h->resumed ? &h->ticket.verdict : certificates_verdict());
     crypto_wipe(resumption, sizeof resumption);
     h->level = HS_APPLICATION;
     h->setup.carrier->secret(h->setup.to, HS_APPLICATION, false, h->suite, l->theirs);

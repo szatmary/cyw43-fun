@@ -1,43 +1,27 @@
 // SPDX-License-Identifier: MIT
 #include "chain.h"
 #include <string.h>
+#include "../ec.h"
 #include "../rsa.h"
 #include "inner.h"
 
-static br_ssl_client_context client;  // tls_client_check() puts its checker in here. Nothing else of it is used
+static const br_x509_class **checker;
 
-static uint32_t until;
-static br_x509_time_check check_dates;  // that of tls_client.c
-
-static const br_x509_class **checker(void) {
-    return client.eng.x509ctx;
-}
-
-static int note_dates(void *arg, uint32_t from_day, uint32_t from_second, uint32_t to_day, uint32_t to_second) {
-    uint32_t days = to_day - 719528;  // BearSSL counts them from the year 0
-    if (to_day >= 719528 && days <= until / 86400 && days * 86400 + to_second < until)
-        until = days * 86400 + to_second;
-    return check_dates(arg, from_day, from_second, to_day, to_second);
-}
-
-void chain_begin(const char *name, tls_find_root_t find, uint32_t now) {
-    tls_client_check(&client, find, now);
-    until = now + TLS_SESSION_S;
-    check_dates = tls_checker.itime;
-    br_x509_minimal_set_time_callback(&tls_checker, tls_checker.itime_ctx, note_dates);
-    (*checker())->start_chain(checker(), name);
+void chain_begin(const char *name, tls_find_root_t find, tls_decide_t decide, uint32_t now) {
+    checker = certificates_begin(find, decide, now);
+    (*checker)->start_chain(checker, name);
 }
 
 void chain_certificate(uint32_t bytes) {
-    (*checker())->start_cert(checker(), bytes);
+    (*checker)->start_cert(checker, bytes);
 }
 
 void chain_bytes(const uint8_t *data, uint32_t n) {
-    (*checker())->append(checker(), data, n);
+    (*checker)->append(checker, data, n);
 }
 
 void chain_certificate_end(void) {
-    (*checker())->end_cert(checker());
+    (*checker)->end_cert(checker);
 }
 
 static hs_fault_t fault_of(unsigned error) {
@@ -53,11 +37,7 @@ static hs_fault_t fault_of(unsigned error) {
 }
 
 hs_fault_t chain_end(void) {
-    return fault_of((*checker())->end_chain(checker()));
-}
-
-uint32_t chain_until(void) {
-    return until;
+    return fault_of((*checker)->end_chain(checker));
 }
 
 // ---- Signature ----------------------------------------------------------------------------------
@@ -99,7 +79,7 @@ static bool pss_good(const br_hash_class *hash, const uint8_t *sum, const br_rsa
 hs_fault_t chain_signature(uint16_t scheme, const transcript_t *t, const uint8_t *signature, uint32_t n) {
     unsigned usages;
     uint8_t sum[64];
-    const br_x509_pkey *key = (*checker())->get_pkey(checker(), &usages);
+    const br_x509_pkey *key = (*checker)->get_pkey(checker, &usages);
     for (const scheme_t *s = schemes; s < schemes + sizeof schemes / sizeof *schemes; s++) {
         if (s->scheme != scheme || s->key != key->key_type || (s->curve && s->curve != key->key.ec.curve))
             continue;
@@ -108,7 +88,7 @@ hs_fault_t chain_signature(uint16_t scheme, const transcript_t *t, const uint8_t
         signed_hash(s->hash, t, sum);
         bool good = s->key == BR_KEYTYPE_RSA
                         ? pss_good(s->hash, sum, &key->key.rsa, signature, n)
-                        : tls_checker.iecdsa(tls_checker.iec, sum, hash_bytes(s->hash), &key->key.ec, signature, n);
+                        : ec_verify(&ec_impl, sum, hash_bytes(s->hash), &key->key.ec, signature, n);
         return good ? (hs_fault_t){0, HS_FINE} : (hs_fault_t){DECRYPT_ERROR, HS_DAMAGED};
     }
     return (hs_fault_t){ILLEGAL_PARAMETER, HS_PROTOCOL};

@@ -1,11 +1,12 @@
 """Size of the handshake of TLS 1.3 on the chip next to the one of TLS 1.2 with BearSSL, and the instructions of each step in
 an emulator: python tests/hs_chip.py. Needs arm-none-eabi-gcc, openssl, BEARSSL_PATH, MICRO_ECC_PATH and the Python packages
-unicorn, cryptography and pyserial (for tls.py). No board: the time is calculated from instructions and is no measurement."""
+unicorn and cryptography. No board: the time is calculated from instructions and is no measurement."""
 
 import collections
 import concurrent.futures
 import os
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
@@ -17,8 +18,8 @@ from cryptography.hazmat.primitives import serialization
 from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_BLOCK
 from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_SP
 
-from hs_server import P256, Server, number
-from tls import NAME, Authority
+from hs_server import P256, Server, message, number, vector
+from tls_server import NAME, Authority
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -27,8 +28,9 @@ from chip_build import CFLAGS
 MHZ = 96
 ROM, STACK = 0x800000, 0x7F000
 SHA256_BLOCKS, SHA256_CYCLES = 0x80FDB8, 68 * 64  # of a block, see firmware/base/rom.h
+WORK_STACK = int(re.search(r"WORK_STACK = (\d+)", (ROOT / "firmware/sockets/tls_work.c").read_text())[1])
 
-OLD = """tls_client_setup tls_client_check tls_client_resume tls_client_remember br_ssl_client_reset br_ssl_engine_inject_entropy
+OLD = """tls_client_setup tls_client_begin tls_client_remember br_ssl_engine_inject_entropy
     br_ssl_engine_sendrec_buf br_ssl_engine_sendrec_ack br_ssl_engine_recvrec_buf br_ssl_engine_recvrec_ack""".split()
 NEW = "hs_start hs_take hs_wipe later_take".split()
 RECORDS = "tls_record_keys tls_reader_take tls_reader_left tls_seal tls_seal_begin tls_seal_text tls_seal_end br_hmac_drbg_init".split()
@@ -52,7 +54,8 @@ def compile_all(folder):
         "BearSSL": [f for f in (bear / "src").rglob("*.c") if f.name not in rom],
         "micro-ecc": [tls / "ecc.c"],
         "Monocypher": [crypto / "monocypher.c"],
-        "tls_client.c, rom_crypto.c": [tls / "tls_client.c", tls / "rom_crypto.c", crypto / "sha256_rom.c"],
+        "both use": [*(tls / f for f in ("certificates.c", "ec.c", "rsa.c", "rom_crypto.c")), crypto / "sha256_rom.c"],
+        "tls_client.c": [tls / "tls_client.c"],
         "tls_record.c": [tls / "tls_record.c"],
         "hs": sorted((tls / "hs").glob("*.c")),
         "test": [ROOT / "tests/hs_chip.c"],
@@ -86,18 +89,13 @@ def link(to, objects, wanted):
 
 
 def sizes(folder, objects):
-    owners = collections.defaultdict(list)  # rsa.h is in two of them
-    for part, files in objects.items():
-        for name, size, _ in symbols(*files):
-            owners[name, size].append(part)
+    owners = {(name, size): part for part, files in objects.items() for name, size, _ in symbols(*files)}
     for title, wanted in (("TLS 1.2 today", OLD + RECORDS), ("TLS 1.3 alone", NEW + RECORDS), ("both", OLD + NEW + RECORDS)):
         elf = folder / "size.elf"
         link(elf, objects, wanted)
-        total, seen = collections.defaultdict(collections.Counter), collections.Counter()
+        total = collections.defaultdict(collections.Counter)
         for name, size, kind in symbols(elf):
-            parts = owners.get((name, size), ["C library"])
-            total[parts[min(seen[name, size], len(parts) - 1)]][kind] += size
-            seen[name, size] += 1
+            total[owners.get((name, size), "C library")][kind] += size
         total.pop("test", None)
         total.pop("C library", None)
         print("\n%-28s %8s %8s" % (title, "code", "RAM"))
@@ -189,23 +187,28 @@ class Chip:
 
 def steps(elf, title, files, ca, suite, retry):
     c = Chip(elf)
-    c.cpu.mem_write(STACK - 0x8000, b"\xa5" * 0x8000)
     name, key = (bytes.fromhex(x) for x in ca.root().split())
     c.put("chip_peer", NAME.encode() + b"\0")
     c.put("chip_root_name", name)
     c.put("chip_root", key)
     c.put("chip_root_bytes", struct.pack("<I", len(key)))
-    print("\n%-34s %10s %10s %10s %12s" % (title, "million", "ROM, ms", "about ms", "longest, ms"))
+    print("\n%-34s %10s %10s %10s %12s %8s" % (title, "million", "ROM, ms", "about ms", "longest, ms", "stack"))
 
-    total = [0, 0]
+    total, now = [0, 0], int(time.time())
 
     def told(what, longest):
+        stack = len(bytes(c.cpu.mem_read(STACK - 0x8000, 0x8000)).lstrip(b"\xa5"))
+        assert stack < WORK_STACK, "%s: %d bytes of stack" % (what, stack)
         ms = (c.count * CPI + c.rom) / MHZ / 1000
         total[0] += c.count
         total[1] += ms
-        print("  %-32s %10.2f %10.1f %10.0f %12.0f" % (what, c.count / 1e6, c.rom / MHZ / 1000, ms, longest * CPI / MHZ / 1000))
+        print("  %-32s %10.2f %10.1f %10.0f %12.0f %8d" % (what, c.count / 1e6, c.rom / MHZ / 1000, ms, longest * CPI / MHZ / 1000, stack))
+
+    def all_steps():
+        print("  %-32s %10.2f %10s %10.0f" % ("all", total[0] / 1e6, "", total[1]))
 
     def do(what, call, *args):
+        c.cpu.mem_write(STACK - 0x8000, b"\xa5" * 0x8000)
         c.call(call, *args)
         told(what, c.longest)
         state = c.call("chip_state")
@@ -217,7 +220,7 @@ def steps(elf, title, files, ca, suite, retry):
         return do(what, "chip_take", level, len(message))
 
     sent = lambda: c.get("chip_sent", c.number("chip_sent_bytes"))
-    do("ClientHello, makes a key", "chip_start", int(time.time()))
+    do("ClientHello, makes a key", "chip_start", now)
     chain = [x.public_bytes(serialization.Encoding.DER) for x in x509.load_pem_x509_certificates(files[0].read_bytes())]
     s = Server(sent(), serialization.load_pem_private_key(files[1].read_bytes(), None), chain, suite)
     if retry:
@@ -228,8 +231,20 @@ def steps(elf, title, files, ca, suite, retry):
     take("Certificate, %d" % len(chain), 1, s.certificate())
     take("CertificateVerify", 1, s.verify())
     assert take("Finished", 1, s.finished())
-    used = bytes(c.cpu.mem_read(STACK - 0x8000, 0x8000))
-    print("  %-32s %10.2f %10s %10.0f   stack %d bytes" % ("all", total[0] / 1e6, "", total[1], len(used.lstrip(b"\xa5"))))
+    all_steps()
+
+    s.add(sent())
+    ticket = message(4, number(7200, 4) + bytes(4) + vector(b"n", 1) + vector(bytes(200), 2) + bytes(2))
+    c.put("chip_data", ticket)
+    print("%s, old session" % title)
+    do("NewSessionTicket", "chip_later_take", now, len(ticket))
+    total[:] = 0, 0
+    do("ClientHello, makes a key", "chip_start", now)
+    s = Server(sent(), s.key, chain, suite, s.resumption(b"n"))
+    take("ServerHello, shared secret", 0, s.server_hello(more=[(41, b"\0\0")]))
+    take("EncryptedExtensions", 1, s.encrypted_extensions())
+    assert take("Finished", 1, s.finished())
+    all_steps()
 
 
 # Cycles for each instruction: to check a P-256 signature took 63 ms on a board (docs/protocols.md), and takes 1.97 million here
@@ -241,7 +256,7 @@ if __name__ == "__main__":
         objects = compile_all(folder)
         sizes(folder, objects)
         elf = folder / "steps.elf"
-        link(elf, objects, ["chip_start", "chip_take", "chip_state"])
+        link(elf, objects, ["chip_start", "chip_take", "chip_later_take", "chip_state"])
         ca, rsa = Authority(folder, "root", "P-256"), Authority(folder, "rsa", "rsa4096")
         steps(elf, "X25519, P-256", ca.server(), ca, 0x1301, False)
         steps(elf, "HelloRetryRequest, P-256, SHA-384", ca.server(intermediate="P-384"), ca, 0x1302, True)
