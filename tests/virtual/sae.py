@@ -87,8 +87,12 @@ def hashed(name, password):  # PT
     return add(*(swu(number(expand(key, b"SAE Hash to Element u%d P%d" % (i, i), 48)) % P) for i in (1, 2)))
 
 
+def by_hash_of(point, a, b):  # PWE of PT
+    return multiply(number(mac(bytes(32), max(a, b), min(a, b))) % (N - 1) + 1, point)
+
+
 def by_hash(name, password, a, b):
-    return multiply(number(mac(bytes(32), max(a, b), min(a, b))) % (N - 1) + 1, hashed(name, password))
+    return by_hash_of(hashed(name, password), a, b)
 
 
 def by_hunt(password, a, b):

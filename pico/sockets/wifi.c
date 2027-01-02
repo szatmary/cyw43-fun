@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // The network for socket.c without vendor firmware (CYW_NET_BARE), an EXPERIMENT. link.c joins in the chip, and comes back
-// into the network by itself. Here is only the name, the key, and what became of it.
+// into the network by itself. Here is only the name, the password, and what became of it.
 #include <string.h>
 #include "pico/stdlib.h"
 #include "pico/unique_id.h"
@@ -38,13 +38,12 @@ int net_wifi_leave(void) {
     return cyw_net_chip_radio_leave() ? net_fail(EIO) : 0;
 }
 
-int net_wifi_join(const char *ssid, const char *key, absolute_time_t end) {
+int net_wifi_join(const char *ssid, const char *password, absolute_time_t end) {
     link_network_t n = {0};
-    if (!*key)
+    if (!*password)
         return net_fail(EOPNOTSUPP);  // open networks
     strncpy(n.name, ssid, sizeof n.name - 1);
-    for (int i = 0; i < 64; i++)
-        n.key[i / 2] = n.key[i / 2] << 4 | (key[i] & 15) + (key[i] > '9' ? 9 : 0);
+    strncpy(n.password, password, sizeof n.password - 1);
     int e = cyw_net_chip_radio_enter(&n);
     crypto_wipe(&n, sizeof n);
     if (e)
@@ -60,6 +59,6 @@ int net_wifi_join(const char *ssid, const char *key, absolute_time_t end) {
         if (cyw_net_chip_read_joined(&j) || j.error)
             return net_fail(EIO);
         if (net_wait_more(&w, ETIMEDOUT))
-            return errno != ETIMEDOUT ? -1 : net_fail(!j.channel ? ENOENT : j.up ? ETIMEDOUT : EACCES);
+            return errno != ETIMEDOUT ? -1 : net_fail(!j.channel ? j.unfit ? EOPNOTSUPP : ENOENT : j.up ? ETIMEDOUT : EACCES);
     }
 }

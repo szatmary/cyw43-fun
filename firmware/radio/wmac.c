@@ -20,6 +20,7 @@ enum {
     ACK_BYTES = 10,
     PROOF = 8,       // bytes at the end of an encrypted frame
     HIDDEN = 0x40,   // in the second byte of a frame: it is encrypted
+    IS_DATA = 0x08,  // in the first. The MAC does not encrypt or open others, as their nonce is another one
     AGAIN = 8,       // there, too: not the first try
     RTS = 0xb4, RTS_BYTES = 20,  // with the checksum
     ANSWER = MAC_TX_CONTROL_START_M | MAC_TX_CONTROL_CHECKSUM_M,
@@ -178,7 +179,7 @@ static int way_of(const uint8_t *b, uint32_t bytes, bool ours) {
     if (bytes > HEAD + WMAC_MOST + 4 || !(searching() || same(f + 10, home)))
         return READ;
     if (ours)
-        return keys[KEY].number && f[1] & HIDDEN && bytes >= OPEN_FROM ? OPEN : READ;
+        return keys[KEY].number && f[0] & IS_DATA && f[1] & HIDDEN && bytes >= OPEN_FROM ? OPEN : READ;
     return bytes > WHOLE && f[4] & 1 && have_place() ? CHECK : READ;
 }
 
@@ -447,13 +448,13 @@ uint32_t mac_waiting(void) {
     return waiting_in - waiting_out;
 }
 
-// f: from the frame control on, without the checksum. If it says that it is encrypted, the MAC does that with the key
+// f: from the frame control on, without the checksum. If it is data and says that it is encrypted, the MAC does that with the key
 // of now, and the last 8 bytes are only their place. fast: begins with 24 Mb/s, else 1. False = no place
 bool mac_send(const uint8_t *f, uint32_t bytes, bool fast) {
     if (mac_full() || bytes > WMAC_MOST || bytes < ACK_BYTES)
         return false;
     waiting_t *w = &waiting[waiting_in % PLACES];
-    *w = (waiting_t){.bytes = bytes, .hidden = f[1] & HIDDEN, .fast = fast, .group = f[4] & 1};
+    *w = (waiting_t){.bytes = bytes, .hidden = f[0] & IS_DATA && f[1] & HIDDEN, .fast = fast, .group = f[4] & 1};
     memcpy(w->key, keys[seals].key, sizeof w->key);
     memcpy((uint8_t *)w->start + 6, f, 6);
     for (uint32_t at = 2; at < bytes; at += 4) {  // the interrupt writes there too, but only between two words

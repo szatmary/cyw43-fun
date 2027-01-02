@@ -10,7 +10,7 @@ typedef struct {
 
 typedef struct {
     char name[33];
-    uint8_t key[32];  // made of the password
+    char password[65];  // or the key of WPA2 as 64 digits, see join_network()
 } link_network_t;
 
 typedef struct {
@@ -18,6 +18,7 @@ typedef struct {
     int8_t channel;   // of the access point, 0 = not found since radio_enter()
     int8_t dbm;
     int8_t error;     // the radio could not be tuned, CYW_E_...
+    bool unfit;       // the network is there, but only in ways that we do not take
 } link_joined_t;
 
 typedef struct {        // for measurements. The Pico may set all of it to 0

@@ -216,11 +216,12 @@ void link_round(void) {
     join_step();
     if (join_channel)  // after a try that failed it is searched again, and was found all the same
         joined.channel = join_channel, joined.dbm = join_dbm;
+    joined.unfit |= join_unfit;
     joined.up = join_up();
 }
 
 bool link_idle(void) {
-    return queue_in == queue_out;
+    return queue_in == queue_out && !join_busy();
 }
 
 uint32_t link_told(void) {
@@ -247,8 +248,7 @@ CYW_CALL(void, radio_leave) {
 
 CYW_CALL(void, radio_enter, const link_network_t *n) {
     radio_leave();
-    wpa_pmk(n->key);
-    join_network(n->name);
+    join_network(n->name, n->password);
     wipe((void *)n, sizeof *n);  // the arguments stay until the next call that has some
 }
 

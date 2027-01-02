@@ -16,8 +16,8 @@ void ccmp_forget(void);  // all keys of the set
 // bytes: 16 = AES, 32 = TKIP, not for CCMP_PAIR. last: number of the last frame that used the key. The one of CCMP_PAIR
 // from before still opens frames, until the first comes with the new one
 void ccmp_key(uint32_t which, const uint8_t *key, uint32_t bytes, uint64_t last);
-// f: a frame with 24 bytes of header, room for CCMP_HEAD and n bytes of content. Makes it ready for
-// the chip, which encrypts it, and returns all its bytes
+// f: a frame with 24 bytes of header, room for CCMP_HEAD and n bytes of content. Makes it ready and returns all its bytes. The
+// chip encrypts data on its way, a management frame is encrypted here
 uint32_t ccmp_seal(uint8_t *f, uint32_t n);
 // opened: the MAC did it with the key of this number, and the number of the frame is left to look at; 0 = it did not.
 // Returns the bytes of the content, which begins at f + 24 + CCMP_HEAD, or -1

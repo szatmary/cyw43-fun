@@ -34,6 +34,7 @@ static struct {
         uint8_t key[TKIP_KEY], bytes;
         uint8_t forged;  // frames with TKIP that somebody has changed
         uint64_t last, sent;  // number of the last frame, and of ours
+        uint64_t last_managed;  // of the last management frame: they may overtake data
         uint64_t first, end;  // see fresh()
         uint8_t number;       // of this key in the MAC
         bool on;
@@ -84,6 +85,7 @@ void ccmp_key(uint32_t i, const uint8_t *k, uint32_t bytes, uint64_t last) {
         prepare(&set->keys[i].cipher, k);
     memcpy(set->keys[i].key, k, bytes);
     set->keys[i].bytes = bytes, set->keys[i].forged = 0, set->keys[i].last = last, set->keys[i].sent = 0;
+    set->keys[i].last_managed = 0;
     set->keys[i].first = set->keys[i].end = 0, set->keys[i].on = true;
     if (i == CCMP_PAIR) {
         set->keys[i].number = number = number % 255 + 1;
@@ -107,6 +109,10 @@ bool ccmp_answer(bool before) {
     return true;
 }
 
+static bool managed(const uint8_t *f) {
+    return !(f[0] & 0x0c);
+}
+
 uint32_t ccmp_seal(uint8_t *f, uint32_t n) {
     uint8_t *h = f + HEAD;
     uint64_t sent = ++set->keys[set->seals].sent;
@@ -115,6 +121,8 @@ uint32_t ccmp_seal(uint8_t *f, uint32_t n) {
     for (int i = 0; i < 4; i++)
         h[4 + i] = sent >> (16 + 8 * i);
     memset(h + CCMP_HEAD + n, 0, CCMP_PROOF);
+    if (managed(f))
+        mac_ccm(&set->keys[set->seals].cipher, f, n, true);
     return HEAD + CCMP_HEAD + n + CCMP_PROOF;
 }
 
@@ -147,7 +155,7 @@ static int open_with(uint32_t i, uint8_t *f, uint32_t bytes, bool opened) {
         return -1;
     if (!tkip && (h[2] || h[3] & 0x1f))  // always 0, and the proof does not cover them
         return -1;
-    if (!fresh(i, number)) {
+    if (managed(f) ? tkip || number <= set->keys[i].last_managed : !fresh(i, number)) {
         ccmp_old++;
         return -1;
     }
@@ -162,7 +170,10 @@ static int open_with(uint32_t i, uint8_t *f, uint32_t bytes, bool opened) {
         ccmp_wrong++;
         return -1;
     }
-    has_come(i, number);
+    if (managed(f))
+        set->keys[i].last_managed = number;
+    else
+        has_come(i, number);
     return n;
 }
 

@@ -6,6 +6,7 @@
     off, on                         the access point goes away without a word, and comes back
     signal dbm=-70                  how strong the boards hear the access point
     goodbye                         somebody else tells all boards that they are thrown out
+    goodbye_all forged=1            a goodbye to everybody with a proof (WPA3), or with a wrong one
     throw_out reason=2              all boards, with a message
     asleep                          the access point believes it of all boards, until the next frame from one
     rts us=300 more=0 hidden=0 stranger=0   for all boards, see ask() in radio.py

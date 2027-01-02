@@ -26,8 +26,8 @@ class World:
         numbers = random.Random("%d keys" % trouble.seed)
         w.air = Air(loop, os.path.join(folder, "air"), trouble, log)
         w.network = Network(loop, trouble, w.to_boards, numbers, log, options.pop("lease_s", 86400), options.pop("capture", None))
-        mixed = options.get("mixed", False)
-        places = [options] + [dict(channel=channel, dbm=dbm, mixed=mixed, address=bytes.fromhex("021a110001%02x" % n))
+        alike = {n: options[n] for n in ("mixed", "security", "by_hash", "wants_token", "as_vendor") if n in options}
+        places = [options] + [dict(alike, channel=channel, dbm=dbm, address=bytes.fromhex("021a110001%02x" % n))
                               for n, (channel, dbm) in enumerate(more_points)]
         w.points = []
         for place in places:
@@ -163,6 +163,8 @@ class World:
             p.dbm = int(v["dbm"])
         elif command == "goodbye":
             p.forge_goodbye()
+        elif command == "goodbye_all":
+            p.manage_all(0xc0, struct.pack("<H", 2), bytes(16) if v.get("forged") else None)
         elif command == "beacon":
             p.forge(**v)
         elif command == "ping":
@@ -259,7 +261,7 @@ async def run(a, folder):
     for one in a.trouble:
         trouble.set(*one.split("=", 1))
     more = [tuple(int(x) for x in one.split(":")) for one in a.point]
-    w = World(loop, folder, trouble, log, more, channel=a.channel, mixed=a.mixed, lease_s=a.lease, capture=a.capture)
+    w = World(loop, folder, trouble, log, more, channel=a.channel, mixed=a.mixed, security=a.security, by_hash=not a.hunting, wants_token=a.token, lease_s=a.lease, capture=a.capture)
     await w.start(build(folder))
     boards, commands, ports, held, code = [], [], [], [], 1
     try:
@@ -315,6 +317,9 @@ def main():
     p.add_argument("--point", action="append", default=[], metavar="CHANNEL:DBM",
                    help="one more access point of the same name and network, and how strong the boards hear it. The first has -40")
     p.add_argument("--mixed", action="store_true", help="WPA and WPA2, with TKIP for the frames to everybody")
+    p.add_argument("--security", choices=("wpa2", "wpa3", "both"), default="wpa2", help="of all access points")
+    p.add_argument("--hunting", action="store_true", help="WPA3 without hash-to-element, as older access points have it")
+    p.add_argument("--token", action="store_true", help="WPA3 wants a token back from each station first, as if it had much to do")
     p.add_argument("--lease", type=int, default=86400, metavar="SECONDS", help="of DHCP")
     p.add_argument("--seed", type=int, default=1, help="of keys, trouble and the order in the boards")
     p.add_argument("--capture", metavar="FILE", help="the packets of the network, for tcpdump -r and Wireshark")

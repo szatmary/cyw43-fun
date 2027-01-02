@@ -31,7 +31,7 @@ typedef struct {  // secret, wipe it in the end
 typedef enum {
     SAE_GOOD,
     SAE_OURS,  // our own commit came back. To be ignored, as if it had not come
-    SAE_BAD,   // leave it
+    SAE_BAD,   // not allowed: to be ignored, too
 } sae_result_t;
 
 // secret: by_hash the point of sae_hash(), else the password with its 0. false: nothing can be made of this password

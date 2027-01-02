@@ -2,7 +2,7 @@
 
 With -D go the options of cmake/net.cmake that are numbers, such as -DCYW_NET_SOCKETS=4 and -DCYW_NET_BLOCKS=40, and
 -DCYW_NET_HTTP=1, -DCYW_NET_MQTT=1 and -DCYW_NET_TLS=1. --tls makes a board with TLS and the program tests/tls instead of tests/net.
-TLS needs BEARSSL_PATH and MICRO_ECC_PATH. --sanitize: the board ends when memory is used that belongs to nobody, see docs/tests.md. The result is the program `board` in FOLDER, build/virtual without --out, with its two
+Needs MICRO_ECC_PATH, and TLS BEARSSL_PATH. --sanitize: the board ends when memory is used that belongs to nobody, see docs/tests.md. The result is the program `board` in FOLDER, build/virtual without --out, with its two
 halves chip.bundle and pico.bundle next to it. Needs clang on a Mac."""
 
 import argparse, concurrent.futures, os, pathlib, re, subprocess, sys
@@ -77,15 +77,22 @@ def addresses(bundle, calls):
 
 
 def bearssl(made, more):
-    """-> a library with BearSSL and micro-ecc. They see only the memory of the chip, so nothing changes over inside"""
-    bear, ecc = (pathlib.Path(os.environ[v]).resolve() for v in ("BEARSSL_PATH", "MICRO_ECC_PATH"))
+    """-> a library that sees only the memory of the chip, so nothing changes over inside"""
+    bear = pathlib.Path(os.environ["BEARSSL_PATH"]).resolve()
     made.mkdir(exist_ok=True)
     flags = ["clang", "-std=gnu11", "-O2", "-fno-common", "-w", *more, "-I" + str(bear / "inc")]
     sources = [s for s in (bear / "src").rglob("*.c") if s.name not in ("sysrng.c", "sha2small.c", "aes_common.c", "aes_big_enc.c")]
     objects = compile_all(made, [*flags, "-I" + str(bear / "src"), "-DBR_USE_UNIX_TIME=0", "-DBR_USE_URANDOM=0"], sources)
-    objects += compile_all(made, [*flags, "-I" + str(ecc)], [F / "crypto/ecc.c"])
     run("libtool", "-static", "-no_warning_for_no_symbols", "-o", made / "tls.a", *objects)
-    return [bear / "inc", bear / "src", ecc], made / "tls.a"
+    return [bear / "inc", bear / "src"], made / "tls.a"
+
+
+def curve(made, more):
+    """-> micro-ecc, like bearssl()"""
+    made.mkdir(exist_ok=True)
+    objects = compile_all(made, ["clang", "-std=gnu11", "-O2", "-fno-common", "-w", *more, "-I" + os.environ["MICRO_ECC_PATH"]], [F / "crypto/ecc.c"])
+    run("libtool", "-static", "-no_warning_for_no_symbols", "-o", made / "ecc.a", *objects)
+    return made / "ecc.a"
 
 
 def build(out, options, tests_tls, sanitize):
@@ -101,7 +108,8 @@ def build(out, options, tests_tls, sanitize):
     if "CYW_NET_BLOCKS" in known:
         define_chip.append("-DTIP_BLOCKS=" + known["CYW_NET_BLOCKS"])
     include = ["-I" + str(ROOT / d) for d in ("include", "pico/sockets", "firmware/wifi")]
-    library = []
+    library = [curve(made / "curve", more)]
+    include.append("-I" + os.environ["MICRO_ECC_PATH"])
 
     run(*FLAGS, *more, *include, *("-I" + str(F / d) for d in ("radio", "base")),
         *(HERE / (n + ".c") for n in ("board", "bus", "mac", "outside")), "-o", out / "board")
@@ -109,16 +117,17 @@ def build(out, options, tests_tls, sanitize):
 
     # The chip
     sources = [F / "sockets/tight.c", *(F / f"ip/{n}.c" for n in ("dhcp", "dns", "ip", "pool", "tcp")),
-               *(F / f"wifi/{n}.c" for n in ("key", "wpa_key", "link", "join", "parts", "wpa", "wpa_parts", "ccmp", "tkip"))]
+               *(F / f"wifi/{n}.c" for n in ("key", "wpa_key", "link", "join", "parts", "wpa", "wpa_parts", "ccmp", "tkip", "cmac",
+                                            "kdf", "protect", "query", "sae", "sae_curve", "sae_join", "sae_work")),
+               F / "base/side.c", *(F / f"crypto/{n}.c" for n in ("sha256", "sha256_rom", "monocypher"))]
     headers = [P / "sockets/cyw_net_types.h", F / "wifi/link.h"]
     if tls:
-        bear, library = bearssl(made / "bearssl", more)
+        bear, more_library = bearssl(made / "bearssl", more)
         include += ["-I" + str(F / "tls"), *("-I" + str(d) for d in bear)]
         define_chip += ["-DTIP_ASKERS=2", "-DTIP_SHARE_PARTS=2", "-DTIP_RECORD=13"]
-        sources += [*(F / f"sockets/{n}.c" for n in ("tls_work", "clock", "tls_tight")), F / "ip/time.c", F / "base/side.c",
-                    *(F / f"tls/{n}.c" for n in ("tls_client", "certificates", "ec", "rsa", "tls_record", "rom_crypto")),
-                    *(F / f"crypto/{n}.c" for n in ("sha256", "sha256_rom", "monocypher"))]
-        library = [library]
+        sources += [*(F / f"sockets/{n}.c" for n in ("tls_work", "clock", "tls_tight")), F / "ip/time.c",
+                    *(F / f"tls/{n}.c" for n in ("tls_client", "certificates", "ec", "rsa", "tls_record", "rom_crypto"))]
+        library.append(more_library)
     sources += [F / "sockets/ping.c"] if mqtt else []
     flags = [*HALF, *more, *define_chip, *include, *("-I" + str(d) for d in (HERE / "chip", F / "base", F / "radio", F / "crypto")),
              "-include", HERE / "chip/cyw_chip.h", "-Wno-asm-operand-widths"]
