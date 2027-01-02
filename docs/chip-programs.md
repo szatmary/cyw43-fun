@@ -19,7 +19,7 @@ cyw43-fun loads your programs into them from the Pico, either in place of the ve
 |---|---|---|---|---|---|
 | none, or `RADIO` | Wi-Fi CPU | no | yes, with the vendor firmware on the Bluetooth CPU | with `RADIO`; shares the antenna with Bluetooth | up to 505 KB |
 | `BT` | Bluetooth CPU | no | no | no | 160 KB |
-| `WIFI` | Wi-Fi CPU, alongside the firmware | yes | with `cyw_wifi_bt` | no | up to about 185 KB, 20 KB less with Bluetooth |
+| `WIFI` | Wi-Fi CPU, alongside the firmware | yes | with `cyw_wifi_bt` | no | up to 189 KB, 169 KB with Bluetooth, see [Memory for sockets](api.md#memory-for-sockets) |
 
 ## Example
 

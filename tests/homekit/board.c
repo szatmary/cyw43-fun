@@ -7,6 +7,7 @@
 //   stall <ms>                    the application does nothing for so long
 //   forget                        forgets all pairings and restarts
 //   restart
+//   erase                         empties the store in the flash, and nothing is saved any more until the board restarts
 //   state                         memory and times
 // and those of board_net.h. The hardware watchdog restarts the board 8 s after the program stops.
 #include "board.h"
@@ -15,6 +16,7 @@
 #include <string.h>
 #include "accessory.h"
 #include "cyw/host.h"
+#include "cyw_store.h"
 #include "hardware/flash.h"
 #include "hardware/watchdog.h"
 #include "pico/stdlib.h"
@@ -23,6 +25,7 @@ enum { WATCHDOG_MS = 8000 };
 
 static int home = -1;
 static uint32_t cut, fails, saves, save_us;
+static bool erased;
 
 static int load(void *data, size_t bytes) {
     return homekit_flash.load(data, bytes);
@@ -61,7 +64,7 @@ void __wrap_flash_range_program(uint32_t at, const uint8_t *data, size_t bytes) 
 }
 
 static int save(const void *data, size_t bytes) {
-    if (fails && !--fails) {
+    if (erased || (fails && !--fails)) {
         errno = EIO;
         return -1;
     }
@@ -109,6 +112,9 @@ static void command(const char *line) {
         printf("forgets %d\n", homekit_forget(&homekit_flash));
         sleep_ms(20);
         restart();
+    } else if (!strcmp(line, "erase")) {
+        erased = true;
+        printf("erased %d\n", cyw_store_erase() ? errno : 0);
     } else if (!strcmp(line, "restart"))
         restart();
     else if (!board_command(line))

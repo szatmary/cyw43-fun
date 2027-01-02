@@ -45,7 +45,7 @@ while (true) {
 
 - LE Secure Connections and, with classic, Secure Simple Pairing: compare numbers, show or type a passkey, or without one. `need_passkey` refuses everything that does not stop a man in the middle.
 - The chip ends the connection after a failed pairing. After three in a row it refuses new ones for 60 s.
-- The keys are in two sectors at the end of the flash (`CYW_BT_KEYS_AT`), written in turn, so a power failure while writing leaves the older copy. They are not encrypted there.
+- The keys are a record of the [store in the flash](../../docs/api.md#what-stays-without-power), so a power failure while writing leaves the older ones. They are not encrypted there.
 - Random numbers come from the Bluetooth controller (HCI LE Rand).
 
 ## Code in the chip

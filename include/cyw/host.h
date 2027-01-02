@@ -136,7 +136,7 @@ void cyw_idle_clocks(uint32_t keep0, uint32_t keep1);
 
 // ---- Only with cyw_wifi -------------------------------------------------------------------------
 
-uint32_t cyw_wifi_free(void);   // free firmware memory in bytes, initially about 240 KB
+uint32_t cyw_wifi_free(void);   // free firmware memory in bytes, after the start about 245 KB, 225 KB with Bluetooth
 extern uint32_t cyw_wifi_base;  // address of the program, 0 = none
 
 // ---- Memory and registers of the chip -----------------------------------------------------------

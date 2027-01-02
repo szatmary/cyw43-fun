@@ -11,7 +11,7 @@
 | Python package `cryptography` | HomeKit, TLS, CCMP, WPA and the virtual boards |
 | Python package `pyserial` | `tests/net.py` with a virtual board, on a Mac |
 | Python package `aioesphomeapi` | 30 cases of `tests/esphome_native.py` |
-| Python packages `unicorn` and `bumble` | `tests/emulate.py` (`unicorn` alone), `tests/bt_pairing.py`, `tests/homekit_ble.py` |
+| Python packages `unicorn` and `bumble` | `tests/emulate.py` and `tests/hs_chip.py` (`unicorn` alone), `tests/bt_pairing.py`, `tests/homekit_ble.py` |
 | Mosquitto in `PATH` | the cases of `tests/mqtt_native.py` against it (`mosquitto`) |
 
     python3 -m venv venv && venv/bin/pip install cryptography pyserial aioesphomeapi unicorn bumble
@@ -28,7 +28,7 @@ to the build of `examples/`. Each Python file says at its top how to start it.
 
 | | |
 |---|---|
-| `tests/offline.py` | generator, Python API and host tests with a simulated bus, and the division of `firmware/base/div64.c`, using GCC and arm-none-eabi-gcc |
+| `tests/offline.py` | generator, Python API and host tests with a simulated bus, the division of `firmware/base/div64.c`, and the store of `pico/store` on memory that behaves like flash, with a power cut at every byte of a write. Uses GCC, arm-none-eabi-gcc and a C compiler with sanitizers |
 | `tests/random_native.py` | the random numbers of `pico/random`, with oscillators that work and that do not. Needs a C compiler with sanitizers |
 | `tests/http_native.py` | HTTP of `pico/http` on a PC, with its sockets and with random input, also replies packed with gzip. Needs a C compiler with sanitizers |
 | `tests/deflate_native.py` | the unpacker of `pico/inflate` on a PC, compared with zlib: all levels and strategies, every size of pieces, streams cut off, damaged and malformed, windows that are too small. `--fuzz MINUTES` runs libFuzzer, with the clang in `$CLANG` or of Homebrew. Needs a C compiler with sanitizers |
@@ -46,7 +46,7 @@ to the build of `examples/`. Each Python file says at its top how to start it.
 | `tests/hs_native.py` | on the PC: the handshake of TLS 1.3 ([tls13.md](tls13.md)) against RFC 8448, OpenSSL and a server that breaks rules. Needs `openssl`, `BEARSSL_PATH`, `MICRO_ECC_PATH` and the Python package cryptography |
 | `tests/wycheproof.py` | on the PC: X25519, P-256, ECDSA and RSA of the chip against the vectors of [Wycheproof](https://github.com/C2SP/wycheproof), a copy of which is at `WYCHEPROOF_PATH`. Needs `BEARSSL_PATH` and `MICRO_ECC_PATH` too |
 | `tests/hs_fuzz.py` | on the PC: random messages for the handshake of TLS 1.3, led by the coverage (libFuzzer). `FUZZ_CLANG` is a clang that has it, which that of Apple is not. Needs what `hs_native.py` needs |
-| `tests/hs_chip.py` | size of that handshake on the chip, and its instructions in an emulator. Needs `unicorn` too |
+| `tests/hs_chip.py` | size of that handshake on the chip, and its instructions in an emulator: it must end without an alert and within its stack. Needs `unicorn` too |
 | `tests/bt_pairing.py` | chip program of `addons/bluetooth` in an emulator, pairing with Bumble. Needs `unicorn` and `bumble` |
 | `tests/join_native.py` | joining a network with our own Wi-Fi client on a PC: frames that are short, in pieces, repeated, not encrypted or out of order, and random ones. Then an access point that repeats, throws out, starts again, gives new keys and stops its beacons, while frames get lost: both sides must find back to each other, and no number of a frame may be used twice with one key. Needs a C compiler with sanitizers |
 | `tests/ccmp_native.py`, `tests/wpa_native.py` | encryption and keys of our own Wi-Fi client on a PC. Need the Python package `cryptography` |
@@ -58,7 +58,8 @@ to the build of `examples/`. Each Python file says at its top how to start it.
 |---|---|
 | `tests/mqtt.py` | MQTT of `pico/mqtt` with Mosquitto on the PC and `tests/net` on the board, `--tls` with TLS. Needs the programs of Mosquitto in `PATH`; without them it fails |
 | `tests/homekit_ble_board.py` | HomeKit over Bluetooth LE on a board, with a second one as the radio of the controller |
-| `tests/homekit_board.py` | HomeKit on a board, with `tests/homekit/board.c` on it and the PC as the controller |
+| `tests/homekit_board.py` | HomeKit on a board, with `tests/homekit/board.c` on it and the PC as the controller. At its end, also after a failure, the store in the flash is erased |
+| `tests/store_board.py` | the store in the flash on a board, with `tests/store/board.c` on it: the Wi-Fi record is kept, the board restarts and joins with it, forgets it and restarts again. The only test that puts the name and the password of the network into the flash of a board: it forgets the record first and last, also when it fails or is stopped, and then the board searches its whole flash for the password and the store for the name. It prints neither |
 | `tests/board.py` | board test through the monitor, about a minute |
 | `tests/air.py` | radio test with two boards running the monitor |
 | `tests/psm.py` | tests of the assembler and, with a board running the monitor, the PSM |
