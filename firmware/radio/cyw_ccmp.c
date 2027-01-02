@@ -6,7 +6,7 @@ enum { TO_AIR = 0x100, OPEN_TO_DMA = 0x8770, SEAL_TO_AIR = 0x1170 };  // MAC_CRY
 // of eight on a busy channel. The reason is not known, and no register shows when it is ready
 enum { BEFORE_AIR = 5 };  // us
 // Measured at 24 Mb/s: the unit is through with a frame between 0.9 us before and 0.9 us after the signal ends. A look takes
-// about 0.2 us, and the answer begins 10 us after the signal
+// about 0.2 us, and the answer begins 10 us after the signal.
 enum { LOOKS = 10 };
 enum { GO = 0x305, STOP = 0x309, IDLE = 0x300 };                      // MAC_AES_CONTROL
 
@@ -22,15 +22,17 @@ static void go(bool ofdm) {
     REG16(MAC_AES_CONTROL) = ofdm ? GO | MAC_AES_CONTROL_OFDM_M : GO;
 }
 
-void cyw_ccmp_go_on(const uint16_t key[8], bool ofdm, void *room, uint32_t bytes) {
+bool cyw_ccmp_go_on(const uint16_t key[8], bool ofdm, void *room, uint32_t bytes) {
     uint32_t t = cyw_time_us();
-    cyw_rx_to(room, bytes);
     load(key);
-    while (REG16(MAC_RX_BYTES) <= NUMBER_AT + NUMBER + BLOCK && cyw_time_us() - t < 500) {
-    }
+    while (REG16(MAC_RX_BYTES) <= NUMBER_AT + NUMBER + BLOCK)
+        if (!(REG16(MAC_RX_STATUS) & MAC_RX_STATUS_SIGNAL_M) || cyw_time_us() - t >= 500)
+            return false;
+    cyw_rx_to(room, bytes);  // only now: the DMA keeps the first room it is told of (measured), also if the next frame gets another
     REG16(MAC_CRYPTO) = OPEN_TO_DMA;
     go(ofdm);
     REG16(MAC_RX_QUEUE) = 2;
+    return true;
 }
 
 // AES_STATE becomes 0 when the unit is through with the frame, and WRONG is set just before. So WRONG is read after it: the

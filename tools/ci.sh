@@ -101,6 +101,9 @@ if [ "$(uname)" = Darwin ]; then
   board_of_pc=$(python3 "$root/tests/virtual/build.py" --out "$out/virtual")
   python3 "$root/tests/virtual/air.py" --board "$board_of_pc" -- "$root/tests/net.py" PORT tcp_client tcp_server bulk lengths many udp_ring poll dns
   python3 "$root/tests/virtual/air.py" --board "$board_of_pc" --trouble ahead=5 -- "$root/tests/net.py" PORT bulk
+  # frames that break off, and the board stops if the DMA writes where it must not
+  python3 "$root/tests/virtual/air.py" --board "$(python3 "$root/tests/virtual/build.py" --sanitize --out "$out/virtual_sanitize")" \
+    --trouble cut=20 -- "$root/tests/net.py" PORT bulk
   python3 "$root/tests/virtual/air.py" --board "$board_of_pc" -- "$root/tests/virtual/full_queue.py" PORT
   python3 "$root/tests/virtual/at_once.py" --board "$board_of_pc" --rounds 1 --end board
 else

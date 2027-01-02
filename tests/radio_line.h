@@ -19,9 +19,9 @@ static inline bool radio_line(char *text, size_t size) {
     before = now;
     const wmac_count_t *w = &f.mac;
     snprintf(text, size, "ms=%lu irq_percent=%lu deaf_us=%lu full=%lu up=%d dbm=%d good=%lu bad=%lu answered=%lu again=%lu "
-             "missing=%lu sent=%lu lost=%lu old=%lu wrong=%lu "
+             "missing=%lu strange=%lu sent=%lu lost=%lu old=%lu wrong=%lu "
              "no_send=%lu waiting=%lu beacon_ms=%lu ours_ms=%lu", us / 1000, (uint32_t)(c.cycles / 96ull * 100 / us),
-             c.deaf / 96, c.full, j.up, j.dbm, w->good, w->bad, w->acknowledged, w->again, w->missing, w->sent, w->lost,
+             c.deaf / 96, c.full, j.up, j.dbm, w->good, w->bad, w->acknowledged, w->again, w->missing, w->strange, w->sent, w->lost,
              f.old, f.wrong, h.no_send, f.waiting, f.beacon_ms, f.ours_ms);
     return true;
 }

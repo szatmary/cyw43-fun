@@ -5,7 +5,7 @@ from dataclasses import dataclass, field, fields
 MAGIC, TUNE, FRAME, ANSWER = 0x31524941, 1, 2, 3
 HEADER = struct.Struct("<IBBbBQIHBB6s")  # air_t
 BUFFER, MOST = 1 << 20, 1552
-FAULTS = {"cut": 1, "damaged": 2, "no_dma": 3}  # of air_t
+FAULTS = {"cut": 1, "damaged": 2, "no_dma": 3, "shifted": 4}  # of air_t
 AGAIN, HIDDEN, TRIES, DBM, MBIT = 8, 0x40, 7, -40, 24
 NUMBER_END = 32  # of the packet number in a frame
 
@@ -21,9 +21,10 @@ class Trouble:
     unheard_from: float = 0  # the same for the frames of a board
     behind: float = 0       # the first try is not heard, and the next frame goes out before the second: then its packet number is old
     no_beacon: float = 0    # beacons that the access point does not send
-    cut: float = 0          # tries to a board whose signal ends in the middle
+    cut: float = 0          # tries to a board whose signal ends somewhere in them
     damaged: float = 0      # tries to a board with a wrong bit
     no_dma: float = 0       # long or encrypted frames that a board acknowledges, and the DMA does not bring them into its RAM
+    shifted: float = 0      # the same, and it brings them 4 bytes too far on
     no_message_4: float = 0  # the last messages about keys of a station that do not get to the access point, though acknowledged
     forged: float = 0       # before a frame comes a copy of it with a wrong tag
     ahead: float = 0        # the same with a number far ahead: whoever believes it takes every later frame for an old one

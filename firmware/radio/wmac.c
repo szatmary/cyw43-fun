@@ -195,6 +195,16 @@ static int give(const uint8_t *f, uint32_t bytes, bool ours, uint8_t opened, int
     return HEARD;
 }
 
+// What the DMA brought, and what is good, begins as the frame in the shared memory. Bytes 20 to 31 have the number of the frame and of the packet
+static bool is_it(const wmac_frame_t *m) {
+    const uint32_t *f = (const uint32_t *)(m->data + 20);
+    REG32(MAC_MEM_ADDR) = 0x02010000 | (BUFFER / 2 + (HEAD + 20) / 4);
+    for (int i = 0; i < 3; i++)
+        if (f[i] != REG32(MAC_MEM_DATA))
+            return false;
+    return true;
+}
+
 static bool foreign(const uint8_t *f, bool ours) {  // nobody here wants it
     if ((f[0] & 0x0c) == 4)
         return !same(f + 4, me);
@@ -300,7 +310,8 @@ static int hear(void) {  // one look
             in.way = way_of(b, in.bytes, in.ours);
             if (in.way == OPEN) {
                 in.opened = keys[opens].number;
-                cyw_ccmp_go_on(keys[opens].key, mac_is_ofdm(b + 2), next, sizeof *next);
+                if (!cyw_ccmp_go_on(keys[opens].key, mac_is_ofdm(b + 2), next, sizeof *next))
+                    in.way = READ, in.opened = 0;  // its checksum shows that it is damaged
             } else if (in.way == CHECK)
                 cyw_rx_go_on(next, sizeof *next);
         }
@@ -338,6 +349,10 @@ static int hear(void) {  // one look
     }
     if (in.way == CHECK)
         good = crc(~0u, (const uint32_t *)f, bytes - HEAD) == GOOD;
+    if (good && in.way != READ && !is_it(next)) {
+        count.strange++;
+        return HEARD;
+    }
     if (!good) {
         if (in.way == OPEN && keys[KEY_BEFORE].number)  // it comes again, as it was not acknowledged
             opens ^= KEY ^ KEY_BEFORE;

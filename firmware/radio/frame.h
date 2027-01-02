@@ -19,7 +19,8 @@ typedef struct {
     uint32_t good, bad;     // frames of everybody by their checksum or proof
     uint32_t acknowledged;  // answered, they were for us
     uint32_t again;         // came a second time, not given to the Pico
-    uint32_t missing;       // the DMA did not bring it
+    uint32_t missing;       // the DMA did not bring it, though it may be acknowledged
+    uint32_t strange;       // the same, and it brought another frame
     uint32_t sent;          // times on air, without our acknowledgements
     uint32_t lost;          // not sent, or nobody acknowledged it
     uint32_t beacon_at;     // us, the last one of our access point

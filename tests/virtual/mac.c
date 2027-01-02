@@ -26,6 +26,7 @@ enum {
     LIMIT_US = 5000000,             // the air must answer in this time
     TO_AIR = 0x100, TO_DMA = 0x8300, OPEN_TO_DMA = 0x8770, SEAL_TO_AIR = 0x1170,  // MAC_CRYPTO
     NUMBER_AT = HEAD + MAC_HEAD, CCMP = 0x110, AES_ON = 0x305, AES_MISSED = 3,
+    DMA_FROM = 54, AES_MOST = 182,  // bytes that are there when the DMA is told of a frame, and when the AES begins: see docs/registers.md
     SAMPLES = 32768, SHARED = 4096, WAITING = 256,
 };
 static const uint64_t never = UINT64_MAX;
@@ -83,12 +84,14 @@ static struct {
 static struct {
     uint8_t key[16];
     uint32_t words;  // of it
-    bool on, ofdm;
+    bool on, ofdm, late;
     uint64_t since;
 } aes;
 
 static struct {
     uint32_t at;     // the descriptor, an address of the chip
+    uint32_t has[4];  // the same, which it has read: as soon as there is one, and not again when the frame comes
+    bool knows;
     uint64_t ready;  // when the frame is in the RAM
     uint32_t bytes;
 } dma = {.ready = UINT64_MAX};
@@ -228,9 +231,10 @@ static void begin_rx(plcp_t h, uint64_t begins) {
     rx.stored = rx.streams = rx.opened = false, rx.there = 0;
     if (rx.fault == AIR_DAMAGED)
         rx.data[rx.bytes / 2] ^= 0x10;
-    if (rx.fault == AIR_CUT_OFF) {  // the signal is gone in the middle
-        ends -= (ends - begins) / 2;
-        rx.bytes = HEAD + h.bytes / 2;
+    if (rx.fault == AIR_CUT_OFF) {  // the signal is gone after some bytes
+        uint32_t n = vb_dice() % h.bytes, start = (ofdm ? 20 : 192) US;
+        ends = begins + start + (ends - begins - start) * n / h.bytes;
+        rx.bytes = HEAD + n;
     }
     rx.begins = begins, rx.ends = ends;
     rx.shows = begins + (ofdm ? h.mbit == 6 ? 30 US : 26 US : 144 US);
@@ -266,7 +270,7 @@ static void tell(bool acknowledged) {  // the air, about the frame that came
 // By the AES, when all of it has come. Only then WRONG is set, and in the same moment AES_STATE becomes 0
 static void open_frame(void) {
     rx.opened = true;
-    bool ran = aes.on && aes.ofdm == rx.ofdm && aes.since < rx.ends && rx.streams && rx.fault != AIR_CUT_OFF;
+    bool ran = aes.on && aes.ofdm == rx.ofdm && !aes.late && rx.streams && rx.fault != AIR_CUT_OFF;
     bool wrong = ran && !run_aes(rx.data + HEAD, rx.bytes - HEAD - CHECKSUM, false);
     *reg16(MAC_AES_STATE) = ran ? 0 : AES_MISSED;
     *reg16(MAC_CRYPTO) = (OPEN_TO_DMA & ~MAC_CRYPTO_WRONG_M) | (wrong ? MAC_CRYPTO_WRONG_M : 0);
@@ -279,19 +283,26 @@ static uint8_t *ram(uint32_t address, uint32_t bytes) {
     return (uint8_t *)vb_chip_ram(address);
 }
 
+static void dma_look(void) {  // for a descriptor
+    if (dma.knows || !(*reg32(MAC_RX_DMA) & MAC_RX_DMA_ON_M) || (dma.at & 0xffff) == (*reg32(MAC_RX_DMA_STOP) & 0xffff))
+        return;
+    memcpy(dma.has, ram(dma.at, 16), 16);
+    dma.knows = true;
+}
+
 static void dma_begin(uint64_t now) {
     uint32_t way = *reg16(MAC_CRYPTO) | MAC_CRYPTO_WRONG_M;
     bool open = *reg32(MAC_RX_DMA) & MAC_RX_DMA_ON_M && *reg16(MAC_RX_LONG) == 2;
     if (!open || !rx.streams || (way != TO_DMA && way != OPEN_TO_DMA) || rx.fault == AIR_NO_DMA)
         return;
-    if ((dma.at & 0xffff) == (*reg32(MAC_RX_DMA_STOP) & 0xffff))  // no room
+    if (!dma.knows)  // no room
         return;
     dma.bytes = now < rx.ends ? received(now) : rx.bytes;
     dma.ready = now + 2 US + dma.bytes * 8ull;
 }
 
 static void dma_end(void) {
-    const uint32_t *d = (const uint32_t *)ram(dma.at, 16);
+    const uint32_t *d = dma.has;
     uint32_t offset = (*reg32(MAC_RX_DMA) & MAC_RX_DMA_OFFSET_M) >> MAC_RX_DMA_OFFSET_S;
     uint32_t words = *reg16(MAC_RX_HEADER_WORDS) * 2;
     if (offset + dma.bytes > d[1])
@@ -299,8 +310,11 @@ static void dma_end(void) {
     uint8_t *to = ram(d[2], d[1]);
     memcpy(to, shared + *reg16(MAC_RX_HEADER) * 2, words);
     memcpy(to + offset, rx.data, dma.bytes);
+    if (rx.fault == AIR_SHIFTED)
+        memmove(to + offset + 4, to + offset, dma.bytes - 4);
     dma.at = d[0] >> 28 & 1 ? *reg32(MAC_RX_DMA_RING) : dma.at + 16;
-    dma.ready = never;
+    dma.ready = never, dma.knows = false;
+    dma_look();
 }
 
 // ---- Transmitter ---------------------------------------------------------------------------------
@@ -388,7 +402,8 @@ static void play(void) {  // all that happens until now
     for (;;) {
         uint64_t ours = tx_begins(), theirs = next_begins(now), answer = tx.asks ? tx.ends : never;
         uint64_t late = rx.asks ? rx.ends + (ANSWER_MOST + 1) US : never;
-        uint64_t open = (*reg16(MAC_CRYPTO) | MAC_CRYPTO_WRONG_M) == OPEN_TO_DMA && !rx.opened ? rx.proved : never;
+        uint64_t open = (*reg16(MAC_CRYPTO) | MAC_CRYPTO_WRONG_M) == OPEN_TO_DMA && aes.on && !rx.opened ? rx.proved : never;
+        open = open < aes.since + 1 US ? aes.since + 1 US : open;
         uint64_t next = now + 1;
         for (int i = 0; i < 6; i++) {
             uint64_t t = (uint64_t[]){ours, theirs, answer, late, open, dma.ready}[i];
@@ -443,10 +458,14 @@ void vb_mac_read(uint32_t at) {
 static void receive_as_told(uint16_t v, uint64_t now) {  // MAC_RX_QUEUE
     if (v == 0x40)
         rx.stored = true;
+    else if (v == 2 && now >= rx.hides && received(now) < DMA_FROM)
+        vb_fail("the DMA is told of a frame that broke off after %u bytes. On a board it brings none any more", received(now));
     else if (v == 2)
-        rx.streams = now < rx.ends, rx.full = rx.hides;  // on this way the last bytes are not late
+        rx.streams = true, rx.full = rx.hides;  // on this way the last bytes are not late
     else if (v == 1)
         dma_begin(now);
+    else if (v == 0x14 && dma.knows && !rx.streams)
+        vb_fail("the DMA was told of a room, and the frame does not go there. It keeps that room for a later frame");
     else if (v == 0x14)
         rx.dropped = true, rx.stored = false;
     else
@@ -491,10 +510,12 @@ void vb_mac_written(uint32_t at, uint32_t bytes) {
             vb_fail("a key with more than 8 words");
         memcpy(aes.key + 2 * aes.words++, &v, 2);
     } else if (address == MAC_AES_CONTROL) {
-        aes.on = (v & ~MAC_AES_CONTROL_OFDM_M) == AES_ON, aes.ofdm = v & MAC_AES_CONTROL_OFDM_M, aes.since = now;
+        aes.on = (v & ~MAC_AES_CONTROL_OFDM_M) == AES_ON, aes.ofdm = v & MAC_AES_CONTROL_OFDM_M, aes.since = now, aes.late = received(now) >= AES_MOST;
         *reg16(MAC_AES_STATE) = aes.on ? AES_MISSED : *reg16(MAC_AES_STATE);
     } else if (address == MAC_RX_DMA)
-        dma.ready = never, dma.at = *reg32(MAC_RX_DMA_RING);
+        dma.ready = never, dma.at = *reg32(MAC_RX_DMA_RING), dma.knows = false;
+    else if (address == MAC_RX_DMA_STOP)
+        dma_look();
 }
 
 // ---- For the rest of the board -------------------------------------------------------------------
