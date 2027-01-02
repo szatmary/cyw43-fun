@@ -104,6 +104,7 @@ static bool send(tip_socket_t *s, uint32_t seq, uint32_t bytes, uint32_t flags) 
         return false;
     s->ack_now = false;
     s->unacked = 0;
+    s->unused &= !bytes && !(flags & FIN);
     uint32_t end = seq + bytes + (flags & (SYN | FIN) ? 1 : 0);
     if (after(end, s->max) > 0) {
         if (!s->timed) {
@@ -588,6 +589,7 @@ static bool connection_in(tip_socket_t *s, const tip_ends_t *e, const tcp_t *h, 
         }
     }
     // 4. Data
+    s->unused &= !length;
     bool kept = false;
     if (flags & FIN && !s->end_known && after(seq + in->bytes, s->rcv_adv) <= 0) {
         s->end_known = true;
@@ -636,7 +638,7 @@ static tip_socket_t *listener_of(const tip_ends_t *e) {
 static uint32_t requests(const tip_socket_t *listener, bool complete) {
     uint32_t n = 0;
     for (const tip_half_t *p = tip.half; p < tip.half + TIP_HALF_OPEN; p++)
-        n += p->ends.to_port && p->complete == complete && listener_of(&p->ends) == listener;
+        n += p->ends.to_port && p->complete == complete && !p->quiet && listener_of(&p->ends) == listener;
     return n;
 }
 
@@ -660,11 +662,20 @@ static void answer_half(tip_half_t *p) {
     }
 }
 
+static uint32_t next_of(const tip_half_t *p) {
+    return p->irs + 1 + (p->request ? p->request->bytes : 0);
+}
+
+static void leave_line(tip_half_t *p) {
+    tip_drop_request(p->request);
+    *p = (tip_half_t){0};
+}
+
 // It may believe that it is connected. Without a reset it would try again later and later
 static void refuse(tip_half_t *p) {
-    segment_t g = {p->iss + 1, p->irs + 1, RST | ACK};
+    segment_t g = {p->iss + 1, next_of(p), RST | ACK};
     transmit(&p->ends, p->mac, &g);
-    p->ends.to_port = 0;
+    leave_line(p);
     tip.refused++;
 }
 
@@ -706,16 +717,16 @@ static uint32_t places_of(uint32_t ip) {
     return n;
 }
 
-// For a client that is real, as it has answered: a free place, or that of the oldest one that has not. If all have, the computer
-// with the most places loses its youngest, as long as it still has more than this one then. So nobody can keep all of them from
-// others, and clients behind one router can have all while nobody else asks. NULL = none
+// For a client that is real, as it has answered: a free place, or that of the oldest one that has not, or has asked for nothing.
+// Without such a one the computer with the most places loses its youngest, as long as it still has more than this one then. So
+// nobody can keep all of them from others, and clients behind one router can have all while nobody else asks. NULL = none
 static tip_half_t *place_to_wait(const tip_ends_t *e) {
     tip_half_t *oldest = NULL, *youngest = NULL;
     uint32_t most_places = places_of(e->to_ip) + 1;
     for (tip_half_t *p = tip.half; p < tip.half + TIP_HALF_OPEN; p++) {
         if (!p->ends.to_port)
             return p;
-        if (!p->complete && (!oldest || after(oldest->at, p->at) > 0))
+        if ((!p->complete || p->quiet) && (!oldest || after(oldest->at, p->at) > 0))
             oldest = p;
     }
     for (tip_half_t *p = tip.half; !oldest && p < tip.half + TIP_HALF_OPEN; p++) {
@@ -766,7 +777,7 @@ static tip_socket_t *gets_socket(tip_half_t *p, tip_socket_t *listener) {
     s->mss = p->mss;
     begin(s, p->iss + 1);
     s->ready = s->una;
-    first_window(s, p->irs + 1);
+    first_window(s, next_of(p));
     opened(s);
     s->wnd = s->wnd_max = p->window;
     s->wl1 = p->irs + 1;
@@ -778,51 +789,76 @@ static tip_socket_t *gets_socket(tip_half_t *p, tip_socket_t *listener) {
         s->opens = OPEN_TRIES;
         s->ack_at = tip.now;
     }
-    p->ends.to_port = 0;
+    s->unused = !p->request;
+    s->rx = p->request;
+    s->held = !!p->request;
+    *p = (tip_half_t){0};
     return s;
+}
+
+bool tip_line_up(tip_socket_t *s) {
+    const uint8_t *mac;
+    if (!s->unused || s->state != TIP_OPEN || s->ready != s->una || tip_mac(s->ends.net, s->ends.to_ip, &mac) != TIP_SENT)
+        return false;
+    for (tip_half_t *p = tip.half; p < tip.half + TIP_HALF_OPEN; p++)
+        if (!p->ends.to_port) {
+            *p = (tip_half_t){.ends = s->ends, .mss = s->mss, .window = s->wnd, .iss = s->una - 1, .irs = s->rcv_nxt - 1,
+                              .at = tip.now, .complete = true, .closed = true, .quiet = true};
+            memcpy(p->mac, mac, 6);
+            tip_forget(s);
+            return true;
+        }
+    return false;
 }
 
 static tip_half_t *first_waiting(const tip_socket_t *listener) {
     tip_half_t *first = NULL;
     for (tip_half_t *p = tip.half; p < tip.half + TIP_HALF_OPEN; p++)
-        if (p->ends.to_port && p->complete && listener_of(&p->ends) == listener && (!first || after(first->at, p->at) > 0))
+        if (p->ends.to_port && p->complete && !p->quiet && listener_of(&p->ends) == listener &&
+            (!first || after(first->at, p->at) > 0))
             first = p;
     return first;
 }
 
 // The last step of the handshake, or a later segment of a client that waits for a socket
-static tip_socket_t *completes(tip_half_t *p, const tcp_t *h, uint32_t length) {
+static tip_socket_t *completes(tip_half_t *p, const tcp_t *h, uint32_t length, tip_in_t *in) {
     tip_socket_t *listener = listener_of(&p->ends);
     p->window = swap16(h->window);
+    if (p->quiet && !length)
+        return NULL;
     tip_socket_t *s = first_waiting(listener) ? NULL : gets_socket(p, listener);
     if (s)
         return s;
-    segment_t g = {p->iss + 1, p->irs + 1, ACK, 0};
+    // A quiet one has sent this because its window was open. If it had to do that again, it would be after a longer and longer pause
+    if (p->quiet && in->bytes && swap32(h->seq) == p->irs + 1 && tip_may_wait())
+        p->request = tip_keep_request(in);
+    segment_t g = {p->iss + 1, next_of(p), ACK, 0};
     if (length || !p->complete)  // it asks if the window is open, or does not know yet that it is closed
         transmit(&p->ends, p->mac, &g);
-    if (!p->complete)
+    if (!p->complete || p->quiet)
         p->at = tip.now;
     p->complete = p->closed = true;
+    p->quiet = false;
     return NULL;
 }
 
-static tip_socket_t *half_in(const tip_ends_t *e, const tcp_t *h, uint32_t length, const uint8_t *mac) {
+static tip_socket_t *half_in(const tip_ends_t *e, const tcp_t *h, uint32_t length, const uint8_t *mac, tip_in_t *in) {
     uint32_t seq = swap32(h->seq), iss = swap32(h->ack) - 1;
     for (tip_half_t *p = tip.half; p < tip.half + TIP_HALF_OPEN; p++) {
         if (!same_ends(&p->ends, e))
             continue;
         if (!listener_of(e)) {  // closed meanwhile, but the other side may believe that it is connected
-            p->ends.to_port = 0;
+            leave_line(p);
             break;
         }
         if (h->flags & RST) {
-            if (seq == p->irs + 1)
-                p->ends.to_port = 0;
+            if (seq == next_of(p))
+                leave_line(p);
         } else if (h->flags & ACK && iss != p->iss)
             break;  // it can be for a cookie from before
         else if (h->flags & ACK && after(seq, p->irs) > 0 &&
                  after(seq, p->irs + 1 + FIRST_WINDOW) <= 0)
-            return completes(p, h, length);
+            return completes(p, h, length, in);
         return NULL;
     }
     if (tip.cookies && h->flags & ACK && listener_of(e)) {
@@ -839,7 +875,7 @@ static tip_socket_t *half_in(const tip_ends_t *e, const tcp_t *h, uint32_t lengt
                 refuse(p);
             *p = (tip_half_t){.ends = *e, .mss = cookie_mss[iss & 3], .irs = seq - 1, .iss = iss, .closed = true};
             memcpy(p->mac, mac, 6);
-            return completes(p, h, length);
+            return completes(p, h, length, in);
         }
         if (age == COOKIE_KNOWN)
             return NULL;
@@ -896,10 +932,10 @@ bool tcp_segment(const tip_ends_t *e, const tcp_t *h, uint32_t header_bytes, tip
             request_in(e, h, header_bytes, length, mac);
             return false;
         }
-        s = half_in(e, h, length, mac);
+        s = half_in(e, h, length, mac, in);
     }
     if (!s)
-        return false;
+        return in->kept;
     if (s->state == TIP_CONNECTS) {
         answered(s, e, mac, h, header_bytes, length);
         return false;

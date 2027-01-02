@@ -9,6 +9,7 @@
 enum {
     BUFFER = 0x100,  // in the shared memory, in 16-bit words
     ROOM = 512,      // bytes there, the MAC puts no more. The rest of a long frame needs the DMA
+    WHOLE = ROOM - 4,  // measured: of a frame that ends within the last word the MAC does not write that word. It is never there
     ASK = 6,         // words, then it is known who gets it
     HEAD = 8,        // 2 bytes nobody needs and the PLCP header
     ACK_AT = 0,      // in the sample memory, in bytes
@@ -157,13 +158,13 @@ static void load_answer(const uint8_t *in) {
     mac_ready(ACK_AT, 6 + ACK_BYTES, r.ofdm, r.ofdm);
 }
 
-// What to do with a frame. Up to ROOM the CPU reads and checks it word by word. Longer ones come by the DMA: ours are opened by
+// What to do with a frame. Up to WHOLE the CPU reads and checks it word by word. Longer ones come by the DMA: ours are opened by
 // the MAC, so it is known at their end if they are good, in time for the answer, and those for everybody are checked later.
 // The MAC could open short ones too, see the state in docs/own-firmware.md
 enum { READ, OPEN, CHECK };
 static int way_of(const uint8_t *b, uint32_t bytes, bool ours) {
     const uint8_t *f = b + HEAD;
-    if (bytes <= ROOM || bytes > HEAD + WMAC_MOST + 4 || !(searching() || same(f + 10, home)))
+    if (bytes <= WHOLE || bytes > HEAD + WMAC_MOST + 4 || !(searching() || same(f + 10, home)))
         return READ;
     if (ours)
         return keys[KEY].number && f[1] & HIDDEN ? OPEN : READ;
@@ -222,6 +223,7 @@ enum { STAY = 20, LONGEST_US = 25000, MHZ = 96 };
 // So many bytes MAC_RX_BYTES is behind. Measured with OFDM: up to 27 at 6 to 24 Mb/s. With 6 of them the end was expected 28 us
 // too late at 6 Mb/s, so no look was there for it, and nearly no frame was answered
 enum { LAG = 6, LAG_OFDM = 24 };
+enum { HEADER_US = 250 };  // it is there at most 192 us after the beginning on air, at 1 Mb/s
 enum { REST_US = 20 };  // after the signal the last bytes still come, with OFDM for about 10 us
 static struct {
     enum { QUIET, SKIPPED, COMES } is;
@@ -245,6 +247,7 @@ static bool too_early(void) {
 }
 
 static int hear(void) {  // one look
+    static bool asked;  // and no data since then
     static uint32_t w[ROOM / 4 + 1];
     const uint8_t *b = (const uint8_t *)w, *f = b + HEAD;
     uint32_t s = REG16(MAC_RX_STATUS), bytes;
@@ -260,10 +263,15 @@ static int hear(void) {  // one look
         if (!(s & SIGNAL))
             return NOTHING;
         in = (typeof(in)){.since = cyw_time_us(), .way = READ, .c = ~0u};
-        while ((s & (SIGNAL | HEADER)) == SIGNAL)
+        while ((s & (SIGNAL | HEADER)) == SIGNAL && cyw_time_us() - in.since < HEADER_US)
             s = REG16(MAC_RX_STATUS);
         if (!(s & SIGNAL))
             return HEARD;
+        if (!(s & HEADER)) {
+            in.is = SKIPPED;
+            count.broken++;
+            return HEARD;
+        }
         REG16(MAC_RX_TO) = BUFFER;
         REG16(MAC_RX_MOST) = ROOM;
         REG16(MAC_RX_QUEUE) = 0x40;
@@ -290,8 +298,10 @@ static int hear(void) {  // one look
             end = end > ROOM / 4 ? ROOM / 4 : end;
             if (!in.asked && end > ASK)
                 end = ASK;
-            if (words == end && all && in.asked)
+            if (words >= end && all && in.asked) {
+                count.broken += words > end;  // and its checksum is wrong
                 break;
+            }
             for (; words < end; words++) {
                 uint32_t k = bytes - 4 * words;
                 w[words] = REG32(MAC_MEM_DATA);
@@ -316,7 +326,8 @@ static int hear(void) {  // one look
                 load_answer(b);
             due_after(b, in.bytes);
             in.way = way_of(b, in.bytes, in.ours);
-            count.rates[rate_number(b + 2)] += in.ours && (f[0] & 0x0c) == 8;
+            if (in.ours && (f[0] & 0x0c) == 8)
+                count.rates[rate_number(b + 2)]++, asked = false;
             if (in.way == OPEN) {
                 in.opened = keys[opens].number;
                 if (!cyw_ccmp_go_on(keys[opens].key, mac_is_ofdm(b + 2), next, sizeof *next))
@@ -370,6 +381,8 @@ static int hear(void) {  // one look
     }
     count.good++;
     count.acknowledged += answers;
+    if (in.ours && f[0] == RTS)
+        count.rts++, count.cts += answers, count.rts_again += asked, asked = true;
     for (uint32_t t = cyw_time_us(); mac_sends() && cyw_time_us() - t < 1000;) {
     }
     return give(f, bytes - HEAD - 4, in.ours, in.opened, dbm);

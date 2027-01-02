@@ -77,7 +77,7 @@ for the last 20 us it stays. So the main loop goes on while a frame is on air, a
 
 **What needs its checksum from the CPU is answered about 5 us late** (measured). The MAC gives the last 40 or so bytes of a frame at
 24 Mb/s only in the 10 us after the signal has gone. Then the CPU knows the checksum 12 us after the end, but the transmitter must be told
-within 7. So 4 to 17 % of these answers never got on air, as somebody else had begun. Encrypted frames over 512 bytes do not wait for it: the MAC has
+within 7. So 4 to 17 % of these answers never got on air, as somebody else had begun. Encrypted frames over 500 bytes do not wait for it: the MAC has
 checked their proof in time.
 
 They exchange only addresses of blocks in a queue, and counters with one writer each.
@@ -87,10 +87,11 @@ They exchange only addresses of blocks in a queue, and counters with one writer 
 1. The interrupt sees a frame and reads its first 24 bytes. Is it for somebody else, or is there no block? Then it does not care for it.
 2. It loads the acknowledgement into the transmitter. The answer to RTS is CTS: an access point on a full channel asks with RTS
    before it sends.
-3. **Encrypted, for us and more than 512 bytes:** the block goes into the descriptor of the DMA. The MAC decrypts the frame on its way, and the DMA writes
+3. **Encrypted, for us and more than 500 bytes:** the block goes into the descriptor of the DMA. The MAC decrypts the frame on its way, and the DMA writes
    it into the block. The MAC tells if it is genuine, and only then the acknowledgement goes out.
    **All others:** the CPU reads the frame word by word and checks it, and the main loop decrypts it. Frames to everybody that are longer
-   than 512 bytes come by the DMA too.
+   come by the DMA too. The limit is 500 bytes on air. The MAC has room for 504 there, but if a frame ends within the last 4 it does not write
+   them (measured). We took 504 as the limit at first, and frames of 501 to 503 bytes were always thrown away: UDP with 421 to 423 bytes of data.
 4. The address of the block goes into the queue. The interrupt is done with it.
 5. The main loop checks the number of the packet (none may come twice), turns the Wi-Fi header into an Ethernet header in place, and
    calls `tip_input()`.
@@ -135,7 +136,8 @@ block can be cut into three parts with 512 bytes for data.
 | **all**, 50 KB (`CYW_NET_BLOCKS`) | **32** |
 
 The shares are what makes one pool safe: acknowledgements always find a block, and no connection can stop another one, however slow
-its program reads. Of the rest, one socket may take three times what stays free. A promised TCP window is never taken back.
+its program reads. Of the rest, one socket may take three times what stays free. A promised TCP window is never taken back,
+except from a client that has sent nothing and goes back into the line.
 
 **Whoever was told a closed window is told when it opens.** A client that may have to wait for a socket gets a window of 0 with the first answer.
 `tip_half_t.closed` remembers that, and when the client gets a socket, `tip_socket_t.opens` counts how often it still hears of its open window,
@@ -144,6 +146,13 @@ did not read, reading opens the window again, and its share makes that possible 
 other side asks, as TCP wants it.
 
 One computer can have all 32 places of the waiting line, but not keep them from others: see [tcpip.md](tcpip.md#more-clients-than-sockets).
+
+How long a client without a request keeps a socket, when the program has marked the connection with `spare`, as HTTP does:
+
+- while nobody waits, the chip sets no limit. HTTP closes it after 5 s, and 10 s after the first byte of a request without an end;
+- when others wait, **1.5 s**. Then it goes back into the line without a reset, as its request may only be lost (`tip_half_t.quiet`);
+- there it gets no socket, also not a free one, until its request comes. Without one it gets a reset after **60 s**, or earlier when all 32 places
+  are taken. `tests/tcpip/close.c` tests both, in `silent_clients` and `silent_for_ever`.
 
 A ping is answered in the frame it came in, and takes neither a socket nor the Pico. If the radio's queue is full the answer waits there
 for up to 200 ms.
@@ -181,7 +190,7 @@ The other way there is no signal: the interrupt each 10 us wakes the chip, and i
 
 | | by | |
 |---|---|---|
-| Wi-Fi, all that is sent, and received frames for us over 512 bytes | MAC | no time of the CPU |
+| Wi-Fi, all that is sent, and received frames for us over 500 bytes | MAC | no time of the CPU |
 | Wi-Fi, short received frames and those to everybody | CPU, AES of the ROM | 171 us for 88 bytes: 124 for ten blocks of AES, 18 for the bytes, and about 29 for the looks in between (measured) |
 | Wi-Fi, frames to everybody in mixed WPA/WPA2 networks | CPU, TKIP | only for reading |
 | keys of the network | CPU, SHA-1 and AES of the ROM | joining, and new group keys |
@@ -237,6 +246,8 @@ firmware.
 | | is it this frame | what the DMA brought must have the same bytes 20 to 31 (numbers of the frame and of the packet) as the beginning in the shared memory. If not it is dropped and counted as `strange`, and its numbers change nothing. It may be acknowledged already, so the sender does not repeat it: TCP does, a datagram is lost. Only on the virtual board: 13 of 13 shifted ones found, 0 without the check |
 | | frames at 6, 9 and 12 Mb/s | the end of a frame was expected up to 28 us too late, as we took the lag of `MAC_RX_BYTES` for shorter than it is. Two boards, `tests/rates.py`, encrypted frames of 1500 bytes, 50 each: 5, 23 and 37 were taken before, 50, 50 and 49 now. An access point goes down to such rates when frames get lost, and then we lost even more. The command `radio` of the test programs shows the rates of the data for us (`at_6=...`) |
 | | other rates | `tests/rates.py`, 1 to 54 Mb/s: nothing with a wrong key or a wrong checksum was given on, and the AES was through at our first or second look. From 1 to 36 Mb/s at most 2 of 50 good ones were lost. At 54 Mb/s it was 4 to 56 %, also without encryption, see [who loses 64-QAM](80211n.md#who-loses-64-qam) |
+| | RTS before the frames for us | the access point on channel 11 asks 0.5 to 0.9 times for each data frame, before short ones as well as long ones. We answer 99 %. 7 to 34 % of them come again without data in between. With the lag of 6 and of 27 bytes it is the same (3 runs of 7 MB each in turns: 0.63, 0.63, 0.88 and 0.62, 0.62, 0.87). The one on channel 6 asks 0.04 to 0.12 times, with the same firmware and boards, so it is not what we say when we join. Why some runs have many more repeats is open |
+| | open: a wait of 25 s | seen once, before the line on 6, 9 and 12 Mb/s, with the receiver switched off in each 8th frame, channel 6, -55 dBm, TLS to the board. TCP waited behind a gap of one segment, and no segment came for 25 s, until the time limit of the test. The DMA and the pool were in order, frames for us were still acknowledged (16 in 8 s). If the access point repeated it at a slow rate, that line explains it; the rates were not counted then. Not seen again in 19 such rounds on channel 6, 9 of them still with the old lag |
 | | queue for sending | board. No gain in speed proved |
 | | DMA straight into the block | board: 1 MB and UDP in both directions at home, no frame missing |
 | | choice of the rate | tried, no gain, not built in: 24 Mb/s stays, see [the numbers](net-without-firmware.md#a-choice-of-the-rate-that-was-not-worth-it) |
@@ -247,16 +258,17 @@ firmware.
 | | the last of the four messages got lost | PC (`tests/virtual_native.py`): the access point has no keys then, and repeats the third without encryption. We answer it the same way, and install nothing again. Only until the first frame with the new key |
 | | an access point that starts again | PC (there, too): its clock goes back, also if the last beacon was the one of the search |
 | | new keys for ours, and the last message got lost | PC (there, too), not yet on a board: the access point repeats the third with the old key. That one stays until the first frame with the new one, and the answer goes with it: 1 s without traffic, 6 s before. While there are two, the MAC takes the other one after each frame that does not open, as that comes again, and the CPU tries both for the frames that it opens |
+| | open: new keys for ours while we send at full speed | board: in 3 of 3 runs of `pair` in `tests/rekey.py`, in two of them after 26 and 34 new keys, nothing got through any more after one that the access point counted as not answered. We still said that we are joined. New keys for everybody: all 82 fine, 41 of them during TCP and UDP |
 | | a network that is silent | PC (there, too): we leave after 5 s without a beacon and without a good packet. Before, beacons alone counted: if they did not come, all stood still for 4 to 8 s, and up to 10 s for TCP |
 | main loop | a round should be short | board: at most 2 to 6 ms in all runs without TLS, up to 190 ms before. The CPU had waited in the interrupt for each frame. With TLS only measured without this change: up to 270 ms in 12 transfers and handshakes. The two over 100 ms, 205 and 270 ms, were spent in `link_round()`, which goes on until no received frame is left, and not in TLS. A handshake alone makes rounds of up to 71 ms |
 | | WPA3, open networks, roaming | missing. A network with only WPA3 gives `EOPNOTSUPP` |
 | pool | received packets and data to send | board: all blocks came back. Never without a free one |
 | | TLS records of 16 KB | PC: random tests. Board: one connection, and two at once with 300 KB each way. Three or more at once: PC only |
-| TCP/IP | TCP, UDP, DHCP, DNS, ping | board: all with the pool, DNS before it. 1 MB at 240 to 590 KB/s from the board and 57 to 904 to it, in 36 transfers with three boards; most of those to it above 400. Open: why 5 of the 18 to it took below 300. Before the receiver took all frames it was 195 to 410 each way, and 190 to 290 with lwIP in one run. PC ([virtual board](tests.md#virtual-boards)): a DHCP lease of 60 s is renewed at half of its time, 100 s of transfers. Before, each lease below 120 s ran out and was asked for again from the start |
+| TCP/IP | TCP, UDP, DHCP, DNS, ping | board: all with the pool, DNS before it. 1 MB at 240 to 590 KB/s from the board and 57 to 904 to it, in 36 transfers with three boards; most of those to it above 400. Open: the slow ones to it, 5 of the 18 took below 300, see [Next](#next-from-the-bottom-up). Before the receiver took all frames it was 195 to 410 each way, and 190 to 290 with lwIP in one run. PC ([virtual board](tests.md#virtual-boards)): a DHCP lease of 60 s is renewed at half of its time, 100 s of transfers. Before, each lease below 120 s ran out and was asked for again from the start |
 | sockets | as with the vendor firmware | board: 7 cases of `tests/net.py` with the pool, more before it. PC: all of `tests/net.py` with a [virtual board](tests.md#virtual-boards), which has the real `wmac.c` on a model of the MAC |
 | TLS | client 1.2, up to three connections | board: all of `tests/tls.py`, and the program that decides about a server (`verify`). 1 MB at 250 to 530 KB/s each way with ChaCha20, 109 in one run, and 155 to 290 with AES-GCM, a handshake in 0.33 s, 0.07 s with an old session. A long record is decrypted one packet at a time, and after 5 ms others get a turn. For 1 MB the CPU works 1.7 to 2.1 s with ChaCha20, which we ask for first, and 3.7 to 3.9 s with AES-GCM (4.4 to 4.6 before GHASH had a table) |
 | | client 1.3 | PC: the handshake alone, [tls13.md](tls13.md) |
-| HTTP | client, also over TLS, and server | board. Clients for whom there is no socket wait in line: 20 that keep their connections with 8 requests each, all answered in 20 of 20 runs, see [tcpip.md](tcpip.md#more-clients-than-sockets) |
+| HTTP | client, also over TLS, and server | board. Clients for whom there is no socket wait in line: 20 that keep their connections with 8 requests each, all answered in 18 of 18 runs, see [tcpip.md](tcpip.md#more-clients-than-sockets) |
 | | replies packed with gzip (`CYW_NET_HTTP_GZIP`) | PC: unpacker and client, compared with zlib. Not on a board yet |
 | MQTT | client, also over TLS; the pings come from the chip | board, with Mosquitto: all 13 cases of `tests/mqtt.py` with and without TLS, in one of them 3000 messages each way and none lost |
 | waiting | signal to the Pico | board: `on_ready`, 300 of 300 signals came |
@@ -272,8 +284,18 @@ firmware.
    CPU share in quiet falls from 10 or 11 to 7 or 8 %. While 1 MB goes through nothing changes (29 to 35 %), nor do speed and repeats
    (three rounds in turns). So it is not built in.
 2. Calibration with the temperature.
-3. Later: 802.11n, an interrupt for each frame and not each 10 us, then sleep of the chip between frames.
-4. A beacon whose clock went back means the access point started anew: join again. With the vendor firmware: [protocols.md](protocols.md).
+3. Slow transfers to the board. They are slow because the access point sends to others, and other networks take the channel. Nothing of ours waits:
+   - in between nothing comes for 60 to 200 ms, while our window is open, all blocks are free and our ACK is out. It is not power saving: in
+     338 of these gaps no frame of ours said that we sleep, and no beacon that something waits for us;
+   - in 100 ms without a frame for us the access point sends to other devices for 28 % of the time, and other networks for 28 %. In 100 ms
+     with 40 and more frames for us it is 4 and 12 %. The speed follows that (31 transfers, correlation -0.77 with the first of them);
+   - nearly all data comes at 24 Mb/s, also in the slow ones, and an answer in time to each RTS does not help: 6 % repeated and not 14, but
+     310 KB/s and not 324 (medians of 16 each, in turns);
+   - the PC's own Wi-Fi is not the reason. A datagram there and back takes 9 to 10 ms to the PC, which has another channel, and 22 to 24 ms
+     between two boards (medians of 300);
+   - a window of 16 packets and not 6 does not help: 130 KB/s and not 190 (medians of 12, in turns). The vendor firmware had 255 in the same
+     hour. 802.11n, with several packets each time the access point sends to us, would have to explain that; it is not proved.
+4. Later: 802.11n, an interrupt for each frame and not each 10 us, then sleep of the chip between frames.
 
 The reasons are in [stock-gaps.md](stock-gaps.md).
 

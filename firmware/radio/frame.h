@@ -19,6 +19,7 @@ typedef struct {
     uint32_t good, bad;     // frames of everybody by their checksum or proof
     uint32_t acknowledged;  // answered, they were for us
     uint32_t again;         // came a second time, not given to the Pico
+    uint32_t broken;        // a signal without a PLCP header, or the MAC took back bytes that it had counted
     uint32_t missing;       // the DMA did not bring it, though it may be acknowledged
     uint32_t strange;       // the same, and it brought another frame
     uint32_t sent;          // times on air, without our acknowledgements
@@ -26,4 +27,6 @@ typedef struct {
     uint32_t beacon_at;     // us, the last one of our access point
     uint32_t ours_at;       // us, the last good frame for us, not counting acknowledgements
     uint32_t rates[12];     // data for us that began, good or not, at 48, 24, 12, 6, 54, 36, 18, 9, 1, 2, 5.5, 11 Mb/s
+    uint32_t rts, cts;      // somebody asked if it may send to us, and we answered
+    uint32_t rts_again;     // asked once more, as no data began after the last time
 } wmac_count_t;

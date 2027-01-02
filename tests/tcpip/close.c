@@ -352,6 +352,92 @@ static void more_clients(void) {
     SAME(tip.held, 0);
 }
 
+// Connected for long and not a byte from them: when others need the sockets they go without a reset, and the request still counts.
+// It may only be late, as the first one got lost
+static void silent_clients(void) {
+    enum { ROOM = CYW_NET_SOCKETS - 1 };
+    uint32_t next[ROOM + 2];
+    int l = chip_open(NET_TCP);
+    SAME(chip_bind(l, 0, 80), NET_OK);
+    SAME(chip_listen(l, ROOM), NET_OK);
+    for (uint32_t k = 0; k < ROOM; k++) {
+        next[k] = connects(k);
+        adopt(socket_of(k));
+        pass(1);
+    }
+    pass(YOUNG_MS);
+    forget_sent();
+    next[ROOM] = connects(ROOM);
+    next[ROOM + 1] = connects(ROOM + 1);
+    for (uint32_t i = 0; i < segments(); i++)
+        SAME(segment(i).flags & R, 0);
+    SAME(socket_of(0), -1);
+    SAME(socket_of(1), -1);
+    SAME(status[l].lost, 0);  // they ask for nothing, so nobody has to hurry for them
+    int first = socket_of(ROOM), second = socket_of(ROOM + 1);
+    adopt(first);
+    adopt(second);
+    for (uint32_t k = 2; k < ROOM; k++) {  // all others have a request, which nobody has read yet
+        client(k, A, 101, next[k], 50);
+        control[socket_of(k)].spare = 0;
+    }
+    client(0, A, 101, next[0], 50);
+    SAME(segment(-1).flags, A);
+    SAME(segment(-1).window, 0);
+    SAME(segment(-1).ack, 151);  // it is kept, so nobody has to send it again
+    SAME(status[l].lost, 1);
+    client(ROOM, R, 101, next[ROOM], 0);
+    control[first].spare = 0;
+    chip_close(first);
+    pass(2);
+    SAME(segment(-1).to_port, 6000);
+    SAME(segment(-1).window > 0, true);
+    SAME(status[socket_of(0)].rx_in - status[socket_of(0)].rx_start, 50);
+    client(ROOM + 1, R, 101, next[ROOM + 1], 0);
+    control[second].spare = 0;
+    chip_close(second);
+    pass(1);
+    client(1, A, 101, next[1], 50);  // with a free socket it is taken at once
+    SAME(status[socket_of(1)].rx_in - status[socket_of(1)].rx_start, 50);
+    for (int i = 0; i < CYW_NET_SOCKETS; i++) {
+        control[i].spare = 0;
+        chip_close(i);
+    }
+    pass(LINGER_MS + 100);
+}
+
+// Who never asks for anything has its socket until somebody else wants it, then a place in the line for a minute, and then a reset
+static void silent_for_ever(void) {
+    enum { ROOM = CYW_NET_SOCKETS - 1 };
+    int l = chip_open(NET_TCP);
+    SAME(chip_bind(l, 0, 80), NET_OK);
+    SAME(chip_listen(l, ROOM), NET_OK);
+    for (uint32_t k = 0; k < ROOM; k++) {
+        connects(k);
+        adopt(socket_of(k));
+        pass(1);
+    }
+    pass(YOUNG_MS);
+    uint32_t next = connects(ROOM);
+    SAME(socket_of(0), -1);
+    int i = socket_of(ROOM);
+    client(ROOM, R, 101, next, 0);
+    chip_close(i);
+    forget_sent();
+    pass(59000);
+    SAME(socket_of(0), -1);  // a free socket is not for who asks for nothing
+    SAME(segments(), 0);
+    pass(2000);
+    SAME(segments(), 1);
+    SAME(segment(0).to_port, 6000);
+    SAME(segment(0).flags & R, R);
+    for (i = 0; i < CYW_NET_SOCKETS; i++) {
+        control[i].spare = 0;
+        chip_close(i);
+    }
+    pass(LINGER_MS + 100);
+}
+
 int main(void) {
     net_setup_t setup = {0};
     memcpy(setup.mac, our_mac, 6);
@@ -366,5 +452,7 @@ int main(void) {
     unread();
     wrong_counts();
     more_clients();
+    silent_clients();
+    silent_for_ever();
     puts("ok");
 }
