@@ -1,5 +1,5 @@
 // Wi-Fi frames for a client of a WPA2 network, without the firmware of the chip and without
-// microcode. Long encrypted frames for us come through the DMA (cyw_rx.h), the MAC decrypts them and encrypts what
+// microcode. Encrypted frames for us come through the DMA (cyw_rx.h), the MAC decrypts them and encrypts what
 // is sent (cyw_ccmp.h), and it sends at 24 Mb/s. Joining and the keys are in ../wifi.
 #include <string.h>
 #include "cyw_ccmp.h"
@@ -164,17 +164,18 @@ static void load_answer(const uint8_t *in) {
     mac_ready(ACK_AT, 6 + ACK_BYTES, r.ofdm, r.ofdm);
 }
 
-// What to do with a frame. Up to ROOM the CPU reads and checks it word by word. Longer ones come by the DMA: ours are opened by
-// the MAC, so it is known at their end if they are good, in time for the answer, and those for everybody are checked later.
-// The MAC could open short ones too, see the state in docs/own-firmware.md
+// What to do with a frame. Encrypted ones for us are opened by the MAC and come by the DMA, so it is known at their end if they
+// are good, in time for the answer. Of the others the CPU reads and checks up to ROOM word by word, and longer ones for everybody
+// come by the DMA and are checked later
 enum { READ, OPEN, CHECK };
+enum { OPEN_FROM = 80 };  // bytes, no packet of IP or ARP is shorter. The MAC has to be told at byte 54
 static int way_of(const uint8_t *b, uint32_t bytes, bool ours) {
     const uint8_t *f = b + HEAD;
-    if (bytes <= ROOM || bytes > HEAD + WMAC_MOST + 4 || !(searching() || same(f + 10, home)))
+    if (bytes > HEAD + WMAC_MOST + 4 || !(searching() || same(f + 10, home)))
         return READ;
     if (ours)
-        return keys[KEY].number && f[1] & HIDDEN ? OPEN : READ;
-    return f[4] & 1 && have_place() ? CHECK : READ;
+        return keys[KEY].number && f[1] & HIDDEN && bytes >= OPEN_FROM ? OPEN : READ;
+    return bytes > ROOM && f[4] & 1 && have_place() ? CHECK : READ;
 }
 
 enum { NOTHING, HEARD, ACK, PART };  // PART: the rest of it is still on air

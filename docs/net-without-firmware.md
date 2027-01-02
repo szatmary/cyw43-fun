@@ -33,7 +33,7 @@ table of 462 numbers for tuning the radio still comes from the firmware file, se
 |---|---|---|
 | `firmware/radio/wmac.c` | chip, interrupt | looks every 10 us whether a frame is on air, takes and acknowledges it, and sends those that wait |
 | `firmware/wifi/link.c` | chip, main loop | the places for received frames, numbers of the frames, between `join.c` and `net.c` or `tight.c` |
-| `firmware/wifi/ccmp.c` | chip, main loop | the keys and the check for repeated frames; short frames with the AES in the ROM |
+| `firmware/wifi/ccmp.c` | chip, main loop | the keys and the check for repeated frames; frames to everybody with the AES in the ROM |
 | `firmware/wifi/join.c`, `wpa.c` | chip, main loop | search, joining, coming back, the key messages, with the SHA-1 and AES of the ROM |
 | `pico/sockets/wifi.c` | Pico | gives them the name and the key of the network |
 
@@ -72,7 +72,7 @@ chip in `firmware/vendor/link.c`. `net.c`, HTTP, MQTT, TLS, mDNS, ESPHome and Ho
   on air. The shortest frame that matters, an encrypted TCP acknowledgement at 54 Mb/s, needs its answer 42 us after it
   begins (calculated). The CPU must look at least about every 20 us to be ready in time.
 - **The main loop cannot do that**: one step of TLS took 63 ms. So the prototype looks from a timer interrupt, every 10 us.
-  Everything else, decryption of short frames too, is done in the main loop.
+  Everything else, decryption of frames to everybody too, is done in the main loop.
 - **Locks:** what is left is lwIP's protection of its memory and `cyw_queue_push()`, which copies up to 1.5 KB. **Measured:** never
   more than 21 us between two looks, in all runs, with 1 MB each way and pings.
 - **With long rounds (measured):** the main loop was blocked for 63 ms of every 126 ms. No frame was lost for want of room,
@@ -267,7 +267,7 @@ acknowledgement, whatever the rate. With 1460 bytes of data in a frame of 1552:
 | TCP acknowledgements to receive 1 MB | **600 to 642 transmissions (measured)**. 360 would do | the same lwIP, so probably as many |
 | CPU of the chip, for the radio alone | **11 % with little traffic, 32 to 35 % while receiving 1 MB, 30 to 32 % while sending (measured)**, on a full channel. 15, 45 to 49 and 34 to 37 % on the same board in turns when the CPU waited for each frame | not measured. The PSM acknowledges by itself |
 | CPU and receiver asleep between beacons | no, neither | yes: the version with it switches power saving on with a wake time of 200 ms after the last packet |
-| AES | hardware for all that is sent and for received frames to us above 512 bytes, else software | hardware |
+| AES | hardware for all that is sent and for received frames to us, else software | hardware |
 | aggregation | none | yes, if the access point has 802.11n |
 | slow rates for a weak link | 24, 6, 1 Mb/s, always from the top | follows the link |
 
@@ -299,7 +299,6 @@ time of the CPU. What limits it:
 - It is not a unit for memory to memory, so TLS cannot use it.
 - Received frames must go to RAM by DMA. It has to begin after 54 bytes and before the end of the frame. That works for all packets
   of TCP/IP: of 1513 frames, most of about 100 bytes, 1511 were good, none was missing.
-  Our firmware leaves frames up to 512 bytes to the CPU for now: see the state in [own-firmware.md](own-firmware.md).
 - It checks neither repeated numbers nor makes new ones. `ccmp.c` does.
 - It knows a header of 24 bytes only. The two more of QoS, and so 802.11n, need another setting, which is not known.
 

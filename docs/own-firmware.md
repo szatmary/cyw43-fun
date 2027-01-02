@@ -77,7 +77,7 @@ for the last 20 us it stays. So the main loop goes on while a frame is on air, a
 
 **What needs its checksum from the CPU is answered about 5 us late** (measured). The MAC gives the last 40 or so bytes of a frame at
 24 Mb/s only in the 10 us after the signal has gone. Then the CPU knows the checksum 12 us after the end, but the transmitter must be told
-within 7. So 4 to 17 % of these answers never got on air, as somebody else had begun. Encrypted frames over 512 bytes do not wait for it: the MAC has
+within 7. So 4 to 17 % of these answers never got on air, as somebody else had begun. Encrypted frames for us do not wait for it: the MAC has
 checked their proof in time.
 
 **RTS is answered without waiting for its checksum.** Too late, our CTS often does not count, and the access point asks again. So the CPU tells the
@@ -94,7 +94,7 @@ They exchange only addresses of blocks in a queue, and counters with one writer 
 1. The interrupt sees a frame and reads its first 24 bytes. Is it for somebody else, or is there no block? Then it does not care for it.
 2. It loads the acknowledgement into the transmitter. The answer to RTS is CTS: an access point on a full channel asks with RTS
    before it sends.
-3. **Encrypted, for us and more than 512 bytes:** the block goes into the descriptor of the DMA. The MAC decrypts the frame on its way, and the DMA writes
+3. **Encrypted and for us:** the block goes into the descriptor of the DMA. The MAC decrypts the frame on its way, and the DMA writes
    it into the block. The MAC tells if it is genuine, and only then the acknowledgement goes out.
    **All others:** the CPU reads the frame word by word and checks it, and the main loop decrypts it. Frames to everybody that are longer
    than 512 bytes come by the DMA too.
@@ -188,8 +188,8 @@ The other way there is no signal: the interrupt each 10 us wakes the chip, and i
 
 | | by | |
 |---|---|---|
-| Wi-Fi, all that is sent, and received frames for us over 512 bytes | MAC | no time of the CPU |
-| Wi-Fi, short received frames and those to everybody | CPU, AES of the ROM | 171 us for 88 bytes: 124 for ten blocks of AES, 18 for the bytes, and about 29 for the looks in between (measured) |
+| Wi-Fi, all that is sent, and received frames for us | MAC | no time of the CPU |
+| Wi-Fi, frames to everybody | CPU, AES of the ROM | 171 us for 88 bytes: 124 for ten blocks of AES, 18 for the bytes, and about 29 for the looks in between (measured) |
 | Wi-Fi, frames to everybody in mixed WPA/WPA2 networks | CPU, TKIP | only for reading |
 | keys of the network | CPU, SHA-1 and AES of the ROM | joining, and new group keys |
 | TLS | CPU | the AES of the MAC only works on frames |
@@ -238,14 +238,14 @@ firmware.
 | radio | start, channel, receive, send at 1, 6, 24 Mb/s | board |
 | | time that we reserve, and the rate of our answers | board: as the standard says, before it was 314 us for each frame instead of 44. Fewer repeats are not proved: 937 transmissions for 1 MB before, 917 now, which is within the scatter |
 | | answer to RTS | board: 400 of 400 datagrams on a full channel, 46 of 200 before |
-| | AES of the MAC for short frames | taken out again. With it 2, 0, 1 and 0 frames for each MB sent came twice, without it 22, 27, 77 and 41. But links went deaf after some MB. The cause is found (next line), so it can come back |
+| | AES of the MAC for short frames | board: their answer does not wait for the checksum of the CPU any more. Data that came twice in transfers of 7 MB, in turns, 3 each: 31, 37 and 15 frames, 136, 99 and 142 without it. It was taken out once, as links went deaf after some MB (next two lines), and it made the access point repeat its RTS, which is over since our CTS is in time: 118, 195 and 59, and 153, 217 and 129 without it |
 | | the verdict of the AES of the MAC | `WRONG` is valid only when `AES_STATE` is 0. We read `WRONG` first, and the unit could finish between the two: a damaged frame was acknowledged and given on, and its number, which was garbage, made every later one an old one. Board, both orders in turn: of short frames with a wrong key 381 of 6505 were called good before, 0 of 6498 now; of whole ones 30 of 46366 were thrown away before, 0 of 44686 now. Long frames had the fault too, 2 of 2206. Nearly all at 24 Mb/s |
 | | a frame that breaks off | if it was for the MAC to decrypt and broke off before byte 54, we told the DMA of it all the same, and after that the DMA brought nothing until the next start. Board, with the receiver switched off for some us in each 8th frame, and short frames decrypted by the MAC too: dead after 7 and 10 s before. Not seen without that damage |
 | | is it this frame | what the DMA brought must have the same bytes 20 to 31 (numbers of the frame and of the packet) as the beginning in the shared memory. If not it is dropped and counted as `strange`, and its numbers change nothing. It may be acknowledged already, so the sender does not repeat it: TCP does, a datagram is lost. Only on the virtual board: 13 of 13 shifted ones found, 0 without the check |
 | | frames at 6, 9 and 12 Mb/s | the end of a frame was expected up to 28 us too late, as we took the lag of `MAC_RX_BYTES` for shorter than it is. Two boards, `tests/rates.py`, encrypted frames of 1500 bytes, 50 each: 5, 23 and 37 were taken before, 50, 50 and 49 now. An access point goes down to such rates when frames get lost, and then we lost even more. The command `radio` of the test programs shows the rates of the data for us (`at_6=...`) |
 | | other rates | `tests/rates.py`, 1 to 54 Mb/s: nothing with a wrong key or a wrong checksum was given on, and the AES was through at our first or second look. From 1 to 36 Mb/s at most 2 of 50 good ones were lost. At 54 Mb/s it was 4 to 56 %, also without encryption, see [who loses 64-QAM](80211n.md#who-loses-64-qam) |
 | | RTS before the frames for us | the access point on channel 11 asks 0.5 to 0.9 times for each data frame, before short ones as well as long ones. We answer 99 %. 7 to 34 % of them come again without data in between. With the lag of 6 and of 27 bytes it is the same (3 runs of 7 MB each in turns: 0.63, 0.63, 0.88 and 0.62, 0.62, 0.87). The one on channel 6 asks 0.04 to 0.12 times, with the same firmware and boards, so it is not what we say when we join. |
-| | CTS in time | board, channel 11, RTS that were followed by another RTS and not by data: of those answered without waiting for the checksum 4 % (79 of 2013), of those that waited, in the same program, 63 % (3367 of 5383). Now none waits, and it is 3 % (121 of 4371). In whole transfers of 7 MB, in turns with the version before, 3 each: 153, 217 and 129 such RTS, 580, 278 and 406 before. `tests/rates.py` is complete, so the addresses are not read too early at any rate |
+| | CTS in time | board, channel 11, RTS that were followed by another RTS and not by data: of those answered without waiting for the checksum 4 % (79 of 2013), of those that waited, in the same program, 63 % (3367 of 5383). Now none waits, and it is 3 % (121 of 4371). In whole transfers of 7 MB, in turns with the version before, 3 each: 153, 217 and 129 such RTS, 580, 278 and 406 before. It still changes from run to run: 47 to 620 in six later runs within one hour, with two builds of the same code in turns. Why is not known. `tests/rates.py` is complete, so the addresses are not read too early at any rate |
 | | open: a wait of 25 s | seen once, before the line on 6, 9 and 12 Mb/s, with the receiver switched off in each 8th frame, channel 6, -55 dBm, TLS to the board. TCP waited behind a gap of one segment, and no segment came for 25 s, until the time limit of the test. The DMA and the pool were in order, frames for us were still acknowledged (16 in 8 s). If the access point repeated it at a slow rate, that line explains it; the rates were not counted then. Not seen again in 19 such rounds on channel 6, 9 of them still with the old lag |
 | | queue for sending | board. No gain in speed proved |
 | | DMA straight into the block | board: 1 MB and UDP in both directions at home, no frame missing |
@@ -281,8 +281,12 @@ firmware.
    after 0.3 to 0.5 us on average and 2.7 at most (measured twice, all of 3985). With it a look each 100 us is enough while nothing happens, and the
    CPU share in quiet falls from 10 or 11 to 7 or 8 %. While 1 MB goes through nothing changes (29 to 35 %), nor do speed and repeats
    (three rounds in turns). So it is not built in.
-2. Calibration with the temperature.
-3. Later: 802.11n, an interrupt for each frame and not each 10 us, then sleep of the chip between frames.
+2. Keep quiet while others have reserved the channel (NAV), before a CTS and before our own frames, as the standard asks. First count how often a
+   frame of ours begins inside a reservation of somebody else, and how many of those are not acknowledged, against those outside. Then build it
+   and show the same counts again. An earlier count found little difference, 29 against 25 %
+   ([net-without-firmware.md](net-without-firmware.md#reservations-of-others-are-not-why-our-frames-get-lost)), and did not look at what it costs the others.
+3. Calibration with the temperature.
+4. Later: 802.11n, an interrupt for each frame and not each 10 us, then sleep of the chip between frames.
 
 The reasons are in [stock-gaps.md](stock-gaps.md).
 
@@ -328,7 +332,7 @@ OpenSSL, and random damaged input before it is used.
 | the chip keeps data until it is acknowledged | it cannot read the RAM of the Pico, and a busy program must not stop repeats |
 | TLS in the chip, HTTP and MQTT on the Pico | keys and checks belong where the data is. The place of HTTP and MQTT is to be compared once this is stable |
 | a look each 10 us, no microcode of our own | works, and was quick to build. It costs CPU time and sleep, see "Later" |
-| the MAC gets what needs microseconds or is the same for each frame, the CPU keeps what is a decision | planned as experiments: a program of a few instructions in the PSM that wakes the CPU for a frame, and the AES of the MAC also for short frames. Retries, ping and TCP stay with the CPU. See [stock-gaps.md](stock-gaps.md) |
+| the MAC gets what needs microseconds or is the same for each frame, the CPU keeps what is a decision | the MAC encrypts all frames and decrypts those for us. Planned as an experiment: a program of a few instructions in the PSM that wakes the CPU for a frame. Retries, ping and TCP stay with the CPU. See [stock-gaps.md](stock-gaps.md) |
 | the standard headers stay | `stdint.h`, `stdbool.h` and `stddef.h` contain no code. Of the C library about 1 KB is in the program (measured: `strcmp()`, `memmove()`, `memcmp()` and smaller ones), and `memcpy()`, `memset()`, `printf()` and the division of 64 bits (`firmware/base/div64.c`) are our own |
 | the program for the chip stays packed with LZMA, not DEFLATE | DEFLATE is 5.3 KB larger for the firmware with TLS and needs heap of the Pico; it would start 0.1 s sooner. Measured in [compression.md](compression.md#deflate-for-our-own-firmware-measured-lzma-stays). The unpacker made for it serves HTTP |
 | the packer may take a minute, the unpacker stays as small and fast as it was | the build tries 2,152 settings of the encoder and two filters for each image and keeps the smallest; LZMA takes its contexts from the kind of a byte in Thumb code. The firmware with TLS packs to 59,092 bytes instead of 60,074, for 156 bytes more in the unpacker and 1 % more of its time (counted, not on a board). The codecs with mixed contexts would save 1.6 KB more after their larger unpacker, for more than twice the time: not built. [compression.md](compression.md#built-in-contexts-for-thumb-code-long-branches-steps-for-moved-words) |
