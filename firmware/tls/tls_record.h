@@ -30,7 +30,8 @@ typedef struct {  // a record in work
     uint8_t nonce[12];
     union {
         struct {
-            uint8_t sum[16], block[16];
+            uint32_t sum[4];
+            uint8_t block[16];
         } ghash;
         crypto_poly1305_ctx poly;
     };

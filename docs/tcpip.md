@@ -423,6 +423,27 @@ get them from a packet that was on its way.
 
 These numbers compare the two; they do not tell what the radio and the bus allow. None of them is from a board.
 
+## Measured on a board: echo
+
+1 MB, the other side is a Mac on the same Wi-Fi, three runs of each in alternation on one board. In an echo it goes both ways at once. The channel was
+busy with other networks, so only numbers of the same table can be compared. Frames are those of TCP, out and in:
+
+| | own firmware and TCP, KB/s | frames | vendor firmware and lwIP, KB/s | frames |
+|---|---|---|---|---|
+| the PC sends | 216, 174, 191 | 370 + 740 | 73, 68, 70 | 770 + 790 |
+| the board sends | 277, 275, 263 | 730 + 350 | 147, 144, 125 | 775 + 370 |
+| echo | 102, 114, 51 | 960 + 1020 | 76, 92, 89 | 1580 + 1130 |
+| TLS, the PC sends | 139, 141, 119 | 280 + 740 | 131, 176, 172 | 1030 + 730 |
+| TLS, the board sends | 139, 136, 179 | 750 + 400 | 94, 83, 105 | 1300 + 750 |
+| TLS, echo | 87, 88, 87 | 930 + 970 | 80, 59, 73 | 2050 + 1760 |
+
+- **A plain echo waits for the round trip.** Nearly all the time our data is on its way and not acknowledged: 15 to 150 ms on this channel, with what the
+  Mac waits before its ACK. No more than 6 packets are on their way in each direction. More would need memory, and save no frame.
+- **With TLS the CPU is the limit**: these runs are with AES-GCM, and the chip worked on records for 8.9 of 12 s. Since then it has become 15 % less, and
+  ChaCha20 needs half as much.
+- The PC sent nothing again in most runs. In the one with 51 KB/s it did so 24 times, each after a pause of its timer: frames that our radio did not
+  get. Of ours none was lost.
+
 ## Tests
 
 `python tests/tcpip_native.py`, half a minute on a Mac with nothing else to do, with AddressSanitizer and UndefinedBehaviorSanitizer:
