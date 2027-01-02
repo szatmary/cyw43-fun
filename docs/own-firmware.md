@@ -579,7 +579,7 @@ code and constants. Now [the pool](#the-pool) has what is free, too. With 8 sock
 WPA3 is in every build of our firmware, and costs 15.3 KB of code and constants and 7.5 KB of variables (3 KB of them are the stack for the curve). With TLS,
 which has the curve and SHA-256 already, it is 9.1 KB and 7.5 KB. Both by the program of 2027-01-02 with and without it.
 
-AES-GCM has one key ready for use, in 508 bytes of RAM (`ready` in `firmware/tls/tls_record.c`): 256 for the table of GHASH and the rest for AES. They
+AES-GCM has one key ready for use, in 508 bytes of RAM (`ready` in `firmware/tls/aead.c`): 256 for the table of GHASH and the rest for AES. They
 are there once for all connections, for the direction used last. The table is made from the key, so it cannot be in flash. Each change of the key
 or the direction makes it again. ChaCha20 needs none.
 
@@ -639,7 +639,6 @@ firmware.
 | TLS | client 1.2, up to three connections | board: all of `tests/tls.py`, and the program that decides about a server (`verify`). 1 MB at 250 to 530 KB/s each way with ChaCha20, 109 in one run, and 155 to 290 with AES-GCM, a handshake in 0.33 s, 0.07 s with an old session. A long record is decrypted one packet at a time, and after 5 ms others get a turn. For 1 MB the CPU works 1.7 to 2.1 s with ChaCha20, which we ask for first, and 3.7 to 3.9 s with AES-GCM (4.4 to 4.6 before GHASH had a table) |
 | | client 1.3 | PC: the handshake alone, [tls13.md](tls13.md) |
 | HTTP | client, also over TLS, and server | board. Clients for whom there is no socket wait in line: 20 that keep their connections with 8 requests each, all answered in 18 of 18 runs, see [tcpip.md](tcpip.md#more-clients-than-sockets) |
-| | replies packed with gzip (`CYW_NET_HTTP_GZIP`) | PC: unpacker and client, compared with zlib. Not on a board yet |
 | MQTT | client, also over TLS; the pings come from the chip | board, with Mosquitto: all 13 cases of `tests/mqtt.py` with and without TLS, in one of them 3000 messages each way and none lost |
 | time of day | SNTP in the chip for programs, the server at run time | board: 2 to 11 ms from the PC's clock, see [The time of day](#the-time-of-day). PC: `tests/tcpip/services.c`, and a virtual board with a second server that is 1000 s ahead |
 | waiting | signal to the Pico | board: `on_ready`, 300 of 300 signals came |
@@ -718,6 +717,24 @@ The chip answers pings by itself. A program cannot send one. Wanted: a call that
 or says that none came. The chip has the parts: it builds and reads these packets already. All in the chip, with the time measured
 there, so that the bus and the Pico's wake-up are not in the number.
 
+### To do: more of roaming
+
+Moving to a better access point of the same network by our own decision is being built. Wanted beyond that, whether the vendor
+firmware has it or not; the aim is to do better than it:
+
+- **The access point asks us to move** (802.11v, BSS transition management). It knows which of its fellows is less busy, and it
+  announces when it will throw us out. Answer the request, weigh its candidates with what we measure ourselves, and move before the
+  link is cut. Only from the access point that we are joined to, and only in protected frames where the network protects them.
+- **The channel changes** (channel switch announcement, in beacons and in action frames). Follow the access point to its new channel at
+  the announced beacon without joining again, and send nothing on the old one from then on.
+- **A list of neighbours** (802.11k, neighbour report). Ask the access point which others of the network there are and on which
+  channels, so that a search listens on two or three channels and not on all. Also its measurement requests, as far as they are cheap.
+- **A fast move** (802.11r, fast transition). The keys for the next access point are made before the move, over the air or through
+  the old access point, so that a move takes two exchanges and not the whole join. With WPA3 also the kept key of an access point
+  that we have been with (PMK caching), which is being built.
+- **Measure.** For each: the time without traffic at a move, frames on air, and receiver-on time, against a move without it and
+  against the vendor firmware.
+
 ### Goals for later: TLS 1.3 and what builds on it
 
 Only after the steps above. Of TLS 1.3 there is a study and a handshake on the PC, [tls13.md](tls13.md), in no program for the chip yet. In the
@@ -748,13 +765,15 @@ OpenSSL, and random damaged input before it is used.
 | the chip keeps data until it is acknowledged | it cannot read the RAM of the Pico, and a busy program must not stop repeats |
 | TLS in the chip, HTTP and MQTT on the Pico | keys and checks belong where the data is. The place of HTTP and MQTT is to be compared once this is stable |
 | certificates are checked on the Pico, the handshake and the keys stay in the chip (decided 2027-01-02, being built) | a program must be able to decide about a server itself: its own certificates, a self-signed server, a pin, a list of refused keys. So the question has to go to the Pico anyway, and a second check in the chip would be the same work twice. Certificates are public, so nothing secret leaves the chip. The roots then lie in the Pico's flash, where they can be changed without new firmware. The program sets a callback; without one, a default of ours does what the chip did, with the same roots |
+| the library keeps nothing across a restart; storing and reading back is the application's (decided 2027-01-02) | we provide calls, the application calls them: the time server, certificates and keys, roots, the Wi-Fi name and password all come in at run time. How and where an application keeps them is not our business, and we have no opinion about it. `pico/store` is a helper that an application may use for it, nothing in the library depends on it |
 | one TLS of our own, without BearSSL (decided 2027-01-02, being built) | TLS 1.3 needs a handshake of our own, as BearSSL has none. Two implementations next to each other would do the same things twice: records, key derivation, hashes, the check of certificates. So one handshake speaks 1.3 and 1.2, with one record layer and one set of hashes, and DTLS uses the same. The maths of ciphers and curves stays published constant-time code; the protocol is ours |
 | the vendor firmware is a yardstick only (2027-01-02) | the goal is our own firmware. Work on builds with the vendor firmware brought nothing for it. It is compared against, and it is the other side in tests |
 | the radio does what the vendor firmware does: its power for each rate, channel and country, probe requests when it searches (2027-01-02) | limits of our own below that had no reason, and cost 8 to 11 dB of signal and slow searches. The vendor's tables are lists of facts and are checked in as a header |
 | a look each 10 us, no microcode of our own | works, and was quick to build. It costs CPU time and sleep, see "Later" |
 | the MAC gets what needs microseconds or is the same for each frame, the CPU keeps what is a decision | the MAC encrypts all frames and decrypts those for us. Planned as an experiment: a program of a few instructions in the PSM that wakes the CPU for a frame. Retries, ping and TCP stay with the CPU. See [stock-gaps.md](stock-gaps.md) |
 | the standard headers stay | `stdint.h`, `stdbool.h` and `stddef.h` contain no code. Of the C library about 1 KB is in the program (measured: `strcmp()`, `memmove()`, `memcmp()` and smaller ones), and `memcpy()`, `memset()`, `printf()` and the division of 64 bits (`firmware/base/div64.c`) are our own |
-| the program for the chip stays packed with LZMA, not DEFLATE | DEFLATE is 5.3 KB larger for the firmware with TLS and needs heap of the Pico; it would start 0.1 s sooner. Measured in [compression.md](compression.md#deflate-for-our-own-firmware-measured-lzma-stays). The unpacker made for it serves HTTP |
+| the program for the chip stays packed with LZMA, not DEFLATE | DEFLATE is 5.3 KB larger for the firmware with TLS and needs heap of the Pico; it would start 0.1 s sooner. Measured in [compression.md](compression.md#deflate-for-our-own-firmware-measured-lzma-stays) |
+| no unpacker for gzip in HTTP (2027-01-02) | an unpacker on the Pico is worth its flash if it does two jobs, HTTP and the packed program for the chip. That one stays with LZMA, so DEFLATE would be a second unpacker for HTTP alone: 10 KB of flash, and 32 KB of RAM while it works. It was built and tested on a PC, and taken out: [compression.md](compression.md#gzip-for-http-built-then-taken-out) |
 | the packer may take a minute, the unpacker stays as small and fast as it was | the build tries 2,152 settings of the encoder and two filters for each image and keeps the smallest; LZMA takes its contexts from the kind of a byte in Thumb code. The firmware with TLS packs to 59,092 bytes instead of 60,074, for 156 bytes more in the unpacker and 1 % more of its time (counted, not on a board). The codecs with mixed contexts would save 1.6 KB more after their larger unpacker, for more than twice the time: not built. [compression.md](compression.md#built-in-contexts-for-thumb-code-long-branches-steps-for-moved-words) |
 | no update over the air | not wanted |
 | Zigbee, Thread with Matter, SDR, and LoRa at 2.4 GHz later, each as a firmware of its own | wanted back, not now. They need the radio, but neither Wi-Fi nor our TCP/IP, so `firmware/radio` must stay usable alone. Their code is in the history, last in commit 284eb92 |

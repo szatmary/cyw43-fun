@@ -37,7 +37,7 @@ def setUpModule():
              "-DCYW_NET_TLS_CONNECTIONS=2", f"-I{ROOT}/pico/sockets", f"-I{firmware}/ip",
              *(f"-I{ROOT}/tests/{f}" for f in ("tls/pc", "tcpip/chip", "pc"))]
     sealed = [ROOT / "tests/tls_words.c", ROOT / "pico/sockets/places.c", ROOT / "pico/tls/tls_put.c", firmware / "ip/pool.c"]
-    theirs = [firmware / "crypto/monocypher.c", *(bear / "src" / f for f in (
+    theirs = [firmware / "tls/aead.c", firmware / "crypto/monocypher.c", *(bear / "src" / f for f in (
         "ssl/ssl_rec_gcm.c", "ssl/ssl_rec_chapol.c", "symcipher/aes_big_ctr.c", "symcipher/aes_big_enc.c",
         "symcipher/aes_common.c", "symcipher/chacha20_ct.c", "symcipher/poly1305_ctmul.c", "hash/ghash_ctmul.c",
         "codec/enc32be.c", "codec/dec32be.c"))]

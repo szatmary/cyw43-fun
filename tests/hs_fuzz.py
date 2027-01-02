@@ -71,7 +71,7 @@ def handshakes(native, ca):
 def main(seconds=60, keep=None):
     with tempfile.TemporaryDirectory() as folder:
         folder = Path(folder)
-        native, fuzz = build(folder), build(folder, "hs_fuzz.c", ("chain.c", "later.c", "session.c"), os.environ["FUZZ_CLANG"])
+        native, fuzz = build(folder), build(folder, "hs_fuzz.c", ("certificates.c", "chain.c", "later.c", "session.c"), os.environ["FUZZ_CLANG"])
         good = folder / "good"
         good.mkdir()
         for i, data in enumerate(handshakes(native, Authority(folder, "root", "P-256"))):
