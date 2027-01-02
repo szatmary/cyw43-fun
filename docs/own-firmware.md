@@ -164,8 +164,28 @@ acknowledgement got lost is noticed by its number and dropped.
 6. Each try says in its header how long its answer takes, 44 us at 24 Mb/s, so that the others keep quiet for no longer. The answer comes at
    the fastest rate that all must know and that is not above ours: what the beacon says, and if it says nothing about OFDM 6, 12 and 24 Mb/s.
    Ours follow the same rule.
-7. A frame is given up after 8 times on air or 0.5 s. The first four are at 24 Mb/s, two at 6, two at 1. Waiting for a free channel is
-   not counted as a try.
+7. A frame is given up after 8 times on air or 0.5 s. Waiting for a free channel is not counted as a try. At which rate each try
+   goes is the next section.
+
+### The rate of each try
+
+`firmware/radio/rate.c` chooses it, for data and for nothing else: frames for joining and those to everybody go at 1 Mb/s, data to
+everybody at 24. It has no registers in it, so `tests/rate_native.py` runs it on a PC.
+
+- **What it wants** is the least time on air for a frame with its repeats. For each rate it keeps how many of the last tries were
+  acknowledged (each try moves that by 1/32), and the best rate is the one with the smallest time of one try divided by that share.
+  So 54 Mb/s with two of three tries good still beats 24 Mb/s with all good.
+- **For each receiver** there is a memory of its own: the access point, or as an access point each station. Short frames (up to
+  512 bytes) and long ones are counted apart, because more of the long ones get lost at a fast rate.
+- **The first guess** comes from how strong we hear the other side when we join, or when it joins us: a rate that needs a stronger
+  signal than that starts with no trust. The rates are those that the other side names in its beacon or when it asks to join.
+- **One frame**: tries 1 to 3 at the best rate, 4 and 5 one step slower, 6 and 7 at 6 Mb/s, the 8th at 1 Mb/s.
+- **Up again**: every 32nd frame goes one step faster for its first try. If that fails, the pause doubles, up to 256 frames, and
+  one good try sets it back to 32.
+- **We offer 36, 48 and 54 Mb/s** to the access point now, too, and as an access point to the stations. Before the list ended at 24.
+
+`wmac_count_t` has the time on air of our data (`sent_us`) and the tries at each rate (`sent_at`); the line `radio` of the tests shows
+them as `sent_ms` and `sent_24` and so on.
 
 Each place keeps the key with which it got its number, so new keys cannot be used with an old number.
 
@@ -687,7 +707,7 @@ loop restless, up to a reading of 21.9 dBm. Why is not known, and without it our
 | | open: a wait of 25 s | seen once, before the line on 6, 9 and 12 Mb/s, with the receiver switched off in each 8th frame, channel 6, -55 dBm, TLS to the board. TCP waited behind a gap of one segment, and no segment came for 25 s, until the time limit of the test. The DMA and the pool were in order, frames for us were still acknowledged (16 in 8 s). If the access point repeated it at a slow rate, that line explains it; the rates were not counted then. Not seen again in 19 such rounds on channel 6, 9 of them still with the old lag |
 | | queue for sending | board. No gain in speed proved |
 | | DMA straight into the block | board: 1 MB and UDP in both directions at home, no frame missing |
-| | choice of the rate | tried, no gain, not built in: 24 Mb/s stays, see [the numbers](net-without-firmware.md#a-choice-of-the-rate-that-was-not-worth-it) |
+| | choice of the rate | PC: `tests/rate_native.py`, and the virtual board. [How](#the-rate-of-each-try). The try before it, with the old sender, is in [net-without-firmware.md](net-without-firmware.md#a-choice-of-the-rate-that-was-not-worth-it) |
 | | 802.11n | studied, [80211n.md](80211n.md). Board: single frames go both ways, MCS 0 to 4 with few losses, MCS 5 to 7 with many. Aggregates: the MAC makes them and finds the parts, but only the first part arrives right; the Block Ack is in time |
 | | sleep between beacons | board, two of them, in turns with the same program that never sleeps: receiver off for 76 to 89 % of the time at home without traffic, for 69 to 77 % with one ping each second. All pings came back, after 87 to 99 ms on average and not 11 to 17. Broadcasts heard: 57 to 60 of 60, and 56 to 58 without sleep (4 runs each). What it saves in mW is not measured yet |
 | | transmit power, I/Q correction | three boards, `firmware/radio/cyw_power.c`: as strong and as clean as the vendor firmware, see [above](#transmit-power-and-calibration) |
@@ -730,7 +750,7 @@ loop restless, up to a reading of 21.9 dBm. Why is not known, and without it our
    frame of ours begins inside a reservation of somebody else, and how many of those are not acknowledged, against those outside. Then build it
    and show the same counts again. An earlier count found little difference, 29 against 25 %
    ([net-without-firmware.md](net-without-firmware.md#reservations-of-others-are-not-why-our-frames-get-lost)), and did not look at what it costs the others.
-3. Rates above 24 Mb/s: our sender is good enough for them now, see [transmit power](#transmit-power-and-calibration).
+3. Rates above 24 Mb/s: [chosen for each try](#the-rate-of-each-try) since the sender is good enough for them. Open: the same for 802.11n.
 4. Slow transfers to the board. They are slow because the access point sends to others, and other networks take the channel. Nothing of ours waits:
    - in between nothing comes for 60 to 200 ms, while our window is open, all blocks are free and our ACK is out. It is not power saving: in
      338 of these gaps no frame of ours said that we sleep, and no beacon that something waits for us;

@@ -130,9 +130,9 @@ void radio_slot(bool is_short) {
     give_radio();
 }
 
-void radio_join(const uint8_t address[6], uint32_t rates) {
+void radio_join(const uint8_t address[6], rates_t rates, int dbm) {
     take_radio();
-    join(address, rates);
+    join(address, &rates, dbm);
     give_radio();
 }
 

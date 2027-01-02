@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "../radio/frame.h"
+#include "../radio/rate.h"
 
 enum { HEAD = 24, SNAP = 6, ETHERNET = 12 };  // bytes: the header of a frame, what comes before the type in it, and in Ethernet
 // The first byte of a frame. Also BEACON and SEARCHES
@@ -11,9 +12,10 @@ enum { TO_NET = 1, FROM_NET = 2, MORE = 4, HIDDEN = 0x40 };  // the second one. 
 enum { NAME = 0, RATES = 1, CHANNEL = 3, RSN = 48, MORE_RATES = 50, WAIT = 56, RSNX = 244 };  // parts
 enum { AES = 4, TKIP = 2, GROUP_CIPHER = 7 };  // the last: where the part RSN has the cipher of the frames to everybody
 
-enum { RATES_FIRST = 10, RATES_BYTES = 13, RSN_BYTES = 22 };  // the first: of the part RATES
+enum { RATES_FIRST = 10, RATES_BYTES = 16, RSN_BYTES = 22 };  // the first: of the part RATES
 extern const uint8_t snap[SNAP];
 extern const uint8_t our_rates[RATES_BYTES];  // two parts, RATES and MORE_RATES
+void add_rates(rates_t *r, const uint8_t *p);  // those of a part RATES or MORE_RATES, all of it is there
 extern const uint8_t our_rsn[RSN_BYTES];      // WPA2 with a password, AES for everything
 
 enum { RSN_MUST_PROTECT = 0x40, RSN_CAN_PROTECT = 0x80 };  // in the two bytes behind the ways to join: management frames

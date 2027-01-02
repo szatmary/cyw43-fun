@@ -28,6 +28,11 @@ static inline bool radio_line(char *text, size_t size) {
     for (int i = 0; i < 12; i++)  // at so many Mb/s: if they are few, the access point loses frames
         if (w->rates[i])
             snprintf(text + strlen(text), size - strlen(text), " at_%s=%lu", rate[i], w->rates[i]);
+    static const char *const ours[] = {"1", "6", "12", "18", "24", "36", "48", "54"};
+    snprintf(text + strlen(text), size - strlen(text), " sent_ms=%lu", w->sent_us / 1000);
+    for (int i = 0; i < 8; i++)
+        if (w->sent_at[i])
+            snprintf(text + strlen(text), size - strlen(text), " sent_%s=%lu", ours[i], w->sent_at[i]);
     if (w->served)
         snprintf(text + strlen(text), size - strlen(text), " served=%lu late_us=%lu latest_us=%lu", w->served, w->late_us / w->served, w->latest_us);
     return true;

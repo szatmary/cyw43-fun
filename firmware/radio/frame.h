@@ -27,6 +27,8 @@ typedef struct {
     uint32_t missing;       // the DMA did not bring it, though it may be acknowledged
     uint32_t strange;       // the same, and it brought another frame
     uint32_t sent;          // times on air, without our acknowledgements
+    uint32_t sent_us;       // on air with them
+    uint32_t sent_at[8];    // and how often at each rate, in the order of rate.h
     uint32_t lost;          // not sent, or nobody acknowledged it
     uint32_t beacons;       // of our access point, good ones
     uint32_t beacon_at;     // us, the last one of them

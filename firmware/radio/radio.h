@@ -2,12 +2,13 @@
 #pragma once
 #include <stdbool.h>
 #include "frame.h"
+#include "rate.h"
 #include "cyw_chip.h"
 
 void radio_tune(uint32_t channel);
 void radio_slot(bool is_short);
-// Takes the frames of this access point. Zeros = beacons of all. rates: bits for 6, 12, 24 Mb/s, those that everybody must know
-void radio_join(const uint8_t address[6], uint32_t rates);
+// Takes the frames of this access point, which we hear with so many dBm. Zeros = beacons of all
+void radio_join(const uint8_t address[6], rates_t rates, int dbm);
 bool radio_send(uint8_t *f, uint32_t bytes, bool fast);  // numbers it, see mac_send()
 void radio_doze(uint32_t number, uint32_t interval);  // these as in mac.h
 void radio_doze_group(bool more);

@@ -94,8 +94,8 @@ void radio_slot(bool is_short) {
     (void)is_short;
 }
 
-void radio_join(const uint8_t address[6], uint32_t rates) {
-    (void)address, (void)rates;
+void radio_join(const uint8_t address[6], rates_t rates, int dbm) {
+    (void)address, (void)rates, (void)dbm;
 }
 
 // ---- SAE without a curve: every point is good. A calculation jumps back at its end

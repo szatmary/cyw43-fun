@@ -84,7 +84,7 @@ static void send_away(const uint8_t to[6], uint32_t reason) {
 
 static void forget(uint32_t i) {
     wipe(&stations[i], sizeof stations[i]);
-    mac_station(i, nobody);
+    mac_station(i, nobody, 0, 0);
 }
 
 static void throw_out(uint32_t i, uint32_t reason) {
@@ -158,8 +158,9 @@ static void ask_for_keys(uint32_t i) {
     stations[i].next = radio_us() + KEYS_US;
 }
 
-static uint32_t let_in(const uint8_t address[6], const uint8_t *p, const uint8_t *end, uint32_t *at) {  // 0 = yes
-    const uint8_t *rsn = part(p, end, RSN);
+static uint32_t let_in(const uint8_t address[6], const uint8_t *p, const uint8_t *end, int dbm, uint32_t *at) {  // 0 = yes
+    const uint8_t *rsn = part(p, end, RSN), *slow = part(p, end, RATES), *fast = part(p, end, MORE_RATES);
+    rates_t rates = {0};
     uint32_t i = find(address);
     if (!is_name(part(p, end, NAME)))
         return NOT_THIS_NAME;
@@ -172,10 +173,14 @@ static uint32_t let_in(const uint8_t address[6], const uint8_t *p, const uint8_t
         return FULL;
     if (secret && !wpa_ap_station(&stations[i].wpa, rsn))
         return NOT_THIS_RSN;
+    if (slow)
+        add_rates(&rates, slow);
+    if (fast)
+        add_rates(&rates, fast);
     memcpy(stations[i].address, address, 6);
     stations[i].state = secret ? ASKS : IN;
     stations[i].tries = 0, stations[i].next = radio_us();
-    mac_station(i, address);
+    mac_station(i, address, rates.known, dbm);
     *at = i;
     return 0;
 }
@@ -183,7 +188,7 @@ static uint32_t let_in(const uint8_t address[6], const uint8_t *p, const uint8_t
 static void asks_to_join(const wmac_frame_t *m) {
     const uint8_t *from = m->data + 10, *p = m->data + HEAD + 4, *end = m->data + m->bytes;
     bool again = m->data[0] == ASK_AGAIN;
-    uint32_t i = 0, why = let_in(from, p + (again ? 6 : 0), end, &i);
+    uint32_t i = 0, why = let_in(from, p + (again ? 6 : 0), end, m->dbm, &i);
     uint8_t *f = frame(again ? ASKED_AGAIN : ASKED, from), *to = two(f + HEAD, 0x401 | (secret ? 0x10 : 0));
     to = two(two(to, why), why ? 0 : 0xc000 | (i + 1));
     memcpy(to, our_rates, RATES_BYTES);

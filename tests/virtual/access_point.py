@@ -28,6 +28,10 @@ def element(number, data):
     return bytes([number, len(data)]) + data
 
 
+RATES_KNOWN = element(RATES, bytes([0x82, 0x84, 0x8b, 0x96, 12, 18, 24, 36]))  # 1 to 18 Mb/s, in the beacon and when it lets somebody in
+MORE_RATES_KNOWN = element(MORE_RATES, bytes([48, 72, 96, 108]))
+
+
 def elements(data):
     """{number: content} of the first of each"""
     found = {}
@@ -195,10 +199,10 @@ class AccessPoint:
     def about(p, interval=INTERVAL):
         """What beacons and answers to a probe have"""
         return struct.pack("<QHH", p.clock(), interval, 0x0411) + element(NAME, p.name) \
-            + element(RATES, bytes([0x82, 0x84, 0x8b, 0x96, 12, 18, 24, 36])) + element(CHANNEL, bytes([p.channel]))
+            + RATES_KNOWN + element(CHANNEL, bytes([p.channel]))
 
     def more(p):
-        return element(MORE_RATES, bytes([48, 72, 96, 108])) + p.security + p.rsnx
+        return MORE_RATES_KNOWN + p.security + p.rsnx
 
     def beacon(p):
         p.beacons += 1
@@ -419,7 +423,7 @@ class AccessPoint:
         p.stop_waiting(s)
         s.associated, s.up, s.keys, s.offer = not status, False, None, element(RSN, found.get(RSN, b"")) + (element(RSNX, found[RSNX]) if RSNX in found else b"")
         p.answer(ASSOCIATED if kind == ASSOCIATE else REASSOCIATED, s.address,
-                 struct.pack("<HHH", 0x0411, status, 0xc000 | s.id) + element(RATES, bytes([0x82, 0x84, 0x8b, 0x96, 12, 18, 24, 36])))
+                 struct.pack("<HHH", 0x0411, status, 0xc000 | s.id) + RATES_KNOWN + MORE_RATES_KNOWN)
         if status:
             p.log("%s is refused, status %d" % (s.address.hex(":"), status))
         else:

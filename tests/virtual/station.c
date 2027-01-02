@@ -50,8 +50,8 @@ doze_wish_t radio_doze_wish(void) {  // this one never sleeps by itself
     return DOZE_NOTHING;
 }
 
-void radio_join(const uint8_t address[6], uint32_t rates) {
-    (void)address, (void)rates;
+void radio_join(const uint8_t address[6], rates_t rates, int dbm) {
+    (void)address, (void)rates, (void)dbm;
 }
 
 bool radio_send(uint8_t *f, uint32_t bytes, bool fast) {

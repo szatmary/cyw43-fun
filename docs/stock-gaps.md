@@ -251,7 +251,7 @@ On chip-sockets-11n; only the relation to the rest here.
 ## 8. Choice of the rate
 
 - **Stock** chooses for each station from what was acknowledged (module `ratesel`, called for each frame: code; its rules were not read).
-- **We**: 24 Mb/s for 4 tries, then 6, then 1 (`go()`).
+- **We**, since 2027-01-02: for each receiver the rate with the least time on air, from what was acknowledged (`firmware/radio/rate.c`, [how](own-firmware.md#the-rate-of-each-try)). Before: 24 Mb/s for 4 tries, then 6, then 1.
 - **Cost**: near the access point none that could be measured: a choice was built on chip-sockets-bare and did not get better than the fixed rate. 54 Mb/s could halve the time on air (calculated),
   and since the I/Q correction our frames at 54 Mb/s are as good as the vendor's (measured). At the edge of the range each frame loses 4 tries.
 - **Takes**: the code exists as a patch. The losses above 24 Mb/s that were in its way had their reason in our sender and are gone.

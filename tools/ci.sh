@@ -122,6 +122,7 @@ fi
 python3 "$root/tests/join_native.py"
 python3 "$root/tests/doze_native.py"
 python3 "$root/tests/queue_native.py"
+python3 "$root/tests/rate_native.py"
 cmake -S "$root/examples" -B "$out/examples" -G Ninja -DPICO_BOARD=$board -DCYW_GUARD=1
 cmake --build "$out/examples" --target all bt_echo
 if wanted unicorn; then

@@ -4,9 +4,16 @@
 
 const uint8_t snap[SNAP] = {0xaa, 0xaa, 3};
 const uint8_t our_rates[RATES_BYTES] = {RATES,      8, 0x82, 0x84, 0x8b, 0x96, 12, 18, 24, 36,  // 1, 2, 5.5, 11, 6, 9, 12, 18
-                                        MORE_RATES, 1, 48};                                     // 24 Mb/s
+                                        MORE_RATES, 4, 48, 72, 96, 108};                        // 24, 36, 48, 54 Mb/s
 const uint8_t our_rsn[RSN_BYTES] = {RSN, 20, 1, 0, 0, 0x0f, 0xac, AES, 1, 0, 0, 0x0f, 0xac, AES, 1, 0, 0, 0x0f, 0xac, 2};
 static const uint8_t suite[3] = {0, 0x0f, 0xac};
+
+void add_rates(rates_t *r, const uint8_t *p) {
+    for (uint32_t i = 2; i < 2u + p[1]; i++)  // in 500 kb/s, the highest bit: everybody must know it
+        for (uint32_t k = 0; k < RATE_COUNT; k++)
+            if ((p[i] & 0x7f) == 2 * rate_table[k].mbit)
+                r->known |= 1 << k, r->must |= p[i] >> 7 << k;
+}
 
 // A list of ciphers or of ways to join: bits for the numbers in it that are ours
 static uint32_t list(const uint8_t **p, const uint8_t *end) {

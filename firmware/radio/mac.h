@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "frame.h"
+#include "rate.h"
 
 // Who gets a frame, or sent it, as an access point: a station with this number, all of them, or none of ours
 enum { STATIONS = 4, EVERYBODY = STATIONS, NOBODY, RECEIVERS };
@@ -12,7 +13,7 @@ extern wmac_count_t count;
 int start(const uint8_t address[6]);
 int tune(uint32_t channel);
 void slot(bool is_short);
-void join(const uint8_t address[6], uint32_t rates);
+void join(const uint8_t address[6], const rates_t *rates, int dbm);
 // For the frames between the access point and us. number: 1 to 255, another one for every key; 0 = no key. While there is
 // one from before, too, the MAC tries both in turns to open frames, until one is good
 enum { KEY, KEY_BEFORE, MAC_KEYS };
@@ -36,7 +37,7 @@ doze_wish_t mac_doze_wish(void);
 // finds the right one by the address. f: the beacon from the frame control on. Its time, its number, and the two bytes at `tim` that
 // say who has to fetch something are filled in. bytes 0 = no access point any more. Everybody is forgotten, and so are all frames
 void mac_serve(const uint8_t *f, uint32_t bytes, uint32_t tim);
-void mac_station(uint32_t who, const uint8_t address[6]);  // another one, without a key. Zeros = nobody
+void mac_station(uint32_t who, const uint8_t address[6], uint32_t rates, int dbm);  // another one, without a key. Zeros = nobody. rates: that it knows
 uint32_t mac_seen(uint32_t who);  // the last sign of life, us
 uint64_t mac_clock(void);         // as in the beacon, us
 

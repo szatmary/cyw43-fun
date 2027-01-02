@@ -17,7 +17,7 @@ static const uint8_t none[6];
 typedef struct {  // an access point, as its beacon tells
     uint8_t address[6];
     int channel, dbm;
-    uint32_t basic;     // the rates that everybody must know, for radio_join()
+    rates_t rates;
     uint32_t interval;  // of its beacons, in 1024 us
     uint64_t clock;
     uint8_t offer[2 + 255];  // its part RSN
@@ -119,7 +119,7 @@ static void search(void) {
     if (state == UP)
         join_link(false);
     home = found = (point_t){.dbm = -128};
-    radio_join(none, 0);
+    radio_join(none, (rates_t){0}, 0);
     join_channel = 0, join_dbm = -128, join_unfit = false;
     answer.bytes = 0, come_back = 0;
     query_forget();
@@ -182,7 +182,7 @@ static void approach(const point_t *p) {
     home = *p;
     join_channel = home.channel, join_dbm = home.dbm;
     radio_tune(home.channel);
-    radio_join(home.address, home.basic);
+    radio_join(home.address, home.rates, home.dbm);
     if (home.way == WPA3) {
         go(WAIT_SAE);
         sae_join_begin(name, password, by_hash(), me, home.address);
@@ -270,7 +270,7 @@ static void beacon(const wmac_frame_t *m) {
     const uint8_t *p = m->data + HEAD + 12, *end = m->data + m->bytes, *security = NULL, *more = NULL;
     bool ours = false;
     int channel = 0;
-    uint32_t rates = 0;
+    rates_t rates = {0};
     uint64_t clock;
     if (p > end)
         return;
@@ -296,15 +296,14 @@ static void beacon(const wmac_frame_t *m) {
         else if (p[0] == CHANNEL && p[1] == 1)
             channel = p[2];
         else if (p[0] == RATES || p[0] == MORE_RATES)
-            for (int i = 2; i < 2 + p[1]; i++)  // in 500 kb/s, the highest bit: everybody must know it
-                rates |= p[i] == (0x80 | 12) ? 1 : p[i] == (0x80 | 24) ? 2 : p[i] == (0x80 | 48) ? 4 : 0;
+            add_rates(&rates, p);
         else if (p[0] == RSN)
             security = p;
         else if (p[0] == RSNX && p[1] <= sizeof found.offer_more - 2)
             more = p;
     if (!ours || channel < 1 || channel > CHANNELS)
         return;
-    point_t one = {.channel = channel, .dbm = m->dbm, .basic = rates, .clock = clock,
+    point_t one = {.channel = channel, .dbm = m->dbm, .rates = rates, .clock = clock,
                      .interval = m->data[HEAD + 8] | m->data[HEAD + 9] << 8};
     if (!way_to(security, &one.way)) {
         if (!join_unfit)

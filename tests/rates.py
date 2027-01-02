@@ -2,7 +2,7 @@
 python tests/rates.py SENDER RECEIVER     both with tools/monitor. Needs the Python package cryptography, and these programs:
 
     python tools/chip_build.py --out build --radio --include firmware/radio --header tests/ht_frames.h tests/ht.c
-    python tools/chip_build.py --out build --radio --include firmware/radio --header firmware/radio/frame.h tests/rates.c firmware/radio/wmac.c firmware/radio/doze.c
+    python tools/chip_build.py --out build --radio --include firmware/radio --header firmware/radio/mac.h tests/rates.c firmware/radio/wmac.c firmware/radio/doze.c firmware/radio/queue.c firmware/radio/rate.c
 
 It uses the channel of our own access point, see tests/ht.py. Two things must hold: nothing with a wrong proof is given on, its
 checksum may be right or wrong, and of the good frames not more than MOST_LOST percent are thrown away. Each length up to 400 bytes
@@ -53,7 +53,7 @@ def main(port_a, port_b):
     for e in b.start(ht.YOU), b.tune(channel):
         if e:
             sys.exit("the radio does not start: %d" % e)
-    b.join(ht.ME, 7)
+    b.join(ht.ME, bytes([0x16, 0xff]), -20)  # 6, 12 and 24 Mb/s for the answers, and it knows every rate
     b.key(0, KEY, 1)
     b.begin()
     forged, poor = 0, []
