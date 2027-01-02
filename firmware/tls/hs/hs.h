@@ -7,7 +7,7 @@
 //   until hs.done or hs.fault.alert. Then later_t has what the connection still needs, and hs_wipe() clears the rest
 //
 // One handshake at a time, as the check of certificates is there once. A call may take as long as a signature; it calls
-// tls_pause() in between.
+// side_pause() in between.
 #pragma once
 #include "curve.h"
 #include "fault.h"

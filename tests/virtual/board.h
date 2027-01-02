@@ -24,7 +24,7 @@ void vb_chip_unlock(uint32_t was);
 void vb_chip_timer(uint32_t us, void (*handler)(void));
 void vb_chip_sleep(void);
 void vb_chip_signal(void);
-uint8_t *vb_chip_second_stack(void);  // its end
+uint8_t *vb_chip_side_stack(int number);  // its end. There are two next to the one of the main loop
 // Goes on with what stopped at `to`, or with begin() on the stack that ends at `to`. Comes back when somebody changes to *from
 void vb_switch_stack(void **from, void *to, void (*begin)(void));
 enum { VB_REGISTERS = 0x1000 };

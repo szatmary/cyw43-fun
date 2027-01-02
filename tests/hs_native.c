@@ -31,7 +31,7 @@ static tls_peer_t peer;
 static hs_t h;
 static later_t later;
 
-void tls_pause(void) {}
+void side_pause(void) {}
 
 static void need(bool good) {
     if (!good)

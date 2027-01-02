@@ -90,6 +90,11 @@ do not look whether others have reserved the channel (the standard asks for that
 
 They exchange only addresses of blocks in a queue, and counters with one writer each.
 
+**Long calculations** do not run in the main loop itself but beside it (`firmware/base/side.h`): a handshake of TLS. It has a
+stack of its own. `side_go()` changes to it, and the calculation calls `side_pause()` after each multiplication on the curve, which changes back
+once 5 ms are over. So it needs no steps and no state machine, and the main loop never waits for longer than that. The price is the RAM of
+the stack. `side_go()` stops the chip if a calculation has used all of its stack, and `side_end()` erases it, as secrets were on it.
+
 ## Receiving
 
 1. The interrupt sees a frame and reads its first 24 bytes. Is it for somebody else, or is there no block? Then it does not care for it.

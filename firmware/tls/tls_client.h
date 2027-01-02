@@ -8,14 +8,11 @@
 //   tls_client_remember() after the handshake
 //
 // There is only one checker, so from tls_client_begin() to the end of the handshake no other connection may
-// do one. The program defines tls_pause().
+// do one. Long calculations call side_pause() of firmware/base/side.h.
 #pragma once
 #include <stdbool.h>
 #include "bearssl.h"
 #include "certificates.h"
-
-// Called between the parts of a long computation, for programs that have something else to do
-void tls_pause(void);
 
 void tls_client_setup(br_ssl_client_context *c, void *in, size_t in_bytes, void *out, size_t out_bytes);
 

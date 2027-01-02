@@ -20,9 +20,6 @@ SWITCH = ["-fsanitize-coverage=bb,no-prune,trace-pc,trace-loads,trace-stores"]  
 SDK = ["pico/" + n for n in ("stdlib", "time", "rand", "unique_id", "bootrom", "platform")]
 SDK += ["hardware/" + n for n in ("clocks", "dma", "pio", "sync", "watchdog", "structs/rosc")] + ["malloc", "cyw_gspi.pio"]
 PROGRAM = 0x400  # VB_PROGRAM in board.h
-ECC = ["-DuECC_OPTIMIZATION_LEVEL=2", "-DuECC_VERIFY_METHOD=0", "-DuECC_X25519_COMB=0",  # as in tls.cmake
-       *("-DuECC_SUPPORTS_%s=%d" % c for c in (("secp384r1", 1), ("x25519", 1), ("secp160r1", 0), ("secp192r1", 0),
-                                               ("secp224r1", 0), ("secp256k1", 0)))]
 F, P = ROOT / "firmware", ROOT / "pico"
 
 
@@ -86,7 +83,7 @@ def bearssl(made, more):
     flags = ["clang", "-std=gnu11", "-O2", "-fno-common", "-w", *more, "-I" + str(bear / "inc")]
     sources = [s for s in (bear / "src").rglob("*.c") if s.name not in ("sysrng.c", "sha2small.c", "aes_common.c", "aes_big_enc.c")]
     objects = compile_all(made, [*flags, "-I" + str(bear / "src"), "-DBR_USE_UNIX_TIME=0", "-DBR_USE_URANDOM=0"], sources)
-    objects += compile_all(made, [*flags, *ECC, "-I" + str(F / "tls"), "-I" + str(ecc)], [F / "tls/ecc.c"])
+    objects += compile_all(made, [*flags, "-I" + str(ecc)], [F / "crypto/ecc.c"])
     run("libtool", "-static", "-no_warning_for_no_symbols", "-o", made / "tls.a", *objects)
     return [bear / "inc", bear / "src", ecc], made / "tls.a"
 
@@ -117,8 +114,8 @@ def build(out, options, tests_tls, sanitize):
     if tls:
         bear, library = bearssl(made / "bearssl", more)
         include += ["-I" + str(F / "tls"), *("-I" + str(d) for d in bear)]
-        define_chip += [*ECC, "-DTIP_ASKERS=2", "-DTIP_SHARE_PARTS=2", "-DTIP_RECORD=13"]
-        sources += [*(F / f"sockets/{n}.c" for n in ("tls_work", "clock", "tls_tight")), F / "ip/time.c",
+        define_chip += ["-DTIP_ASKERS=2", "-DTIP_SHARE_PARTS=2", "-DTIP_RECORD=13"]
+        sources += [*(F / f"sockets/{n}.c" for n in ("tls_work", "clock", "tls_tight")), F / "ip/time.c", F / "base/side.c",
                     *(F / f"tls/{n}.c" for n in ("tls_client", "certificates", "ec", "rsa", "tls_record", "rom_crypto")),
                     *(F / f"crypto/{n}.c" for n in ("sha256", "sha256_rom", "monocypher"))]
         library = [library]
