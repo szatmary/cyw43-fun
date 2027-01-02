@@ -444,6 +444,19 @@ has to have in the form that `roots.py` makes. Authorities replace their roots e
 - Not planned: asking the authority for each connection (OCSP) or loading its complete lists (CRL). It costs a second connection or
   much memory, and when it fails the choice is to trust anyway or not to connect.
 
+### To do: a certificate of our own (mutual TLS)
+
+Today the chip proves nothing about itself: it checks the server, and the program logs in with a password or a token. Some servers
+ask the client for a certificate, and AWS IoT and many MQTT brokers accept nothing else. That needs:
+
+- **The handshake.** Answer the server's CertificateRequest with our certificate and a signature over the handshake, with RSA or
+  P-256. Both are in the chip already, for checking servers.
+- **Keep.** A certificate and a private key for each board, in the store in the flash of the Pico. Like the Wi-Fi password the key is
+  not encrypted there, unless the store learns that.
+- **Load.** A call that takes them in PEM or DER at run time, and a tool that puts them on a board.
+
+A TLS server on the board, which does not exist yet either, needs the same storage and the same signature.
+
 ### Goals for later: TLS 1.3 and what builds on it
 
 Only after the steps above. Of TLS 1.3 there is a study and a handshake on the PC, [tls13.md](tls13.md), in no program for the chip yet. In the
