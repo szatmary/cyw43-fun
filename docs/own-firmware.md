@@ -349,11 +349,11 @@ block can be cut into three parts with 512 bytes for data.
 | always for the radio | 4 |
 | a share for each socket to receive, 2 each | 16 |
 | a share for each socket to send, one part each | 3 |
-| for everybody: all others | 237 |
-| **all**, 406 KB (`tests/net` with HTTP) | **260** |
+| for everybody: all others | 236 |
+| **all**, 405 KB (`tests/net` with HTTP) | **259** |
 
 **The pool takes all RAM that the program leaves.** `cyw_rest()` gives the chip program everything between the end of its variables and the 4 KB of the stack, and
-`tip_start()` makes blocks of it. The number is counted at start and not chosen: 260 with sockets and HTTP, 219 with TLS
+`tip_start()` makes blocks of it. The number is counted at start and not chosen: 259 with sockets and HTTP, 215 with TLS
 (`tests/tls`), see [Memory](#memory). Whoever compiles in more gets fewer, without a setting to change. What follows from it:
 
 - Nothing else may have a size for a certain number of blocks. Received frames that wait for the main loop are a chain through the blocks themselves,
@@ -402,9 +402,9 @@ connections that begin together do theirs one after the other. What differs with
 16 KB at the same moment without waiting for each other: the pool always keeps 13 blocks for one, and for one more with every 26 blocks
 it has beyond the fewest it needs (`tip_records()`, in `net_health_t.tls_records` for the program). Only every second spare block
 goes there, as what is kept is missing in the windows of all. Connections beyond that number work too: they take from the rest and take turns, and
-one whose program does not read while others wait is ended, as before. With 56 blocks one set is kept. Four sets need 118 blocks with
-8 sockets, 189 KB, and each of the fifth to eighth 26 blocks more, 41.6 KB, and no other memory: all 8 at 222 blocks. That is there
-once the pool has all free memory of the chip.
+one whose program does not read while others wait is ended, as before. With 56 blocks one set is kept. Four sets need 121 blocks with
+8 sockets, 189 KB, and each of the fifth to eighth 26 blocks more, 41.6 KB, and no other memory: all 8 at 225 blocks. With all free
+memory of the chip `tests/tls` has 215 blocks and so 7 sets.
 
 ## Between chip and Pico
 
@@ -613,11 +613,11 @@ code and constants. Now [the pool](#the-pool) has what is free, too. With 8 sock
 
 | | blocks | KB |
 |---|---:|---:|
-| sockets and HTTP | 260 | 406 |
-| and the access point | 252 | 394 |
-| and Bluetooth LE | 218 | 341 |
-| TLS, `tests/tls` without HTTP | 219 | 342 |
-| TLS, HTTP, MQTT and the access point | 211 | 330 |
+| sockets and HTTP | 259 | 405 |
+| and the access point | 251 | 392 |
+| and Bluetooth LE | 217 | 339 |
+| TLS, `tests/tls` without HTTP | 215 | 336 |
+| TLS, HTTP, MQTT and the access point | 207 | 323 |
 
 WPA3 is in every build of our firmware, and costs 15.3 KB of code and constants and 7.5 KB of variables (3 KB of them are the stack for the curve). With TLS,
 which has the curve and SHA-256 already, it is 9.1 KB and 7.5 KB. Both by the program of 2027-01-02 with and without it.

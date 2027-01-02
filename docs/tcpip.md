@@ -128,7 +128,7 @@ fewer than what is guaranteed and 4 more. 8 sockets:
 
 | | radio | to receive | to send | rest | all | KB |
 |---|---:|---:|---:|---:|---:|---:|
-| `CYW_NET_BARE` with HTTP | 4 | 16 | 3 | 237 | 260 | 406 |
+| `CYW_NET_BARE` with HTTP | 4 | 16 | 3 | 236 | 259 | 405 |
 | the fewest | 4 | 16 | 3 | 4 | 27 | 42.2 |
 | vendor firmware | | its packets | 3 | 11 | 14 | 21.9 |
 
