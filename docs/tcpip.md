@@ -311,6 +311,7 @@ It follows RFC 9293 with 5681 and 6582 (congestion), 3042 and 5827 (few segments
 | A connection ends after 100 s without progress. Window probes are at most 10 s apart | 100 s is the least that is allowed |
 | With TLS the handshake goes out without Nagle's wait. After it the program decides, with `TCP_NODELAY` | the server would wait for the end of our answer until its delayed ACK |
 | ACKs wait for at most 40 ms | 500 ms are allowed; small windows need them soon |
+| After two full segments the ACK still waits for the program to read, at most 5 ms, if the window has room for two more | so the larger window goes out with it, not in a frame of its own. RFC 9293 asks for an ACK at least for every second full segment, but not at once |
 | Data in a SYN is ignored, and comes again | nobody sends it without TCP Fast Open |
 | The ACK in a segment that is completely old is still used, if it is at most 64 KB old and the ACK is valid | RFC 9293 drops it. See the last error below |
 | A segment without data right behind the window is taken | its ACK counts; it comes from a peer that has filled the window |

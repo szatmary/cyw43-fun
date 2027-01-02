@@ -16,6 +16,7 @@ enum {
     GIVE_UP_MS = 100000,     // no progress. RFC 9293 wants at least 100 s
     CONNECT_MS = 18000,
     ACK_MS = 40,             // an ACK waits so long for another reason to send something
+    READ_MS = 5,             // and that for two segments so long for the program: the larger window goes out with it
     CHALLENGE_MS = 500,      // between two answers to segments that may be forged
     KEEPALIVE_MS = 7200000,
     KEEPALIVE_AGAIN_MS = 75000,
@@ -465,9 +466,12 @@ static bool data_in(tip_socket_t *s, uint32_t seq, tip_in_t *in) {
     if (!s->unacked)
         s->ack_at = tip.now + ACK_MS;
     s->unacked = least(s->unacked + in->bytes, 65535);
-    // At once after two segments, or when a small window does not let them send two
-    if (s->unacked >= 2 * s->mss || s->rcv_adv - s->rcv_nxt < TIP_MSS)
+    uint32_t window = s->rcv_adv - s->rcv_nxt;
+    bool two = s->unacked >= 2 * s->mss;
+    if (window < TIP_MSS || (two && window < 2 * TIP_MSS))  // they cannot send two more
         s->ack_now = true;
+    else if (two && after(s->ack_at, tip.now) > READ_MS)
+        s->ack_at = tip.now + READ_MS;
     return in->kept;
 }
 

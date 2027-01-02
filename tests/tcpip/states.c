@@ -684,16 +684,32 @@ static void acks(void) {
     send_segment(in(HIS + 101, isn + 1, A, 1460));
     GIVES_NOTHING();
     send_segment(in(HIS + 1561, isn + 1, A, 1460));
+    GIVES_NOTHING();  // it waits a little for the program, which reads
+    uint32_t edge = one->rcv_adv;
+    take_all(one, HIS + 101);
+    rounds();
     GIVES(A, isn + 1, HIS + 3021, 0);
-    send_segment(in(HIS + 3121, isn + 1, A, 100));  // after a gap: at once
-    GIVES(A, isn + 1, HIS + 3021, 0);
-    send_segment(in(HIS + 3021, isn + 1, A, 100));  // fills it: at once
-    GIVES(A, isn + 1, HIS + 3221, 0);
-    send_segment(in(HIS + 3021, isn + 1, A, 100));  // again
-    GIVES(A, isn + 1, HIS + 3221, 0);
+    MUST(after(one->rcv_adv, edge) >= 2 * TIP_MSS);
+    pass(100);
+    GIVES_NOTHING();
+    send_segment(in(HIS + 3021, isn + 1, A, 1460));
+    send_segment(in(HIS + 4481, isn + 1, A, 1460));
+    pass(3);
+    GIVES_NOTHING();
+    pass(4);  // and which does not
+    GIVES(A, isn + 1, HIS + 5941, 0);
+    take_all(one, HIS + 3021);
+    rounds();
+    forget_sent();
+    send_segment(in(HIS + 6041, isn + 1, A, 100));  // after a gap: at once
+    GIVES(A, isn + 1, HIS + 5941, 0);
+    send_segment(in(HIS + 5941, isn + 1, A, 100));  // fills it: at once
+    GIVES(A, isn + 1, HIS + 6141, 0);
+    send_segment(in(HIS + 5941, isn + 1, A, 100));  // again
+    GIVES(A, isn + 1, HIS + 6141, 0);
     put(one, 50);  // with data there is no other ACK
-    send_segment(in(HIS + 3221, isn + 1, A, 100));
-    GIVES(A, isn + 1, HIS + 3321, 50);
+    send_segment(in(HIS + 6141, isn + 1, A, 100));
+    GIVES(A, isn + 1, HIS + 6241, 50);
     pass(100);
     GIVES_NOTHING();
 }
