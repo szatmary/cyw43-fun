@@ -118,7 +118,7 @@ A run that fails shows at its end what its boards said, and a run fails if a boa
   get sockets that know 192.0.2.0/24, so the board sees the right addresses and ports, and so do they. Other programs (`curl`) get a SOCKS proxy.
   Each test has a home folder of its own, with a made-up name and password, so the real ones cannot be used.
 - **Trouble** (`radio.py`): on the air (lost, not acknowledged, forged, `ahead`: forged with a number far ahead, out of order, `slow`: at 6 Mb/s, no beacons), in the receiver of a board (cut off, a wrong bit, not brought by the
-  DMA, or shifted), and behind the access point (lost, double, swapped, late). The same
+  DMA, or shifted, `headless`: its PLCP header is never announced, `shrinks`: the MAC counts fewer bytes at the end than before), and behind the access point (lost, double, swapped, late). The same
   `--seed` makes the same decisions. `tests/net.py --udp-trouble PERCENT` says how many datagrams are lost or doubled on purpose, for the
   cases `latency`, `udp_echo`, `udp_ring` and `udp_sizes`; the other cases with datagrams need each one.
 - **`tests/tls.py --loss PERCENT`** says the same for its case `data`, which then sends 1 MB / (1 + PERCENT): a command has 60 s, and with losses TCP
@@ -142,6 +142,7 @@ and shows the longest gap and what the board's command `radio` has counted. To f
 | the access point does not hear our acknowledgements | nothing lost, no gap | no gap | `again` |
 | we do not hear its acknowledgements | nothing lost, no gap | no gap | `lost`, and `sent` far above `answered` |
 | we hear nothing for 1 or 3 s | that time | 1.6 or 4.0 s: the PC repeats later and later | nothing grows. Afterwards only the missing frames show it; during it `ours_ms` and `beacon_ms` are both large |
+| the MAC never announces a PLCP header (`headless`), or takes back bytes that it had counted (`shrinks`) | a few are lost, no gap | no gap | `broken`, if the CPU reads that frame itself. For those that the MAC decrypts the second is only `bad` |
 | nobody hears us for 1 s | that time | that time | `lost`, `no_send` |
 | new keys, 20 in 1 s, for ours or for everybody | no gap | no gap | `keys` |
 | new keys for ours, and our last message about them got lost | 1 s: the access point repeats after that time. 6 s before we kept the old key | the same | `keys` |

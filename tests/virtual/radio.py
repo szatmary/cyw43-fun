@@ -5,7 +5,7 @@ from dataclasses import dataclass, field, fields
 MAGIC, TUNE, FRAME, ANSWER = 0x31524941, 1, 2, 3
 HEADER = struct.Struct("<IBBbBQIHBB6s")  # air_t
 BUFFER, MOST = 1 << 20, 1552
-FAULTS = {"cut": 1, "damaged": 2, "no_dma": 3, "shifted": 4}  # of air_t
+FAULTS = {"cut": 1, "damaged": 2, "no_dma": 3, "shifted": 4, "headless": 5, "shrinks": 6}  # of air_t
 AGAIN, HIDDEN, TRIES, DBM, MBIT, MBIT_SLOW = 8, 0x40, 7, -40, 24, 6
 NUMBER_END = 32  # of the packet number in a frame
 
@@ -26,6 +26,8 @@ class Trouble:
     damaged: float = 0      # tries to a board with a wrong bit
     no_dma: float = 0       # long or encrypted frames that a board acknowledges, and the DMA does not bring them into its RAM
     shifted: float = 0      # the same, and it brings them 4 bytes too far on
+    headless: float = 0     # tries to a board whose PLCP header its MAC never announces
+    shrinks: float = 0      # the same, and when all is there it counts fewer bytes than before
     no_message_4: float = 0  # the last messages about keys of a station that do not get to the access point, though acknowledged
     numbers_go_on: float = 0  # changes of the keys after which the first frame has the new one and the count of the old one
     forged: float = 0       # before a frame comes a copy of it with a wrong tag
