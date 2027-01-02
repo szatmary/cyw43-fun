@@ -22,7 +22,8 @@ int cyw_net_start(void);
 // finished WPA2 key of the network (PBKDF2 of name and password).
 // Tries again until the time is over, except with a wrong password. Leaves the network before, also if it is the same.
 // 0, or -1 with errno EINVAL (a name has 1 to 32 bytes, a password 8 to 63 characters or those 64 digits),
-// EACCES (wrong password), ENOENT (no such network), ETIMEDOUT
+// EACCES (wrong password), ENOENT (no such network), ETIMEDOUT, EOPNOTSUPP (an open network with CYW_NET_BARE),
+// ENETDOWN (before cyw_net_start())
 int cyw_net_join(const char *ssid, const char *password, uint32_t timeout_ms);
 void cyw_net_leave(void);
 
@@ -32,7 +33,8 @@ typedef struct {
     bool up;  // joined, and there is an address
 } cyw_net_info_t;
 int cyw_net_info(cyw_net_info_t *info);
-// A fixed address instead of DHCP, in network byte order. ip 0 = DHCP again. Call it before cyw_net_join()
+// A fixed address instead of DHCP, in network byte order. ip 0 = DHCP again. Before cyw_net_join(), or later: then it
+// takes effect at once
 int cyw_net_static(uint32_t ip, uint32_t mask, uint32_t gateway, uint32_t dns);
 
 // ---- Sockets ------------------------------------------------------------------------------------
