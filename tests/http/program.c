@@ -3,7 +3,10 @@
 //   program serve [MS]                           MS: the program is busy for so long before each look for a request
 //   program fetch METHOD URL HEADERS LENGTH [MS] the body comes from stdin. MS: busy before the look for the reply
 //   program get URL SIZE
+//   program three URL                            two requests at once and one after them; prints each body after its length
+// The client gets a window of so many bytes for packed replies if the environment variable WINDOW is set.
 #include <stdio.h>
+#include <stdlib.h>
 #include "pc.h"
 #include <string.h>
 #include "cyw_http.h"
@@ -153,7 +156,46 @@ static int get(const char *url, size_t size) {
     return 0;
 }
 
+#ifdef CYW_NET_HTTP_GZIP
+static int body(int fd) {
+    char first[2][300];  // a look at the first bytes does not take them
+    if (http_status(fd, NULL) < 0)
+        return perror("http_status"), 1;
+    int seen = cyw_recv(fd, first[0], sizeof first[0], MSG_PEEK), again = cyw_recv(fd, first[1], 200, MSG_PEEK);
+    int n = http_recv_all(fd, data, sizeof data);
+    if (n < 0)
+        return perror("body"), 1;
+    if (seen <= 0 || again != (seen < 200 ? seen : 200) || memcmp(first[0], data, seen) || memcmp(first[1], data, again))
+        return fprintf(stderr, "peek: %d %d\n", seen, again), 1;
+    printf("%d\n", n);
+    fwrite(data, 1, n, stdout);
+    return cyw_closesocket(fd);
+}
+
+// Only one request at a time has the window, and nobody takes it away from it
+static int three(const char *url, void *window, size_t bytes) {
+    int a = http_open("GET", url, "X: a\r\n", 0), b = http_open("GET", url, "X: b\r\n", 0);
+    if (a < 0 || b < 0 || !http_unpack_window(NULL, 0) || errno != EBUSY || !http_unpack_window(window, bytes) || errno != EBUSY)
+        return perror("three"), 1;
+    if (body(b) || !http_unpack_window(NULL, 0) || body(a))
+        return 1;
+    if (!http_unpack_window(NULL, 1) || errno != EINVAL || !http_unpack_window(window, 0) || errno != EINVAL)
+        return perror("arguments"), 1;
+    if (http_unpack_window(NULL, 0) || body(http_open("GET", url, "X: c\r\n", 0)) || http_unpack_window(window, bytes))
+        return perror("after"), 1;
+    return body(http_open("GET", url, "X: d\r\n", 0));
+}
+#endif
+
 int main(int count, char **args) {
+#ifdef CYW_NET_HTTP_GZIP
+    size_t bytes = getenv("WINDOW") ? atoi(getenv("WINDOW")) : 0;
+    void *window = bytes ? malloc(bytes) : NULL;
+    if (http_unpack_window(window, bytes))
+        return perror("http_unpack_window"), 1;
+    if (count == 3 && !strcmp(args[1], "three"))
+        return three(args[2], window, bytes);
+#endif
     if (count == 2 && !strcmp(args[1], "serve"))
         return serve(0);
     if (count == 3 && !strcmp(args[1], "serve"))

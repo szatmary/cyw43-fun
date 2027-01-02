@@ -52,8 +52,12 @@ while there is data in them. An idle one has none.
 - The firmware gives us a packet. The interrupt only puts its address in a queue. The main loop calls `tip_input()`, and
   the packet stays where it is until the Pico has its data. Its description (`tip_piece_t`, 20 bytes) lies over the
   headers that are not needed any more, so waiting data takes no other memory.
-- A small segment is copied behind the data of the last packet if it fits there. So two packets next to each other always
-  hold more than one packet could: a peer that sends single bytes cannot use up the pool.
+- Each packet is filled up to 1460 bytes before the next one begins: a small segment is copied behind the data of the last
+  packet, and if it does not fit, its first part. So a window of 6 x 1460 bytes needs 6 packets, whatever the size of the
+  segments. Else the window says that there is room, each segment is thrown away until somebody reads, and the other side
+  waits longer after each try.
+- Where the memory of a **lent packet** ends is not known, and there can be more frames behind it. So a segment that is not full is
+  copied into a block of ours, up to 6 for all sockets, and the next ones fill that.
 - Small datagrams share a packet too. Each has its own description in front of its data, as it has to keep its borders.
 - Segments after a gap are kept. They are within the window that the connection was promised, so they cost nothing extra.
   When the missing segment comes and there is no packet left for it, the latest one of them goes.
@@ -88,7 +92,7 @@ Its pool has 50 packets of 1920 bytes. It keeps 4 back and wants 16 posted for t
 | 30 | **nothing arrives any more** | | | 4 |
 
 So the limit must be impossible to reach, not only unlikely. **One counter** in the interrupt has all packets that we
-have, waiting in the queue or kept by a socket. At `LENT` = 20 the next one is given back at once, as if it was lost on
+have, waiting in the queue or kept by a socket. At `KEPT` = 20 the next one is given back at once, as if it was lost on
 the air. Sockets keep at most `TIP_LENT` = 16 of them, so at least 4 are always there for ACKs. Both are checked when
 the program is built. The distance to the edge is 10 packets.
 
@@ -114,23 +118,25 @@ block, with room for one segment: one transfer on the bus and not three, which s
 measured 53 us for each). A message of one byte takes a part, not 1600 bytes. A block with one used part is not free. So
 only whole free blocks and free parts count, and nothing depends on how they are spread.
 
-With the vendor firmware (`TIP_LENT`) received data stays in its packets, and only data to send is in our blocks. That is the
-whole difference, and it is in `pool.c`.
+With the vendor firmware (`TIP_LENT`) full segments stay in its packets, and our blocks are for short ones and for data to send.
+That is the whole difference, and it is in `pool.c`.
 
-`CYW_NET_BLOCKS` is the number of blocks: 32 with `CYW_NET_BARE`, 10 with the vendor firmware. The build fails if there are
+`CYW_NET_BLOCKS` is the number of blocks: 32 with `CYW_NET_BARE`, 14 with the vendor firmware. The build fails if there are
 fewer than what is guaranteed and one more. 8 sockets:
 
 | | radio | to receive | to send | rest | all | KB |
 |---|---:|---:|---:|---:|---:|---:|
 | `CYW_NET_BARE` | 4 | 16 | 3 | 9 | 32 | 50 |
 | the least that is useful | 4 | 8 | 3 | 9 | 24 | 37.5 |
-| vendor firmware | | its packets | 3 | 7 | 10 | 15.6 |
+| vendor firmware | | its packets | 3 | 11 | 14 | 21.9 |
 
 The radio takes blocks in its interrupt with `tip_block_take()`. Sockets never have more than all but `TIP_RADIO` of them, so
 it always finds one while it holds fewer. It may hold more while they are free.
 
 **A ping** is answered in the frame it came in, and needs no block: with `CYW_NET_BARE` that is changed and copied into the
-memory of the radio, with the vendor firmware into a packet to send. If there is no place for it, it is lost.
+memory of the radio, with the vendor firmware into a packet to send. If there is no place for it,
+it waits in its frame, as nobody sends it again: up to 200 ms, 10 of them at most, and only in memory that no window was promised.
+The same goes for answers of ARP.
 
 ### Records that have to be complete
 
@@ -192,11 +198,36 @@ and one part of a block to send, two with TLS. Of the rest a socket may have thr
   segments in half for the whole connection. When everything is full the second one gets lost. These two are the only
   cases in which a promise may not be kept.
 
+## More clients than sockets
+
+A client whose handshake is complete believes that it is connected, and sends its request. If that found no socket it was dropped.
+TCP over there sent it again after growing pauses, and each time a newer client could have the free socket: one waited for 60 s
+without an answer while 101 that came after it got theirs (measured). So now
+
+- a request for a connection that will have to wait is answered with a **closed window**. The client keeps its data;
+- when its handshake is complete it stands in line (`tip_half_t.complete`, no socket, no packets), at most for 60 s;
+- a free socket goes to the **first in line**. The open window in the next ACK tells the client to begin. Nobody
+  acknowledges that, so it is told again after 200 ms, 400 ms and so on, 7 times at most, until the client sends its data;
+- with 32 clients in line the next one gets no answer, and asks again later and later: that one can still be forgotten;
+- the Pico reads in the status of the listener how many wait (`lost`), and a server can let others go earlier, as HTTP does.
+
+A connection that the program marked with `spare` goes for the next client 200 ms after its last data, or after 1.5 s if it has not sent
+anything yet. If the radio brings nothing for that long, a client that did ask loses its connection with a reset.
+
+`http_crowd` of `tests/net.py`, 20 clients with 8 requests each and our own firmware:
+
+| | answered | longest wait |
+|---|---|---|
+| before, on a board | 155 of 160 | 60 s |
+| now, on a virtual board, 3 runs | all | 3.0 s |
+| now, on a board, 4 of 5 runs | all | 3.3 s |
+| the other run | 159 of 160, one was reset | 7.0 s |
+
 ## Sleeping
 
-Efficiency goes before the highest speed: fewer wake-ups, frames and bus transfers for the same data. The part of the Pico
-without the vendor firmware is built, the rest is not. It comes in this order: the Pico without the vendor firmware, the
-timer of the chip, and the Pico with the vendor firmware.
+Efficiency goes before the highest speed: fewer wake-ups, frames and bus transfers for the same data. It comes in
+this order: the Pico without the vendor firmware, which is built and measured, then the timer of the chip and the Pico with
+the vendor firmware, which are plans.
 
 **The chip** sleeps (`cyw_sleep()`, WFI) until there is a reason. Two exist today:
 
@@ -206,7 +237,7 @@ timer of the chip, and the Pico with the vendor firmware.
 
 The third one is new, in place of a timer that wakes the chip every 10 ms, also when nothing is going on:
 
-- the next timer. `tcpip/` gets a function `tip_next()`: the earliest time at which `tip_round()` has something to do.
+- the next timer. `firmware/ip` gets a function `tip_next()`: the earliest time at which `tip_round()` has something to do.
   The candidates are the timer, the waiting ACK, keepalive and the end of each connection, requests, TIME-WAIT, ARP, and
   those of DHCP, DNS and IGMP. One timer interrupt is set for that time, or none. Timers that may be late (ARP, TIME-WAIT,
   keepalive) are rounded up to whole seconds, so that they come together.
@@ -311,6 +342,7 @@ It follows RFC 9293 with 5681 and 6582 (congestion), 3042 and 5827 (few segments
 | The congestion window is never halved below the first flight of a new connection (RFC 3390) | a new connection could send as much at once |
 | `connect()` gives up after 18 s, not 3 minutes | as before |
 | A connection ends after 100 s without progress. Window probes are at most 10 s apart | 100 s is the least that is allowed |
+| With TLS the handshake goes out without Nagle's wait. After it the program decides, with `TCP_NODELAY` | the server would wait for the end of our answer until its delayed ACK |
 | ACKs wait for at most 40 ms | 500 ms are allowed; small windows need them soon |
 | Data in a SYN is ignored, and comes again | nobody sends it without TCP Fast Open |
 | The ACK in a segment that is completely old is still used, if it is at most 64 KB old and the ACK is valid | RFC 9293 drops it. See the last error below |
@@ -320,15 +352,16 @@ It follows RFC 9293 with 5681 and 6582 (congestion), 3042 and 5827 (few segments
 | One answer in 500 ms to segments that could be forged | RFC 5961 leaves the number open |
 | TIME-WAIT is 60 s, in a table of 12 places with 32 bytes. When it is full, the oldest goes | it holds no socket and no buffer. An old segment for such a connection is then answered with a reset |
 | The same table has connections after `close()` whose other side has not ended. Data for them gets a reset | nobody would read it |
-| 4 requests for connections are remembered. The next ones get SYN cookies (RFC 4987), valid for 16 to 32 s | a flood takes no memory. If our answer or the last ACK gets lost there is no second answer: a client that waits for the server to speak first can then believe that it is connected |
-| For 32 s after the last cookie, unknown ACKs to a listening port get no reset | the first data segment can be lost, and the next one must not end the connection |
+| 32 requests for connections are remembered, 40 bytes each. The next ones get SYN cookies (RFC 4987), valid for 16 to 32 s, if there is a socket for them, else no answer | a flood takes no memory. If our answer or the last ACK gets lost there is no second answer: a client that waits for the server to speak first can then believe that it is connected |
+| For 32 s after the last cookie, unknown ACKs to a listening port get no reset, only those with a cookie that is too old | the first data segment can be lost, and the next one must not end the connection |
 | No path MTU discovery | segments have at most 1460 bytes, and routers may cut them: DF is not set |
 | The connections stay when the address goes away for a while, and end when another one comes | a short loss of Wi-Fi or DHCP should not end them |
 
 The tests have found these errors, among others: a cookie without the sequence number of the other side took
 a later segment for the first one, so that data was missing without a sign; a late copy of a first segment opened a
 connection again that was over; the window became smaller after a FIN; and when the timers of both sides had run out, each
-ignored the ACKs of the other because they came in segments with old numbers, until the connection ended after 100 s.
+ignored the ACKs of the other because they came in segments with old numbers, until the connection ended after 100 s;
+and a window that was rounded up to a whole packet with each ACK, so small segments pushed it ahead without end.
 That was 1 of 3990 random connections, so there can be more such cases.
 
 ## Measured on the PC
@@ -403,6 +436,6 @@ These numbers compare the two; they do not tell what the radio and the bus allow
 1. `KEEP_FREE` in `pico/bus/cyw_wifi.c` leaves 56 KB of the heap to the firmware. Measured by others: 251 KB are free without
    a program, transfers take at most 7 to 9 KB, an open access point 6 to 9 KB. So perhaps 30 KB more could be used. That
    needs measurements with access point and stations, TLS, Bluetooth and long runs first.
-2. MQTT with `CYW_NET_TIGHT`, and TLS records of 16 KB with the vendor firmware.
+2. TLS records of 16 KB with the vendor firmware.
 3. IGMP, and multicast DNS above it.
 4. Take the place of lwIP in the normal build, once it has run long enough on boards against many other sides.

@@ -377,19 +377,89 @@ static void half_open(void) {
     pass(60000);
     SAME(segments(), 5);
     SAME(tip.half[0].ends.to_port, 0);
-    listen_();  // no socket: no answer, and he asks again
-    accept_limit = 0;
+    listen_();
     send_segment(in(HIS, 0, S, 0));
-    GIVES_NOTHING();
-    accept_limit = TIP_SOCKETS;
-    send_segment(in(HIS, 0, S, 0));
-    GIVES(S | A, isn, HIS + 1, 0);
+    SAME(segment(-1).window, 2 * TIP_MSS);
+    forget_sent();
     accept_limit = 0;  // now somebody else has the last socket
     send_segment(in(HIS + 1, isn + 1, A, 10));
+    SAME(segment(-1).window, 0);
+    GIVES(A, isn + 1, HIS + 1, 0);
+    send_segment(in(HIS + 1, isn + 1, A, 0));
     GIVES_NOTHING();
-    accept_limit = 1;
+    accept_limit = TIP_SOCKETS;
+    rounds();
+    SAME(one->state, TIP_OPEN);
+    MUST(segment(-1).window >= 2 * TIP_MSS);
+    GIVES(A, isn + 1, HIS + 1, 0);
     send_segment(in(HIS + 1, isn + 1, A, 10));
     SAME(take_all(one, HIS + 1), 10);
+}
+
+static void line_step(uint16_t port, uint32_t flags, uint32_t ack, uint32_t bytes) {
+    seg_t g = in(HIS + !(flags & S), ack, flags, bytes);
+    g.from_port = port;
+    send_segment(g);
+}
+
+// More clients than sockets: each gets one in the order they came, and nobody asks in vain
+static uint32_t segments_to(uint16_t port) {
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < segments(); i++)
+        n += segment(i).to_port == port;
+    return n;
+}
+static void line(void) {
+    tip_socket_t *l = listen_();
+    uint32_t iss[TIP_HALF_OPEN];
+    accept_limit = 0;
+    for (uint32_t i = 0; i < TIP_HALF_OPEN; i++) {
+        line_step(5000 + i, S, 0, 0);
+        SAME(segment(-1).flags, S | A);
+        SAME(segment(-1).window, 0);
+        iss[i] = segment(-1).seq;
+        line_step(5000 + i, A, iss[i] + 1, 0);
+        pass(1);
+    }
+    SAME(tip_waiting(l), TIP_HALF_OPEN);
+    forget_sent();
+    line_step(6000, S, 0, 0);  // the line is full
+    GIVES_NOTHING();
+    line_step(5001, A, iss[1] + 1, 1);  // he asks if the window is open
+    SAME(segment(-1).window, 0);
+    line_step(5000, R, 0, 0);  // and the first one gives up
+    SAME(tip_waiting(l), TIP_HALF_OPEN - 1);
+    pass(10000);
+    for (uint32_t i = 1; i < 4; i++) {
+        accept_limit = 1;
+        forget_sent();
+        rounds();
+        SAME(one->state, TIP_OPEN);
+        SAME(one->ends.to_port, 5000 + i);
+        SAME(segment(-1).to_port, 5000 + i);
+        MUST(segment(-1).window >= 2 * TIP_MSS);
+        forget_sent();
+        pass(1500);  // he does not hear it
+        SAME(segments_to(5000 + i), 3);
+        line_step(5000 + i, A, iss[i] + 1, 20);
+        forget_sent();
+        pass(5000);
+        MUST(segments_to(5000 + i) <= 1);
+        SAME(take_all(one, HIS + 1), 20);
+        line_step(7000 + i, S, 0, 0);  // who comes now has to wait behind the others
+        SAME(segment(-1).window, 0);
+        accept_limit = 0;
+        tip_forget(one);
+    }
+    forget_sent();
+    pass(31500);  // too long: a reset for those of the beginning
+    uint32_t resets = 0;
+    for (uint32_t i = 0; i < segments(); i++)
+        resets += !!(segment(i).flags & R);
+    SAME(resets, TIP_HALF_OPEN - 4);
+    SAME(tip_waiting(l), 0);
+    line_step(5005, A, iss[5] + 1, 10);
+    SAME(segment(-1).flags & R, R);
 }
 
 static void flood(void) {  // requests from everywhere, and one that is real
@@ -432,17 +502,25 @@ static void flood(void) {  // requests from everywhere, and one that is real
     GIVES(R, 7, 0, 0);
     g = in(HIS, 0, S, 0);
     g.from_port = 4001;
-    for (uint32_t i = 0; i < 2; i++) {  // a cookie is not valid for ever
+    for (uint32_t i = 0; i < 3; i++) {  // a cookie is not valid for ever, and who comes too late has to know it
         forget_sent();
-        memset(tip.half, 0xff, sizeof tip.half);
+        for (uint32_t k = 0; k < TIP_HALF_OPEN; k++)
+            tip.half[k].ends.to_port = 1;
         send_segment(g);
         memset(tip.half, 0, sizeof tip.half);
         uint32_t iss = segment(-1).seq;
-        pass(i ? 16000 : 33000);
+        pass(i == 1 ? 16000 : 33000);
+        tip.cookies = true;  // others got one meanwhile
+        tip.cookie_at = tip.now;
+        forget_sent();
         seg_t last = in(HIS + 1, iss + 1, A, 0);
         last.from_port = 4001;
         send_segment(last);
-        SAME(tip.sockets[1].state, i ? TIP_OPEN : TIP_FREE);
+        SAME(tip.sockets[1].state, i == 1 ? TIP_OPEN : TIP_FREE);
+        if (i != 1)
+            GIVES(R, iss + 1, 0, 0);
+        else
+            tip_abort(&tip.sockets[1]);
     }
 }
 
@@ -726,12 +804,20 @@ static void nagle(void) {
     GIVES_NOTHING();
     send_segment(in(HIS + 1, isn + 547, A, 0));
     GIVES(A, isn + 547, HIS + 1, 4);
+    one->hurries = true;
+    put(one, 1);
+    GIVES(A, isn + 551, HIS + 1, 1);
+    one->hurries = false;
+    put(one, 2);
+    GIVES_NOTHING();
     one->nodelay = true;
+    rounds();
+    GIVES(A, isn + 552, HIS + 1, 2);
     put(one, 3);
-    GIVES(A, isn + 551, HIS + 1, 3);
+    GIVES(A, isn + 554, HIS + 1, 3);
     put(one, 20);
     tip_end(one);
-    GIVES(F | A, isn + 554, HIS + 1, 20);
+    GIVES(F | A, isn + 557, HIS + 1, 20);
 }
 
 static uint32_t full_flight(uint32_t n) {  // n segments of 536 bytes are on their way
@@ -1069,6 +1155,28 @@ static uint32_t word(const uint8_t *p) {
     return w;
 }
 
+// Nobody reads. What the window allows has to find its memory, whatever the size of the segments: else it is thrown away
+// until somebody reads, and what the other side says behind it, too
+static void short_segments(void) {
+    for (uint32_t size = 1; size < TIP_MSS; size += size < 8 ? 7 : 131) {
+        open_();
+        uint32_t at = HIS + 1, lost = tip.no_room;
+        for (uint32_t i = 0; after(one->rcv_adv, at) > 0; i++) {
+            uint32_t n = least(i % 3 ? size : 1 + i * 37 % TIP_MSS, one->rcv_adv - at);
+            send_segment(in(at, isn + 1, A, n));
+            at += n;
+            if (i % 5 == 0)
+                pass(1);
+        }
+        SAME(tip.no_room, lost);
+        SAME(one->rcv_nxt, at);
+        SAME(take_all(one, HIS + 1), at - HIS - 1);
+        pass(50);
+        MUST(after(one->rcv_adv, at) >= 2 * TIP_MSS);
+        SAME((one->rcv_adv - HIS - 1) % TIP_MSS, 0);  // its edge never splits a full segment of a stream that began with one
+    }
+}
+
 static void udp(void) {
     begin_test();
     uint8_t f[1600], *to;
@@ -1078,7 +1186,7 @@ static void udp(void) {
     receive(f, datagram(f, NULL, THEM, 0xffffffff, 10, 700, 0));
     receive(f, datagram(f, NULL, THEM, 0xff00000a, 11, 700, 1472));
     receive(f, datagram(f, NULL, THEM, US, 9, 701, 100));
-    SAME(one->held, TIP_LENT ? 1 : 2);  // in the packet of the first, if there is room
+    SAME(one->held, 2);  // the second one is in the packet of the first
     SAME(one->rx->ip, THEM);
     SAME(one->rx->port, 9);
     SAME(one->rx->bytes, 100);
@@ -1228,6 +1336,50 @@ static void nets(void) {  // an access point next to the station
     SAME(one->state, TIP_OVER);
     tip_address(1, 0, 0, 0);
     SAME(tip_net_for(GUEST), 0);
+}
+
+// The radio has no place for a while: answers wait for one, as nobody sends them again
+static void full_queue(void) {
+    uint8_t ask[200] = {0};
+    ask[34] = 8;
+    uint16_t sum = tip_sum_end(tip_sum(0, ask + 34, 64));
+    memcpy(ask + 36, &sum, 2);
+    uint32_t n = make_ip(ask, THEM, US, IP_ICMP, 64), most = 0;
+    begin_test();
+    no_frames = true;
+    send_arp(THEM, their_mac, 1);
+    for (uint32_t i = 1; i < 3; i++) {
+        ask[40] = i;  // number of the ping
+        memset(ask + 36, 0, 2);
+        sum = tip_sum_end(tip_sum(0, ask + 34, 64));
+        memcpy(ask + 36, &sum, 2);
+        receive(ask, n);
+    }
+    SAME(sents, 0);
+    SAME(tip.answers_waiting, 3);
+    pass(100);
+    no_frames = false;
+    receive(ask, n);  // behind the others
+    SAME(sents, 0);
+    rounds();
+    SAME(sents, 4);
+    SAME(tip.answers_waiting, 0);
+    SAME(memcmp(sent[0].data, their_mac, 6), 0);
+    SAME(sent[0].data[21], 2);
+    SAME(memcmp(sent[0].data + 32, their_mac, 6), 0);
+    for (uint32_t i = 1; i < 4; i++)
+        SAME(sent[i].data[40], i < 3 ? i : 2);
+    SAME(tip.answers_lost, 0);
+    no_frames = true;  // too long, and too many
+    for (uint32_t i = 0; i < TIP_ANSWERS_WAIT + 3; i++)
+        receive(ask, n);
+    most = tip.answers_waiting;
+    MUST(most > 3 && most <= TIP_ANSWERS_WAIT);
+    SAME(tip.answers_lost, TIP_ANSWERS_WAIT + 3 - most);
+    pass(300);
+    SAME(tip.answers_waiting, 0);
+    SAME(tip.answers_lost, TIP_ANSWERS_WAIT + 3);
+    no_frames = false;
 }
 
 static void arp(void) {
@@ -1385,12 +1537,12 @@ static const struct {
     const char *name;
     void (*run)(void);
 } tests[] = {{"handshakes", handshakes}, {"requests", requests}, {"both_at_once", both_at_once}, {"ends", ends},
-             {"all_segments", all_segments}, {"no_connection", no_connection}, {"half_open", half_open}, {"flood", flood},
+             {"all_segments", all_segments}, {"no_connection", no_connection}, {"half_open", half_open}, {"line", line}, {"flood", flood},
              {"waits", waits}, {"aborts", aborts}, {"round_trip", round_trip}, {"order", order}, {"small_ones", small_ones}, {"gap_makes_room", gap_makes_room},
              {"acks", acks}, {"old_numbers", old_numbers}, {"blind", blind}, {"urgent", urgent}, {"window", window}, {"their_window", their_window_},
              {"nagle", nagle}, {"lost", lost}, {"keepalive", keepalive}, {"no_memory", no_memory}, {"share", share}, {"fair", fair}, {"lent_blocks", lent_blocks},
              {"last_block", last_block}, {"small_datagrams", small_datagrams},
-             {"inserted", inserted}, {"broken", broken}, {"udp", udp}, {"udp_filters", udp_filters}, {"nets", nets}, {"arp", arp}, {"below", below}, {"address", address}};
+             {"inserted", inserted}, {"broken", broken}, {"short_segments", short_segments}, {"udp", udp}, {"udp_filters", udp_filters}, {"nets", nets}, {"arp", arp}, {"full_queue", full_queue}, {"below", below}, {"address", address}};
 
 int main(int n, char **a) {
     setvbuf(stdout, NULL, _IOLBF, 0);

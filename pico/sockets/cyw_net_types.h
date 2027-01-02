@@ -98,7 +98,7 @@ typedef struct {
     uint32_t local_ip, remote_ip;
     uint16_t local_port, remote_port;  // host byte order
     uint32_t rx_start;         // an accepted socket is read from here
-    uint32_t lost;             // UDP datagrams that did not fit
+    uint32_t lost;             // UDP: datagrams that did not fit. CYW_NET_TIGHT, a listener: clients that wait for a socket
     uint32_t head;             // ESPHome: clients that get the states
                                // HomeKit: bits HOMEKIT_HAS_...
     uint32_t reply;            // HomeKit: 1 = paired
@@ -206,6 +206,21 @@ typedef struct {
     uint32_t tls_error;  // the last one, its number in BearSSL; 0 = none
 #endif
 } net_health_t;
+
+#ifdef CYW_NET_TIGHT
+typedef struct {  // how a connection is doing and the memory of all, for tests. Times in ms until now
+    uint32_t state;                    // TIP_...
+    uint32_t sent, unsent, window;     // not acknowledged, not sent, and what the other side has room for
+    uint32_t congestion, tries, rto, stuck;
+    uint32_t heard, heard_data;        // since the last segment, and the last with data
+    uint32_t offered, unread, after_gap;  // bytes that they may send, that wait for the Pico, and after a gap
+    uint32_t rx_in, rx_out, tx_in, tx_out, tx_wanted;  // what the chip and the Pico tell each other
+    uint32_t record, waits, owner;     // TLS: blocks granted for a record, since when it waits for some, who has them, 1 = this one
+    uint32_t free, out, kept;          // blocks: free, for sending, with received data of all
+    uint32_t no_room, timeouts, fast;
+    uint32_t round;                    // since the last round of the main loop
+} net_watch_t;
+#endif
 
 enum { NET_REUSE, NET_KEEPALIVE, NET_BROADCAST, NET_NODELAY };  // options
 

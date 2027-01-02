@@ -21,7 +21,7 @@ class Board:
 
     def __init__(self, path):
         self.path, self.lines = path, queue.Queue()
-        self.wifi_events = []  # (time, text), see tests/homekit/board_net.h
+        self.wifi_events = []  # (time, text), see tests/stream/board_net.h
         self.open()
 
     def open(self):

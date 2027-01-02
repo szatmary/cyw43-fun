@@ -5,7 +5,8 @@ if(NOT EXISTS "${BEARSSL_PATH}/inc/bearssl.h" OR NOT EXISTS "${MICRO_ECC_PATH}/u
     "Set BEARSSL_PATH and MICRO_ECC_PATH to their folders.")
 endif()
 set(CYW_TLS_DIR ${CMAKE_CURRENT_LIST_DIR})
-set(CYW_TLS_SOURCES ${CYW_TLS_DIR}/tls_client.c ${CYW_TLS_DIR}/tls_record.c ${CYW_TLS_DIR}/rom_crypto.c)
+set(CYW_TLS_SOURCES ${CYW_TLS_DIR}/tls_client.c ${CYW_TLS_DIR}/certificates.c ${CYW_TLS_DIR}/ec.c
+  ${CYW_TLS_DIR}/rsa.c ${CYW_TLS_DIR}/tls_record.c ${CYW_TLS_DIR}/rom_crypto.c)
 set(CYW_TLS_LIBRARIES chip_bearssl chip_ecc cyw_crypto)
 include(${CYW_TLS_DIR}/../crypto/crypto.cmake)
 if(TARGET chip_bearssl)

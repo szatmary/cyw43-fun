@@ -50,7 +50,7 @@ Hold BOOTSEL while plugging the board in, then copy `build/web_server/web_server
 
 - On Windows without the extension, download prebuilt `picotool` and `pioasm` from [pico-sdk-tools](https://github.com/raspberrypi/pico-sdk-tools/releases) and set `picotool_DIR` and `pioasm_DIR` to the folders with `picotoolConfig.cmake` and `pioasmConfig.cmake`. Otherwise pico-sdk needs a Windows compiler to build them.
 - On Windows, the paths of the project and pico-sdk must not contain accented characters.
-- Warnings about missing lwIP and mbedTLS submodules can be ignored for this project.
+- A warning about the missing mbedTLS submodule can be ignored for this project. lwIP is needed, unless you build with `CYW_NET_TIGHT`.
 
 | Example | | needs |
 |---|---|---|
@@ -60,6 +60,9 @@ Hold BOOTSEL while plugging the board in, then copy `build/web_server/web_server
 | [`esphome`](examples/esphome) | the board in Home Assistant, like an ESPHome device | `-DCYW_NET_ESPHOME=ON` |
 | [`homekit`](examples/homekit) | the LED as a light in HomeKit, over Wi-Fi or Bluetooth LE. Not certified by Apple | `-DCYW_NET_HOMEKIT=ON` or `-DCYW_BT_HOMEKIT=ON` |
 | [`espnow`](examples/espnow) | ESP-NOW with the vendor firmware, also while connected to a network | nothing of this library |
+
+`web_server` and `tls` also build with our own firmware (`-DCYW_NET_BARE=ON`, and `-DCYW_NET_TIGHT=ON` for our TCP/IP). `wifi_setup` needs the
+vendor firmware for its access point, and the build says so. `espnow` is a program for the vendor firmware in any case.
 
 ## Where things are
 
@@ -79,6 +82,7 @@ Hold BOOTSEL while plugging the board in, then copy `build/web_server/web_server
 | `pico/sockets`, `pico/tls` | the calls of POSIX |
 | `pico/random` | random numbers for keys |
 | `pico/http`, `pico/mqtt` | HTTP and MQTT on top of the sockets |
+| `pico/inflate` | unpacks gzip, for HTTP |
 | **`addons/`** | access point, mDNS, HomeKit, ESPHome, ESP-NOW, Bluetooth. What is in a folder `chip/` there runs only in the chip |
 | `include/cyw` | headers for both sides |
 | `cmake/net.cmake`, `cyw43_fun.cmake` | the library for your `CMakeLists.txt`: the network stack, and programs of your own |
@@ -90,6 +94,7 @@ Hold BOOTSEL while plugging the board in, then copy `build/web_server/web_server
 |---|---|
 | [api.md](docs/api.md) | how to use the network stack, options, memory |
 | [own-firmware.md](docs/own-firmware.md) | design and state of our own firmware |
+| [tls13.md](docs/tls13.md) | TLS 1.3 with a handshake of our own: study and prototype on a PC |
 | [tcpip.md](docs/tcpip.md) | our own TCP/IP and its pool in detail |
 | [protocols.md](docs/protocols.md) | how the stack with lwIP, TLS and the protocols works inside, and what was measured |
 | [net-without-firmware.md](docs/net-without-firmware.md) | the study that our own firmware began with |
@@ -97,7 +102,7 @@ Hold BOOTSEL while plugging the board in, then copy `build/web_server/web_server
 | [chip-programs.md](docs/chip-programs.md) | programs of your own for the chip, direct use of the radio, Python |
 | [registers.md](docs/registers.md), [psm.md](docs/psm.md) | the hardware |
 | [80211n.md](docs/80211n.md) | how the chip sends and receives 802.11n, and what it is worth |
-| [compression.md](docs/compression.md) | packing the vendor firmware |
+| [compression.md](docs/compression.md) | packing the firmware, and gzip for HTTP |
 | [tests.md](docs/tests.md) | all tests |
 
 ## Where it comes from

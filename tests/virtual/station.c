@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include "ccmp.h"
 #include "join.h"
+#include "mac.h"
 #include "mac_ccm.h"
 #include "radio.h"
 #include "wpa.h"
@@ -12,7 +13,8 @@ typedef struct {
     uint32_t (*us)(void);
     void (*tune)(uint32_t channel);
     void (*send)(const uint8_t *frame, uint32_t bytes);
-    void (*key)(const uint8_t *key, uint32_t number);
+    void (*key)(uint32_t which, const uint8_t *key, uint32_t number);
+    void (*key_to_send)(uint32_t which);
     void (*link)(bool up);
     void (*packet)(const uint8_t *ethernet, uint32_t bytes);
     void (*hmac)(const uint8_t *key, uint32_t n, const uint8_t *p, uint32_t bytes, uint8_t *out);
@@ -46,8 +48,12 @@ bool radio_send(uint8_t *f, uint32_t bytes, bool fast) {
     return true;
 }
 
-void key(const uint8_t k[16], uint32_t number) {
-    python.key(k, number);
+void key(uint32_t which, const uint8_t k[16], uint32_t number) {
+    python.key(which, k, number);
+}
+
+void key_to_send(uint32_t which) {
+    python.key_to_send(which);
 }
 
 void hmac(const uint8_t *k, uint32_t n, const uint8_t *p, uint32_t bytes, uint8_t out[20]) {

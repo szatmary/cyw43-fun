@@ -10,7 +10,6 @@
 #include <string.h>
 #include "cyw_esphome.h"
 #include "hardware/adc.h"
-#include "pico/cyw43_arch.h"
 #include "pico/stdlib.h"
 
 enum { LAMP, TEMPERATURE, BLINK, UPTIME };
@@ -27,7 +26,7 @@ static int device = -1;
 static esphome_state_t lamp;
 
 static void led(bool on) {
-    cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, on);
+    cyw_net_led(on);
 }
 
 // ---- Home Assistant -----------------------------------------------------------------------------

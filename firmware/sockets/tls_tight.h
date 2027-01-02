@@ -10,6 +10,7 @@ typedef struct net_tls net_tls_t;
 net_tls_t *tls_open(const char *name, uint32_t trust);  // NULL = all are in use
 void tls_asks(net_tls_t *l, uint32_t socket, bool on);  // the program decides about the server
 void tls_close(net_tls_t *l);                           // no keys stay
+void tls_again(net_tls_t *l);                           // for a new connection to the same name
 
 // The handshake, in every round after TCP has connected. 1 = done, 0 = goes on, less = failed, NET_E_...
 int tls_shake(net_tls_t *l, tip_socket_t *s);
@@ -28,5 +29,7 @@ int tls_error(const net_tls_t *l);      // NET_E_..., of a broken record
 bool tls_peer_goodbye(const net_tls_t *l);
 bool tls_starves(net_tls_t *l, const tip_socket_t *s);  // net_status_t.starves. In every round
 
-uint32_t tls_written(net_tls_t *l, tip_socket_t *s);  // the Pico has written one more record. Gives its bytes
+// The Pico has written one more record, in `bytes`. Gives its length, or 0 if what the Pico says about it cannot be
+uint32_t tls_written(net_tls_t *l, tip_socket_t *s, uint32_t bytes);
 bool tls_goodbye(net_tls_t *l, tip_socket_t *s);      // false = not now
+bool tls_ping(net_tls_t *l, tip_socket_t *s, uint16_t text);  // the same. These two bytes, between records of the Pico

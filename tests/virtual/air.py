@@ -23,7 +23,8 @@ class World:
         w.loop, w.folder, w.trouble, w.log = loop, folder, trouble, log
         numbers = random.Random("%d keys" % trouble.seed)
         w.air = Air(loop, os.path.join(folder, "air"), trouble, log)
-        w.network = Network(loop, trouble, lambda packet: w.point.send_packet(packet), numbers, log, options.pop("lease_s", 86400))
+        w.network = Network(loop, trouble, lambda packet: w.point.send_packet(packet), numbers, log, options.pop("lease_s", 86400),
+                            options.pop("capture", None))
         w.point = AccessPoint(loop, w.air, numbers, NAME.encode(), PASSWORD.encode(), w.network.receive, log, **options)
         w.tasks = set()
 
@@ -128,6 +129,9 @@ class World:
         elif command == "throw_out":
             for s in list(p.stations.values()):
                 p.throw_out(s, int(v.get("reason", 2)))
+        elif command == "asleep":
+            for s in p.stations.values():
+                p.sleeps(s, True)
         elif command == "ping":
             return w.ping(**v)
         elif command == "mac":
@@ -184,7 +188,7 @@ async def run(a, folder):
     trouble.set("seed", a.seed)
     for one in a.trouble:
         trouble.set(*one.split("=", 1))
-    w = World(loop, folder, trouble, log, channel=a.channel, mixed=a.mixed, lease_s=a.lease)
+    w = World(loop, folder, trouble, log, channel=a.channel, mixed=a.mixed, lease_s=a.lease, capture=a.capture)
     await w.start(build(folder))
     processes, ports = [], []
     try:
@@ -231,6 +235,7 @@ def main():
     p.add_argument("--mixed", action="store_true", help="WPA and WPA2, with TKIP for the frames to everybody")
     p.add_argument("--lease", type=int, default=86400, metavar="SECONDS", help="of DHCP")
     p.add_argument("--seed", type=int, default=1, help="of keys, trouble and the order in the boards")
+    p.add_argument("--capture", metavar="FILE", help="the packets of the network, for tcpdump -r and Wireshark")
     p.add_argument("--record", metavar="FOLDER", help="what the boards get, for board --replay FOLDER/board0")
     p.add_argument("--trouble", action="append", default=[], metavar="NAME=VALUE", help="see Trouble in radio.py, like lost_to=5")
     p.add_argument("--status", action="store_true", help="at the end: what was counted")

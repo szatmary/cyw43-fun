@@ -2,6 +2,7 @@
 // A small printf into the ring that the host reads with cyw_print_log().
 #include <stdarg.h>
 #include "cyw_chip.h"
+#include "div64.h"
 
 #ifdef CYW_WIFI
 __attribute__((section(".own_log"))) volatile cyw_log_t cyw_own_log;  // takes no memory if nothing prints
@@ -41,9 +42,9 @@ static void put_padded(const char *text, int len, char sign, const style_t *s) {
 // Digits from the end of the buffer; returns where they start
 static char *digits(char *end, uint64_t v, uint32_t base, bool upper, int at_least) {
     do {
-        uint32_t d = v % base;
+        uint32_t d;
+        v = cyw_div64(v, base, &d);
         *--end = d < 10 ? '0' + d : (upper ? 'A' : 'a') + d - 10;
-        v /= base;
         at_least--;
     } while (v || at_least > 0);
     return end;

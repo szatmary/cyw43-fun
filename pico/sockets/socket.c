@@ -306,9 +306,7 @@ int net_adopt(int fd, int kind, const net_status_t *s) {
     net_fds[fd].kind = kind;
     net_fds[fd].rx_out = s->rx_start;
     net_fds[fd].tx_in = c.tx_in;
-#ifdef CYW_NET_TIGHT
     net_places_begin(fd);
-#endif
     return net_tell(fd);
 }
 

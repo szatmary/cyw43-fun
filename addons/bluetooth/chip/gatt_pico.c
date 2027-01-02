@@ -54,11 +54,16 @@ static bool reserve_ring(bt_ring_t *ring, uint32_t queue, uint32_t size) {
     return ring->at;
 }
 
+static bool uuid_bytes_valid(uint32_t n) {
+    return n == 2 || n == 16;
+}
+
 // Returns the slot
 CYW_CALL(int, bt_gatt_add, const bt_characteristic_t *c) {
     static const bt_gatt_user_t user = {.read = on_read, .write = on_write};
     bt_finish();
-    if (count == CYW_BT_CHARACTERISTICS || c->size > BT_GATT_LONGEST)
+    if (count == CYW_BT_CHARACTERISTICS || c->size > BT_GATT_LONGEST || !uuid_bytes_valid(c->service_bytes) ||
+        !uuid_bytes_valid(c->uuid_bytes))
         return -EINVAL;
     bt_ring_t rx = {0}, tx;
     bool writable = c->flags & (CYW_GATT_WRITE | CYW_GATT_WRITE_NO_RESPONSE);

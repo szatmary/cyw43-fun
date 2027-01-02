@@ -63,9 +63,15 @@ bool bt_rx_message(int slot, const void *data, uint32_t bytes) {
 bool bt_tx_message(int slot, void *to, uint32_t *bytes) {
     bt_ring_t r = bt_status[slot].tx;
     uint32_t out = bt_status[slot].tx_out;
-    if (bt_tx_in(slot) == out)
+    uint32_t there = bt_tx_in(slot) - out;
+    if (!there)
         return false;
     *bytes = *(uint32_t *)(r.at + out % r.size);
+    if (*bytes > bt_status[slot].longest || bt_message_bytes(*bytes) > there) {  // the Pico never writes that
+        bt_status[slot].lost++;
+        bt_tx_done(slot, there);  // where the next one begins is not known
+        return false;
+    }
     uint32_t at = (out + 4) % r.size, first = btstack_min(*bytes, r.size - at);
     memcpy(to, (uint8_t *)r.at + at, first);
     memcpy((uint8_t *)to + first, (uint8_t *)r.at, *bytes - first);
@@ -107,6 +113,8 @@ CYW_CALL(int, bt_begin, const bt_setup_t *setup) {
     static btstack_packet_callback_registration_t events = {.callback = on_event};
     if (started)
         return -EALREADY;
+    if (!memchr(setup->name, 0, BT_NAME_MAX + 1) || setup->io > CYW_BT_KEYBOARD)
+        return -EINVAL;
     btstack_memory_init();
     btstack_run_loop_init(&bt_run_loop);
     hci_init(&bt_transport, NULL);

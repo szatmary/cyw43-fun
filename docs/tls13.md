@@ -1,0 +1,207 @@
+# TLS 1.3 with a handshake of our own
+
+A study and a prototype, on a PC only. Nothing here is in a program for the chip yet: the connections of today are TLS 1.2 on
+BearSSL, see [protocols.md](protocols.md#tls). "Measured" means on this PC, "board" on a Pico W, "emulator" that instructions were
+counted and the time calculated from them.
+
+What is ours: the protocol, its states and its parsers. Ciphers, hashes and curves are published implementations. Certificates are
+always checked up to a root, unless the program decides itself, and an error always ends the connection.
+
+## State
+
+| | |
+|---|---|
+| X25519 and P-256, AES-128-GCM, AES-256-GCM, ChaCha20 | works with OpenSSL 4.1.1 and with eight public servers, one connection each |
+| certificates with P-256, P-384 and RSA 2048 to 4096, ECDSA and RSA-PSS in the handshake | works. Certificates signed with PSS: no, we do not offer it |
+| HelloRetryRequest with another curve, a cookie, or both | works |
+| request for a certificate of ours | answered with "none" |
+| new keys (KeyUpdate), both directions | tested with a server of our own, not yet with OpenSSL |
+| sessions (PSK with a new key exchange) | work with OpenSSL, also after a HelloRetryRequest |
+| records of TLS 1.3 on the chip | missing. In the tests Python makes them |
+| the program decides about a certificate (`tls_decide_t`) | works, also for old sessions |
+| own check of certificates | missing |
+
+## Parts
+
+`firmware/tls/hs`:
+
+| | |
+|---|---|
+| `hs.c` | the states and the messages until Finished |
+| `later.c` | what a connection keeps, and the messages after the handshake |
+| `session.c` | the tickets of the last two servers |
+| `schedule.c` | transcript, HKDF, all secrets |
+| `curve.c` | key exchange, a thin layer on micro-ecc |
+| `chain.c` | the certificates of the server, through `../certificates.c` as with TLS 1.2, and its signature |
+| `wire.h` | reading and writing numbers and lists. A read over the end makes all that follows bad, so a parser cannot forget a check |
+
+### No records in the handshake
+
+`hs_take(level, bytes)` takes messages, cut in any way, and gives messages (`send()`) and traffic secrets (`secret()`) to whoever carries
+them. It knows three levels: plain, handshake, application. So each carrier keeps what is special to it:
+
+| | TLS | DTLS 1.3 | QUIC |
+|---|---|---|---|
+| carries messages in | records | records with number and offset, repeats, ACK | CRYPTO frames, repeats, ACK |
+| keys from the secret | "key", "iv" | the same and "sn", labels begin with `dtls13` | "quic key", "quic iv", "quic hp" |
+| session ID for middleboxes | yes | no | not allowed |
+| ChangeCipherSpec, alerts | records | alerts | CONNECTION_CLOSE |
+| still to add to the handshake | | the prefix of the labels, the version number, and a cookie in the old place | its transport parameters as an extension, ALPN, no KeyUpdate |
+
+A message of another level than the expected one is refused. That also covers a record that goes on after the message that ends its keys.
+
+### Steps
+
+There are no steps in the state machine. As today it runs on the stack of `tls_work.c`, and long calculations call `tls_pause()`.
+What a step would have to keep is inside of micro-ecc and BearSSL, which can only be cut in this way.
+
+Instructions in the emulator. The time assumes 3.07 cycles for each, so that the check of a P-256 signature takes the 63 ms that a board
+needed before it had pauses; SHA-256 of the ROM is added with its 68 cycles per byte. The longest stretch is the one without `tls_pause()`.
+
+| ms, calculated | X25519, chain with P-256 | retry with P-256, chain with P-384, SHA-384 | X25519, chain with RSA-4096 and 2048 |
+|---|---:|---:|---:|
+| ClientHello, makes a key | 28 | 28 | 28 |
+| HelloRetryRequest, makes another | | 49 | |
+| ServerHello, shared secret | 33 | 64 | 33 |
+| Certificate | 88 | 340 | 213 |
+| CertificateVerify | 78 | 81 | 38 |
+| Finished | 5 | 22 | 5 |
+| **all** | **232** | **584** | **318** |
+| longest stretch | 33 | 28 | 34 |
+| **all, with an old session** | **70** | **104** | **70** |
+
+- **Pauses** are in P-384, RSA and P-256, also with TLS 1.2. P-256 takes micro-ecc's slower form for that (`uECC_P256_MONTGOMERY 0` in
+  `ecc.c`), which calls a function of the curve after each multiplication: 78 instead of 63 ms for the check of a signature, 1.1 KB
+  less code, and 2 ms in one piece. Not on a board yet.
+- **Longer than a few ms in one piece:** X25519, 28 ms, 45 with the secrets after it if they need SHA-384. micro-ecc has no place for
+  a pause there. `crypto_slices.h` has it in slices of 3 ms, but takes 43 ms and 4 KB more code, so it stays as it is. Reading a
+  certificate signed with RSA-4096 takes BearSSL up to 34 ms, if all of it comes at once. With our own firmware the radio goes on
+  meanwhile; what waits is TCP and the other sockets.
+- The second key after a HelloRetryRequest is the price for sending only X25519 at first. A share for P-256 in each ClientHello would
+  cost that time in every connection, and all eight public servers took X25519.
+
+## Building blocks
+
+| | |
+|---|---|
+| there | SHA-256 (ROM), SHA-384 and SHA-512 (BearSSL), HMAC, ECDSA and key exchange (micro-ecc), RSA (`rsa.h`), ChaCha20, AES-GCM |
+| RSA-PSS | the unpacking is in BearSSL (`br_rsa_pss_sig_unpad()`, 0.5 KB), on top of our RSA |
+| HKDF, transcript | written, on BearSSL's HMAC. Both hashes run until the server has chosen one, so ClientHello need not be kept |
+| certificates without BearSSL | missing, see [below](#certificates) |
+
+### What stays of BearSSL
+
+Code and constants in bytes, compiled as for the chip and linked without the rest of the program (`tests/hs_chip.py`):
+
+| | TLS 1.2 today | 1.3 alone | both |
+|---|---:|---:|---:|
+| BearSSL | 26025 | 14677 | 26591 |
+| micro-ecc | 10836 | 10964 | 10964 |
+| our handshake | | 7693 | 7693 |
+| `tls_client.c` | 620 | | 620 |
+| `certificates.c`, `ec.c`, `rsa.c`, `rom_crypto.c` | 4064 | 4052 | 4064 |
+| records, Poly1305 | 2990 | 2990 | 2990 |
+| **all** | **44535** | **40376** | **52922** |
+
+- TLS 1.3 alone is 4.1 KB smaller than 1.2 today, next to it 8.2 KB more.
+- With 1.3 alone BearSSL's handshake (6.9 KB), its engine and its records (3.7 KB) are gone.
+- Of the 14.7 KB then left, 6.1 KB are its check of certificates and 3.8 KB SHA-384 with SHA-512. The rest are small ciphers.
+
+### Certificates
+
+The check is BearSSL's, in `firmware/tls/certificates.c` for both handshakes: the search for roots, the dates, the decision of the
+program (`cyw_tls_on_verify()`), and whether an old session may be used. The hash that the program sees and the key that checks the
+signature come from the same bytes. Our own would have to read DER, names, dates, the constraints of authorities and the usage of keys, and
+check each signature. Most faults of TLS libraries were found there. It comes last, and only with the tests of BearSSL, those
+here, and a comparison with OpenSSL on random damaged certificates.
+
+## Memory
+
+| | bytes |
+|---|---:|
+| in a handshake, once | 4192 ours (1900 for the ClientHello, 1024 for a message, 620 for the ticket), 3048 for BearSSL's check, 2240 for roots, and the stack of 4608, of which 3668 were used (emulator) |
+| of each connection afterwards | 120 for the secrets and the message in work, and 2 x 56 for the keys as today |
+| to go on with a session, each of 2 | 812, with a ticket of up to 512. Longer ones are skipped |
+| for a ticket that comes in pieces, once | 648 |
+
+A certificate is never stored as a whole, as today, and neither is a request for one, which can have a long list of authorities. Other
+messages may have 1024 bytes. Tickets come after the handshake, so they are read on the stack of the main loop: 2208 bytes of it with
+SHA-384 (emulator). That has to fit when the records come.
+
+## Decisions
+
+**TLS 1.2 and 1.3 together only when both are ours.** One ClientHello offers both, and the server chooses. BearSSL cannot go on from a
+ClientHello of ours. To try 1.3 first and connect again with 1.2 would be a fallback that an attacker can cause, so it is not done. Until
+then a connection is for 1.2 or for 1.3, chosen by the program. So the next step after sessions is TLS 1.2 in this handshake: the same
+ClientHello, curves and check, and another order of messages and another way to the keys.
+
+**Downgrade.** A server that answers with 1.2 or less gets `protocol_version`. If its random number has the mark that it could have
+done 1.3, somebody has changed our message: `illegal_parameter`. Once 1.2 is offered too, this mark is the protection and must be checked. `tls_client.c` does not look at it, so nothing may go back
+from 1.3 to 1.2 by itself before that, by a second connection either.
+
+**Small records: not in general.** With `record_size_limit` (RFC 8449) a record could fit into one packet: 1439 bytes, one block of the
+pool, no reservation of 13 blocks, no wait for the tag of 16 KB. But none of eight public servers agreed (measured), nor does OpenSSL
+4.1.1, and with it Mosquitto and most small servers. Records of up to 16 KB therefore stay, as with 1.2. The handshake can ask
+(`record_max`), which is off. OpenSSL knows the older `max_fragment_length` with 512 to 4096 bytes; if our own servers shall send
+small records, that is the one to add. QUIC solves it: each packet is opened alone.
+
+**Middlebox compatibility: on** with TLS: a random session ID and one ChangeCipherSpec before our second message. It costs 38 bytes.
+Off with QUIC and DTLS.
+
+**The sizes that we send:** if a server names a limit, it is in `hs.record_max`. Our records have at most 1 KB, so only limits below matter.
+
+**Sessions: PSK with a new key exchange (`psk_dhe_ke`) only.** It costs two steps of X25519, and who steals a ticket later cannot read old
+connections. The saving is the certificate and its signature, two thirds of the time with P-256. Rules as with 1.2: for the same server, port
+and roots, 24 hours and the end of the first certificate at most, kept with the hash of the key for the program's decision. New:
+each ticket is used once, so nobody can follow a device by it, and the server sends new ones in each connection. A ticket comes after the
+handshake, so a connection has to keep a secret of 32 or 48 bytes until then.
+
+**0-RTT: no.** Its data can be sent again by anybody who has recorded it, and the server may act on it twice: switch a light, or publish
+a message. It has no new key either, so a stolen ticket opens it. Each program would have to know which of its requests are harmless.
+The gain is one round trip, 20 to 100 ms, next to 60 ms for X25519.
+
+**New keys: answered, never asked for.** AES-GCM should have new ones after 2^24.5 records, 24 GB in our records of 1 KB. The answer needs
+room in the send queue for one message of 5 bytes, at any time; the carrier has to keep it until there is some. A server can ask without
+end, and each time costs a calculation and an answer, so the carrier needs a limit too.
+
+**No hybrid key exchange after quantum computers** (X25519MLKEM768) yet: 1.2 KB more in the ClientHello, which then needs two packets, and
+some KB of code. All servers still take X25519. To be looked at again each year.
+
+## Records of TLS 1.3
+
+`tls_record.c` is for 1.2. What changes: no number before the text (8 bytes less with AES), the nonce is the IV with the number of the record
+in it as today with ChaCha20, the tag covers the 5 bytes of the header and not 13, and the type is the last byte of the text that is not 0.
+So the end of the text is known only when the whole record is decrypted; the text that goes to the Pico must be cut after the tag
+was checked, which is when it is given out today. A record of 1024 bytes as the Pico writes it has one byte less for text, and no
+longer 8 bytes of a number.
+
+## Tests
+
+`tests/hs_native.py` (ASan and UBSan, `tests/hs_client.py` has the records, `tests/hs_server.py` a server that breaks rules on purpose):
+
+| | |
+|---|---|
+| RFC 8448, sections 3, 5 and 7 | all secrets and both Finished |
+| OpenSSL | 5 kinds of keys, 3 ciphers x 2 curves x 3 PSS hashes, chains, padding, cookies, small records, a request for a certificate, cut into single bytes |
+| certificates | all bad ones of `tests/tls.py`, the decision of the program, a key that may not sign, a wrong order, and a chain with each byte changed |
+| rules | each check of the handshake with a transcript that is right all the same, with the alert it has to cause |
+| sessions | each limit of time, one use for each ticket, other servers, a server that does not take it or does not know the secret, damaged tickets |
+| damaged messages | each byte changed, cut at each place, longer, left out, twice, exchanged, and 20000 random changes |
+
+`tests/wycheproof.py`: 2915 vectors for X25519, P-256, ECDSA with P-256 and P-384, RSA-PSS and PKCS#1. All as they should be but
+8 signatures with ECDSA that are not DER to the letter: BearSSL takes them. They have the right numbers, so nobody can forge one that way.
+Not for HMAC and HKDF.
+
+`tests/hs_fuzz.py`: libFuzzer with lists of messages that start from good handshakes. It leaves out, repeats and changes messages and keeps
+their lengths right. To get past the signature of the server, which no fuzzer can make, it takes each one as good in most runs; in the
+others there is no root, and nobody may get to the end. Besides the sanitizers it checks that only a right Finished ends a handshake,
+after a chain and a signature or with an old session, and that nothing is read after the end of a message. It does not see a read
+too far inside of the memory of BearSSL or `certificates.c`. Curves are not watched.
+
+Not done: other peers than OpenSSL (GnuTLS, NSS).
+
+## What remains
+
+1. Records for 1.3, then a first connection on a board.
+2. TLS 1.2 in this handshake. Then BearSSL's handshake can go.
+3. Our own check of certificates.

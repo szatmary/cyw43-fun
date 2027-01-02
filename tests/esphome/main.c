@@ -56,7 +56,17 @@ static void setup(bool encrypted) {
                          .mac = {0x28, 0xcd, 0xc1, 0, 0xab, 0xcd}, .encrypted = encrypted};
     for (int i = 0; i < 32; i++)
         s.key[i] = i;
-    esphome_device_open(&device, &s, commands, sizeof commands, 0xffffff00u);  // the counts run over soon
+    char *const texts[] = {s.name, s.friendly_name, s.model, s.version};
+    for (int i = 0; i < 4; i++) {  // without an end
+        char *last = i < 3 ? texts[i + 1] - 1 : (char *)s.mac - 1, was[sizeof s.friendly_name];
+        uint32_t n = last + 1 - texts[i];
+        memcpy(was, texts[i], n), memset(texts[i], 'x', n);
+        if (esphome_device_open(&device, &s, commands, sizeof commands, 0))
+            abort();
+        memcpy(texts[i], was, n);
+    }
+    if (!esphome_device_open(&device, &s, commands, sizeof commands, 0xffffff00u))  // the counts run over soon
+        abort();
     add(ESPHOME_BINARY_SENSOR, "Door", "", "door", "", 0);
     add(ESPHOME_SENSOR, "Temperature", "\u00b0C", "temperature", "", 0);
     add(ESPHOME_SWITCH, "Pump", "", "", "mdi:pump", 0);

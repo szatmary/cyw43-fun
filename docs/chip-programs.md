@@ -134,6 +134,7 @@ The build generates `chip.h` from `chip.c`, with a host function for each declar
 - Reads do not stop the chip, so a structure may be read while it is being updated. For a consistent copy, return it from a `CYW_CALL()`. If an interrupt handler (`cyw_timer()`, `cyw_irq()`, `cyw_wifi_on_packet()`) writes it, also copy it between `cyw_lock()` and `cyw_unlock()`.
 - Queue items are always complete. `chip_pop_lines()` returns the number of items, 0 if the queue is empty, or a negative error. When the queue is full, `cyw_push()` returns false and drops the new item.
 - Declare a flag that chip code polls as `CYW_SHARED(volatile bool, stop)`.
+- A queue can be read while the Pico does something else: `chip_pop_start_lines(to, most)` returns at once, `cyw_pop_ready()` tells when the items have arrived, and `chip_pop_finish_lines()` waits if needed and returns their number. One queue at a time; other pops return `CYW_E_BUSY` until the finish.
 
 **Control functions** from [include/cyw/host.h](../include/cyw/host.h):
 
@@ -148,6 +149,20 @@ The build generates `chip.h` from `chip.c`, with a host function for each declar
 | `cyw_wifi_set_mhz(192)`, `cyw_bt_set_mhz(120)` | set the CPU clocks before `cyw_run()` |
 | `cyw_up()`, `cyw_down()` | power-cycle the chip; power it off |
 | `cyw_pin_out(CYW_LED, true)`, `cyw_pin_in(CYW_USB_POWER)` | access the three chip pins from the Pico while the chip is powered; not with `cyw_wifi` |
+| `cyw_chip_id()` | the chip id that `cyw_up()` has read: bits 15:0 = 43439, bits 19:16 = revision |
+| `cyw_wifi_free()` | only with `cyw_wifi`: free memory of the Wi-Fi firmware in bytes |
+| `cyw_read(address, to, bytes)`, `cyw_write(address, from, bytes)` | read and write chip memory at any address and length, also while a program runs |
+| `cyw_r32(address)`, `cyw_r16(address)`, `cyw_w32(address, value)`, `cyw_w16(address, value)` | read and write a single register or word; names are in [cyw/regs.h](../include/cyw/regs.h). ROM, PHY and radio registers are accessible only from a program on the chip |
+
+**Low-level functions** from [include/cyw/program.h](../include/cyw/program.h), not needed in most projects:
+
+| | |
+|---|---|
+| `cyw_call(&chip, command, a, b, c, d, &result, timeout_ms)` | send a custom command (number below 0x400) to `cyw_command()` in the program, as an alternative to `CYW_CALL()` |
+| `cyw_box(&chip)` | read the mailbox of a program, a `cyw_box_t` from [cyw/box.h](../include/cyw/box.h) |
+| `cyw_halt()`, `cyw_go()` | load manually without `cyw_run()`: halt the Wi-Fi CPU, write an image to address 0 with `cyw_write()`, then start it. `cyw_image` is the program handle |
+
+The other functions of that header are internal, for the generated `chip.h` and for the library itself: `cyw_may_call()`, `cyw_begin()`, `cyw_finish()`, `cyw_address()`, `cyw_put()`, `cyw_get()`, `cyw_bus_result()`, `cyw_signal_begin()`, `cyw_signal_next()`, `cyw_get_items()`, `cyw_put_items()`, `cyw_pop_items()`, `cyw_pop_start()`, `cyw_pop_finish()`, `cyw_float_bits()`, `cyw_bits_float()` and, with `CYW_FIRMWARE_COMPRESSED`, `cyw_unpack()`.
 
 **Overclocking.** The default clocks are 96 MHz (Wi-Fi CPU) and 48 MHz (Bluetooth CPU); anything above is overclocking. 192 and 120 MHz worked on both test boards at room temperature. Changing the Wi-Fi CPU clock restarts the chip. The Bluetooth CPU clock can be changed at run time, but `cyw_dma_start()` returns false there above 48 MHz. Above 96 MHz radio signal quality drops slightly, which only matters at high Wi-Fi data rates.
 
@@ -224,6 +239,8 @@ int n = cyw_bt_air_recv(text, sizeof text);                  // length, or CYW_E
 ```
 
 A message is repeated until it is replaced or stopped: 1600 times per second up to 36 bytes, 800 times at 60 bytes (longer messages were not measured). The receiver returns each message once. The radio is half-duplex and the transmit power is fixed. `python/cyw.py` has the same functions as `c.bt_air_send()`, `c.bt_air_listen()` and `c.bt_air_recv()`.
+
+`cyw_bt_air_stop()` ends sending or listening. `cyw_bt_air_whiten(true)` enables data whitening for the next send or listen; it is off by default, and both sides must use the same setting. Whitening scrambles the bits, so that repeated bytes do not produce a constant tone.
 
 `cyw_bt_adv_send()`, `cyw_bt_adv_listen()` and `cyw_bt_adv_recv()` send and receive standard LE advertisements. Connections require BTstack.
 

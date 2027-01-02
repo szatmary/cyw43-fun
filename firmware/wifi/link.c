@@ -157,7 +157,7 @@ bool link_send(void) {
 }
 
 bool link_back(uint8_t *frame, uint32_t bytes) {  // only copied into the memory of the radio
-    return send_ethernet(frame, bytes);
+    return !mac_full() && send_ethernet(frame, bytes);
 }
 #else
 err_t link_out(struct netif *n, struct pbuf *p) {

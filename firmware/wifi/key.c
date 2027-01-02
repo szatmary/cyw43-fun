@@ -10,9 +10,10 @@ static bool runs;
 static uint32_t made;
 
 CYW_CALL(void, key_make) {  // of what is in wpa
-    wpa_key_start(&work, wpa.name, wpa.name_bytes, wpa.text, wpa.text_bytes);
+    runs = wpa.name_bytes <= sizeof wpa.name && wpa.text_bytes < sizeof wpa.text;
+    if (runs)
+        wpa_key_start(&work, wpa.name, wpa.name_bytes, wpa.text, wpa.text_bytes);
     wipe(&wpa, sizeof wpa);
-    runs = true;
 }
 
 CYW_CALL(void, key_wipe) {
