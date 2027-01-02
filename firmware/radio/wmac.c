@@ -135,17 +135,18 @@ static bool searching(void) {
     return same(home, none);
 }
 
-// For us. Of the control frames only RTS: an access point that loses frames asks with it if it may send. It has only one length,
-// and nothing else may pass for one, as it is answered before its checksum is known. bytes: with HEAD
-static bool wants_answer(const uint8_t *f, uint32_t bytes) {
-    return same(f + 4, me) && ((f[0] & 0x0c) != 4 || (f[0] == RTS && bytes == HEAD + RTS_BYTES));
+// Its checksum is known 12 to 14 us after its end, too late for the CTS: then the access point often asks again. So it is answered
+// before, and what can be seen until then must be right: its length, who asks, and that it asks for not more time than the longest
+// frame needs that we take, at 1 Mb/s. The CTS tells that time to everybody around. bytes: with HEAD
+static bool is_sound_rts(const uint8_t *f, uint32_t bytes) {
+    enum { PAUSE = 10 };
+    return f[0] == RTS && bytes == HEAD + RTS_BYTES && same(f + 10, home)
+        && (f[2] | f[3] << 8) <= 2 * answer_us(rate_1) + PAUSE + air_us(WMAC_MOST, rate_1);
 }
 
-// Its checksum is known 12 to 14 us after its end, too late for the CTS: then the access point often asks again. So it is answered
-// before, if both addresses are right and the time that it asks for is not more than the longest frame needs that we take, at 1 Mb/s
-static bool is_sound_rts(const uint8_t *f) {
-    enum { PAUSE = 10 };
-    return f[0] == RTS && same(f + 10, home) && (f[2] | f[3] << 8) <= 2 * answer_us(rate_1) + PAUSE + air_us(WMAC_MOST, rate_1);
+// For us. Of the control frames only RTS: an access point that loses frames asks with it if it may send
+static bool wants_answer(const uint8_t *f, uint32_t bytes) {
+    return same(f + 4, me) && ((f[0] & 0x0c) != 4 || is_sound_rts(f, bytes));
 }
 
 static void load_answer(const uint8_t *in) {
@@ -339,7 +340,7 @@ static int hear(void) {  // one look
             }
             if (in.ours)
                 load_answer(b);
-            if (in.ours && is_sound_rts(f)) {  // now, and the MAC begins at the right time by itself
+            if (in.ours && f[0] == RTS) {  // now, and the MAC begins at the right time by itself
                 REG16(MAC_TX_CONTROL) = ANSWER;
                 in.told = true;
             }

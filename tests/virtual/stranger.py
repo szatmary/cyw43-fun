@@ -29,6 +29,12 @@ def asked(air):  # a PC that is busy looks too late now and then, so not all are
     for more, hidden in (1, 0), (80, 0), (80, 1), (1000, 0), (1000, 1):
         n, _ = answers(air, us=1000, more=more, hidden=hidden)
         net.ok("with %d bytes more%s" % (more, ", encrypted" * hidden), n == 0, "%d CTS" % n)
+    n, _ = answers(air, us=1000, stranger=1)
+    net.ok("RTS of somebody else", n == 0, "%d CTS" % n)
+    _, longest = answers(air, us=13000)  # as the longest frame that we take needs at 1 Mb/s
+    net.ok("for 13 ms", 12000 < longest < 13000, "CTS for %d us" % longest)
+    n, longest = answers(air, us=32767)
+    net.ok("for 33 ms", n == 0, "%d CTS, for at most %d us" % (n, longest))
 
 
 def main():
