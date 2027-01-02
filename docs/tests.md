@@ -74,7 +74,8 @@ of `tests/net.py` this way.
   get sockets that know 192.0.2.0/24, so the board sees the right addresses and ports, and so do they. Other programs (`curl`) get a SOCKS proxy.
   Each test has a home folder of its own, with a made-up name and password, so the real ones cannot be used.
 - **Trouble** (`radio.py`): on the air (lost, not acknowledged, forged, out of order, no beacons), and behind the access point (lost, double, swapped, late). The same
-  `--seed` makes the same decisions.
+  `--seed` makes the same decisions. `tests/net.py --udp-trouble PERCENT` says how many datagrams are lost or doubled on purpose, for the
+  cases `latency`, `udp_echo`, `udp_ring` and `udp_sizes`; the other cases with datagrams need each one.
 
 ### What stops the traffic
 
