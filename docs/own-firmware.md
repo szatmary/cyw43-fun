@@ -338,7 +338,8 @@ firmware.
      hour. 802.11n, with several packets each time the access point sends to us, would have to explain that; it is not proved.
 5. Frames to us over 500 bytes that are not encrypted: the CPU cannot read them, and the MAC decrypts nothing there. We say "no answer" if the
    answer to our request to join is so long. At home it has 87 bytes, and the messages about keys 135 and 239 (7 times each). Those cannot be
-   longer than about 390, as we take at most 256 bytes of keys. Other access points are not measured.
+   longer than about 390, as we take at most 256 bytes of keys. Our own access point (`addons/ap`, 5 times): 64, 135 and 229. Others
+   are not measured.
 6. Later: 802.11n, an interrupt for each frame and not each 10 us, then sleep of the chip between frames.
 
 The reasons are in [stock-gaps.md](stock-gaps.md).
