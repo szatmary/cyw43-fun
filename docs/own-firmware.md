@@ -94,7 +94,7 @@ They exchange only addresses of blocks in a queue, and counters with one writer 
 4. The address of the block goes into the queue. The interrupt is done with it.
 5. The main loop checks the number of the packet (none may come twice), turns the Wi-Fi header into an Ethernet header in place, and
    calls `tip_input()`.
-6. TCP checks it and hangs the block into the list of its socket. A small segment is copied behind the one before it if there is room, and
+6. TCP checks it and hangs the block into the list of its socket. A small segment fills up the block of the one before it, and
    its block is free at once. Headers that are not needed any more make room for its description.
 7. The Pico reads the list and then the data straight from the blocks. It moves a counter, and the blocks are free.
 

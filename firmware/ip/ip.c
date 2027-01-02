@@ -279,8 +279,7 @@ static bool udp_in(tip_ends_t *e, const uint8_t *data, uint32_t bytes, tip_in_t 
     if (!s)
         return false;
     tip_piece_t *p = tip_keep_small(s, in);
-    bool kept = !p && tip_may_promise(s);  // not what connections were promised
-    if (kept)
+    if (!p && tip_may_promise(s))  // not what connections were promised
         p = tip_keep(s, in);
     if (!p) {
         tip.no_room++;
@@ -289,7 +288,7 @@ static bool udp_in(tip_ends_t *e, const uint8_t *data, uint32_t bytes, tip_in_t 
     p->ip = e->to_ip;
     p->port = e->to_port;
     tip_join(s, p);
-    return kept;
+    return in->kept;
 }
 
 uint8_t *tip_datagram_new(const tip_ends_t *e, uint32_t bytes, tip_sent_t *why) {

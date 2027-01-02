@@ -30,10 +30,10 @@ static void packet_in(const uint8_t *frame, uint32_t bytes) {
     uint8_t *p = packet_new();
     MUST(p && BEFORE + bytes <= PACKET);
     memcpy(p + BEFORE, frame, bytes);
-    if (!tip_input(0, p + BEFORE, bytes, PACKET - BEFORE - bytes, p))
+    if (!tip_input(0, p + BEFORE, bytes, TIP_LENT ? 0 : PACKET - BEFORE - bytes, p))  // where a lent one ends is not known
         packet_back(p);
 #if TIP_LENT
-    MUST(packets_out == tip.held + tip.answers_waiting);
+    MUST(packets_out == tip.held - tip.copies + tip.answers_waiting);
 #endif
     invariants();
 }

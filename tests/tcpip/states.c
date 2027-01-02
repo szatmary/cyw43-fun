@@ -1155,6 +1155,28 @@ static uint32_t word(const uint8_t *p) {
     return w;
 }
 
+// Nobody reads. What the window allows has to find its memory, whatever the size of the segments: else it is thrown away
+// until somebody reads, and what the other side says behind it, too
+static void short_segments(void) {
+    for (uint32_t size = 1; size < TIP_MSS; size += size < 8 ? 7 : 131) {
+        open_();
+        uint32_t at = HIS + 1, lost = tip.no_room;
+        for (uint32_t i = 0; after(one->rcv_adv, at) > 0; i++) {
+            uint32_t n = least(i % 3 ? size : 1 + i * 37 % TIP_MSS, one->rcv_adv - at);
+            send_segment(in(at, isn + 1, A, n));
+            at += n;
+            if (i % 5 == 0)
+                pass(1);
+        }
+        SAME(tip.no_room, lost);
+        SAME(one->rcv_nxt, at);
+        SAME(take_all(one, HIS + 1), at - HIS - 1);
+        pass(50);
+        MUST(after(one->rcv_adv, at) >= 2 * TIP_MSS);
+        SAME((one->rcv_adv - HIS - 1) % TIP_MSS, 0);  // its edge never splits a full segment of a stream that began with one
+    }
+}
+
 static void udp(void) {
     begin_test();
     uint8_t f[1600], *to;
@@ -1164,7 +1186,7 @@ static void udp(void) {
     receive(f, datagram(f, NULL, THEM, 0xffffffff, 10, 700, 0));
     receive(f, datagram(f, NULL, THEM, 0xff00000a, 11, 700, 1472));
     receive(f, datagram(f, NULL, THEM, US, 9, 701, 100));
-    SAME(one->held, TIP_LENT ? 1 : 2);  // in the packet of the first, if there is room
+    SAME(one->held, 2);  // the second one is in the packet of the first
     SAME(one->rx->ip, THEM);
     SAME(one->rx->port, 9);
     SAME(one->rx->bytes, 100);
@@ -1520,7 +1542,7 @@ static const struct {
              {"acks", acks}, {"old_numbers", old_numbers}, {"blind", blind}, {"urgent", urgent}, {"window", window}, {"their_window", their_window_},
              {"nagle", nagle}, {"lost", lost}, {"keepalive", keepalive}, {"no_memory", no_memory}, {"share", share}, {"fair", fair}, {"lent_blocks", lent_blocks},
              {"last_block", last_block}, {"small_datagrams", small_datagrams},
-             {"inserted", inserted}, {"broken", broken}, {"udp", udp}, {"udp_filters", udp_filters}, {"nets", nets}, {"arp", arp}, {"full_queue", full_queue}, {"below", below}, {"address", address}};
+             {"inserted", inserted}, {"broken", broken}, {"short_segments", short_segments}, {"udp", udp}, {"udp_filters", udp_filters}, {"nets", nets}, {"arp", arp}, {"full_queue", full_queue}, {"below", below}, {"address", address}};
 
 int main(int n, char **a) {
     setvbuf(stdout, NULL, _IOLBF, 0);

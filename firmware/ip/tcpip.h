@@ -29,7 +29,7 @@
 #define TIP_RECORD    0     // blocks kept for what has to be there as a whole, see tip_expect(). Not with TIP_LENT
 #endif
 #ifndef TIP_BLOCKS
-#define TIP_BLOCKS    (TIP_LENT ? 10 : TIP_RECORD ? 56 : 32)  // of 1600 bytes: everything that waits for something, of all sockets together
+#define TIP_BLOCKS    (TIP_LENT ? 14 : TIP_RECORD ? 56 : 32)  // of 1600 bytes: everything that waits for something, of all sockets together
 #endif
 #ifndef TIP_WINDOW
 #define TIP_WINDOW    6     // the most received packets that one connection gets, at most 44
@@ -47,7 +47,7 @@
 #define TIP_ARP       8
 #endif
 #ifndef TIP_ANSWERS_WAIT
-#define TIP_ANSWERS_WAIT 16  // answers to pings and ARP that can wait for a place in the radio's queue
+#define TIP_ANSWERS_WAIT 10  // answers to pings and ARP that can wait for a place in the radio's queue
 #endif
 #ifndef TIP_SHARE_PARTS
 #define TIP_SHARE_PARTS 1   // of blocks, to send: each socket can always have so many, whatever the others do
@@ -240,6 +240,7 @@ typedef struct {
     bool cookies;             // there can be connections that only know of them
     uint16_t ip_id;
     uint8_t held;
+    uint8_t copies;           // of them, in our blocks with TIP_LENT
 #if TIP_RECORD
     const tip_socket_t *owner;  // who has the blocks that are kept for a record
     uint32_t turns;
@@ -391,6 +392,7 @@ typedef struct {  // the packet in work
     void *packet;
     uint8_t *data;
     uint32_t bytes, room;
+    bool kept;  // by tip_keep(), it is not free again. Else that has copied it
 } tip_in_t;
 
 bool tcp_segment(const tip_ends_t *e, const tcp_t *h, uint32_t header_bytes, tip_in_t *in);  // true = kept

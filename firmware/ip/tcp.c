@@ -81,10 +81,13 @@ static bool transmit(const tip_ends_t *e, const uint8_t *mac, const segment_t *g
 // The window only grows, and only in steps that are worth a segment of the other side
 static bool widen(tip_socket_t *s, uint32_t least_step) {
     uint32_t from = tip_record_end(s), now = after(s->rcv_adv, from) > 0 ? s->rcv_adv - from : 0;
-    uint32_t end = from + ((now + TIP_MSS - 1) / TIP_MSS + tip_may_promise(s)) * TIP_MSS;
-    if (after(end, s->rcv_adv) < (int32_t)least_step)
+    uint32_t packets = tip_may_promise(s), end = from + ((now + TIP_MSS - 1) / TIP_MSS + packets) * TIP_MSS;
+    int32_t step = after(end, s->rcv_adv);
+    if (!packets || step < (int32_t)least_step)  // without one more there is nothing to round up
         return false;
-    s->rcv_adv = end;
+    // Whole segments from the last edge. An edge within a segment splits it in two, and all that follow if the next edge is
+    // counted from what has come by then
+    s->rcv_adv = after(from, s->rcv_adv) > 0 ? end : s->rcv_adv + step / TIP_MSS * TIP_MSS;
     return true;
 }
 
@@ -430,7 +433,7 @@ static bool after_gap(tip_socket_t *s, uint32_t seq, tip_in_t *in) {
     p->seq = seq;
     p->next = *at;
     *at = p;
-    return true;
+    return in->kept;
 }
 
 // Data within the window. True = the packet is kept
@@ -441,14 +444,12 @@ static bool data_in(tip_socket_t *s, uint32_t seq, tip_in_t *in) {
         return after_gap(s, seq, in);
     }
     tip_piece_t *last = tip_last(s);
-    bool kept = false;
     if (last && last->room >= in->bytes) {  // small ones share a packet
         memcpy(tip_piece_data(last) + last->bytes, in->data, in->bytes);
         last->bytes += in->bytes;
         last->room -= in->bytes;
     } else if (has_room(s, seq)) {
         tip_join(s, tip_keep(s, in));
-        kept = true;
     } else {
         tip.no_room++;
         s->ack_now = true;
@@ -467,7 +468,7 @@ static bool data_in(tip_socket_t *s, uint32_t seq, tip_in_t *in) {
     // At once after two segments, or when a small window does not let them send two
     if (s->unacked >= 2 * s->mss || s->rcv_adv - s->rcv_nxt < TIP_MSS)
         s->ack_now = true;
-    return kept;
+    return in->kept;
 }
 
 static void answered(tip_socket_t *s, const tip_ends_t *e, const uint8_t *mac, const tcp_t *h, uint32_t header_bytes,

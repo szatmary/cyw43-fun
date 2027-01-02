@@ -52,8 +52,12 @@ while there is data in them. An idle one has none.
 - The firmware gives us a packet. The interrupt only puts its address in a queue. The main loop calls `tip_input()`, and
   the packet stays where it is until the Pico has its data. Its description (`tip_piece_t`, 20 bytes) lies over the
   headers that are not needed any more, so waiting data takes no other memory.
-- A small segment is copied behind the data of the last packet if it fits there. So two packets next to each other always
-  hold more than one packet could: a peer that sends single bytes cannot use up the pool.
+- Each packet is filled up to 1460 bytes before the next one begins: a small segment is copied behind the data of the last
+  packet, and if it does not fit, its first part. So a window of 6 x 1460 bytes needs 6 packets, whatever the size of the
+  segments. Else the window says that there is room, each segment is thrown away until somebody reads, and the other side
+  waits longer after each try.
+- Where the memory of a **lent packet** ends is not known, and there can be more frames behind it. So a segment that is not full is
+  copied into a block of ours, up to 6 for all sockets, and the next ones fill that.
 - Small datagrams share a packet too. Each has its own description in front of its data, as it has to keep its borders.
 - Segments after a gap are kept. They are within the window that the connection was promised, so they cost nothing extra.
   When the missing segment comes and there is no packet left for it, the latest one of them goes.
@@ -114,24 +118,24 @@ block, with room for one segment: one transfer on the bus and not three, which s
 measured 53 us for each). A message of one byte takes a part, not 1600 bytes. A block with one used part is not free. So
 only whole free blocks and free parts count, and nothing depends on how they are spread.
 
-With the vendor firmware (`TIP_LENT`) received data stays in its packets, and only data to send is in our blocks. That is the
-whole difference, and it is in `pool.c`.
+With the vendor firmware (`TIP_LENT`) full segments stay in its packets, and our blocks are for short ones and for data to send.
+That is the whole difference, and it is in `pool.c`.
 
-`CYW_NET_BLOCKS` is the number of blocks: 32 with `CYW_NET_BARE`, 10 with the vendor firmware. The build fails if there are
+`CYW_NET_BLOCKS` is the number of blocks: 32 with `CYW_NET_BARE`, 14 with the vendor firmware. The build fails if there are
 fewer than what is guaranteed and one more. 8 sockets:
 
 | | radio | to receive | to send | rest | all | KB |
 |---|---:|---:|---:|---:|---:|---:|
 | `CYW_NET_BARE` | 4 | 16 | 3 | 9 | 32 | 50 |
 | the least that is useful | 4 | 8 | 3 | 9 | 24 | 37.5 |
-| vendor firmware | | its packets | 3 | 7 | 10 | 15.6 |
+| vendor firmware | | its packets | 3 | 11 | 14 | 21.9 |
 
 The radio takes blocks in its interrupt with `tip_block_take()`. Sockets never have more than all but `TIP_RADIO` of them, so
 it always finds one while it holds fewer. It may hold more while they are free.
 
 **A ping** is answered in the frame it came in, and needs no block: with `CYW_NET_BARE` that is changed and copied into the
 memory of the radio, with the vendor firmware into a packet to send. If there is no place for it,
-it waits in its frame, as nobody sends it again: up to 200 ms, 16 of them at most, and only in memory that no window was promised.
+it waits in its frame, as nobody sends it again: up to 200 ms, 10 of them at most, and only in memory that no window was promised.
 The same goes for answers of ARP.
 
 ### Records that have to be complete
@@ -319,7 +323,8 @@ It follows RFC 9293 with 5681 and 6582 (congestion), 3042 and 5827 (few segments
 The tests have found these errors, among others: a cookie without the sequence number of the other side took
 a later segment for the first one, so that data was missing without a sign; a late copy of a first segment opened a
 connection again that was over; the window became smaller after a FIN; and when the timers of both sides had run out, each
-ignored the ACKs of the other because they came in segments with old numbers, until the connection ended after 100 s.
+ignored the ACKs of the other because they came in segments with old numbers, until the connection ended after 100 s;
+and a window that was rounded up to a whole packet with each ACK, so small segments pushed it ahead without end.
 That was 1 of 3990 random connections, so there can be more such cases.
 
 ## Measured on the PC
