@@ -357,8 +357,11 @@ firmware.
      310 KB/s and not 324 (medians of 16 each, in turns);
    - the PC's own Wi-Fi is not the reason. A datagram there and back takes 9 to 10 ms to the PC, which has another channel, and 22 to 24 ms
      between two boards (medians of 300);
-   - a window of 16 packets and not 6 does not help: 130 KB/s and not 190 (medians of 12, in turns). The vendor firmware had 255 in the same
-     hour. 802.11n, with several packets each time the access point sends to us, would have to explain that; it is not proved.
+   - the vendor firmware with the same TCP is not clearly faster: 214, 367 and 147 KB/s on three boards, ours 246, 336 and 393 (medians of 16
+     each, in turns), better in 7 of 12 rounds. On the third one the vendor firmware had 255 and ours 190
+     about five hours earlier, so one board at one time proves nothing here;
+   - a window of 16 packets and not 6 helps: 291, 395 and 474 KB/s in the same runs, better in 11 of 12 rounds. Not built in, as 16 packets are
+     more than a third of the pool for one connection: first TLS and many clients have to be measured with it.
 5. Frames to us over 500 bytes that are not encrypted: the CPU cannot read them, and the MAC decrypts nothing there. We say "no answer" if the
    answer to our request to join is so long. At home it has 87 bytes, and the messages about keys 135 and 239 (7 times each). Those cannot be
    longer than about 390, as we take at most 256 bytes of keys. Our own access point (`addons/ap`, 5 times): 64, 135 and 229. Others

@@ -240,7 +240,7 @@ typedef struct {
     uint32_t answers_lost;    // there was no place for them in time
     tip_answer_t answers[TIP_ANSWERS_WAIT];  // the first one has waited the longest
     uint8_t answers_waiting;
-    uint32_t refused;         // clients that got a reset: no place to wait for a socket, or none for too long
+    uint32_t refused;         // resets for clients: no place to wait for a socket, or none for too long. Who asks again gets one more
     uint32_t cookie_at;       // the last one
     bool cookies;             // there can be connections that only know of them
     uint16_t ip_id;

@@ -206,7 +206,7 @@ typedef struct {
     uint32_t tcp_timeouts, tcp_fast;  // segments sent again: nobody acknowledged them in time, or later ones arrived
     uint32_t tcp_rto_ms;  // the longest of these times. The Pico may set it to 0
 #ifdef CYW_NET_TIGHT
-    uint32_t refused;  // clients that got a reset, as too many waited for a socket, or for too long
+    uint32_t refused;  // resets for clients, as too many waited for a socket, or for too long. Who asks again gets one more
 #endif
 #ifdef CYW_NET_TLS
     uint32_t tls_stack_left;
