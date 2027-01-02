@@ -234,7 +234,8 @@ static int find_free(bool for_client) {
         }
     }
     if (spare >= 0) {
-        tip_abort(&tip.sockets[spare]);
+        if (!tip_line_up(&tip.sockets[spare]))
+            tip_abort(&tip.sockets[spare]);
         release(spare);
     }
     return spare;
