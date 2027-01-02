@@ -23,6 +23,7 @@ class Trouble:
     cut: float = 0          # tries to a board whose signal ends in the middle
     damaged: float = 0      # tries to a board with a wrong bit
     no_dma: float = 0       # long or encrypted frames that a board acknowledges, and the DMA does not bring them into its RAM
+    no_message_4: float = 0  # the last messages about keys of a station that do not get to the access point, though acknowledged
     forged: float = 0       # before a frame comes a copy of it with a wrong tag
     drop: float = 0         # packets between the access point and the network, which nobody sends again
     double: float = 0       # packets there that come twice

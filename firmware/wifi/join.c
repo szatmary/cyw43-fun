@@ -92,7 +92,9 @@ static void about_keys(const uint8_t *in, uint32_t bytes, bool hidden) {
     int n = wpa_message(in, bytes, hidden, out + SNAP + 2, &new_keys);
     if (!n)
         return;
+    ccmp_answer(true);
     send_data(home, out, SNAP + 2 + n, hidden, false);  // as it asked: without encryption it may have no keys yet
+    ccmp_answer(false);
     if (new_keys)
         wpa_install();
     if (new_keys && state == WAIT_KEYS) {

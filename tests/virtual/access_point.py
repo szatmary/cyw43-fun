@@ -314,6 +314,8 @@ class AccessPoint:
             p.ask(s, "4", lambda: key_message(ACK | MIC | SECURE | ENCRYPTED | PAIR | INSTALL, s.counter, s.nonce,
                                               p.group_number, wrapped(keys[1], content), keys[0]))
         elif s.waits == "4" and info & PAIR and info & SECURE:
+            if p.air.trouble.hits("no_message_4", s.address):
+                return
             p.stop_waiting(s)
             s.keys, s.next_keys, s.number, s.heard = s.next_keys, None, 0, 0
             p.log("%s has %s keys" % (s.address.hex(":"), "new" if s.up else "its"))

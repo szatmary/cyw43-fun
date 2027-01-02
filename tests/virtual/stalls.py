@@ -40,6 +40,15 @@ def asleep(pause):
     pause.clear()
 
 
+def message_4_lost(pause):
+    """New keys for the board, and the access point misses the last of the four messages"""
+    air.ask("set", no_message_4=100)
+    air.ask("pair_keys")
+    time.sleep(0.5)
+    air.ask("set", no_message_4=0)
+    time.sleep(1)
+
+
 CASES = {
     "nothing": lambda pause: None,
     "behind": trouble(1, behind=10),                 # 10 % of the frames come after the one that follows them
@@ -51,6 +60,7 @@ CASES = {
     "mute_1s": trouble(1, lost_from=100),            # nobody hears the board
     "group_keys": repeated("group_keys", 20),
     "pair_keys": repeated("pair_keys", 20),
+    "message_4_lost": message_4_lost,
     "asleep": asleep,
     "no_beacon_1s": trouble(1, no_beacon=100),
     "no_beacon_3s": trouble(3, no_beacon=100),

@@ -84,14 +84,26 @@ def tkip_checks(c):
        and open_(seal_tkip(group, h, number + 5, b"good")) is None)
 
 
+def wrong(c, f):
+    """The frames with a wrong proof, after f()"""
+    f()
+    return ctypes.c_uint32.in_dll(c, "ccmp_wrong").value
+
+
 def main(folder):
     stub = pathlib.Path(folder, "test.c")
     stub.write_text('''#include "mac_ccm.h"
+#include "mac.h"
 void (*aes)(const uint8_t *key, uint8_t *block);
-int mac_keys, mac_number, mac_sum;
+int mac_keys, mac_number, mac_sum, mac_before, mac_seals;
 void mac_aes_key(mac_aes_t *k, const uint8_t key[16]) { memcpy(k->schedule, key, 16); }
 void mac_aes(const mac_aes_t *k, uint8_t *block) { aes((const uint8_t *)k->schedule, block); }
-void key(const uint8_t k[16], uint32_t number) {
+void key_to_send(uint32_t which) { mac_seals = which; }
+void key(uint32_t which, const uint8_t k[16], uint32_t number) {
+    if (which == KEY_BEFORE) {
+        mac_before = number;
+        return;
+    }
     mac_keys++, mac_number = number, mac_sum = 0;
     for (int i = 0; i < 16; i++)
         mac_sum += k[i];
@@ -151,8 +163,25 @@ void key(const uint8_t k[16], uint32_t number) {
     c.ccmp_key(PAIR, other, 16, 0)
     c.ccmp_seal(f, 10)
     ok("another one does", f.raw[24] == 1 and open_(seal(other, header(), 1, b"y")) == b"y")
+    of_mac = lambda name: ctypes.c_int.in_dll(c, "mac_" + name).value
+    was, third = of_mac("number"), r.randbytes(16)
+    c.ccmp_key(PAIR, third, 16, 0)
+    ok("the key from before still opens, in the CPU and in the MAC", of_mac("before") == was
+       and open_(seal(other, header(), 2, b"y")) == b"y" and open_(seal(other, header(), 3, b"y"), was) is not None
+       and open_(seal(other, header(), 3, b"y")) is None and ctypes.c_uint32.in_dll(c, "ccmp_wrong").value == wrong(c, lambda: open_(
+           seal(other, header(), 4, b"y"))))
+    long = bytes(600)
+    ok("a long one, too", open_(seal(other, header(), 5, long)) == long)
+    c.ccmp_answer(True), c.ccmp_seal(f, 10)
+    ok("an answer goes with it, with its next number", f.raw[24] == 2 and of_mac("seals") == 1)
+    c.ccmp_answer(False), c.ccmp_seal(f, 10)
+    ok("the rest with the new one", f.raw[24] == 1 and not of_mac("seals"))
+    c.ccmp_key(PAIR, other, 16, 0), c.ccmp_answer(True), c.ccmp_seal(f, 10), c.ccmp_answer(False)
+    ok("the one from before does not become new again", f.raw[24] == 3 and open_(seal(other, header(), 5, b"y")) is None)
+    ok("the first frame with the new one ends it", open_(seal(third, header(), 1, b"z")) == b"z" and not of_mac("before")
+       and open_(seal(other, header(), 6, b"y")) is None and open_(seal(other, header(), 6, b"y"), was) is None)
     c.ccmp_forget()
-    ok("forgotten, also by the MAC", open_(seal(other, header(), 2, b"y")) is None
+    ok("forgotten, also by the MAC", open_(seal(third, header(), 2, b"y")) is None
        and not ctypes.c_int.in_dll(c, "mac_number").value and not ctypes.c_int.in_dll(c, "mac_sum").value)
     tkip_checks(c)
     sys.exit(f"{bad} failed" if bad else 0)

@@ -5,6 +5,7 @@
 #include <string.h>
 #include "ccmp.h"
 #include "join.h"
+#include "mac.h"
 #include "mac_ccm.h"
 #include "radio.h"
 #include "wpa.h"
@@ -20,9 +21,9 @@ static const uint8_t llc[8] = {0xaa, 0xaa, 3, 0, 0, 0, 8, 0}, llc_keys[8] = {0xa
 
 uint32_t now_us = 1;
 static uint8_t sent[WMAC_MOST], ptk[60], counter[8];
-static uint32_t sent_bytes, packets, links, random_state = 1;
-static uint8_t mac_key[16];
-static uint32_t mac_number;
+static uint32_t sent_bytes, sent_with, packets, links, random_state = 1;
+static uint8_t mac_keys[MAC_KEYS][16];
+static uint32_t mac_numbers[MAC_KEYS], seals;  // seals: with which of them our frames go out
 static uint8_t frame_key[16];  // of the access point, for the frames to us
 static uint64_t number, group_number;  // of the last frame that the access point has encrypted for us, and for everybody
 static uint32_t last_id[2];   // of the packets of the living access point, for us and for everybody
@@ -63,8 +64,12 @@ void back(back_t *b, uint8_t block[16]) {  // the same forwards
         block[i] ^= b->key[i];
 }
 
-void key(const uint8_t k[16], uint32_t n) {
-    memcpy(mac_key, k, 16), mac_number = n;
+void key(uint32_t which, const uint8_t k[16], uint32_t n) {
+    memcpy(mac_keys[which], k, 16), mac_numbers[which] = n;
+}
+
+void key_to_send(uint32_t which) {
+    seals = which;
 }
 
 void radio_tune(uint32_t channel) {
@@ -89,13 +94,13 @@ static void check_number(const uint8_t *f) {
     const uint8_t *h = f + HEAD;
     uint64_t n = h[0] | h[1] << 8 | (uint64_t)(h[4] | h[5] << 8 | h[6] << 16 | (uint32_t)h[7] << 24) << 16;
     uint32_t i = 0;
-    while (i < 64 && memcmp(used[i].key, mac_key, 16))
+    while (i < 64 && memcmp(used[i].key, mac_keys[seals], 16))
         i++;
     if (i == 64) {
         i = count++ % 64;
-        memcpy(used[i].key, mac_key, 16), used[i].last = 0;
+        memcpy(used[i].key, mac_keys[seals], 16), used[i].last = 0;
     }
-    MUST(mac_number && n > used[i].last);
+    MUST(mac_numbers[seals] && n > used[i].last);
     used[i].last = n;
 }
 
@@ -104,7 +109,7 @@ static void fly(const uint8_t *f, uint32_t bytes);
 bool radio_send(uint8_t *f, uint32_t bytes, bool fast) {
     (void)fast;
     MUST(bytes >= HEAD && bytes <= sizeof sent);
-    memcpy(sent, f, sent_bytes = bytes);
+    memcpy(sent, f, sent_bytes = bytes), sent_with = seals;
     if (f[1] & 0x40)
         check_number(f);
     fly(f, bytes);
@@ -129,11 +134,33 @@ bool join_packet(wmac_frame_t *m, uint8_t *content, uint32_t bytes) {
 
 // ---- The access point -----------------------------------------------------------------------------
 
+// The MAC opens longer frames for us. One that does not open is not acknowledged, and comes again: then the MAC tries the key
+// from before, if there is one. Here that is one step
+static uint32_t mac_from = 68;  // bytes, shorter ones ccmp.c opens
+static bool mac_opens(wmac_frame_t *m) {
+    uint8_t *f = m->data;
+    if (!(f[1] & 0x40) || memcmp(f + 4, me, 6) || !mac_numbers[KEY] || m->bytes < mac_from)
+        return true;
+    for (int i = KEY; i < MAC_KEYS; i++) {
+        mac_aes_t k;
+        uint8_t copy[WMAC_MOST];
+        memcpy(copy, f, m->bytes);
+        mac_aes_key(&k, mac_keys[i]);
+        if (mac_numbers[i] && mac_ccm(&k, f, m->bytes - HEAD - CCMP_HEAD - CCMP_PROOF, false)) {
+            m->opened = mac_numbers[i];
+            return true;
+        }
+        memcpy(f, copy, m->bytes);
+    }
+    return false;
+}
+
 static void give(const uint8_t *f, uint32_t bytes) {
     wmac_frame_t *m = malloc(offsetof(wmac_frame_t, data) + bytes);
     m->bytes = bytes, m->dbm = -50, m->opened = 0;
     memcpy(m->data, f, bytes);
-    join_frame(m);
+    if (mac_opens(m))
+        join_frame(m);
     free(m);
 }
 
@@ -282,13 +309,13 @@ static void keys_end(void) {
     uint8_t out[256], m[512];
     bool new_keys;
     go_to(UP);
-    MUST(mac_number && !memcmp(mac_key, ptk + 32, 16));
+    MUST(mac_numbers[KEY] && !memcmp(mac_keys[KEY], ptk + 32, 16));
     now_us += 5000001;
     join_step();
     MUST(!join_up());
     climb(UP);  // it comes back by itself
     join_leave();
-    MUST(!mac_number && !memcmp(mac_key, none, 16));
+    MUST(!mac_numbers[KEY] && !memcmp(mac_keys[KEY], none, 16));
     join_network("net");
     climb(KEYS_3);
     MUST(!wpa_message(m, message_3(m), false, out, &new_keys));  // without the key of the network
@@ -356,7 +383,7 @@ static void answer_lost(void) {  // the access point did not get message 4: it h
     uint8_t f[WMAC_MOST], m[512];
     go_to(UP);
     join_send(ap, llc, 8);
-    uint32_t joined = links, had = mac_number;
+    uint32_t joined = links, had = mac_numbers[KEY];
     sent_bytes = 0;
     give_plain(m, make_message(m, ACK | PAIR, NULL, 0));  // anybody can send this one
     uint32_t bytes = message_3(m);
@@ -367,7 +394,7 @@ static void answer_lost(void) {  // the access point did not get message 4: it h
     MUST(sent_bytes == MESSAGE + KEYS && !(sent[1] & 0x40) && sent[MESSAGE + 6] == (PAIR | 2));
     sent_bytes = 0;
     give_plain(m, KEYS + 56);  // the same counter
-    MUST(!sent_bytes && links == joined && mac_number == had);
+    MUST(!sent_bytes && links == joined && mac_numbers[KEY] == had);
     join_send(ap, llc, 8);
     MUST(sent[HEAD] == 2);  // KRACK: no number starts again
     head(f, 8, me);
@@ -375,6 +402,36 @@ static void answer_lost(void) {  // the access point did not get message 4: it h
     sent_bytes = 0;
     give_plain(m, message_3(m));  // now it has the keys
     MUST(!sent_bytes && join_up());
+}
+
+static void new_keys_answer_lost(void) {  // the access point still has the old keys, and repeats message 3 with them
+    uint8_t f[WMAC_MOST], m[512], old[16];
+    go_to(UP);
+    for (int i = 0; i < 3; i++)
+        join_send(ap, llc, 8);
+    head(f, 8, me);
+    uint32_t n = make_message(m, ACK | PAIR, NULL, 0);
+    give(f, make_data(f, llc_keys, m, n));
+    derive(sent + HEAD + 16 + 17);
+    uint32_t had = mac_numbers[KEY], joined = links;
+    for (int i = 0; i < 3; i++) {
+        n = message_3(m);  // proved with the new ones, and encrypted with the old one
+        head(f, 8, me);
+        sent_bytes = 0;
+        give(f, make_data(f, llc_keys, m, n));
+        MUST(sent_bytes == HEAD + 8 + 8 + KEYS + 8 && sent[HEAD] == 5 + i && sent_with == (i ? KEY_BEFORE : KEY));
+        MUST(mac_numbers[KEY] == had + 1 && !memcmp(mac_keys[KEY], ptk + 32, 16));
+        join_send(ap, llc, 8);
+        MUST(sent[HEAD] == 1 + i && sent_with == KEY);  // KRACK: no number starts again
+    }
+    uint64_t before = number;
+    memcpy(old, frame_key, 16), memcpy(frame_key, ptk + 32, 16), number = 0;
+    head(f, 8, me);
+    MUST(taken(f, make_data(f, llc, "hello", 5)));
+    memcpy(frame_key, old, 16), number = before;
+    head(f, 8, me);
+    MUST(!taken(f, make_data(f, llc, "hello", 5)));  // the old one is over
+    MUST(join_up() && links == joined);
 }
 
 static void new_start(void) {  // of the access point, seen from its clock: also if the last beacon was the one of the search
@@ -507,7 +564,7 @@ static void fly(const uint8_t *f, uint32_t bytes) {
     if (!point.on)
         return;
     MUST(air_in - air_out < 32);
-    memcpy(air[air_in % 32].f, f, bytes), memcpy(air[air_in % 32].key, mac_key, 16);
+    memcpy(air[air_in % 32].f, f, bytes), memcpy(air[air_in % 32].key, mac_keys[seals], 16);
     air[air_in++ % 32].bytes = bytes;
 }
 
@@ -693,9 +750,7 @@ static void one_lost(void) {  // each message about keys, up to three times in a
                     wait_for(2);
                 uint32_t joined = links;
                 live(10000);
-                // Open: the third message of new keys comes again with the old key, and the station has only the new one
-                if (!again || kind != ANSWER_4)
-                    MUST(!point.thrown && links == joined + !again);
+                MUST(!point.thrown && links == joined + !again);
                 must_work();
             }
 }
@@ -727,9 +782,10 @@ static void troubles(uint32_t rounds) {
             MUST(!point.falls);
         } else if (event == GONE) {  // and back, with its clock going on, but it does not know us
             forget();
-            point.beacons = false, point.quiet = true;
+            point.on = point.beacons = false, point.quiet = true;  // who is joining right now gets no answer either
             live(8000);
             MUST(!join_up());
+            point.on = true;
         }
         point.beacons = true;
         live(dice(3000));
@@ -752,6 +808,9 @@ int main(int n, char **a) {
     out_of_order();
     short_frames();
     random_frames(n > 1 ? atoi(a[1]) : 100000);
-    one_lost();
-    troubles(n > 1 ? atoi(a[1]) / 1000 : 100);
+    for (int i = 0; i < 2; i++, mac_from = 512) {
+        new_keys_answer_lost();
+        one_lost();
+        troubles(n > 1 ? atoi(a[1]) / 1000 : 100);
+    }
 }

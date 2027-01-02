@@ -160,7 +160,7 @@ class Joining(Tests):
 
 
 class Faults(Tests):
-    """That firmware/wifi had, or still has: those are marked, and who mends one takes its mark away"""
+    """That firmware/wifi had"""
 
     def lose_message_4(t, w):
         take, lost = w.point.keys_message, []
@@ -198,15 +198,14 @@ class Faults(Tests):
             await s.until(lambda: s.joins == 2, 8)
 
 
-    @unittest.expectedFailure
     async def test_message_4_of_new_keys_lost(t):
-        """The access point repeats message 3 with the old key, as it does not know that the station has the new one. The station has
-        forgotten the old one, and is thrown out after 4 s"""
+        """The access point repeats message 3 with the old key, as it does not know that the station has the new one"""
         async with world() as w:
             t.lose_message_4(w)
             w.point.new_pair_keys()
             await w.stations[0].until(lambda: w.point.count["pair keys"] == 2, 20)
             t.assertEqual(w.stations[0].joins, 1)
+            await t.exchange(w, w.stations[0], 20000)
 
     async def test_no_beacons_but_data(t):
         """Who gets packets does not need beacons"""

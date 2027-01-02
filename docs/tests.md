@@ -94,6 +94,7 @@ and shows the longest gap and what the board's command `radio` has counted. To f
 | we hear nothing for 1 or 3 s | that time | 1.6 or 4.0 s: the PC repeats later and later | nothing grows. Afterwards only the missing frames show it; during it `ours_ms` and `beacon_ms` are both large |
 | nobody hears us for 1 s | that time | that time | `lost`, `no_send` |
 | new keys, 20 in 1 s, for ours or for everybody | no gap | no gap | nothing |
+| new keys for ours, and our last message about them got lost | 1 s: the access point repeats after that time. 6 s before we kept the old key | the same | `bad`, by about two |
 | the access point believes that we sleep (`asleep`) | until we send something, whatever it is | the same | nothing grows, `ours_ms` is large and `beacon_ms` small |
 | no beacons for 1 or 3 s | no gap | no gap | nothing, only `beacon_ms` during it |
 | no beacons for 7 s | no gap. Before packets counted, too: 3.8 s, as we left after 5 s and joined again | no gap, before 4 to 10 s | `beacon_ms` |
