@@ -1,5 +1,5 @@
 // Wi-Fi frames for a client of a WPA2 network, without the firmware of the chip and without
-// microcode. Encrypted frames for us come through the DMA (cyw_rx.h), the MAC decrypts them and encrypts what
+// microcode. Long encrypted frames for us come through the DMA (cyw_rx.h), the MAC decrypts them and encrypts what
 // is sent (cyw_ccmp.h), and it sends at 24 Mb/s. Joining and the keys are in ../wifi.
 #include <string.h>
 #include "cyw_ccmp.h"
@@ -152,17 +152,17 @@ static void load_answer(const uint8_t *in) {
     mac_ready(ACK_AT, 6 + ACK_BYTES, r.ofdm, r.ofdm);
 }
 
-// What to do with a frame. Ours are opened by the MAC, so it is known at their end if they are good: in time for the answer.
-// Others the CPU reads and checks word by word, for which there is only ROOM. Longer ones come by the DMA, and are checked later
+// What to do with a frame. Up to ROOM the CPU reads and checks it word by word. Longer ones come by the DMA: ours are opened by
+// the MAC, so it is known at their end if they are good, in time for the answer, and those for everybody are checked later.
+// The MAC could open short ones too, but with that a link went deaf: the number of a packet was taken for an old one each time
 enum { READ, OPEN, CHECK };
-enum { OPEN_FROM = 80 };  // bytes, the MAC must have begun before the end. No packet of IP or ARP is shorter with all around it
 static int way_of(const uint8_t *b, uint32_t bytes, bool ours) {
     const uint8_t *f = b + HEAD;
-    if (bytes > HEAD + WMAC_MOST + 4 || !(searching() || same(f + 10, home)))
+    if (bytes <= ROOM || bytes > HEAD + WMAC_MOST + 4 || !(searching() || same(f + 10, home)))
         return READ;
     if (ours)
-        return keys[KEY].number && f[1] & HIDDEN && bytes >= OPEN_FROM ? OPEN : READ;
-    return bytes > ROOM && f[4] & 1 && have_place() ? CHECK : READ;
+        return keys[KEY].number && f[1] & HIDDEN ? OPEN : READ;
+    return f[4] & 1 && have_place() ? CHECK : READ;
 }
 
 enum { NOTHING, HEARD, ACK, PART };  // PART: the rest of it is still on air
