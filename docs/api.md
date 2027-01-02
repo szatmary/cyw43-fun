@@ -97,9 +97,17 @@ Some sizes can be changed the same way, for example `cmake -DHTTP_HEAD_MAX=3072`
 | `CYW_NET_AP_LEASES` | 16 | addresses that the DHCP server has |
 | `CYW_NET_AP_LEASE_S` | 600 | seconds for which it gives an address |
 | `ESPHOME_ENTITIES` | 32 | entities of the ESPHome device |
+| `ESPHOME_TEXT_BYTES` | 2048 | names and units of all its entities together, and `ESPHOME_TEXT_MAX` + 1 for each text sensor |
+| `ESPHOME_TEXT_MAX` | 127 | state of a text sensor and a line of the log, at most 255 |
 | `HK_SERVICES`, `HK_CHARACTERISTICS` | 8, 32 | of the HomeKit accessory over Wi-Fi, HomeKit's own included. At most 64 characteristics |
+| `HK_TEXT_BYTES` | 384 | all texts of the HomeKit accessory, each with a zero byte |
 | `CYW_NET_BLOCKS` | 32, 56 or 10 | with `CYW_NET_TIGHT`: blocks of 1600 bytes for all data that waits, see [tcpip.md](tcpip.md#one-pool-for-everything-that-waits). 32 with `CYW_NET_BARE`, 56 with TLS too, 10 with the vendor firmware |
 | `CYW_NET_TIME_SERVER` | `pool.ntp.org` | with TLS: the server that the chip asks for the time, which certificates need |
+
+Limits and times that only the code on the Pico uses have their defaults in [http_config.h](../pico/http/http_config.h) and
+[mqtt_config.h](../pico/mqtt/mqtt_config.h) (and `HOMEKIT_PORT` in `cyw_homekit.h`). That code is compiled with the program, so the
+program changes them itself: `target_compile_definitions(my_project PRIVATE MQTT_INFLIGHT=16)`. The settings of the table are different:
+the chip and the Pico must agree on them, so they have to be given to CMake.
 
 The programs for the chip are built with `arm-none-eabi-gcc`, also for a Pico 2 W in RISC-V mode. If CMake does not find it, give its path
 with `-DCYW_GCC=...`.
