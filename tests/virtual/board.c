@@ -46,6 +46,8 @@ static struct {
     bool locked;
     uint64_t tick, every;
     void (*handler)(void);
+    bool rang;     // the Pico, and the interrupt for it still waits: the chip has its interrupts locked, or sleeps
+    uint64_t rang_at;
 } chip;
 
 static struct {
@@ -192,7 +194,7 @@ static uint64_t next_of(int side) {  // when it does something
     if (!s->sleeps)
         return s->at_ns;
     if (side == CHIP)
-        t = chip.handler ? chip.tick : never;
+        t = first(chip.handler ? chip.tick : never, chip.rang ? chip.rang_at : never);
     else {
         t = first(s->until, pico.watchdog ? pico.watchdog : never);
         t = first(t, pico.timer ? pico.timer->next : never);
@@ -375,6 +377,16 @@ uint32_t vb_chip_lock(void) {
 void vb_chip_unlock(uint32_t was) {
     chip.locked = was;
     limit = 0;
+    if (was)
+        return;
+    chip.rang = false;  // its interrupt runs now, and does nothing
+    vb_step();          // and so does one that is due, also if the next lock follows at once
+}
+
+// As start.c has it: an interrupt that only ends cyw_sleep()
+void vb_chip_ring(void) {
+    if (sides[CHIP].sleeps || chip.locked)
+        chip.rang = true, chip.rang_at = self->at_ns;
 }
 
 void vb_chip_timer(uint32_t every_us, void (*handler)(void)) {
@@ -395,8 +407,10 @@ static void sleep_until(uint64_t until) {  // ns
 }
 
 void vb_chip_sleep(void) {  // WFI also ends if interrupts are locked
-    if (!chip_due())
+    if (!chip_due() && !chip.rang)
         sleep_until(0);
+    if (!chip.locked)
+        chip.rang = false;
 }
 
 void vb_chip_unused(void *memory, size_t bytes, bool unused) {

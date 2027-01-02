@@ -12,7 +12,6 @@ static uint32_t heard[11], send[64], le_header, sent, events;
 static bool failed, reject_write;
 
 void cyw_log_reset(int cpu) {}
-void cyw_ring(void) {}
 bool cyw_chip_reset(void) { return false; }
 bool cyw_bus_busy(void) { return false; }
 bool cyw_bus_failed(void) {

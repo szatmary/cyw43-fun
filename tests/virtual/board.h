@@ -72,6 +72,7 @@ void vb_chip_start(void);
 void vb_chip_halt(void);
 uint32_t *vb_chip_ram(uint32_t address);  // as the bus and the DMA see it
 void vb_bus_signal(void);
+void vb_chip_ring(void);  // the Pico wrote SDIO_MAILBOX
 void vb_step(void);
 uint64_t vb_now(void);      // as vb_ns(), and nothing else happens
 void vb_work(uint32_t ns);  // the half was busy that long with something that is done at once here

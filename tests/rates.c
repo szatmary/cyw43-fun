@@ -28,6 +28,10 @@ void mac_take(wmac_frame_t *m) {
     taken[1] += !memcmp(f + HEAD + (m->opened ? NUMBER : 0), content, content_bytes);
 }
 
+void mac_done(void) {}
+
+void mac_next(uint32_t us) {}  // the receiver is never off here
+
 CYW_CALL(void, begin) {
     cyw_timer(LOOK_US, mac_poll);
 }

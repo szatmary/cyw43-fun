@@ -84,7 +84,6 @@ enum {
     LINGER_MS = 20000,
     YOUNG_MS = 1500,  // the first request of a new connection should be here by then
     SERVED_MS = 200,  // and the next one of a client that goes on at once
-    WAKE_US = 10000,
     NO_DATAGRAM = 0xffff,
 };
 
@@ -1028,10 +1027,14 @@ CYW_CALL(int, echo_ask, uint32_t ip, uint32_t limit_ms) {
 
 // ---- Main loop -----------------------------------------------------------------------------------
 
-static void wake(void) {}  // the timer only ends cyw_sleep()
+static volatile bool wanted;  // a round: an interrupt has brought something for it, or its time limits are due
+
+void loop_wake(void) {
+    wanted = true;
+}
 
 void cyw_setup(void) {
-    cyw_timer(WAKE_US, wake);
+    cyw_timer(ROUND_US, loop_wake);
 }
 
 #if CYW_NET_BARE
@@ -1121,6 +1124,7 @@ static void do_round(void) {
 
 void cyw_loop(void) {
     uint32_t start = cyw_time_us();
+    wanted = false;  // what comes from here on wants one more
     more = false;
     if (started)
         do_round();
@@ -1129,8 +1133,16 @@ void cyw_loop(void) {
     bt_loop();
     health.stack_left = cyw_stack_left();
     health.longest_us = most(health.longest_us, cyw_time_us() - start);
-    uint32_t was = cyw_lock();  // an interrupt from here on ends the sleep at once
-    if (idle())
-        cyw_sleep();
-    cyw_unlock(was);
+    // Our own radio looks each 10 us and says when it has something: then an interrupt that brought nothing is no reason for a
+    // round. Those of the vendor firmware may have brought anything
+    for (bool sleeps = true; sleeps;) {
+        uint32_t was = cyw_lock();  // an interrupt from here on ends the sleep at once
+        sleeps = !wanted && idle();
+        if (sleeps)
+            loop_sleep();
+        cyw_unlock(was);
+#if !CYW_NET_BARE
+        break;
+#endif
+    }
 }

@@ -290,8 +290,6 @@ bool cyw_chip_reset(void) {
     return rev16(get(rev16(command(false, F0, 0x14, 4)), 0)) == 0xFEEDBEAD;
 }
 
-void cyw_ring(void) {}
-
 uint32_t cyw_r32(uint32_t a) {
     return reg_r(F1, at(a) | 0x8000, 4);
 }

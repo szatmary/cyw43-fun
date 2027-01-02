@@ -7,7 +7,7 @@
 
 // The frames since the start, the rest since the last time. False = the chip did not answer
 static inline bool radio_line(char *text, size_t size) {
-    static uint32_t before;
+    static uint32_t before, asleep_before;
     static const link_count_t none;
     link_count_t c;
     link_frames_t f;
@@ -18,10 +18,13 @@ static inline bool radio_line(char *text, size_t size) {
         cyw_net_chip_read_joined(&j) || cyw_net_chip_read_health(&h))
         return false;
     before = now;
+    uint32_t asleep = (uint64_t)(h.asleep - asleep_before) * 64 / 96;  // us
+    asleep_before = h.asleep;
     const wmac_count_t *w = &f.mac;
-    snprintf(text, size, "ms=%lu off_ms=%lu irq_percent=%lu deaf_us=%lu full=%lu up=%d dbm=%d good=%lu bad=%lu answered=%lu again=%lu "
+    snprintf(text, size, "ms=%lu off_ms=%lu awake_percent=%lu irq_percent=%lu deaf_us=%lu full=%lu up=%d dbm=%d good=%lu bad=%lu answered=%lu again=%lu "
              "rts=%lu cts=%lu rts_bad=%lu rts_again=%lu broken=%lu missing=%lu strange=%lu sent=%lu lost=%lu old=%lu wrong=%lu "
-             "no_send=%lu waiting=%lu beacons=%lu beacon_ms=%lu ours_ms=%lu joins=%lu keys=%lu", us / 1000, w->off_us / 1000, (uint32_t)(c.cycles / 96ull * 100 / us),
+             "no_send=%lu waiting=%lu beacons=%lu beacon_ms=%lu ours_ms=%lu joins=%lu keys=%lu", us / 1000, w->off_us / 1000,
+             asleep < us ? 100 - (uint32_t)(asleep * 100ull / us) : 0, (uint32_t)(c.cycles / 96ull * 100 / us),
              c.deaf / 96, c.full, j.up, j.dbm, w->good, w->bad, w->acknowledged, w->again, w->rts, w->cts, w->rts_bad, w->rts_again, w->broken, w->missing, w->strange, w->sent, w->lost,
              f.old, f.wrong, h.no_send, f.waiting, w->beacons, f.beacon_ms, f.ours_ms, f.joins, f.keys);
     static const char *const rate[] = {"48", "24", "12", "6", "54", "36", "18", "9", "1", "2", "5.5", "11"};

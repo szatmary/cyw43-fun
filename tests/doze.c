@@ -115,9 +115,16 @@ static uint32_t lives(const char *what, world_t w, double most_on) {
     f[32] = w.units, f[33] = w.units >> 8;
     fall_asleep(START);
     beacon(START, 0, 1, 0, 0);
+    uint32_t until = START;  // so long the receiver stays off, as doze_off() said at the last look
+    bool was_off = false;
     for (uint32_t t = START + STEP; t != START + BEACONS * INTERVAL + INTERVAL / 2; t += STEP) {
         bool listens = doze_listens(t);
         looks++, on += listens;
+        if (!listens)
+            until = t + doze_off(t);
+        else if (was_off)
+            MUST(t - until <= STEP);  // who looks again only then is neither late nor early
+        was_off = !listens;
         uint32_t since = t - START - w.moved, next = since + w.early;
         if (listens && w.early && !(next % INTERVAL) && next / INTERVAL - 1 < w.times)
             doze_beacon(f, sizeof f, t);

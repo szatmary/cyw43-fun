@@ -72,6 +72,8 @@ WHOLE_WORDS static void chip_write(uint32_t address, uint32_t v) {
         *r &= ~v;
         return;
     }
+    if (address == SDIO_MAILBOX)
+        vb_chip_ring();
     bool starts = address == CM3_WRAP + AI_IOCTRL && *r == 3 && v == 1 && !*reg(CM3_WRAP + AI_RESETCTRL);
     *r = v;
     if (address == CM3_WRAP + AI_RESETCTRL && v)

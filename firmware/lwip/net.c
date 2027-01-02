@@ -23,7 +23,6 @@
 #if CYW_NET_BLUETOOTH
 #include "../../addons/bluetooth/chip/bt.h"
 #else  // as if it never had anything to do
-enum { BT_POLL_US = 10000 };
 static void bt_loop(void) {}
 static bool bt_idle(void) { return true; }
 #endif
@@ -920,10 +919,10 @@ CYW_CALL(int, resolve, const char text[CYW_NET_NAME]) {
 
 // ---- Main loop ----------------------------------------------------------------------------------
 
-static void wake(void) {}  // the timer only ends cyw_sleep()
+void loop_wake(void) {}  // each interrupt ends cyw_sleep(), and a round follows
 
 void cyw_setup(void) {
-    cyw_timer(BT_POLL_US, wake);
+    cyw_timer(ROUND_US, loop_wake);
 }
 
 static void count_resent(int i) {
@@ -990,6 +989,6 @@ void cyw_loop(void) {
     health.longest_us = LWIP_MAX(health.longest_us, cyw_time_us() - start);
     uint32_t was = cyw_lock();  // an interrupt from here on ends the sleep at once
     if (idle())
-        cyw_sleep();
+        loop_sleep();
     cyw_unlock(was);
 }

@@ -18,6 +18,7 @@ void doze_group(bool more);           // a frame to everybody, if its proof is g
 void doze_acknowledged(bool sleeps, uint32_t now);  // the access point has a frame of ours that says so
 bool doze_asleep(void);
 bool doze_listens(uint32_t now);  // must the receiver be on? Always if not asleep
+uint32_t doze_off(uint32_t now);  // after doze_listens() said no: for so long it will, unless a frame is sent or doze_end() comes
 bool doze_can(uint32_t now);     // awake for at least one interval, and the time of the beacons is known
 // Tell the access point that we are awake: something waits for us, or no beacon says if so, or it is long ago that we were
 bool doze_called(uint32_t now);

@@ -39,8 +39,13 @@
 #define SDIO_BASE                0x18002000u
 #define SDIO_HOST_STATUS         0x18002020u
 #define   SDIO_HOST_STATUS_NOTIFY_M    0x80u
+#define   SDIO_HOST_STATUS_RANG_M      0xfu
+#define   SDIO_HOST_STATUS_RANG_S      0
 #define SDIO_HOST_MASK           0x18002024u
 #define   SDIO_HOST_MASK_NOTIFY_M      0x80u
+#define SDIO_MASK                0x18002028u
+#define   SDIO_MASK_RANG_M             0xfu
+#define   SDIO_MASK_RANG_S             0
 #define SDIO_MAILBOX             0x18002040u
 #define   SDIO_MAILBOX_INT_ACK_M       0x2u
 #define SDIO_HOST_MAILBOX        0x18002044u

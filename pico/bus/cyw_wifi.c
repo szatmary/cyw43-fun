@@ -192,10 +192,6 @@ void cyw_bus_write(uint32_t a, const void *from, size_t len) {
 
 #define MAIL(f) (FW_MAILBOX + offsetof(fw_mailbox_t, f))
 
-void cyw_ring(void) {
-    cyw_w32(SDIO_MAILBOX, SDIO_MAILBOX_INT_ACK_M);
-}
-
 static void ask(uint32_t what, uint32_t arg) {
     uint32_t t[2] = {what, arg};
     cyw_write(MAIL(what), t, sizeof t);

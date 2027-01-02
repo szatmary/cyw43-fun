@@ -216,6 +216,10 @@ int cyw_pop_finish(void) {
 
 // ---- Calls --------------------------------------------------------------------------------------
 
+void cyw_ring(void) {
+    cyw_w32(SDIO_MAILBOX, SDIO_MAILBOX_INT_ACK_M);
+}
+
 static bool done(int cpu) {
     if (calls[cpu].busy && cyw_r32(BOX(cpu, done)) == calls[cpu].seq)
         calls[cpu].busy = false;

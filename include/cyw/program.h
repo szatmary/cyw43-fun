@@ -78,6 +78,9 @@ void cyw_get(const cyw_program_t *program, uint32_t at, void *to, size_t bytes);
 // from an interrupt of this core. It must not use the chip
 void cyw_signal_begin(void (*f)(void));
 void cyw_signal_next(void);
+// The other way: an interrupt for the Wi-Fi CPU, which ends its cyw_sleep(). cyw_call() does it; for a program that sleeps and
+// has to see what the Pico wrote into its shared memory
+void cyw_ring(void);
 
 // CYW_SHARED() variables: `count` elements starting at `first` of an array with `length` elements
 int cyw_get_items(const cyw_program_t *program, uint32_t at, uint32_t size, uint32_t length,

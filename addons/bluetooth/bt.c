@@ -5,7 +5,6 @@
 #include "pico/stdlib.h"
 #define CYW_NET_NO_POSIX_NAMES
 #include "cyw_bt.h"
-#include "cyw/regs.h"
 #include "keys.h"
 #include "program.h"
 
@@ -43,7 +42,7 @@ static int tell(int i) {
     bt_control_t c = {slots[i].rx_out, slots[i].tx_in};
     if (CHIP(_write_bt_control)(i, 1, &c))
         return fail(EIO);
-    cyw_w32(SDIO_MAILBOX, SDIO_MAILBOX_INT_ACK_M);  // wakes the program
+    cyw_ring();
     return 0;
 }
 

@@ -4,7 +4,6 @@
 #include <string.h>
 #include "pico/stdlib.h"
 #include "cyw/program.h"
-#include "cyw/regs.h"
 #include "../../firmware/crypto/monocypher.h"
 #include "../random/cyw_random.h"
 #include "socket.h"
@@ -254,7 +253,7 @@ int net_tell(int fd) {
 #endif
     if (cyw_net_chip_write_control(fd, 1, &c))
         return net_fail(EIO);
-    cyw_w32(SDIO_MAILBOX, SDIO_MAILBOX_INT_ACK_M);  // wakes the program
+    cyw_ring();
     return 0;
 }
 

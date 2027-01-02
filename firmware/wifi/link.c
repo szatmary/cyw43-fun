@@ -36,6 +36,7 @@ _Static_assert((int)QUEUE >= (int)PACKETS, "");
 enum { CHECK_US = 1000000 };  // between looks at the temperature, 0.13 ms each
 static volatile bool busy;  // the main loop has the radio
 static uint32_t looked;     // cycles, end of the last look
+static uint32_t every;      // us from one look to the next: LOOK_US, or more while the receiver is off
 static uint8_t me[6];       // our address
 
 // ---- The radio ----------------------------------------------------------------------------------
@@ -77,6 +78,11 @@ void mac_take(wmac_frame_t *m) {
     queue[queue_in % QUEUE] = m;
     publish();
     queue_in++;
+    loop_wake();
+}
+
+void mac_done(void) {
+    loop_wake();  // there is room for the next one
 }
 
 static uint32_t larger(uint32_t a, uint32_t b) {
@@ -84,13 +90,28 @@ static uint32_t larger(uint32_t a, uint32_t b) {
 }
 
 static void look(void) {
+    static uint32_t looks;  // since the main loop was last told of the time
+    if (every != LOOK_US || ++looks == ROUND_US / LOOK_US)
+        looks = 0, loop_wake();
     if (busy)
         return;
     uint32_t t = cyw_cycles();
-    radio.deaf = larger(radio.deaf, t - looked);
+    if (every == LOOK_US)
+        radio.deaf = larger(radio.deaf, t - looked);
     mac_poll();
     looked = cyw_cycles();
     radio.cycles += looked - t;
+}
+
+void mac_next(uint32_t us) {
+    us = us < LOOK_US ? LOOK_US : us > ROUND_US ? ROUND_US : us;  // the main loop needs a tick, too
+    uint32_t was = cyw_lock();
+    if (us != every) {
+        every = us;
+        looked = cyw_cycles();
+        cyw_timer(us, look);
+    }
+    cyw_unlock(was);
 }
 
 static void take_radio(void) {
@@ -292,9 +313,7 @@ CYW_CALL(int, radio_start, const link_start_t *s) {
     mac_rest(true);
     join_begin(me);
     wpa_seed(s->seed);
-    looked = cyw_cycles();
-    cyw_timer(LOOK_US, look);
-    return e;
+    return e;  // mac_rest() has started the looks
 }
 
 static bool serves(void) {

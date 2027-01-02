@@ -109,6 +109,11 @@ bool doze_listens(uint32_t now) {
     return doze.group || doze_called(now) || (int32_t)(now - doze.due) > -EARLY;
 }
 
+uint32_t doze_off(uint32_t now) {
+    int32_t beacon = doze.due - EARLY - now, check = doze.told + CHECK_US - now, us = beacon < check ? beacon : check;
+    return us > 0 ? us : 0;
+}
+
 bool doze_can(uint32_t now) {
     return doze.heard && doze.misses < MISSES && !doze.asleep && now - doze.told >= doze.period;
 }

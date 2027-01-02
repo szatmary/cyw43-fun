@@ -578,6 +578,7 @@ bool mac_send(const uint8_t *f, uint32_t bytes, bool fast) {
         cyw_unlock(was);
     }
     queue_add(w);
+    mac_next(0);
     return true;
 }
 
@@ -597,6 +598,7 @@ static void over(bool sent) {
     count.lost += !sent;
     doze_acknowledged(sent && p[7] & SLEEPS, cyw_time_us());
     queue_done(sends);
+    mac_done();
 }
 
 static void once_more(void) {
@@ -665,6 +667,8 @@ static bool listens(void) {
     cyw_radio_receive(on);
     cyw_radio_antenna(on);
     off = !on;
+    if (on)
+        mac_next(0);
     if (sends)
         mac_backoff(1);  // somebody may be sending, which is heard only from now on
     return on;
@@ -672,8 +676,6 @@ static bool listens(void) {
 
 // One look at the radio, and the next step of the frame that is sent
 static void turn(void) {
-    if (!listens())
-        return;
     if (step == ON_AIR) {
         uint32_t t = cyw_time_us();
         if (mac_sends() && (int32_t)(ends - t) > 15)
@@ -726,6 +728,7 @@ static void turn(void) {
 CYW_CALL(int, tune, uint32_t channel) {  // 1 to 13
     queue_clear(), step = NEXT;  // they were for the other channel
     doze_end();
+    mac_next(0);
     cyw_ccmp_stop();
     int e = cyw_radio_tune(2407 + 5 * channel);
     mac_drop();
@@ -771,6 +774,7 @@ CYW_CALL(void, join, const uint8_t address[6], uint32_t rates) {
     keys[KEY].number = keys[KEY_BEFORE].number = 0;
     opens = seals = KEY;
     doze_end();
+    mac_next(0);
 }
 
 CYW_CALL(void, key, uint32_t which, const uint8_t k[16], uint32_t number) {
@@ -787,12 +791,14 @@ void key_to_send(uint32_t which) {
 
 void mac_rest(bool on) {
     rests = on;
+    mac_next(0);
 }
 
 void mac_doze(uint32_t number, uint32_t interval) {
     uint32_t was = cyw_lock();
     doze_begin(number, interval);
     cyw_unlock(was);
+    mac_next(0);
 }
 
 void mac_doze_group(bool more) {
@@ -841,7 +847,12 @@ uint32_t mac_seen(uint32_t who) {
 }
 #endif
 
+// While the receiver is off there is nothing to look at, until doze.c wants it on again or the main loop brings something
 void mac_poll(void) {
-    if (runs)
+    if (!runs)
+        return;
+    if (listens())
         turn();
+    else
+        mac_next(rests ? ~0u : doze_off(cyw_time_us()));
 }

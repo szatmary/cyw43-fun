@@ -40,6 +40,10 @@ void mac_station(uint32_t who, const uint8_t address[6]);  // another one, witho
 uint32_t mac_seen(uint32_t who);  // the last sign of life, us
 uint64_t mac_clock(void);         // as in the beacon, us
 
-// The program has these two. They run where mac_poll() does
+// The program has these. They run where mac_poll() does
 wmac_frame_t *mac_place(void);    // for a frame, NULL = no room. wmac.c has one of them at most
 void mac_take(wmac_frame_t *m);   // it is complete
+void mac_done(void);              // a frame to send has left the queue: it is out, or given up
+// The next mac_poll() is needed in so many us, as the receiver is off until then. 0 = each 10 us again. This one also comes from
+// the main loop, when something is to be sent or the receiver has to go on
+void mac_next(uint32_t us);

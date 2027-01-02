@@ -25,7 +25,6 @@ uint32_t cyw_put_unpacker(const cyw_program_t *program, uint32_t out, uint32_t t
 void cyw_cancel_pop(void);  // only the Wi-Fi CPU can own queues
 void cyw_bt_air_reset(void);
 extern uint32_t cyw_bus_transfers;  // for cyw_activity()
-void cyw_ring(void);  // wakes a program or the loader that sleeps next to the firmware
 // Failed accesses. The chip keeps a flag; library functions look at it when they begin and end.
 bool cyw_bus_failed(void);  // since the last call of it
 extern bool cyw_bus_stuck;  // a transfer did not end. Until cyw_up() reads give 0 and all results are CYW_E_STUCK

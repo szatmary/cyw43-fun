@@ -181,9 +181,9 @@ static inline void cyw_signal(void) {
     REG32(SDIO_HOST_MAILBOX) = SDIO_HOST_MAILBOX_NOTIFY_M;
 }
 
-// Stops the CPU until the next interrupt, so cyw_timer() or cyw_irq() must be active. Host calls do
-// not wake the CPU and are handled after that interrupt. In WIFI mode, host calls and packets do
-// wake it.
+// Stops the CPU until the next interrupt. A call of the host is one, but not on the Bluetooth CPU:
+// there cyw_timer() or cyw_irq() must be active, and a call is handled after that interrupt. In WIFI
+// mode packets wake it, too.
 static inline void cyw_sleep(void) {
     __asm volatile("dsb\n wfi");
 }
@@ -319,6 +319,7 @@ enum {  // known interrupts
 #elif !defined(CYW_WIFI)
 enum {  // known interrupts, without the Wi-Fi firmware
     CYW_IRQ_CHIPCOMMON = 1,  // sources enabled in the mask at 0x18000024; also raised on 7 and 8
+    CYW_IRQ_HOST = 3,        // the host rang, SDIO_HOST_STATUS; the library uses it to end cyw_sleep() for a call
 };
 #endif
 

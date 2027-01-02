@@ -291,7 +291,6 @@ void cyw_timer(uint32_t us, void (*handler)(void)) {
     SYST_LOAD = cycles / timer_parts - 1;
     SYST_VALUE = 0;
     SYST_CTRL = 7;  // CPU clock, interrupt, on
-    __asm volatile("cpsie i");
 }
 #endif
 
@@ -379,6 +378,13 @@ static void main_loop(void) {
     }
 }
 
+#if !defined CYW_WIFI && !defined CYW_BT
+// The host rings after it has written a call, and whenever the program should look, see cyw_ring() there. That ends cyw_sleep()
+static void rang(void) {
+    REG32(SDIO_HOST_STATUS) = SDIO_HOST_STATUS_RANG_M;
+}
+#endif
+
 #ifndef CYW_WIFI
 __attribute__((noreturn)) static void start(void) {
 #ifdef CYW_BT
@@ -406,6 +412,10 @@ __attribute__((noreturn)) static void start(void) {
     DWT_WATCH(1)[1] = 8;
     DWT_WATCH(1)[2] = 6;
     __asm volatile("cpsie i");
+#ifndef CYW_BT
+    REG32(SDIO_MASK) = SDIO_MASK_RANG_M;
+    cyw_irq(CYW_IRQ_HOST, rang);
+#endif
     times[0].ticks = TICKS();
     cyw_setup();
     CYW_BOX->state = CYW_ALIVE;
