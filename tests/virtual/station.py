@@ -9,7 +9,7 @@ from network import MASK, ROUTER, number
 from radio import AGAIN, ANSWER, BUFFER, FRAME, HEADER, MAGIC, TUNE
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-TRIES, LONG = 8, 512  # of wmac.c. The MAC opens frames that are longer
+TRIES, OPEN_FROM, AROUND = 8, 80, 10  # of wmac.c. The MAC opens frames from so many bytes on, with 10 that are not in them here
 
 
 class Python(ctypes.Structure):
@@ -159,7 +159,7 @@ class Station:
                 s.next()
             elif kind == FRAME and (f[4] & 1 or f[4:10] == s.address):
                 again = f[1] & AGAIN and f[22:24] == s.sequence
-                opened = s.open(f) if f[1] & HIDDEN and not f[4] & 1 and len(f) + 4 > LONG else (f, 0)
+                opened = s.open(f) if f[1] & HIDDEN and not f[4] & 1 and len(f) + AROUND >= OPEN_FROM else (f, 0)
                 if not f[4] & 1:
                     s.message(ANSWER, number=number, acknowledged=opened is not None)
                     if opened:
