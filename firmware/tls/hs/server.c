@@ -7,7 +7,6 @@
 #include "wire.h"
 #include "../aead.h"
 #include "../key.h"
-#include "../../base/side.h"
 
 enum { WANTS_HELLO, WANTS_FINISHED };  // state
 
@@ -417,7 +416,6 @@ static void take_hello(serve_t *s, later_t *l, reader_t r) {
         return;
     if (!curve_pair(s->group, secret, public))
         return fail(s, INTERNAL_ERROR, HS_RANDOM);
-    side_pause();  // X25519 has none inside, and here are two of them
     if (!curve_shared(s->group, secret, key.at, read_left(&key), shared))
         fail(s, ILLEGAL_PARAMETER, HS_PROTOCOL);
     crypto_wipe(secret, sizeof secret);

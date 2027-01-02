@@ -119,14 +119,14 @@ def build(out, options, tests_tls, sanitize):
     sources = [F / "sockets/tight.c", F / "sockets/clock.c", *(F / f"ip/{n}.c" for n in ("dhcp", "dns", "ip", "pool", "tcp", "time")),
                *(F / f"wifi/{n}.c" for n in ("key", "wpa_key", "link", "join", "parts", "wpa", "wpa_parts", "ccmp", "tkip", "cmac",
                                             "kdf", "protect", "query", "sae", "sae_curve", "sae_join", "sae_work")),
-               F / "base/side.c", *(F / f"crypto/{n}.c" for n in ("sha256", "sha256_rom", "monocypher"))]
+               F / "base/side.c", *(F / f"crypto/{n}.c" for n in ("sha256", "sha256_rom", "crypto_slices"))]
     headers = [P / "sockets/cyw_net_types.h", F / "wifi/link.h"]
     if tls:
         bear, more_library = bearssl(made / "bearssl", more)
         include += ["-I" + str(F / "tls"), *("-I" + str(d) for d in bear)]
         define_chip += ["-DTIP_SHARE_PARTS=2", "-DTIP_RECORD=13"]
         sources += [*(F / f"sockets/{n}.c" for n in ("tls_work", "tls_tight")),
-                    *(F / f"tls/{n}.c" for n in ("tls_client", "certificates", "ec", "rsa", "key", "aead", "tls_record", "rom_crypto")),
+                    *(F / f"tls/{n}.c" for n in ("tls_client", "certificates", "ec", "rsa", "key", "aead", "tls_record", "rom_crypto", "hs/curve")),
                     F / "crypto/hash.c", F / "crypto/monocypher-ed25519.c"]
         library.append(more_library)
     sources += [F / "sockets/ping.c"] if mqtt else []

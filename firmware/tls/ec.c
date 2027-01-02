@@ -3,6 +3,7 @@
 #include <string.h>
 #include "../base/side.h"
 #include "../crypto/ecc.h"
+#include "hs/curve.h"
 
 static uECC_Curve ec_curve(int curve) {
     return curve == BR_EC_secp256r1   ? ecc_p256()
@@ -32,7 +33,7 @@ static uint32_t ec_mul(unsigned char *G, size_t gl, const unsigned char *x, size
         }
     } else if (curve == BR_EC_curve25519 && xl == 32 && gl == 32) {
         ec_swap(k, x);
-        ok = uECC_x25519_shared_secret(G, k, s);
+        ok = curve_x25519(k, G, s);
         memcpy(G, s, 32);
         memset(k, 0, 32);
     }
@@ -54,7 +55,7 @@ static size_t ec_mulgen(unsigned char *R, const unsigned char *x, size_t xl, int
         return 0;
     uint8_t k[32];
     ec_swap(k, x);
-    uECC_x25519_public_key(k, R);
+    curve_x25519(k, (const uint8_t[32]){9}, R);
     memset(k, 0, 32);
     __asm volatile("" : : "r"(k) : "memory");
     return 32;

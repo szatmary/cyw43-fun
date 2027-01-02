@@ -53,7 +53,7 @@ def compile_all(folder):
     parts = {
         "BearSSL": [f for f in (bear / "src").rglob("*.c") if f.name not in rom],
         "micro-ecc": [crypto / "ecc.c"],
-        "Monocypher": [crypto / "monocypher.c", crypto / "monocypher-ed25519.c"],
+        "Monocypher": [crypto / "crypto_slices.c", crypto / "monocypher-ed25519.c"],
         "both use": [*(tls / f for f in ("certificates.c", "ec.c", "rsa.c", "key.c", "rom_crypto.c")),
                      *(crypto / f for f in ("sha256_rom.c", "sha256.c", "hash.c"))],
         "tls_client.c": [tls / "tls_client.c"],

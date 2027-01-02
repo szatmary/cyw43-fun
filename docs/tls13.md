@@ -34,7 +34,7 @@ always checked up to a root, unless the program decides itself, and an error alw
 | `later.c` | what a connection keeps, and the messages after the handshake |
 | `session.c` | the tickets of the last two servers |
 | `schedule.c` | transcript, HKDF, all secrets |
-| `curve.c` | key exchange, a thin layer on micro-ecc |
+| `curve.c` | key exchange, a thin layer: P-256 on micro-ecc, X25519 on `crypto_slices.h` |
 | `chain.c` | the certificates of the server, through `../certificates.c` as with TLS 1.2, and its signature |
 | `wire.h` | reading and writing numbers and lists. A read over the end makes all that follows bad, so a parser cannot forget a check |
 
@@ -63,23 +63,28 @@ needed before it had pauses; SHA-256 of the ROM is added with its 68 cycles per 
 
 | ms, calculated | X25519, chain with P-256 | retry with P-256, chain with P-384, SHA-384 | X25519, chain with RSA-4096 and 2048 |
 |---|---:|---:|---:|
-| ClientHello, makes a key | 28 | 28 | 28 |
-| HelloRetryRequest, makes another | | 49 | |
-| ServerHello, shared secret | 33 | 64 | 33 |
-| Certificate | 88 | 340 | 213 |
-| CertificateVerify | 78 | 81 | 38 |
-| Finished | 5 | 22 | 5 |
-| **all** | **232** | **584** | **318** |
-| longest stretch | 33 | 28 | 34 |
-| **all, with an old session** | **70** | **104** | **70** |
+| ClientHello, makes a key | 44 | 44 | 44 |
+| HelloRetryRequest, makes another | | 51 | |
+| ServerHello, shared secret | 48 | 71 | 48 |
+| Certificate | 88 | 352 | 213 |
+| CertificateVerify | 84 | 84 | 38 |
+| Finished | 7 | 31 | 7 |
+| **all** | **271** | **634** | **351** |
+| longest stretch | 8 | 31 | 34 |
+| **all, with an old session** | **104** | **152** | **104** |
 
 - **Pauses** are in P-384, RSA and P-256, also with TLS 1.2. P-256 takes micro-ecc's slower form for that (`uECC_P256_MONTGOMERY 0` in
   `ecc.c`), which calls a function of the curve after each multiplication: 78 instead of 63 ms for the check of a signature, 1.1 KB
   less code, and 2 ms in one piece. Not on a board yet.
-- **Longer than a few ms in one piece:** X25519, 28 ms, 45 with the secrets after it if they need SHA-384. micro-ecc has no place for
-  a pause there. `crypto_slices.h` has it in slices of 3 ms, but takes 43 ms and 4 KB more code, so it stays as it is. Reading a
-  certificate signed with RSA-4096 takes BearSSL up to 34 ms, if all of it comes at once. With our own firmware the radio goes on
-  meanwhile; what waits is TCP and the other sockets.
+- **X25519 in slices** (decided 2027-01-02): micro-ecc's takes 28 ms in one piece and has no place for a pause, and a server does two
+  of them for each client that connects, while TCP and the other sockets wait. So `curve.c` takes the one of `crypto_slices.h`
+  (Monocypher's arithmetic, which HomeKit uses already): pieces of at most 5 ms with a pause after each, also after the last. The
+  price is 44 instead of 28 ms for each, about 30 ms in a handshake, and 3.8 KB of code (47294 instead of 43454 bytes for TLS 1.3
+  alone). BearSSL's handshake of TLS 1.2 uses the same through `ec.c`. A place for a pause in micro-ecc's X25519 would give the
+  pauses without that price; it is not ours to change from here.
+- **Longer than a few ms in one piece:** the secrets with SHA-384, 22 to 31 ms (Monocypher's SHA-512 is slow on this chip), and reading
+  a certificate signed with RSA-4096, for which BearSSL takes up to 34 ms if all of it comes at once. With our own firmware the radio
+  goes on meanwhile; what waits is TCP and the other sockets.
 - The second key after a HelloRetryRequest is the price for sending only X25519 at first. A share for P-256 in each ClientHello would
   cost that time in every connection, and all eight public servers took X25519.
 
@@ -96,8 +101,9 @@ needed before it had pauses; SHA-256 of the ROM is added with its 68 cycles per 
 The handshake itself names no type of BearSSL any more: `hs/chain.h` gives the key of the server as `tls_key_t`, and the faults of
 the check as `hs_fault_t`. Only `certificates.c` knows BearSSL.
 
-Monocypher's SHA-512 is slower on this chip than BearSSL's: a handshake with SHA-384 takes 20 to 40 ms more (emulator: 625 in
-place of 584 ms with P-384 and a retry, 124 in place of 104 ms with an old session). Those with SHA-256 do not change.
+Monocypher's SHA-512 is slower on this chip than BearSSL's: a handshake with SHA-384 takes 20 to 40 ms more (emulator, with
+micro-ecc's X25519 in both: 625 in place of 584 ms with P-384 and a retry, 124 in place of 104 ms with an old session). Those with
+SHA-256 do not change.
 
 ### What stays of BearSSL
 
@@ -168,7 +174,7 @@ handshake, so a connection has to keep a secret of 32 or 48 bytes until then.
 
 **0-RTT: no.** Its data can be sent again by anybody who has recorded it, and the server may act on it twice: switch a light, or publish
 a message. It has no new key either, so a stolen ticket opens it. Each program would have to know which of its requests are harmless.
-The gain is one round trip, 20 to 100 ms, next to 60 ms for X25519.
+The gain is one round trip, 20 to 100 ms, next to 90 ms for X25519.
 
 **New keys: answered, never asked for.** AES-GCM should have new ones after 2^24.5 records, 24 GB in our records of 1 KB. The answer needs
 room in the send queue for one message of 5 bytes, at any time; the carrier has to keep it until there is some. A server can ask without
@@ -215,14 +221,15 @@ Calculated from instructions in the emulator, as [above](#steps) (`tests/hs_chip
 
 | ms, calculated | X25519, a chain of two | after a retry with P-256, SHA-384 |
 |---|---:|---:|
-| ClientHello, to our Finished: two steps of the curve, and the signature | 121 | 2 + 191 |
+| ClientHello, to our Finished: two steps of the curve, and the signature | 148 | 2 + 191 |
 | Finished of the client, and the ticket | 4 | 19 |
-| **all** | **125** | **212** |
-| longest stretch without a pause | 40 | 37 |
-| **all, with an old session** | **76** | **169** |
+| **all** | **152** | **212** |
+| longest stretch without a pause | 9 | 37 |
+| **all, with an old session** | **103** | **169** |
 
-The signature takes 50 ms of a full handshake, and a session saves exactly that. It pauses after each multiplication; the two steps of
-X25519 have a pause between them.
+The signature takes 50 ms of a full handshake, and a session saves exactly that. It pauses after each multiplication, and X25519
+after each piece of 5 ms ([above](#steps)). The 37 ms are the secrets of an old session with SHA-384, which a client gets only if
+it offers no other cipher.
 
 | | bytes |
 |---|---:|
