@@ -91,6 +91,7 @@ Hold BOOTSEL while plugging the board in, then copy `build/web_server/web_server
 |---|---|
 | [api.md](docs/api.md) | how to use the network stack, options, memory |
 | [own-firmware.md](docs/own-firmware.md) | design and state of our own firmware |
+| [tls13.md](docs/tls13.md) | TLS 1.3 with a handshake of our own: study and prototype on a PC |
 | [tcpip.md](docs/tcpip.md) | our own TCP/IP and its pool in detail |
 | [protocols.md](docs/protocols.md) | how the stack with lwIP, TLS and the protocols works inside, and what was measured |
 | [net-without-firmware.md](docs/net-without-firmware.md) | the study that our own firmware began with |
