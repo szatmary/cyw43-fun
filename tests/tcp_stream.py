@@ -6,7 +6,7 @@ import time
 
 
 class Stream:
-    """TCP with the server of tests/homekit/board_stream.h, both directions as fast as they go."""
+    """TCP with the server of tests/stream/board_stream.h, both directions as fast as they go."""
 
     PATTERN = bytes(i % 251 for i in range(251 + 4096))
 
