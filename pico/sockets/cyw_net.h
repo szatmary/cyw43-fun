@@ -45,12 +45,12 @@ enum { AF_UNSPEC = 0, AF_INET = 2 };
 enum { SOCK_STREAM = 1, SOCK_DGRAM = 2 };
 enum { IPPROTO_IP = 0, IPPROTO_TCP = 6, IPPROTO_UDP = 17 };
 enum { SOL_SOCKET = 0xfff, SOL_TLS = 282 };
-enum { SO_REUSEADDR = 4, SO_KEEPALIVE = 8, SO_BROADCAST = 0x20, SO_SNDTIMEO = 0x1005, SO_RCVTIMEO = 0x1006,
+enum { SO_REUSEADDR = 4, SO_KEEPALIVE = 8, SO_BROADCAST = 0x20, SO_SNDLOWAT = 0x1003, SO_SNDTIMEO = 0x1005, SO_RCVTIMEO = 0x1006,
        SO_ERROR = 0x1007 };
 enum { TCP_NODELAY = 1 };
 enum { TLS_HOSTNAME = 2 };  // the connection uses TLS, and the certificate must be for this name. See tls/cyw_tls.h
 enum { SHUT_RD, SHUT_WR, SHUT_RDWR };
-enum { MSG_PEEK = 1, MSG_DONTWAIT = 8 };
+enum { MSG_PEEK = 1, MSG_DONTWAIT = 8, MSG_MORE = 16 };
 #define INADDR_ANY       0u
 #define INADDR_BROADCAST 0xffffffffu
 #define INET_ADDRSTRLEN  16
@@ -87,7 +87,13 @@ int cyw_bind(int fd, const struct sockaddr *address, socklen_t bytes);
 int cyw_listen(int fd, int backlog);
 int cyw_accept(int fd, struct sockaddr *address, socklen_t *bytes);
 int cyw_connect(int fd, const struct sockaddr *address, socklen_t bytes);
+// The bytes go straight into the chip, there is no buffer for them on the Pico. With MSG_MORE they wait there for the rest,
+// so a message can be written in pieces and goes out as if it were one: until a send without it (0 bytes do too),
+// cyw_shutdown() or cyw_closesocket(). Only full packets go before. TCP only, else EOPNOTSUPP
 int cyw_send(int fd, const void *data, size_t bytes, int flags);
+// So many bytes cyw_send() takes now without waiting, TCP only. If that is less than `bytes`, it asks the chip for more: ask
+// again, or set SO_SNDLOWAT to `bytes`, and cyw_poll() waits for POLLOUT until they fit at once
+int cyw_room(int fd, size_t bytes);
 int cyw_recv(int fd, void *data, size_t bytes, int flags);  // 0 = the other side has ended
 int cyw_sendto(int fd, const void *data, size_t bytes, int flags, const struct sockaddr *to, socklen_t to_bytes);
 int cyw_recvfrom(int fd, void *data, size_t bytes, int flags, struct sockaddr *from, socklen_t *from_bytes);

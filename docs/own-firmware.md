@@ -182,10 +182,13 @@ the CPU looks each 10 us as before.
 ## The pool
 
 All that waits for something is in **one pool of blocks with 1600 bytes**: received packets and data to send, TCP and UDP.
+It is **one generic pool, and the shares in it are counters, not partitions**. No block belongs to a socket, a direction or a purpose: any free
+one can hold a received packet, data to send or a part of a TLS record, and goes back to all. The table says how many must stay free for
+whom when somebody asks for one more, not which.
 1600 bytes hold one whole frame with all that the radio puts around it, and are a multiple of 16, as the DMA wants. To send little, a
 block can be cut into three parts with 512 bytes for data.
 
-| blocks, 8 sockets | |
+| blocks that are counted for, with 8 sockets | |
 |---|---:|
 | always for the radio | 4 |
 | a share for each socket to receive, 2 each | 16 |
@@ -230,6 +233,26 @@ the Pico.
 - No word is ever written by both at the same time. The bus writes whole words, and puts back what was around our bytes.
 
 A transfer costs 53 us and 0.5 us for each byte (measured). So few large ones are better than many small ones.
+
+**The Pico keeps no buffer for data to send or received data of TCP.** `recv()` copies from the chip's block into the memory of the program, and `send()` from
+there, or from flash, into the chip's block. That copy is the only one on the Pico.
+
+**A message in pieces.** With `MSG_MORE` the bytes go into the granted blocks, and the chip hears nothing of them until the rest comes or the
+room is used up. So a header, a body from flash and an end become the packets that one buffer would have given, without that buffer. If the
+chip has to hear of a part before, `tx_more` next to `tx_in` says that more follows, and TCP keeps a packet that is not full
+(`more` in `tip_socket_t`) without a timer. It only does so while there is room for the rest: without a free block the packet goes, as only
+its acknowledgement would bring one. HTTP and MQTT write the same way: `net_put()`, `net_more()` and `net_tell_news()` in `pico/sockets/socket.h`
+are what `send()` is made of. They do not call it because what they write is made in steps, and only begins when all of it has room.
+
+`send()` says itself that more follows while it waits for room. Before, a socket after a pause had room for 512 bytes, so each message over that
+went out as two packets, and the second often waited for the acknowledgement of the first. Now each takes as many as its bytes need
+(`tests/virtual/packets.py`). On a board, medians of 4 runs in turns with 40 messages each, before and after:
+
+| for each message | frames on air, with repeats | frames that came |
+|---|---:|---:|
+| `send()` of 1000 bytes | 2.5, 1.7 | 4.1, 2.2 |
+| `send()` of 3000 bytes | 4.2, 4.5 | 5.5, 4.5 |
+| reply of HTTP with 601 bytes | 2.6, 1.6 | 4.8, 4.3 |
 
 **To wait,** the Pico writes a number, looks once more, and sleeps. At the end of a round in which something has changed that
 a call can wait for (the status of a socket, the answer for a name, our address, the link, a key, a question of TLS) the chip answers

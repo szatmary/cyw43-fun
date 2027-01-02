@@ -145,6 +145,7 @@ typedef struct {
     bool closed : 1;       // tip_close(): nobody reads any more
     bool nodelay : 1;
     bool hurries : 1;      // the same for a while, whatever the program wants: the handshake of TLS
+    bool more : 1;         // more data comes soon: a last segment that is not full waits for it
     bool keepalive : 1;
     bool broadcast : 1;    // unused here, for the API
     bool end_wanted : 1;   // our FIN follows after `ready`

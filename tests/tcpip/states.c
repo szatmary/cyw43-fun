@@ -944,6 +944,30 @@ static void nagle(void) {
     GIVES(F | A, isn + 557, HIS + 1, 20);
 }
 
+static void written_in_pieces(void) {  // more follows, so only full segments go, and no timer runs for the rest
+    open_();
+    one->more = true;
+    put(one, 100);
+    GIVES_NOTHING();
+    tip.now += 5000;
+    GIVES_NOTHING();
+    put(one, 500);
+    GIVES(A, isn + 1, HIS + 1, 536);
+    send_segment(in(HIS + 1, isn + 537, A, 0));
+    tip.now += 5000;
+    GIVES_NOTHING();
+    one->nodelay = true;
+    GIVES_NOTHING();
+    one->more = false;
+    GIVES(A, isn + 537, HIS + 1, 64);
+    send_segment(in(HIS + 1, isn + 601, A, 0));
+    one->more = true;
+    put(one, 7);
+    GIVES_NOTHING();
+    tip_end(one);  // nothing follows after all
+    GIVES(F | A, isn + 601, HIS + 1, 7);
+}
+
 static uint32_t full_flight(uint32_t n) {  // n segments of 536 bytes are on their way
     open_();
     one->cwnd = 65535;
@@ -1686,7 +1710,7 @@ static const struct {
              {"all_segments", all_segments}, {"no_connection", no_connection}, {"half_open", half_open}, {"line", line}, {"flood", flood},
              {"line_of_requests", line_of_requests}, {"place_after_all", place_after_all}, {"fair_line", fair_line}, {"waits", waits}, {"aborts", aborts}, {"round_trip", round_trip}, {"order", order}, {"small_ones", small_ones}, {"gap_makes_room", gap_makes_room},
              {"acks", acks}, {"old_numbers", old_numbers}, {"blind", blind}, {"urgent", urgent}, {"window", window}, {"their_window", their_window_},
-             {"nagle", nagle}, {"lost", lost}, {"keepalive", keepalive}, {"no_memory", no_memory}, {"share", share}, {"closed_by_others", closed_by_others}, {"fair", fair}, {"lent_blocks", lent_blocks},
+             {"nagle", nagle}, {"written_in_pieces", written_in_pieces}, {"lost", lost}, {"keepalive", keepalive}, {"no_memory", no_memory}, {"share", share}, {"closed_by_others", closed_by_others}, {"fair", fair}, {"lent_blocks", lent_blocks},
              {"last_block", last_block}, {"small_datagrams", small_datagrams},
              {"inserted", inserted}, {"broken", broken}, {"short_segments", short_segments}, {"udp", udp}, {"udp_filters", udp_filters}, {"nets", nets}, {"arp", arp}, {"full_queue", full_queue}, {"below", below}, {"address", address}};
 

@@ -110,8 +110,9 @@ typedef struct {
 
 // Written by the Pico
 typedef struct {
-    uint32_t spare;  // 1: the chip may give the connection up when a new one needs its place. Before rx_out, so that it
+    uint16_t spare;  // 1: the chip may give the connection up when a new one needs its place. Before rx_out, so that it
                      // never gives up one of which the Pico has just read a part of a request
+    uint16_t tx_more;  // 1: more follows after tx_in, so a packet that is not full can wait for it
     uint32_t rx_out, tx_in;
 #ifdef CYW_NET_TIGHT
     uint32_t tx_wanted;  // the Pico would like to write up to here

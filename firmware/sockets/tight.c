@@ -520,6 +520,13 @@ static void list_room(int i) {
     }
 }
 
+// The Pico is still writing, and a segment that is not full waits for the rest. But not without room for the rest: that may
+// only come when this one is acknowledged
+static void mark_more(int i) {
+    uint32_t around = tls_of(i) ? NET_TLS_AROUND : 0;
+    tip.sockets[i].more = pico[i].tx_more && status[i].tx_out - sides[i].tx_in > around;
+}
+
 static int error_of(const tip_socket_t *s) {
     return s->error == TIP_REFUSED ? NET_E_REFUSED : s->error == TIP_RESET ? NET_E_RESET :
            s->error == TIP_TIMEOUT ? NET_E_TIMEOUT : NET_OK;
@@ -588,6 +595,7 @@ static void step_tcp(int i) {
             take_written(i);
         if (s->state == TIP_OPEN) {
             list_room(i);
+            mark_more(i);
             step_ping(i);
         }
         if (!list_received(i))
@@ -991,7 +999,7 @@ static bool idle(void) {
         return false;
     for (int i = 0; i < CYW_NET_SOCKETS; i++)
         if (status[i].state != NET_FREE && (pico[i].rx_out != seen[i].rx_out || pico[i].tx_in != seen[i].tx_in ||
-                                            pico[i].tx_wanted != seen[i].tx_wanted))
+                                            pico[i].tx_wanted != seen[i].tx_wanted || pico[i].tx_more != seen[i].tx_more))
             return false;
     return true;
 }

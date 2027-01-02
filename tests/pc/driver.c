@@ -276,8 +276,18 @@ int net_tell(int fd) {
     pico[fd].whole = net_fds[fd].whole;
 #endif
     chips[fd].tx_wanted = wanted[fd];
+    net_fds[fd].untold = false;
     moved = true;
     return 0;
+}
+
+int net_tell_news(int fd) {
+    return net_fds[fd].untold ? net_tell(fd) : 0;
+}
+
+void net_more(int fd, bool more) {
+    net_fds[fd].untold |= more != net_fds[fd].more;
+    net_fds[fd].more = more;
 }
 
 uint32_t net_readable(int fd, const net_status_t *s) {
@@ -291,6 +301,7 @@ int net_recv_stream(int fd, const net_status_t *s, void *data, size_t bytes, int
 }
 
 void net_put(int fd, const void *data, uint32_t n) {
+    net_fds[fd].untold = true;
     for (uint32_t i = 0; i < n; i++)
         rings[fd].tx[net_fds[fd].tx_in++ % CYW_NET_TX_BYTES] = ((const uint8_t *)data)[i];
 }
@@ -301,10 +312,10 @@ uint32_t net_room(int fd, const net_status_t *s) {
     return chips[fd].tx_granted - net_fds[fd].tx_in;
 }
 
-bool net_want(int fd, uint32_t bytes) {
-    uint32_t to = net_fds[fd].tx_in + bytes, was = wanted[fd];
+void net_want(int fd, uint32_t bytes) {
+    uint32_t to = net_fds[fd].tx_in + bytes;
+    net_fds[fd].untold |= to != wanted[fd];
     wanted[fd] = to;
-    return to != was;
 }
 
 int net_adopt(int fd, int kind, const net_status_t *s) {

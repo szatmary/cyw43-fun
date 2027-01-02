@@ -256,6 +256,34 @@ while (cyw_poll(all, 1, 1000) >= 0) {
 }
 ```
 
+### A message in pieces
+
+`send()` copies straight into the memory of the chip, so a message does not have to be put together in the RAM of the Pico first. With `MSG_MORE`
+the pieces wait there, and go out as the packets that one buffer would have given:
+
+```c
+char head[40];
+int n = snprintf(head, sizeof head, "%u bytes\n", (unsigned)sizeof page);
+send(fd, head, n, MSG_MORE);
+send(fd, page, sizeof page, MSG_MORE);  // from flash
+send(fd, "\n", 1, 0);                   // now all of it goes out
+```
+
+What waits also goes out with `send(fd, "", 0, 0)`, `shutdown()` and `close()`, but not by itself after a time. Full packets do not wait.
+It works with TLS and for the body of an HTTP reply or request too. With UDP it is `EOPNOTSUPP`.
+
+To write only when all of it fits, without `send()` waiting or taking a part:
+
+```c
+int low = 600;                           // at most CYW_NET_TX_BYTES / 2
+setsockopt(fd, SOL_SOCKET, SO_SNDLOWAT, &low, sizeof low);
+struct pollfd p = {.fd = fd, .events = POLLOUT};
+if (poll(&p, 1, 1000) == 1 && cyw_room(fd, 600) >= 600)  // also 1 if the connection is over
+    send(fd, data, 600, MSG_DONTWAIT);
+```
+
+Without `poll()`: `cyw_room(fd, 600)` says how much fits now, and asks the chip for the rest. Ask again later.
+
 Complete programs: [web_server](../examples/web_server), [tls](../examples/tls), [wifi_setup](../examples/wifi_setup), [esphome](../examples/esphome) and [homekit](../examples/homekit).
 
 ## Power saving and broadcasts
@@ -363,13 +391,14 @@ Sockets, from the same header. Each has the POSIX name too, unless `CYW_NET_NO_P
 | `cyw_listen()`, `listen()` | waits for TCP connections. Each connection needs a socket, also before `accept()` |
 | `cyw_accept()`, `accept()` | the next connection, as a new file descriptor |
 | `cyw_connect()`, `connect()` | connects to an address. `EINPROGRESS` = not done within `SO_SNDTIMEO`; it goes on: `cyw_poll()` for `POLLOUT`, then `SO_ERROR` |
-| `cyw_send()`, `send()` | sends bytes. Returns their number |
+| `cyw_send()`, `send()` | sends bytes. Returns their number. `MSG_DONTWAIT` = only what fits now, `MSG_MORE` = more follows, see [A message in pieces](#a-message-in-pieces) |
+| `cyw_room()` | how many bytes `send()` takes now without waiting; asks the chip for more if that is less than wanted. TCP only |
 | `cyw_recv()`, `recv()` | receives bytes. Returns their number, 0 = the other side has ended |
 | `cyw_sendto()`, `sendto()` | sends a datagram to an address. `EMSGSIZE` = over 1472 bytes |
 | `cyw_recvfrom()`, `recvfrom()` | receives a datagram and tells where it came from |
 | `cyw_shutdown()`, `shutdown()` | ends one or both directions: `SHUT_RD`, `SHUT_WR`, `SHUT_RDWR` |
 | `cyw_closesocket()`, `close()` | ends a socket. `close()` is a macro, as the C library has one of its own |
-| `cyw_setsockopt()`, `setsockopt()` | sets an option: `SO_REUSEADDR`, `SO_KEEPALIVE`, `SO_BROADCAST`, `TCP_NODELAY`, `TLS_HOSTNAME`, and `SO_SNDTIMEO` and `SO_RCVTIMEO` with a `struct timeval` |
+| `cyw_setsockopt()`, `setsockopt()` | sets an option: `SO_REUSEADDR`, `SO_KEEPALIVE`, `SO_BROADCAST`, `TCP_NODELAY`, `TLS_HOSTNAME`, `SO_SNDLOWAT`, and `SO_SNDTIMEO` and `SO_RCVTIMEO` with a `struct timeval` |
 | `cyw_getsockopt()`, `getsockopt()` | reads an option, for example `SO_ERROR` |
 | `cyw_getsockname()`, `getsockname()` | the local address and port of a socket |
 | `cyw_getpeername()`, `getpeername()` | the address and port of the other side |

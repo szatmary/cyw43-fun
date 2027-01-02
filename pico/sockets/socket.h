@@ -18,6 +18,9 @@ typedef struct {
     uint8_t http;            // HTTP_LISTENS ...
     bool spare;              // as in net_control_t
     uint32_t rx_out, tx_in;  // as in net_control_t
+    bool more;               // as tx_more there
+    bool untold;             // the chip does not know all of it yet
+    uint16_t room_low;       // SO_SNDLOWAT, 0 = 1
 #ifdef CYW_NET_MQTT
     uint32_t whole;
 #endif
@@ -65,10 +68,12 @@ int net_key(const char *name, const char *password, char key[65]);  // for the f
 int net_look(int fd, net_status_t *s);
 int net_look_at(int first, int count, net_status_t *s);
 int net_tell(int fd);                   // the numbers of net_control_t to the chip
+int net_tell_news(int fd);              // only if the chip does not know them
+void net_more(int fd, bool more);       // whether more to send follows soon. net_tell_news() has to follow
 uint32_t net_readable(int fd, const net_status_t *s);  // bytes of TCP for net_recv_stream()
 int net_recv_stream(int fd, const net_status_t *s, void *data, size_t bytes, int flags);
 uint32_t net_room(int fd, const net_status_t *s);  // so many bytes can be written now
-bool net_want(int fd, uint32_t bytes);  // room for so many is needed soon. True = net_tell() has to follow
+void net_want(int fd, uint32_t bytes);  // room for so many is needed soon. net_tell_news() has to follow
 void net_ring_read(int fd, uint32_t count, void *to, uint32_t n);
 void net_ring_write(int fd, uint32_t count, const void *from, uint32_t n);
 #ifdef CYW_NET_TIGHT  // what the chip has is not ours any more, and it gives room in small parts
@@ -78,7 +83,8 @@ static inline bool net_room_grows(uint32_t room) { return false; }
 static inline uint32_t net_unacked(int fd, const net_status_t *s) { return net_fds[fd].tx_in - s->tx_out; }
 static inline bool net_room_grows(uint32_t room) { return room < CYW_NET_TX_BYTES; }  // when more is acknowledged
 #endif
-void net_put(int fd, const void *data, uint32_t n);  // the next bytes to send, at most net_room(). net_tell() has to follow
+static inline uint32_t net_room_low(int fd) { return net_fds[fd].room_low ? net_fds[fd].room_low : 1; }  // for POLLOUT
+void net_put(int fd, const void *data, uint32_t n);  // the next bytes to send, at most net_room(). net_tell_news() has to follow
 void net_put_end(int fd);  // tx_in is at the end of it then. net_tell() does that too
 #ifdef CYW_NET_TIGHT  // places.c: the same functions without rings
 void net_places_begin(int fd);          // rx_out and tx_in are new
@@ -154,6 +160,8 @@ int net_http_recv(int fd, void *data, size_t bytes, int flags);
 int net_http_send(int fd, const void *data, size_t bytes, int flags);
 int net_http_end(int fd);
 int net_http_close(int fd);
+uint32_t net_http_room(int fd, const net_status_t *s);  // for bytes of the application
+int net_http_want(int fd, const net_status_t *s, uint32_t bytes);
 short net_http_events(int fd, const net_status_t *s);
 #define HTTP_HAS(fd, call)  \
     if (net_fds[fd].http)   \

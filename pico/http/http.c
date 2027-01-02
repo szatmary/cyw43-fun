@@ -32,7 +32,6 @@ typedef struct {
     bool told_end;         // the engine knows that the other side has ended
     bool ended;            // so have we
     bool over;             // the socket is of no use any more
-    bool untold;           // the chip does not know of the last bytes in its ring yet
     bool sends;            // http_send() has more for it at once
     bool crowded;          // of a listener: clients wait for a socket
     int error;             // errno of the socket
@@ -95,11 +94,11 @@ static uint32_t room_of(int fd, const net_status_t *s) {
     return s->state == NET_CONNECTED ? net_room(fd, s) : 0;
 }
 
-// Without it tell() has to follow: the chip may give more room only to those who want it
+// Without it net_tell_news() has to follow: the chip may give more room only to those who want it
 static bool room_for(int fd, const net_status_t *s, uint32_t bytes) {
     bool enough = room_of(fd, s) >= bytes;
     if (!enough && s->state == NET_CONNECTED)
-        conns[fd].untold |= net_want(fd, bytes);
+        net_want(fd, bytes);
     return enough;
 }
 
@@ -112,23 +111,17 @@ static uint32_t transmit(int fd, const net_status_t *s, const char *data, uint32
         http_piece_t p = http_conn_tx(&c->http, MIN(n - done, most));
         uint32_t k = p.kind == HTTP_PIECE_DROP ? p.bytes : MIN(p.bytes, room);
         if (!k) {
-            room_for(fd, s, AROUND + MAX(n - done, 1));
+            uint32_t rest = n - done + (p.kind == HTTP_PIECE_OWN ? p.bytes : 0);
+            if (rest)
+                room_for(fd, s, AROUND + rest);
             return done;
         }
-        if (p.kind != HTTP_PIECE_DROP) {
+        if (p.kind != HTTP_PIECE_DROP)
             net_put(fd, p.kind == HTTP_PIECE_OWN ? p.data : data + done, k);
-            c->untold = true;
-        }
         http_conn_tx_done(&c->http, k);
         if (p.kind != HTTP_PIECE_OWN)
             done += k;
     }
-}
-
-static int tell(int fd) {
-    bool untold = conns[fd].untold;
-    conns[fd].untold = false;
-    return untold ? net_tell(fd) : 0;
 }
 
 static int end_of_round(int fd, const net_status_t *s) {
@@ -179,7 +172,7 @@ static int round_of(int fd, const net_status_t *s) {
     if (receive(fd, s))
         return -1;
     c->text += transmit(fd, s, c->data + c->text, c->texts - c->text);
-    if (!c->sends && tell(fd))
+    if (!c->sends && net_tell_news(fd))
         return -1;
     return end_of_round(fd, s);
 }
@@ -275,6 +268,7 @@ int net_http_recv(int fd, void *data, size_t bytes, int flags) {
 int net_http_send(int fd, const void *data, size_t bytes, int flags) {
     conn_t *c = &conns[fd];
     size_t sent = 0;
+    bool waits = !net_fds[fd].nonblocking && !(flags & MSG_DONTWAIT), more = flags & MSG_MORE;
     for (net_wait_t w = net_wait_begin(net_fds[fd].tx_timeout_ms);;) {
         net_status_t s;
         if (net_fds[fd].write_ended)
@@ -283,7 +277,10 @@ int net_http_send(int fd, const void *data, size_t bytes, int flags) {
         int e = net_look(fd, &s);
         uint32_t n = e || c->over || c->text < c->texts ? 0 : transmit(fd, &s, (const char *)data + sent, bytes - sent);
         c->sends = false;
-        if (e || tell(fd))
+        if (e)
+            return -1;
+        net_more(fd, more || (sent + n < bytes && waits));
+        if ((!more || sent + n < bytes) && net_tell_news(fd))
             return -1;
         if (c->over || c->http.error)
             return sent ? (int)sent : net_fail(error_of(c) ? error_of(c) : EPIPE);
@@ -292,10 +289,12 @@ int net_http_send(int fd, const void *data, size_t bytes, int flags) {
             return sent;
         if (n)
             w = net_wait_begin(net_fds[fd].tx_timeout_ms);
-        else if (net_fds[fd].nonblocking || flags & MSG_DONTWAIT)
+        else if (!waits)
             return sent ? (int)sent : net_fail(EAGAIN);
-        else if (net_wait_more(&w, EAGAIN))
-            return sent ? (int)sent : -1;
+        else if (net_wait_more(&w, EAGAIN)) {
+            net_more(fd, more);
+            return !net_tell_news(fd) && sent ? (int)sent : -1;
+        }
     }
 }
 
@@ -303,6 +302,7 @@ int net_http_end(int fd) {
     net_status_t s;
     http_conn_end(&conns[fd].http);
     net_fds[fd].write_ended = true;
+    net_more(fd, false);
     return net_look(fd, &s);
 }
 
@@ -322,6 +322,7 @@ int net_http_close(int fd) {
     }
     http_unpack_release(fd);
     http_conn_close(&c->http);
+    net_more(fd, false);
     if (!c->listener)
         c->http.keep = false;  // nobody waits for another request
     c->read = c->rx.out;  // the rest of the body is skipped
@@ -348,6 +349,18 @@ static int request_for(int listener) {  // or -1
     return -1;
 }
 
+uint32_t net_http_room(int fd, const net_status_t *s) {
+    const conn_t *c = &conns[fd];
+    uint32_t room = room_of(fd, s);
+    return c->text < c->texts || room < AROUND ? 0 : room - AROUND;
+}
+
+int net_http_want(int fd, const net_status_t *s, uint32_t bytes) {
+    if (conns[fd].text == conns[fd].texts)
+        room_for(fd, s, AROUND + bytes);
+    return net_tell_news(fd);
+}
+
 short net_http_events(int fd, const net_status_t *s) {
     const conn_t *c = &conns[fd];
     if (net_fds[fd].http == HTTP_LISTENS)
@@ -355,7 +368,7 @@ short net_http_events(int fd, const net_status_t *s) {
     if (error_of(c))
         return POLLIN | POLLOUT | POLLHUP | POLLERR;
     bool data = http_conn_ready(&c->http) || unread(c) || http_conn_received(&c->http) || net_fds[fd].read_ended;
-    bool room = c->over || (c->text == c->texts && room_of(fd, s) > AROUND && !net_fds[fd].write_ended);
+    bool room = c->over || (net_http_room(fd, s) >= net_room_low(fd) && !net_fds[fd].write_ended);
     return (data ? POLLIN : 0) | (room ? POLLOUT : 0);
 }
 
@@ -440,6 +453,7 @@ int http_open_verify(const char *method, const char *url, const char *headers, i
     add_text(c, agent, agent_bytes);
     add_text(c, HTTP_ACCEPT, accept_bytes);
     add_text(c, headers, header_bytes);
+    net_more(fd, length > 0);  // the body follows
     e = cyw_net_chip_connect(fd, ip, u.port, &r);
     if (net_outcome(e, r) < 0)
         return close_with(fd, errno);
@@ -504,7 +518,7 @@ int http_accept(int fd, http_head_t *head) {
             net_fd_t *f = &net_fds[i];
             f->http = HTTP_OPEN;
             f->nonblocking = f->read_ended = f->write_ended = false;
-            f->rx_timeout_ms = f->tx_timeout_ms = 0;
+            f->rx_timeout_ms = f->tx_timeout_ms = f->room_low = 0;
             read_head(i, head);
             return i;
         }
@@ -532,7 +546,7 @@ int http_reply(int fd, int status, const char *type, int32_t length, const char 
             return net_fail(error_of(c) ? error_of(c) : EPIPE);
         if (room_for(fd, &s, HEAD_BYTES + type_bytes + header_bytes))
             break;
-        if (tell(fd))
+        if (net_tell_news(fd))
             return -1;
         if (net_fds[fd].nonblocking)
             return net_fail(EAGAIN);
@@ -544,5 +558,6 @@ int http_reply(int fd, int status, const char *type, int32_t length, const char 
         return net_fail(error_of(c) ? error_of(c) : EINVAL);
     transmit(fd, &s, type, type_bytes);
     transmit(fd, &s, headers, header_bytes);
-    return length > 0 ? 0 : tell(fd);  // else the body follows, and goes into the same packet
+    net_more(fd, length > 0);  // the body follows, and goes into the same packet
+    return length > 0 ? 0 : net_tell_news(fd);
 }

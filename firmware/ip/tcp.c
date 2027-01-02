@@ -145,7 +145,8 @@ static bool send_next(tip_socket_t *s, bool force) {
     if (!n && !end)
         return false;
     // RFC 1122, 4.2.3.4: a full segment, the last data and nothing on its way (Nagle), or half of the largest window
-    if (!force && n < s->mss && !end && !(last && (s->nodelay || s->hurries || s->nxt == s->una)) && n < s->wnd_max / 2u)
+    bool now = last && !s->more && (s->nodelay || s->hurries || s->nxt == s->una);
+    if (!force && n < s->mss && !end && !now && n < s->wnd_max / 2u)
         return false;
     if (!send(s, s->nxt, n, (last && n ? PSH : 0) | (end ? FIN : 0)))
         return false;
@@ -160,7 +161,8 @@ static void send_all(tip_socket_t *s) {
         s->counts = false;
     }
     bool open = s->una != s->ready || (s->end_wanted && !s->end_acked);
-    if (!open)
+    bool waits = s->more && !s->end_wanted && s->nxt == s->una && s->ready - s->nxt < least(s->mss, s->wnd + 1u);
+    if (!open || waits)
         s->counts = false;
     else if (!s->counts) {
         // A lost last segment gets no further ones that would show the loss. It goes out once more before the timer,

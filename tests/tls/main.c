@@ -177,6 +177,25 @@ static int upload(int fd, uint32_t n) {
     return ask(fd, "take", n) || send_pattern(fd, n) || cyw_recv(fd, block, 1, 0) != 1 ? -1 : 0;
 }
 
+// n bytes in pieces of 50, as one message. The server sends them back
+static int pieces(int fd, uint32_t n) {
+    if (ask(fd, "echo", n))
+        return -1;
+    for (uint32_t at = 0, k; at < n; at += k) {
+        k = MIN(n - at, 50);
+        pattern(block, at, k);
+        if (cyw_send(fd, block, k, at + k < n ? MSG_MORE : 0) != (int)k)
+            return -1;
+    }
+    for (uint32_t in = 0; in < n;) {
+        int k = cyw_recv(fd, block, BLOCK, 0);
+        if (k <= 0 || !right(block, in, k))
+            return -1;
+        in += k;
+    }
+    return 0;
+}
+
 // As upload(), in records of 1 to 61 bytes
 static int small(int fd, uint32_t n) {
     if (ask(fd, "take", n))
@@ -379,6 +398,8 @@ static int command(char *line) {
         return ask(v1, "give", v2) ? -1 : receive(v1, v2, v3);
     if (IS("take"))
         return upload(v1, v2);
+    if (IS("pieces"))
+        return pieces(v1, v2);
     if (IS("small"))
         return small(v1, v2);
     if (IS("ask"))
