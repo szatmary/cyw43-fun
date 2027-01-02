@@ -57,13 +57,12 @@ int session_ticket(uint32_t number, uint32_t now, const uint8_t *body, uint32_t 
         ticket_t *t = &sessions[k].ticket;
         if (sessions[k].number != number || n > sizeof t->data || nonce_bytes > HASH_MAX)
             continue;
-        const br_hash_class *hash = suite_hash(t->suite);
+        hash_t hash = suite_hash(t->suite);
         t->bytes = n;
         t->add = add;
         t->made = now;
         t->until = now + (seconds < TLS_SESSION_S ? seconds : TLS_SESSION_S);
-        expand_label(hash, sessions[k].peer.datagrams, sessions[k].resumption, "resumption", nonce.at, nonce_bytes, t->psk,
-                     hash_bytes(hash));
+        expand_label(hash, sessions[k].peer.datagrams, sessions[k].resumption, "resumption", nonce.at, nonce_bytes, t->psk, hash);
         memcpy(t->data, data.at, n);
     }
     return 0;

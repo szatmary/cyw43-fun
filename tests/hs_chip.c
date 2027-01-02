@@ -9,7 +9,7 @@ uint32_t chip_sent_bytes, chip_root_bytes, chip_random = 1;
 hs_t chip_hs;
 later_t chip_later;
 
-__attribute__((noinline)) void tls_pause(void) {
+__attribute__((noinline)) void side_pause(void) {
     __asm volatile("nop");
 }
 

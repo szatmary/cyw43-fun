@@ -10,6 +10,11 @@
 #include "radio.h"
 #include "wpa.h"
 #include "wpa_crypto.h"
+#include "cmac.h"
+#include "kdf.h"
+#include "sae_work.h"
+#include "../../firmware/base/side.h"
+#include <setjmp.h>
 #include "wpa_parts.h"
 
 #define MUST(x) ((x) ? (void)0 : (printf("FAIL line %d: %s\n", __LINE__, #x), exit(1)))
@@ -19,12 +24,18 @@ static const uint8_t me[6] = {2, 0, 0, 0, 0, 1}, ap[6] = {2, 0, 0, 0, 0, 2}, all
 static const uint8_t rsn[22] = {48, 20, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 2};
 static const uint8_t llc[8] = {0xaa, 0xaa, 3, 0, 0, 0, 8, 0}, llc_keys[8] = {0xaa, 0xaa, 3, 0, 0, 0, 0x88, 0x8e};
 
+static const uint8_t rsn_3[22] = {48, 20, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 8, 0xc0, 0}, rsnx[3] = {0xf4, 1, 0x20};
+static bool wpa3;  // the network has it, in random_frames()
+#define KEY_6 "0600000000000000000000000000000000000000000000000000000000000000"
+#define KEY_5 "0500000000000000000000000000000000000000000000000000000000000000"
+
 uint32_t now_us = 1;
 static uint8_t sent[WMAC_MOST], ptk[60], counter[8];
 static uint32_t sent_bytes, sent_with, packets, links, random_state = 1;
 static uint8_t mac_keys[MAC_KEYS][16];
 static uint32_t mac_numbers[MAC_KEYS], seals;  // seals: with which of them our frames go out
 static uint8_t frame_key[16];  // of the access point, for the frames to us
+static uint32_t protected_number;  // of management frames to everybody
 static uint64_t number, group_number;  // of the last frame that the access point has encrypted for us, and for everybody
 static uint64_t old_number;            // the same with the key before, and
 static uint32_t late;                  // for so many more frames it goes on with that, see fresh() in ccmp.c
@@ -85,6 +96,74 @@ void radio_slot(bool is_short) {
 
 void radio_join(const uint8_t address[6], uint32_t rates) {
     (void)address, (void)rates;
+}
+
+// ---- SAE without a curve: every point is good. A calculation jumps back at its end
+
+static void (*calculation)(void);
+static jmp_buf back_to_main;
+
+void side_begin(side_work_t *s, uint32_t *memory, uint32_t bytes, void (*work)(void)) {
+    (void)s, (void)memory, (void)bytes;
+    calculation = work;
+}
+
+void side_go(side_work_t *s) {
+    (void)s;
+    if (!setjmp(back_to_main))
+        calculation();
+}
+
+void side_wait(void) {
+    longjmp(back_to_main, 1);
+}
+
+void side_end(side_work_t *s) {
+    (void)s;
+}
+
+void sae_hash(const char *n, const char *password, uint8_t point[SAE_POINT]) {
+    memset(point, strlen(n) + strlen(password), SAE_POINT);
+}
+
+bool sae_hash_for(const uint8_t point[SAE_POINT], const uint8_t a[6], const uint8_t b[6], uint8_t element[SAE_POINT]) {
+    memcpy(element, point, SAE_POINT);
+    element[0] ^= a[5] ^ b[5];
+    return true;
+}
+
+bool sae_hunt(const char *password, const uint8_t a[6], const uint8_t b[6], uint8_t element[SAE_POINT]) {
+    memset(element, strlen(password) + a[5] + b[5], SAE_POINT);
+    return true;
+}
+
+bool sae_multiply(const uint8_t number[SAE_NUMBER], const uint8_t point[SAE_POINT], uint8_t to[SAE_POINT]) {
+    for (int i = 0; i < SAE_POINT; i++)
+        to[i] = point[i] ^ number[i % SAE_NUMBER];
+    return true;
+}
+
+bool sae_add(const uint8_t a[SAE_POINT], const uint8_t b[SAE_POINT], uint8_t to[SAE_POINT]) {
+    for (int i = 0; i < SAE_POINT; i++)
+        to[i] = a[i] + b[i];
+    return true;
+}
+
+void sae_negative(uint8_t point[SAE_POINT]) {
+    point[SAE_POINT - 1] ^= 1;
+}
+
+bool sae_on_curve(const uint8_t point[SAE_POINT]) {
+    return point[0] != 255;
+}
+
+bool sae_number_good(const uint8_t number[SAE_NUMBER]) {
+    return number[0] != 255;
+}
+
+void sae_number_add(const uint8_t a[SAE_NUMBER], const uint8_t b[SAE_NUMBER], uint8_t to[SAE_NUMBER]) {
+    for (int i = 0; i < SAE_NUMBER; i++)
+        to[i] = a[i] + b[i];
 }
 
 // KRACK: whatever happens, no number is used twice with the same key, and none without a key
@@ -194,6 +273,10 @@ static uint32_t make_beacon(uint8_t *f, uint32_t clock) {
     memset(f + HEAD, 0, 12);
     memcpy(f + HEAD, &clock, 4);
     memcpy(f + HEAD + 12, "\0\3net\3\1\6", 8);
+    if (wpa3) {
+        memcpy(f + HEAD + 20, rsn_3, 22), memcpy(f + HEAD + 42, rsnx, 3);
+        return HEAD + 45;
+    }
     memcpy(f + HEAD + 20, rsn, 22);
     return HEAD + 42;
 }
@@ -227,7 +310,7 @@ static void wrap(uint8_t *p, uint32_t n) {  // n bytes at p + 8
 static uint32_t make_message(uint8_t *m, uint32_t info, const uint8_t *data, uint32_t n) {
     uint32_t wrapped = n ? n + 8 : 0;
     memset(m, 0, KEYS);
-    memcpy(m, (uint8_t[7]){2, 3, (95 + wrapped) >> 8, 95 + wrapped, 2, info >> 8, info | 2}, 7);
+    memcpy(m, (uint8_t[7]){2, 3, (95 + wrapped) >> 8, 95 + wrapped, 2, info >> 8, info | (wpa3 ? 0 : 2)}, 7);
     for (int i = 7; i >= 0 && !++counter[i]; i--)
         ;
     memcpy(m + 9, counter, 8);
@@ -240,11 +323,16 @@ static uint32_t make_message(uint8_t *m, uint32_t info, const uint8_t *data, uin
     }
     if (info & MIC) {
         uint8_t proof[20];
-        hmac(ptk, 16, m, KEYS + wrapped, proof);
+        if (wpa3)
+            cmac(ptk, NULL, 0, m, KEYS + wrapped, proof);
+        else
+            hmac(ptk, 16, m, KEYS + wrapped, proof);
         memcpy(m + 81, proof, 16);
     }
     return KEYS + wrapped;
 }
+
+static uint8_t pmk_3[32];  // of the last SAE
 
 static void derive(const uint8_t *theirs) {  // as make_keys() in wpa.c
     uint8_t b[100] = "Pairwise key expansion", pmk[32] = {5}, mine[32];
@@ -252,6 +340,10 @@ static void derive(const uint8_t *theirs) {  // as make_keys() in wpa.c
     bool less = memcmp(mine, theirs, 32) < 0;
     memcpy(b + 23, me, 6), memcpy(b + 29, ap, 6);
     memcpy(b + 35, less ? mine : theirs, 32), memcpy(b + 67, less ? theirs : mine, 32);
+    if (wpa3) {
+        kdf(pmk_3, "Pairwise key expansion", b + 23, 76, ptk, 48);
+        return;
+    }
     for (int i = 0; i < 3; i++) {
         b[99] = i;
         hmac(pmk, 32, b, 100, ptk + 20 * i);
@@ -259,7 +351,14 @@ static void derive(const uint8_t *theirs) {  // as make_keys() in wpa.c
 }
 
 static uint32_t message_3(uint8_t *m) {
-    uint8_t d[48] = {0};
+    uint8_t d[96] = {0};
+    if (wpa3) {
+        memcpy(d, rsn_3, 22), memcpy(d + 22, rsnx, 3);
+        memcpy(d + 25, "\xdd\x16\0\x0f\xac\1\1\0", 8), memset(d + 33, 9, 16);
+        memcpy(d + 49, "\xdd\x1c\0\x0f\xac\x09\4\0\0\0\0\0\0\0", 14), memset(d + 63, 8, 16);
+        d[79] = 0xdd;
+        return make_message(m, ACK | MIC | SECURE | ENCRYPTED | PAIR | INSTALL, d, 88);
+    }
     memcpy(d, rsn, 22);
     memcpy(d + 22, "\xdd\x16\0\x0f\xac\1\1\0", 8);
     memset(d + 30, 9, 16);
@@ -276,6 +375,24 @@ static void give_plain(const uint8_t *message, uint32_t n) {
 
 enum { SEARCH, AUTH, ASKED, KEYS_1, KEYS_3, UP };
 
+static void meet(void) {  // the access point of SAE
+    uint8_t f[HEAD + 6 + SAE_COMMIT] = {0}, *p = f + HEAD;
+    MUST(sent[HEAD] == 3 && sent[HEAD + 2] == 1 && sent[HEAD + 4] == SAE_BY_HASH);
+    head(f, 0xb0, me);
+    p[0] = 3, p[2] = 1, p[4] = SAE_BY_HASH, p[6] = SAE_GROUP;
+    memset(p + 8, 7, SAE_COMMIT - 2);
+    give(f, sizeof f);
+    join_step();
+    MUST(sent[HEAD + 2] == 2);
+    sae_t other = sae;
+    memcpy(other.mine, sae.theirs, sizeof other.mine), memcpy(other.theirs, sae.mine, sizeof other.mine);
+    memcpy(pmk_3, sae.pmk, 32);
+    p[2] = 2, p[4] = 0;
+    sae_confirm(&other, p + 6);
+    give(f, HEAD + 6 + SAE_CONFIRM);
+    join_step();
+}
+
 static void climb(int state) {  // from SEARCH
     uint8_t f[WMAC_MOST];
     do {
@@ -287,9 +404,13 @@ static void climb(int state) {  // from SEARCH
     MUST(sent[0] == 0xb0 && join_channel == 6);
     if (state == AUTH)
         return;
-    head(f, 0xb0, me);
-    memcpy(f + HEAD, "\0\0\2\0\0\0", 6);
-    give(f, HEAD + 6);
+    if (wpa3)
+        meet();
+    else {
+        head(f, 0xb0, me);
+        memcpy(f + HEAD, "\0\0\2\0\0\0", 6);
+        give(f, HEAD + 6);
+    }
     MUST(sent[0] == 0);
     if (state == ASKED)
         return;
@@ -299,7 +420,7 @@ static void climb(int state) {  // from SEARCH
     if (state == KEYS_1)
         return;
     give_plain(f, make_message(f, ACK | PAIR, NULL, 0));
-    MUST(sent[0] == 8 && sent[MESSAGE + 6] == (PAIR | 2));
+    MUST(sent[0] == 8 && sent[MESSAGE + 6] == (PAIR | (wpa3 ? 0 : 2)));
     derive(sent + MESSAGE + 17);
     memcpy(frame_key, ptk + 32, 16), number = 0;
     if (state == KEYS_3)
@@ -309,10 +430,8 @@ static void climb(int state) {  // from SEARCH
 }
 
 static void go_to(int state) {  // from the beginning
-    uint8_t pmk[32] = {5};
     join_leave();
-    wpa_pmk(pmk);
-    join_network("net");
+    join_network("net", wpa3 ? "a password" : KEY_5);
     if (state != SEARCH)
         climb(state);
 }
@@ -337,9 +456,9 @@ static void keys_end(void) {
     climb(UP);  // it comes back by itself
     join_leave();
     MUST(!mac_numbers[KEY] && !memcmp(mac_keys[KEY], none, 16));
-    join_network("net");
+    join_network("net", KEY_6);
     climb(KEYS_3);
-    MUST(!wpa_message(m, message_3(m), false, out, &new_keys));  // without the key of the network
+    MUST(!wpa_message(m, message_3(m), false, out, &new_keys));  // with another key of the network
 }
 
 static void only_encrypted(void) {
@@ -707,6 +826,41 @@ static void short_frames(void) {  // the radio gives all from 24 bytes on
             }
 }
 
+// SAE and protected management frames, good ones with something wrong
+static uint32_t random_managed(uint8_t *f) {
+    static const uint8_t types[] = {0xb0, 0xb0, 0xa0, 0xc0, 0xd0, 0xd0};
+    uint8_t *p = f + HEAD;
+    head(f, types[dice(sizeof types)], dice(4) ? me : all);
+    if (f[0] == 0xb0) {
+        memcpy(p, (uint8_t[8]){3, 0, 1 + dice(2), 0, dice(3) ? SAE_BY_HASH : SAE_WANTS_TOKEN, 0, SAE_GROUP, 0}, 8);
+        if (dice(2))
+            p[8] = 255, p[9] = 1 + dice(40), p[10] = 93;
+        return HEAD + 6 + dice(200);
+    }
+    if (dice(2))
+        p[0] = 8, p[1] = dice(2);
+    if (!dice(3))
+        return HEAD + dice(60);
+    if (f[4] & 1) {
+        uint32_t n = dice(30);
+        uint8_t h[20], out[16], k[16];
+        memset(k, 8, 16), protected_number++;
+        memcpy(p + n, (uint8_t[18]){76, 16, 4, 0, protected_number, protected_number >> 8}, 18);
+        memcpy(h, f, 2), memcpy(h + 2, f + 4, 18);
+        cmac(k, h, 20, p, n + 18, out);
+        memcpy(p + n + 10, out, 8);
+        return HEAD + n + 18;
+    }
+    mac_aes_t k;
+    uint32_t n = dice(20);
+    memmove(p + 8, p, 2), number++;
+    memcpy(p, (uint8_t[8]){number, number >> 8, 0, 0x20, number >> 16, number >> 24}, 8);
+    f[1] |= 0x40;
+    mac_aes_key(&k, frame_key);
+    mac_ccm(&k, f, n, true);
+    return HEAD + 8 + n + 8;
+}
+
 static void random_frames(uint32_t rounds) {
     static const uint8_t types[] = {0x80, 0x80, 0xb0, 0x10, 0xa0, 0xc0, 8, 8, 8, 8, 8, 8, 8, 8, 0x88, 0x48};
     uint8_t f[WMAC_MOST], m[512];
@@ -714,7 +868,7 @@ static void random_frames(uint32_t rounds) {
     for (uint32_t i = 0; i < rounds; i++) {
         if (!dice(30))
             go_to(dice(UP + 1));
-        uint32_t n, kind = dice(6);
+        uint32_t n, kind = dice(wpa3 ? 9 : 6);
         uint8_t type = types[dice(sizeof types)];
         for (n = 0; n < sizeof f; n++)
             f[n] = dice(4) ? dice(256) : 0;
@@ -726,7 +880,9 @@ static void random_frames(uint32_t rounds) {
         } else if (kind == 2) {
             head(f, 8, me);
             n = make_data(f, dice(2) ? llc : llc_keys, f + 500, dice(200));
-        } else {  // about keys, with a right proof and random keys inside
+        } else if (kind > 5)
+            n = random_managed(f);
+        else {  // about keys, with a right proof and random keys inside
             uint8_t d[256];
             uint32_t bytes = dice(4) ? 8 * (2 + dice(30)) : 0;
             static const uint32_t infos[] = {ACK | PAIR, ACK | MIC | SECURE | ENCRYPTED | PAIR | INSTALL, ACK | MIC | SECURE | ENCRYPTED};
@@ -939,9 +1095,7 @@ static void begin(void) {
     point.on = point.beacons = true;
     point.started_at = now_us - 1000000000;
     last_id[0] = last_id[1] = 1;
-    uint8_t pmk[32] = {5};
-    wpa_pmk(pmk);
-    join_network("net");
+    join_network("net", KEY_5);
 }
 
 static void must_work(void) {  // the trouble is over: soon all goes through again, and it stays so
@@ -1033,6 +1187,12 @@ int main(int n, char **a) {
     out_of_order();
     short_frames();
     random_frames(n > 1 ? atoi(a[1]) : 100000);
+    wpa3 = true;
+    go_to(UP);
+    random_frames(n > 1 ? atoi(a[1]) : 100000);
+    short_frames();
+    join_leave();
+    wpa3 = false;
     for (int i = 0; i < 2; i++, mac_from = 512) {
         new_keys_answer_lost();
         one_lost();

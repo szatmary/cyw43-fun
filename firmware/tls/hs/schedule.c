@@ -4,54 +4,43 @@
 #include "monocypher.h"
 #include "wire.h"
 
-uint32_t hash_bytes(const br_hash_class *hash) {
-    return hash->desc >> BR_HASHDESC_OUT_OFF & BR_HASHDESC_OUT_MASK;
-}
-
 // ---- Transcript ---------------------------------------------------------------------------------
 
 void transcript_start(transcript_t *t) {
-    br_sha256_init(&t->sha256);
-    br_sha384_init(&t->sha384);
-    t->chosen = NULL;
+    hash_start(&t->sha256, HASH_SHA256);
+    hash_start(&t->sha384, HASH_SHA384);
+    t->chosen = 0;
 }
 
 void transcript_add(transcript_t *t, const void *data, uint32_t n) {
-    if (t->chosen != &t->sha384.vtable)
-        br_sha256_update(&t->sha256, data, n);
-    if (t->chosen != &t->sha256.vtable)
-        br_sha384_update(&t->sha384, data, n);
+    if (t->chosen != HASH_SHA384)
+        hash_add(&t->sha256, data, n);
+    if (t->chosen != HASH_SHA256)
+        hash_add(&t->sha384, data, n);
 }
 
-void transcript_choose(transcript_t *t, const br_hash_class *hash) {
-    t->chosen = hash == &br_sha256_vtable ? &t->sha256.vtable : &t->sha384.vtable;
+void transcript_choose(transcript_t *t, hash_t hash) {
+    t->chosen = hash;
+}
+
+static hash_work_t *chosen(transcript_t *t) {
+    return t->chosen == HASH_SHA256 ? &t->sha256 : &t->sha384;
 }
 
 void transcript_hash(const transcript_t *t, uint8_t hash[HASH_MAX]) {
-    (*t->chosen)->out(t->chosen, hash);
+    hash_so_far(chosen((transcript_t *)t), hash);
 }
 
 void transcript_retry(transcript_t *t) {
-    uint8_t message[4 + HASH_MAX] = {254, 0, 0, hash_bytes(*t->chosen)};  // message_hash
+    uint8_t message[4 + HASH_MAX] = {254, 0, 0, t->chosen};  // message_hash
     transcript_hash(t, message + 4);
-    (*t->chosen)->init(t->chosen);
+    hash_start(chosen(t), t->chosen);
     transcript_add(t, message, 4 + message[3]);
 }
 
 // ---- HKDF ---------------------------------------------------------------------------------------
 
-static void hmac(const br_hash_class *hash, const uint8_t *key, const void *data, uint32_t n, uint8_t *to) {
-    br_hmac_key_context k;
-    br_hmac_context h;
-    br_hmac_key_init(&k, hash, key, hash_bytes(hash));
-    br_hmac_init(&h, &k, 0);
-    br_hmac_update(&h, data, n);
-    br_hmac_out(&h, to);
-    crypto_wipe(&k, sizeof k);
-    crypto_wipe(&h, sizeof h);
-}
-
-void expand_label(const br_hash_class *hash, bool datagrams, const uint8_t *secret, const char *label, const uint8_t *context,
+void expand_label(hash_t hash, bool datagrams, const uint8_t *secret, const char *label, const uint8_t *context,
                   uint32_t context_bytes, uint8_t *to, uint32_t n) {
     uint8_t info[2 + 1 + 6 + 12 + 1 + HASH_MAX + 1], block[HASH_MAX];
     writer_t w = {info, info + sizeof info, false};
@@ -63,19 +52,18 @@ void expand_label(const br_hash_class *hash, bool datagrams, const uint8_t *secr
     put_number(&w, context_bytes, 1);
     put_bytes(&w, context, context_bytes);
     put_number(&w, 1, 1);  // the first block of HKDF, and the only one
-    if (w.full || n > hash_bytes(hash))
+    if (w.full || n > hash)
         __builtin_trap();
-    hmac(hash, secret, info, w.at - info, block);
+    hash_mac(hash, secret, hash, info, w.at - info, block);
     memcpy(to, block, n);
     crypto_wipe(block, sizeof block);
 }
 
-void finished_mac(const br_hash_class *hash, bool datagrams, const uint8_t *secret, const transcript_t *t,
-                  uint8_t mac[HASH_MAX]) {
+void finished_mac(hash_t hash, bool datagrams, const uint8_t *secret, const transcript_t *t, uint8_t mac[HASH_MAX]) {
     uint8_t key[HASH_MAX], sum[HASH_MAX];
-    expand_label(hash, datagrams, secret, "finished", NULL, 0, key, hash_bytes(hash));
+    expand_label(hash, datagrams, secret, "finished", NULL, 0, key, hash);
     transcript_hash(t, sum);
-    hmac(hash, key, sum, hash_bytes(hash), mac);
+    hash_mac(hash, key, hash, sum, hash, mac);
     crypto_wipe(key, sizeof key);
 }
 
@@ -83,24 +71,22 @@ void finished_mac(const br_hash_class *hash, bool datagrams, const uint8_t *secr
 
 static const uint8_t zeros[HASH_MAX];
 
-void schedule_start(schedule_t *s, const br_hash_class *hash, bool datagrams, const uint8_t *psk) {
+void schedule_start(schedule_t *s, hash_t hash, bool datagrams, const uint8_t *psk) {
     s->hash = hash;
     s->datagrams = datagrams;
-    hmac(hash, zeros, psk ? psk : zeros, hash_bytes(hash), s->secret);
+    hash_mac(hash, zeros, hash, psk ? psk : zeros, hash, s->secret);
 }
 
 void schedule_next(schedule_t *s, const uint8_t *input, uint32_t n) {
     uint8_t salt[HASH_MAX], nothing[HASH_MAX];
-    br_hash_compat_context h;
-    s->hash->init(&h.vtable);
-    s->hash->out(&h.vtable, nothing);
-    expand_label(s->hash, s->datagrams, s->secret, "derived", nothing, hash_bytes(s->hash), salt, hash_bytes(s->hash));
-    hmac(s->hash, salt, input ? input : zeros, input ? n : hash_bytes(s->hash), s->secret);
+    hash_of(s->hash, NULL, 0, nothing);
+    expand_label(s->hash, s->datagrams, s->secret, "derived", nothing, s->hash, salt, s->hash);
+    hash_mac(s->hash, salt, s->hash, input ? input : zeros, input ? n : s->hash, s->secret);
     crypto_wipe(salt, sizeof salt);
 }
 
 void schedule_derive(const schedule_t *s, const char *label, const transcript_t *t, uint8_t to[HASH_MAX]) {
     uint8_t sum[HASH_MAX];
     transcript_hash(t, sum);
-    expand_label(s->hash, s->datagrams, s->secret, label, sum, hash_bytes(s->hash), to, hash_bytes(s->hash));
+    expand_label(s->hash, s->datagrams, s->secret, label, sum, s->hash, to, s->hash);
 }

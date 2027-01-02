@@ -17,7 +17,7 @@ typedef struct {
 
 enum { AES_128_GCM = 0x1301, AES_256_GCM = 0x1302, CHACHA20_POLY1305 = 0x1303 };  // suites
 
-const br_hash_class *suite_hash(uint16_t suite);
+hash_t suite_hash(uint16_t suite);
 uint32_t suite_key_bytes(uint16_t suite);
 // For the records of TLS. QUIC and DTLS have other labels
 void traffic_keys(uint16_t suite, const uint8_t *secret, uint8_t key[32], uint8_t iv[12]);

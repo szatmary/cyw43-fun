@@ -36,11 +36,6 @@ void sha256_end(sha256_t *s, uint8_t hash[32]) {
     crypto_wipe(s, sizeof *s);
 }
 
-typedef struct {
-    sha256_t inner;
-    uint8_t key[32];
-} hmac_t;
-
 static void add_pad(sha256_t *s, const uint8_t key[32], uint8_t with) {
     uint8_t pad[BLOCK];
     memset(pad, with, sizeof pad);
@@ -51,32 +46,36 @@ static void add_pad(sha256_t *s, const uint8_t key[32], uint8_t with) {
     crypto_wipe(pad, sizeof pad);
 }
 
-static void hmac_start(hmac_t *h, const uint8_t key[32]) {
-    memcpy(h->key, key, sizeof h->key);
-    add_pad(&h->inner, key, 0x36);
+void sha256_mac_start(sha256_mac_t *m, const uint8_t key[32]) {
+    memcpy(m->key, key, sizeof m->key);
+    add_pad(&m->inner, key, 0x36);
 }
 
-static void hmac_end(hmac_t *h, uint8_t mac[32]) {
+void sha256_mac_add(sha256_mac_t *m, const void *data, uint32_t bytes) {
+    sha256_add(&m->inner, data, bytes);
+}
+
+void sha256_mac_end(sha256_mac_t *m, uint8_t mac[32]) {
     uint8_t hash[32];
-    sha256_end(&h->inner, hash);
-    add_pad(&h->inner, h->key, 0x5c);
-    sha256_add(&h->inner, hash, sizeof hash);
-    sha256_end(&h->inner, mac);
-    crypto_wipe(h, sizeof *h);
+    sha256_end(&m->inner, hash);
+    add_pad(&m->inner, m->key, 0x5c);
+    sha256_add(&m->inner, hash, sizeof hash);
+    sha256_end(&m->inner, mac);
+    crypto_wipe(m, sizeof *m);
 }
 
 void sha256_hkdf(const uint8_t salt[32], const void *input, uint32_t bytes, uint8_t (*const to[])[32], int count) {
-    hmac_t h;
+    sha256_mac_t m;
     uint8_t secret[32], last[32];
-    hmac_start(&h, salt);
-    sha256_add(&h.inner, input, bytes);
-    hmac_end(&h, secret);
+    sha256_mac_start(&m, salt);
+    sha256_mac_add(&m, input, bytes);
+    sha256_mac_end(&m, secret);
     for (uint8_t i = 1; i <= count; i++) {
-        hmac_start(&h, secret);
+        sha256_mac_start(&m, secret);
         if (i > 1)
-            sha256_add(&h.inner, last, sizeof last);
-        sha256_add(&h.inner, &i, 1);
-        hmac_end(&h, last);
+            sha256_mac_add(&m, last, sizeof last);
+        sha256_mac_add(&m, &i, 1);
+        sha256_mac_end(&m, last);
         memcpy(*to[i - 1], last, sizeof last);
     }
     crypto_wipe(secret, sizeof secret);

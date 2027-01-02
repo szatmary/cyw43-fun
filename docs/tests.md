@@ -5,7 +5,8 @@
 | | for |
 |---|---|
 | `PICO_SDK_PATH`, `arm-none-eabi-gcc`, CMake, Ninja, a C compiler with sanitizers | all of it |
-| `BEARSSL_PATH` and `MICRO_ECC_PATH` | TLS: its tests and builds (`tls`) |
+| `BEARSSL_PATH` | TLS: its tests and builds (`tls`) |
+| `MICRO_ECC_PATH` | TLS as well, and WPA3, which is in every build with `CYW_NET_BARE` and in every virtual board |
 | `WYCHEPROOF_PATH`, a copy of [Wycheproof](https://github.com/C2SP/wycheproof) | `tests/wycheproof.py` (`wycheproof`) |
 | `FUZZ_CLANG`, a clang with libFuzzer, which that of Apple is not | `tests/hs_fuzz.py` (`fuzz`) |
 | Python package `cryptography` | HomeKit, TLS, CCMP, WPA and the virtual boards |
@@ -53,8 +54,9 @@ to the build of `examples/`. Each Python file says at its top how to start it.
 | `tests/doze_native.py` | when our own Wi-Fi client switches its receiver off between beacons, on a PC: late and missing beacons, a wrong clock, waiting packets, broadcasts. Needs a C compiler with sanitizers |
 | `tests/queue_native.py` | which frame our own access point sends next, on a PC: stations that sleep, ask for a frame, wake up or go, and frames to everybody after a beacon. Needs a C compiler with sanitizers |
 | `tests/join_native.py` | joining a network with our own Wi-Fi client on a PC: frames that are short, in pieces, repeated, not encrypted or out of order, and random ones. Then an access point that repeats, throws out, starts again, gives new keys and stops its beacons, while frames get lost: both sides must find back to each other, and no number of a frame may be used twice with one key. Needs a C compiler with sanitizers |
-| `tests/ccmp_native.py`, `tests/wpa_native.py` | encryption and keys of our own Wi-Fi client on a PC. Need the Python package `cryptography` |
-| `tests/virtual_native.py` | the access point and the network for [virtual boards](#virtual-boards), with our own Wi-Fi client and TCP/IP as the station. Needs `PICO_SDK_PATH` and the Python package `cryptography` |
+| `tests/ccmp_native.py`, `tests/wpa_native.py` | encryption and keys of our own Wi-Fi client on a PC, with WPA2 and WPA3: messages that were changed or repeated, AES-CMAC of RFC 4493, proofs of protected frames. Need the Python package `cryptography` |
+| `tests/sae_native.py` | the handshake of WPA3 (`firmware/wifi/sae.c`) on a PC: the examples of IEEE 802.11 (annex J.10) and RFC 9380, a second implementation in Python (`tests/virtual/sae.py`), wrong passwords, tokens, our own commit sent back, points and numbers that are not allowed, and that each password takes as many multiplications. Needs a C compiler and `MICRO_ECC_PATH` |
+| `tests/virtual_native.py` | the access point and the network for [virtual boards](#virtual-boards), with our own Wi-Fi client and TCP/IP as the station. Its class `Wpa3`: both ways to the point, tokens, a wrong password, our commit sent back, lost frames, forged and real goodbyes, new keys, an access point or a board that starts again, no step down to WPA2. Needs `PICO_SDK_PATH`, `MICRO_ECC_PATH` and the Python package `cryptography` |
 
 ## With a board
 
@@ -102,6 +104,14 @@ network, and runs the tests for a board with it. They need no change. For exampl
 answers must wait for one, and what does not go out must be counted. `tests/virtual/stranger.py` is another: frames that only look as if they
 came from the access point. `tests/virtual/new_keys.py` is the third: new pairwise keys while data goes
 both ways, also if frames or the last message about the keys get lost, or the access point goes on with its old numbers.
+
+`air.py --security wpa3` or `both` gives the access points WPA3, `--hunting` without hash-to-element, as older ones are, and `--token` with a token for each join:
+
+    python tests/virtual/air.py --security wpa3 -- tests/net.py PORT tcp_client
+
+`air.py --point CHANNEL:DBM` adds an access point with the same name, password and network on another channel, as often as it is given, and says
+how strong the boards hear it. `tests/virtual/roam.py` is the test for a board between two of them: what it does when the one in use
+goes away, and how long no answer comes then.
 
 A board can also be the access point for others. `air.py` passes frames between boards on the same channel, and the one that gets
 it gives the answer. Two that send to each other at the same moment do not hear each other, as on air:

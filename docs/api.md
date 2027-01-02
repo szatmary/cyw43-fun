@@ -327,12 +327,29 @@ uses it does not link.
 
 ## When something goes wrong
 
-- `cyw_net_join()` tells the reason with `errno`: `EACCES` is a wrong password, `ENOENT` means that there is no such network.
+- `cyw_net_join()` tells the reason with `errno`: `EACCES` is a wrong password, `ENOENT` means that there is no such network. With `CYW_NET_BARE`, `EOPNOTSUPP` means
+  that it is there, but not in a way that the board takes: see [WPA3](#wpa3).
 - After a loss the board gets back into the network on its own. Connections can end with an error meanwhile; make new ones.
 - Most calls wait for as long as it takes. `SO_RCVTIMEO` and `SO_SNDTIMEO` set a limit.
 - `EIO` means that the program in the chip has stopped or does not answer. `cyw_print_log()` tells more.
 
 [protocols.md](protocols.md) explains how it works inside, and what was measured.
+
+## WPA3
+
+With our own firmware (`CYW_NET_BARE`) `cyw_net_join()` needs nothing more for a network with WPA3:
+
+```c
+if (cyw_net_join("My network", "secret password", 30000))
+    printf("%s\n", errno == EOPNOTSUPP ? "the network wants something else" : strerror(errno));
+```
+
+- A network that offers WPA2 and WPA3 is joined with WPA3. After that the board does not take WPA2 from a network of this name until it starts again.
+- 64 hexadecimal digits in place of the password are the finished key of WPA2. Then WPA3 is not used, and a network with only WPA3 gives `EOPNOTSUPP`. So they
+  are also the way to stay with WPA2 on purpose.
+- The chip needs the password for each new join and keeps it in its RAM until `cyw_net_leave()` or the next `cyw_net_join()`.
+
+With the vendor firmware it is WPA2 only. How it works: [own-firmware.md](own-firmware.md#wpa3).
 
 ## All calls
 
@@ -343,7 +360,7 @@ Network, from [cyw_net.h](../pico/sockets/cyw_net.h):
 | call | what it does |
 |---|---|
 | `cyw_net_start()` | starts the chip and the stack. Returns 0 or an error of `cyw_err_t`, whose text `cyw_strerror()` has |
-| `cyw_net_join()` | joins a network and waits for an address from DHCP, until the time is over. `EACCES` = wrong password, `ENOENT` = no such network, `ETIMEDOUT` |
+| `cyw_net_join()` | joins a network and waits for an address from DHCP, until the time is over. `EACCES` = wrong password, `ENOENT` = no such network, `ETIMEDOUT`. With `CYW_NET_BARE` [WPA3](#wpa3) too, and `EOPNOTSUPP` |
 | `cyw_net_leave()` | leaves the network |
 | `cyw_net_info()` | fills a `cyw_net_info_t`: address, mask, gateway, DNS server, MAC, and `up` if joined with an address |
 | `cyw_net_static()` | a fixed address in place of DHCP, in network byte order; `ip` 0 = DHCP again. Before `cyw_net_join()`, or later: then it takes effect at once |

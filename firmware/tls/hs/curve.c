@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "curve.h"
-#include "../ecc.h"
+#include "../../crypto/ecc.h"
 
 static curve_random_t chance;
 

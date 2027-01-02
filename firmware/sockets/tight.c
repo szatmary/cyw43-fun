@@ -7,6 +7,7 @@
 #include "link.h"
 #include "ping.h"
 #include "rom.h"
+#include "../base/side.h"
 #include "../ip/tcpip.h"
 #if CYW_NET_BARE
 #include "../wifi/join.h"
@@ -331,7 +332,7 @@ static bool list_text(int i) {  // as list_received()
         uint32_t n;
         if (sides[i].rx_next - sides[i].rx_first == NET_RX_PLACES)
             return false;
-        if (cyw_time_us() - start > TLS_SLICE_US) {
+        if (cyw_time_us() - start > SIDE_SLICE_US) {
             more = true;
             return false;
         }

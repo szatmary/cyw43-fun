@@ -2,6 +2,7 @@
 // TLS between TCP and what is above it, see "TLS" in docs/protocols.md. BearSSL does the handshake, tls_record.c the rest.
 // net.c calls this for sockets with a name from tls_name(); what is above it only sees plain text.
 #include "net.h"
+#include "../base/side.h"
 #include "../sockets/clock.h"
 #include "lwip/priv/tcp_priv.h"
 #include "tls_record.h"
@@ -204,7 +205,7 @@ static void move(int i) {
                 return;
             continue;
         }
-        if (cyw_time_us() - start > TLS_SLICE_US) {
+        if (cyw_time_us() - start > SIDE_SLICE_US) {
             l->more = true;
             return;
         }

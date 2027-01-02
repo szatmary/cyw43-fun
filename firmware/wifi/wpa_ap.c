@@ -82,7 +82,7 @@ uint32_t wpa_ap_ask(wpa_station_t *s, uint8_t *out, uint64_t last) {
     out[4] = 2, out[INFO] = info >> 8, out[INFO + 1] = info, out[INFO + 3] = 16;  // the last: bytes of the key for the frames
     out[LENGTH + 1] = more;
     if (info & MIC)
-        wpa_sign(s->keys, out, KEY_DATA + more);
+        wpa_sign(WPA2, s->keys, out, KEY_DATA + more);
     return KEY_DATA + more;
 }
 
@@ -97,14 +97,14 @@ bool wpa_ap_answer(wpa_station_t *s, const uint8_t address[6], const uint8_t *in
         return false;
     if (s->state != KEYS_THERE && !(info & SECURE)) {  // 2 of 4. It may make another number for the same question asked again
         uint8_t keys[WPA_KEYS];
-        wpa_pair_keys(pmk, me, address, s->nonce, in + NONCE, keys);
-        bool good = (s->state == KEYS_ASKED || memcmp(keys, s->keys, sizeof keys)) && wpa_proved(keys, in, all) && n == s->rsn_bytes && !memcmp(in + KEY_DATA, s->rsn, n);
+        wpa_pair_keys(WPA2, pmk, me, address, s->nonce, in + NONCE, keys);
+        bool good = (s->state == KEYS_ASKED || memcmp(keys, s->keys, sizeof keys)) && wpa_proved(WPA2, keys, in, all) && n == s->rsn_bytes && !memcmp(in + KEY_DATA, s->rsn, n);
         if (good)
             memcpy(s->keys, keys, sizeof keys), s->state = KEYS_SENT;
         wipe(keys, sizeof keys);
         return good;
     }
-    if (s->state != KEYS_SENT || !(info & SECURE) || !wpa_proved(s->keys, in, all))  // 4 of 4
+    if (s->state != KEYS_SENT || !(info & SECURE) || !wpa_proved(WPA2, s->keys, in, all))  // 4 of 4
         return false;
     s->state = KEYS_THERE;
     return true;

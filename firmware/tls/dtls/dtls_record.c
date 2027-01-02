@@ -14,7 +14,7 @@ enum {
 };
 
 void dtls_keys(dtls_keys_t *k, uint16_t epoch, uint16_t suite, const uint8_t *secret) {
-    const br_hash_class *hash = suite_hash(suite);
+    hash_t hash = suite_hash(suite);
     memset(k, 0, sizeof *k);
     k->epoch = epoch;
     k->k.aes_bytes = suite == CHACHA20_POLY1305 ? 0 : suite_key_bytes(suite);

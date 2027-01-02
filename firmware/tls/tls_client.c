@@ -2,8 +2,7 @@
 #include "tls_client.h"
 #include <string.h>
 #include "ec.h"
-#include "ecc.h"
-#include "rsa.h"
+#include "../crypto/ecc.h"
 
 static br_ssl_engine_context *engine;  // of the handshake in work
 
@@ -32,9 +31,9 @@ void tls_client_setup(br_ssl_client_context *c, void *in, size_t in_bytes, void 
     br_ssl_engine_set_versions(g, BR_TLS12, BR_TLS12);
     br_ssl_engine_set_all_flags(g, BR_OPT_NO_RENEGOTIATION);  // the checker serves all connections
     br_ssl_engine_set_suites(g, suites, sizeof suites / sizeof suites[0]);
-    br_ssl_engine_set_rsavrfy(g, rsa_verify);
+    br_ssl_engine_set_rsavrfy(g, certificates_rsa);
     br_ssl_engine_set_ec(g, &ec_impl);
-    br_ssl_engine_set_ecdsa(g, ec_verify);
+    br_ssl_engine_set_ecdsa(g, certificates_ecdsa);
     for (int k = 0; k < 3; k++)
         br_ssl_engine_set_hash(g, br_sha256_ID + k, certificate_hashes[k]);
     br_ssl_engine_set_prf_sha256(g, br_tls12_sha256_prf);

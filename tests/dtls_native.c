@@ -31,7 +31,7 @@ static bool shakes;
 static uint32_t began;
 static uint8_t out[1500];
 
-void tls_pause(void) {}
+void side_pause(void) {}
 
 static void need(bool good) {
     if (!good)
@@ -78,7 +78,7 @@ static uint32_t find_root(const uint8_t wanted[32], uint32_t index, uint8_t key[
     return 0;
 }
 
-static bool decide(const uint8_t key_hash[32], int fault) {
+static bool decide(const uint8_t key_hash[32], hs_error_t fault) {
     return !memcmp(key_hash, pin, 32);
 }
 
