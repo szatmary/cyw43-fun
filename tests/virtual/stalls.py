@@ -11,7 +11,7 @@ import net
 from control import Control
 
 EVERY, BEFORE, AFTER, LAST, SIZE = 0.005, 1.0, 3.0, 20.0, 100
-SINCE_START = "off_ms good bad answered again rts cts rts_bad rts_again broken missing strange sent lost old wrong no_send".split()  # the others are values of now
+SINCE_START = "off_ms good bad answered again rts cts rts_bad rts_again broken missing strange sent lost old wrong no_send joins keys".split()  # the others are values of now
 
 air = Control(os.environ["CYW_AIR"])
 

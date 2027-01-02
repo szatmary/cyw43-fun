@@ -1,6 +1,6 @@
 // A command over its limit ends in a restart, and that destroys all that could say why. So a call that still waits for a
 // socket then tells it before, twice: what is not the same has moved meanwhile. Linked with --wrap=net_others, which each
-// such call runs, see pico/sockets/others.c
+// such call runs, see pico/sockets/others.c, and with --wrap=net_look_at for http_accept(), which looks at all sockets itself
 #include "limit.h"
 #include <stdio.h>
 #include "hardware/watchdog.h"
@@ -8,6 +8,7 @@
 #include "cyw/program.h"
 #include "cyw_net.h"
 #include "cyw_net_chip.h"
+#include "socket.h"
 #if CYW_NET_BARE
 #include "radio_line.h"
 #endif
@@ -60,11 +61,21 @@ void limit_tell(void) {
 #endif
 }
 
-int __real_net_others(void);
-int __wrap_net_others(void) {
+static void look_at_limit(void) {
     if (tell_ms && left(limit_ms) < (int32_t)tell_ms) {
         tell_ms = tell_ms == FIRST_MS ? SECOND_MS : 0;
         limit_tell();
     }
+}
+
+int __real_net_others(void);
+int __wrap_net_others(void) {
+    look_at_limit();
     return __real_net_others();
+}
+
+int __real_net_look_at(int first, int count, net_status_t *s);
+int __wrap_net_look_at(int first, int count, net_status_t *s) {
+    look_at_limit();
+    return __real_net_look_at(first, count, s);
 }

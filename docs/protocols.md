@@ -332,6 +332,10 @@ The firmware of our access point never renews a key, and no command for it was f
   and mostly the station did not react to the first message, so the old keys stayed in use. That also happened in all 5
   renewals while the access point was sending. Why is not known.
 
+A station with our own firmware showed one cause on 2 January 2027, in the access point: in 4 of 108 new pairwise keys during traffic it
+sent one or two frames with the new key and the old numbers, and started at 1 after them. To a station that only takes higher numbers, all
+later frames are old, also the first message about the next key. That may be what the last two points saw. [Ours](own-firmware.md#new-keys) copes with it.
+
 `tests/rekey.py` repeats this. Nothing was measured with the access point of another maker.
 
 ## HomeKit

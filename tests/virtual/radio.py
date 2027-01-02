@@ -30,6 +30,7 @@ class Trouble:
     headless: float = 0     # tries to a board whose PLCP header its MAC never announces
     shrinks: float = 0      # the same, and when all is there it counts fewer bytes than before
     no_message_4: float = 0  # the last messages about keys of a station that do not get to the access point, though acknowledged
+    numbers_go_on: float = 0  # changes of the keys after which the first frame has the new one and the count of the old one
     forged: float = 0       # before a frame comes a copy of it with a wrong tag
     ahead: float = 0        # the same with a number far ahead: whoever believes it takes every later frame for an old one
     drop: float = 0         # packets between the access point and the network, which nobody sends again

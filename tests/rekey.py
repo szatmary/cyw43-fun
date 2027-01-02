@@ -1,8 +1,8 @@
 """New WPA2 keys while connections are open:  python tests/rekey.py PORT_A PORT_B [case ...]
 
-Two boards with the program tests/net, built with CYW_NET_AP and CYW_NET_REKEY. A opens a network with a random name and
-password, B joins it. The firmware of A never renews its keys on its own; tests/net/rekey_chip.c makes its authenticator
-do it, for the group key or the pairwise keys. The PC only sends commands over USB.
+Two boards with the program tests/net, built with CYW_NET_AP and CYW_NET_REKEY. B may also have our own firmware (CYW_NET_BARE).
+A opens a network with a random name and password, B joins it. The firmware of A never renews its keys on its own;
+tests/net/rekey_chip.c makes its authenticator do it, for the group key or the pairwise keys. The PC only sends commands over USB.
 The case `homekit` only runs when asked for: B has the program homekit_board of tests/homekit then, and the controller on
 this PC talks to it through a socket of A. It needs the Python package cryptography."""
 
@@ -59,18 +59,40 @@ class Renewing:
         note("%d renewals, A missed the answer to %d" % (s.so_far(), renewals(s.a)["unanswered"] - s.before["unanswered"]))
 
 
-def events_of(d):
-    count, *events = d.do("events").words
-    assert int(count) == len(events), "too many events"
-    return collections.Counter(events)
+class Events:
+    """What the vendor firmware of B has told since the last look"""
+
+    def __init__(s, d):
+        s.d = d
+        s.look()
+
+    def look(s):
+        """-> (new keys, was the link lost?, all of it)"""
+        count, *events = s.d.do("events").words
+        assert int(count) == len(events), "too many events"
+        seen = collections.Counter(events)
+        lost = [e for e in seen if int(e.split("/")[0]) in LOSSES or e.startswith("46/") and e != KEYED]
+        return seen[KEYED], bool(lost), "events type/status/reason/flags: %s" % dict(seen)
 
 
-def still_joined(d, least):
-    """B has heard of every new key, and no event of a lost link came with them"""
-    seen = events_of(d)
-    lost = [e for e in seen if int(e.split("/")[0]) in LOSSES or e.startswith("46/") and e != KEYED]
-    ok("B got the keys and stayed in the network", seen[KEYED] >= least and not lost and d.values("info")["up"] == "1",
-       "events type/status/reason/flags:", dict(seen))
+class Counts:
+    """The same of our own firmware, which has no events but counts"""
+
+    def __init__(s, d):
+        s.d, s.before = d, {}
+        s.look()
+
+    def look(s):
+        now = {k: int(v) for k, v in s.d.values("radio").items()}
+        new = {k: now[k] - s.before.get(k, 0) for k in ("joins", "keys", "old", "wrong", "lost", "no_send")}
+        s.before = now
+        return new["keys"], new["joins"] > 0, " ".join("%s=%d" % i for i in new.items())
+
+
+def still_joined(p, least):
+    """B has heard of every new key, and did not lose the link"""
+    keys, lost, all_ = p.heard.look()
+    ok("B got the keys and stayed in the network", keys >= least and not lost and p.b.values("info")["up"] == "1", all_)
 
 
 @case
@@ -80,7 +102,7 @@ def idle(p):
     with Renewing(p.a, 500) as keys:
         time.sleep(20)
     ok("same address", p.b.values("info") == before, before["ip"])
-    still_joined(p.b, keys.so_far())
+    still_joined(p, keys.so_far())
 
 
 @case
@@ -104,7 +126,7 @@ def tcp(p):
         with Renewing(p.a, 300) as keys:
             while keys.so_far() < 10:
                 times.append(move())
-        still_joined(p.b, keys.so_far())
+        still_joined(p, keys.so_far())
         ok("%s to %s, %d MB" % (sender.name, receiver.name, len(times)), True, "slowest and mean with new keys",
            speed(MB, max(times)), speed(MB * len(times), sum(times)), "without", speed(MB, max(usual)),
            speed(MB * 5, sum(usual)))
@@ -130,15 +152,15 @@ def udp(p, rounds=10):
     for _ in range(rounds):
         renew(p.a, "group")
         arrived.append(everybody())
-    still_joined(p.b, rounds)
+    still_joined(p, rounds)
     ok("broadcasts after a new group key", sum(arrived) >= 9 * rounds and min(arrived) >= 7,
        "%d of %d, without %d" % (sum(arrived), 10 * rounds, sum(usual)))
 
 
 @case
 def pair(p, rounds=5):
-    """New pairwise keys while B sends. The firmware of B installs them before its last message is out, so it can lose the
-    connection. It has to come back on its own"""
+    """New pairwise keys while B sends. The vendor firmware of A can begin with the old numbers then (fresh() in firmware/wifi/ccmp.c),
+    and that of B can lose the connection and has to come back on its own. Ours has to go on"""
     times = []
     for _ in range(rounds):
         listener, port = p.a.listener()
@@ -165,8 +187,9 @@ def pair(p, rounds=5):
         p.a.clean()
         p.b.clean()
         time.sleep(5)
-    ok("B is there again", True, "after", ", ".join(times))
-    note("events:", dict(events_of(p.b)))
+    keys, lost, all_ = p.heard.look()
+    ok("B is there again", isinstance(p.heard, Events) or not lost and set(times) == {"went on"}, "after", ", ".join(times))
+    note(all_)
 
 
 class ThroughA:
@@ -253,14 +276,14 @@ def main():
             homekit(p.a, o.port_b, (p.name, p.password), o.minutes)
         else:
             p.together()
-            p.b.do("events")
+            p.heard = (Events if p.b.call("events").ok else Counts)(p.b)
             for name in o.cases or cases:
                 print("--", name, flush=True)
                 try:
                     cases[name](p)
                 except Failed as e:
                     ok(name, False, e)
-                p.b.do("events")
+                p.heard.look()
                 for d in p.a, p.b:
                     d.clean()
             ap.memory(p.b)

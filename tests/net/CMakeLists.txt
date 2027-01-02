@@ -1,6 +1,6 @@
 include(${CYW_ROOT}/cmake/net.cmake)
 add_executable(net_test main.c ops.c ../limit.c)
-target_link_options(net_test PRIVATE -Wl,--wrap=net_others)
+target_link_options(net_test PRIVATE -Wl,--wrap=net_others,--wrap=net_look_at)
 target_link_libraries(net_test cyw_net)
 pico_enable_stdio_usb(net_test 1)
 pico_add_extra_outputs(net_test)
