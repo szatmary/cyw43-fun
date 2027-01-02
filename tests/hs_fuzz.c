@@ -34,7 +34,7 @@ static void need(bool good) {
         abort();
 }
 
-void tls_pause(void) {}
+void side_pause(void) {}
 
 hs_fault_t chain_end(void) {
     hs_fault_t fault = real_chain_end();

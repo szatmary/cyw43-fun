@@ -7,13 +7,18 @@
 
 static bool open;
 
+static void to_bytes(const char *key, uint8_t bytes[32]) {  // from 64 digits
+    for (int i = 0; i < 64; i++)
+        bytes[i / 2] = bytes[i / 2] << 4 | ((key[i] & 15) + (key[i] > '9' ? 9 : 0));
+}
+
 int ap_start(const char *ssid, const char *key, int channel, const ap_net_t *net, const uint8_t mac[6]) {
-    link_network_t n = {0};
+    link_open_t n = {0};
     bool secret = *key;
     int r = 0;
     strncpy(n.name, ssid, sizeof n.name - 1);
     if (secret)
-        net_key_bytes(key, n.key);
+        to_bytes(key, n.key);
     int e = cyw_net_chip_radio_open(&n, channel ? channel : AP_CHANNEL, secret, &r);
     crypto_wipe(&n, sizeof n);
     if (!e && r == NET_E_STATE)
