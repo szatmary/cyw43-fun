@@ -58,7 +58,7 @@ def setUpModule():
                      (pieces / "least", ["-DTIP_RECORD=13", "-DTIP_BLOCKS=TIP_BLOCKS_LEAST", *received]),
                      # Four connections: with memory for one record that all share, and for a record each
                      (pieces / "four_share", ["-DCONNECTIONS=4", "-DTIP_RECORD=13", "-DTIP_BLOCKS=48", *received]),
-                     (pieces / "four", ["-DCONNECTIONS=4", "-DSETS=4", "-DTIP_RECORD=13", "-DTIP_BLOCKS=120", *received])):
+                     (pieces / "four", ["-DCONNECTIONS=4", "-DSETS=4", "-DTIP_RECORD=13", "-DTIP_BLOCKS=(TIP_BLOCKS_LEAST+6*TIP_RECORD)", *received])):
         subprocess.run(["cc", "-fsanitize=address,undefined", *both, *more, "-o", to], check=True)
 
 
