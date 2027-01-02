@@ -30,15 +30,46 @@ It is one program for one chip, not a set of layers for reuse: what makes it sma
 ## Overview
 
 ```
- program on the Pico      cyw_recv(), cyw_send(), cyw_poll()          HTTP and MQTT run here too
- ------------------------ bus: the Pico reads and writes the RAM of the chip ------------------------
- main loop of the chip    status of the sockets | TLS | TCP, UDP, DHCP, DNS | joining, keys
-                                                |
-                          one pool of blocks:  received packets and data to send
-                                                |
- interrupt, each 10 us    look at the radio, acknowledge, send what waits
- ------------------------ hardware ------------------------------------------------------------------
-                          DMA into the blocks | AES on the way | checksum of frames | radio
+ PICO (RP2040)                                                                                flash: the chip's program
++---------------------------------------------------------------------------------------------+  (packed), settings, roots
+|  your program                                                                               |
+|      |  socket(), connect(), send(), recv(), poll()  - POSIX-like                           |
+|  +---------------------+  +-----------+  +-----------+                                      |
+|  | sockets             |  | HTTP      |  | MQTT      |   small buffers for headers only     |
+|  | (bookkeeping only,  |  | client,   |  | client    |                                      |
+|  |  no packet memory)  |  | server    |  |           |                                      |
+|  +---------------------+  +-----------+  +-----------+                                      |
+|  bus driver: reads and writes the RAM of the chip                                           |
++---------------------------------------------------------------------------------------------+
+        |  ^                     3 wires: clock, data, select                       ^
+        |  |  data: straight out of and into the pool blocks                        | one line: "look, something
+        |  |  control: lists of block addresses, counters with one writer each      | changed" wakes the Pico
+        v  |                                                                        |
++---------------------------------------------------------------------------------------------+
+| WI-FI CHIP (CYW43439), Cortex-M3, about 505 KB of RAM, our program only                     |
+|                                                                                             |
+|  main loop                                                                                  |
+|  +----------------+ +-------------------------+ +-------------------+ +------------------+  |
+|  | sockets' state | | TLS: handshake, keys,   | | TCP, UDP, ARP,    | | Wi-Fi: search,   |  |
+|  | for the Pico,  | | records, certificates   | | DHCP, DNS, ping   | | join, keys,      |  |
+|  | keepalive      | |                         | | answered here     | | access point     |  |
+|  +----------------+ +-------------------------+ +-------------------+ +------------------+  |
+|  +----------------+                                                                         |
+|  | Bluetooth LE   |              ONE POOL of blocks with 1600 bytes                         |
+|  | host, pairing  |        received packets and data to send, for everybody                 |
+|  +----------------+                                                                         |
+|        |                                                                                    |
+|        |          interrupt, each 10 us: take frames, acknowledge, send, sleep (doze)       |
+|        |          ------------------------------------------------------------------------  |
+|        |          hardware: DMA into the blocks | AES on the way | checksums | radio        |
+|        |          ROM of the chip: radio functions, AES, SHA-1                              |
++--------|------------------------------------------------------------------------------------+
+         | rings in the chip's RAM                                     | one antenna: Wi-Fi has it
+         v                                                             | while its receiver is on,
++--------------------------------+                                     | Bluetooth the rest of the time
+| Bluetooth processor, same chip |-------------------------------------+
+| (the vendor's controller)      |
++--------------------------------+
 ```
 
 | part | where | files |
