@@ -81,6 +81,7 @@ uint32_t vb_dice(void);     // the same again with the same seed
 void vb_mac_reset(void);
 void vb_mac_read(uint32_t at);  // before the chip reads it: puts the value there
 void vb_mac_written(uint32_t at, uint32_t bytes);
+void vb_mac_pass(void);  // time goes on, also for a chip that rests and looks at none of its registers
 void vb_mac_hear(void);  // takes what came over the air
 
 // outside.c: all that comes from outside goes through here, so that it can be recorded and given once more

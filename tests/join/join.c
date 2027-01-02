@@ -15,6 +15,7 @@
 #include "sae_work.h"
 #include "../../firmware/base/side.h"
 #include <setjmp.h>
+#include "wpa_parts.h"
 
 #define MUST(x) ((x) ? (void)0 : (printf("FAIL line %d: %s\n", __LINE__, #x), exit(1)))
 

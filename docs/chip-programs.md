@@ -218,7 +218,7 @@ target_link_libraries(my_project cyw_btstack pico_btstack_ble pico_btstack_class
 `tests/bt_echo` is a complete program. To use another stack, link `cyw_bluetooth` and call `cyw_hci_send()` and `cyw_hci_recv()` from [cyw/bluetooth.h](../include/cyw/bluetooth.h).
 
 - The firmware is taken from your pico-sdk. BTstack is its submodule `lib/btstack` and has a separate licence.
-- Wi-Fi and Bluetooth share the antenna. `cyw_radio_start()` switches it to Wi-Fi; Bluetooth then still receives, but its transmissions do not get out. Call `cyw_radio_antenna(false)` to return it, and hold it only briefly.
+- Wi-Fi and Bluetooth share the antenna. `cyw_radio_start()` switches it to Wi-Fi; Bluetooth then still receives, and its transmissions are 32 dB weaker (measured). Call `cyw_radio_antenna(false)` to return it, and hold it only briefly.
 - Call the library from the same context as BTstack.
 - If a PC cannot connect over Bluetooth Classic, increase the page scan activity with `gap_set_page_scan_activity()`.
 

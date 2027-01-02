@@ -12,10 +12,21 @@
 #if CYW_NET_BARE
 #include "../wifi/join.h"
 #endif
+#if CYW_NET_AP
+#include "../wifi/ap.h"
+#include "../../addons/ap/chip/ap_tight.h"
+#endif
 #ifdef CYW_NET_TLS
 #include "clock.h"
 #include "tls_tight.h"
 #include "tls_work.h"
+#endif
+#if CYW_NET_BLUETOOTH
+#include "../../addons/bluetooth/chip/bt.h"
+CYW_HCI_BUFFER(bt_hci);  // no firmware of the vendor is there to have one
+#else  // as if it never had anything to do
+static void bt_loop(void) {}
+static bool bt_idle(void) { return true; }
 #endif
 
 _Static_assert(TIP_SOCKETS == CYW_NET_SOCKETS && TIP_SENDING <= NET_TX_PLACES, "");
@@ -152,12 +163,16 @@ bool tip_frame_back(uint32_t net, uint8_t *frame, uint32_t bytes) {
     return sent;
 }
 
-bool tip_datagram(const tip_ends_t *e, const uint8_t *data, uint32_t bytes) {
-#ifdef CYW_NET_TLS
-    if (tip_time_in(e, data, bytes))
+bool tip_datagram(const tip_ends_t *e, const tip_in_t *in) {
+#if CYW_NET_AP
+    if (ap_net_in(e, in))
         return true;
 #endif
-    return tip_dhcp_in(e, data, bytes) || tip_dns_in(e, data, bytes);
+#ifdef CYW_NET_TLS
+    if (tip_time_in(e, in->data, in->bytes))
+        return true;
+#endif
+    return tip_dhcp_in(e, in->data, in->bytes) || tip_dns_in(e, in->data, in->bytes);
 }
 
 static void use_address(const tip_lease_t *l) {
@@ -653,6 +668,13 @@ CYW_CALL(void, begin, const net_setup_t *setup) {
 
 static net_address_t fixed;  // ip 0 = ask DHCP
 
+#if CYW_NET_AP
+void net_serve(uint32_t ip, uint32_t mask) {
+    tip_dhcp_stop();
+    use_address(&(tip_lease_t){ip, mask});
+}
+#endif
+
 int net_link(bool up) {
     tip.now = cyw_time_ms();
     tip_dhcp_stop();
@@ -667,6 +689,10 @@ int net_link(bool up) {
 // The Pico has joined a network or lost it, or changes the fixed address. address->ip 0 = ask DHCP
 CYW_CALL(int, link, bool up, const net_address_t *address) {
     fixed = *address;
+#if CYW_NET_AP
+    if (ap_on())
+        return NET_OK;  // that address is for the networks of others
+#endif
 #if CYW_NET_BARE
     up = join_up();  // the chip knows it first
 #endif
@@ -988,7 +1014,7 @@ static void tell_change(void) {}
 #endif
 
 static bool idle(void) {
-    if (busy || !link_idle() || CYW_BOX->seq != CYW_BOX->done)
+    if (busy || !link_idle() || CYW_BOX->seq != CYW_BOX->done || !bt_idle())
         return false;
     for (int i = 0; i < CYW_NET_SOCKETS; i++)
         if (status[i].state != NET_FREE && (pico[i].rx_out != seen[i].rx_out || pico[i].tx_in != seen[i].tx_in ||
@@ -1002,6 +1028,9 @@ static void do_round(void) {
     link_round();
     tip_dhcp_round();
     tip_dns_round();
+#if CYW_NET_AP
+    ap_net_round();
+#endif
 #ifdef CYW_NET_TLS
     tip_time_round();
 #endif
@@ -1032,6 +1061,7 @@ void cyw_loop(void) {
         do_round();
     tell_change();
     busy = key_round() || more;
+    bt_loop();
     health.stack_left = cyw_stack_left();
     health.longest_us = most(health.longest_us, cyw_time_us() - start);
     uint32_t was = cyw_lock();  // an interrupt from here on ends the sleep at once

@@ -48,9 +48,11 @@ It is one program for one chip, not a set of layers for reuse: what makes it sma
 | DMA for received frames, AES of the MAC | chip | `firmware/radio/cyw_rx.c`, `firmware/radio/cyw_ccmp.c` |
 | search, join, come back, keys | chip, main loop | `firmware/wifi/join.c`, `wpa.c`, `ccmp.c`, `tkip.c` |
 | WPA3: proof of the password, protected management frames | chip, main loop, the curve beside it | `firmware/wifi/sae_join.c`, `sae.c`, `protect.c`, `query.c` |
+| our own access point, with `CYW_NET_AP` | chip, main loop | `firmware/wifi/ap.c`, `wpa_ap.c`; `firmware/radio/queue.c` for stations that sleep; its DHCP and DNS servers in `addons/ap` |
 | between frames and TCP/IP | chip | `firmware/wifi/link.c` |
 | ARP, IP, ping, UDP, TCP, DHCP, DNS, the pool | chip, main loop | `firmware/ip` |
 | sockets, TLS, what the Pico sees | chip, main loop | `firmware/sockets/tight.c`, `tls_tight.c`, `tls_work.c` |
+| Bluetooth LE: BTstack, GATT server, pairing | chip, main loop | `addons/bluetooth/chip`, with `-DCYW_NET_BLUETOOTH=ON`; the controller is the vendor's, on its own CPU |
 | the calls for programs, HTTP, MQTT | Pico | `pico/sockets/socket.c`, `http`, `mqtt` |
 | the bus | Pico | `pico/bus/cyw_host.c` |
 
@@ -174,6 +176,7 @@ A network can have several access points with one name. Moving from one to anoth
 
 The receiver takes nearly all the power while nothing happens, so it is off then. `doze.c` decides when, the interrupt switches it.
 
+0. While no network is wanted the receiver is off all the time.
 1. After 100 ms without a packet to or from us, an empty frame tells the access point that we sleep. That counts only when it was
    acknowledged, as the access point keeps our packets only from then on.
 2. The receiver goes on 0.5 ms before the time at which beacons usually come, and off after the beacon. Some come late, 2 % by 10 ms or
@@ -196,6 +199,104 @@ takes power but loses nothing.
 
 The price: a packet that comes first after a pause waits for the next beacon, up to 102 ms. Only the receiver is off. The clocks go on, and
 the CPU looks each 10 us as before.
+
+## Access point
+
+With `CYW_NET_AP` the board can open a network of its own, WPA2 with AES or open, for 4 stations. The calls are those of
+[cyw_ap.h](../addons/ap/cyw_ap.h), the same as with the vendor firmware. The board is an access point or in a network, not both: the other
+call fails with `EBUSY`.
+
+**Who does what.** The MAC does not know that it serves an access point; we know no registers for beacons. The interrupt does what has a time,
+the main loop all else:
+
+| | by | |
+|---|---|---|
+| beacon | interrupt | each 102.4 ms, before everything that waits. Its time, and who has to fetch something, are filled in just before. A frame between two tries goes on after it. It waits for a free channel like everything else: 0.6 ms on average, 33 ms at worst (measured, 423 beacons in 45 s beside other networks) |
+| answer, AES of the frames | MAC | as in a network. The interrupt chooses the key by the sender, which it knows before the AES must begin |
+| what a station's frame says besides its content | interrupt | that it sleeps or wakes up, that it asks for a frame, and that it is still there |
+| which networks there are, login, joining, goodbye | main loop, `ap.c` | the login lets everybody in, and the password comes after it |
+| the four messages for the keys | main loop, `wpa_ap.c` | each is sent up to 4 times, 1 s apart. Without the right password there is no second answer, and after 4 s the station is sent away |
+| frames from one station to another, and to everybody | main loop, `ap.c` | opened and encrypted again. The program sees only what is for the board, and broadcasts |
+| addresses, names | main loop, `addons/ap` | the same servers as with the vendor firmware, `chip/ap_tight.c` connects them with our TCP/IP |
+
+**Stations that sleep.** A station says in any frame that it sleeps from now on. What comes for it then stays, encrypted and finished, in its place
+in the memory of the transmitter, and the next beacon says so. It goes out when the station wakes up, or one frame for each time it asks.
+Frames to everybody wait, too, while at least one station sleeps, and go out right after the next beacon; what comes after that beacon waits for
+the one after it. Who gets the last one of them hears that no more follow. `firmware/radio/queue.c` decides this, without registers, so that
+a PC can test it (`tests/queue_native.py`).
+
+**Places.** An access point has 20 of 1600 bytes, not 8: 8 for those that are awake, 8 for those that sleep, at most 4 for one, and 4 for frames to
+everybody. What is too much for a sleeper is lost, and TCP sends it again. That memory is used for nothing else, so a station that sleeps takes no block of the
+pool and holds up nobody.
+
+**Who vanishes.** A station that was silent for 60 s is asked with an empty frame, whose acknowledgement is enough. After 70 s it is sent away. A frame of
+somebody who is not in the network is answered with a goodbye, at most once a second, so a station notices that the board has started again.
+
+**Keys.** Each station has a key and numbers of its own, and there is one key for everybody, made anew when the network is opened. It is not changed
+while it is open: who has left could read broadcasts until then, as everybody can who knows the password. The random numbers, the proof of a message and the keys
+made of both numbers are the same code as for joining (`wpa_parts.c`).
+
+**Cost.** 9.3 KB of code and 2.8 KB of variables with the DHCP and DNS servers; nothing of it is in the program without `CYW_NET_AP`. The receiver
+is always on, as a station may send at any time.
+
+**Not there:** WPA3, the board in a network at the same time, 802.11n, more than one channel, new keys while a station stays, and a list of
+countries: the channels are 1 to 11.
+
+## Bluetooth next to Wi-Fi
+
+With `-DCYW_NET_BLUETOOTH=ON` the same program has Bluetooth LE: a GATT server, pairing and bonding, with the calls of
+[cyw_bt.h](../addons/bluetooth/cyw_bt.h) as with the vendor firmware.
+
+**Who does what.** The chip has a second CPU for Bluetooth with a ROM of its own. It runs the vendor's controller, which the Pico loads
+as a patch of 7 KB over the bus (`pico/bus/cyw_hci.c`); we have no controller of our own. The host, BTstack, runs in the main loop of our
+program, after TCP/IP (`bt_loop()` in `firmware/sockets/tight.c`). Both exchange HCI packets in two rings of 4 KB in the memory of our
+program (`CYW_HCI_BUFFER`), whose address the Pico writes into `CC_BT_BUFFER` before it starts the controller; with the vendor's Wi-Fi
+firmware that one has the rings. Nothing else of the Wi-Fi side is needed. The address is the one of Wi-Fi plus one.
+
+**Who has the antenna.** Both radios share one antenna, and a switch in the Wi-Fi MAC decides (`cyw_radio_antenna()`). The rule is one
+line in `listens()` of `wmac.c`: **the antenna goes where the Wi-Fi receiver goes.** While the receiver is on, Wi-Fi has it; while it is
+off, Bluetooth has it. So
+
+- no network is wanted (before `cyw_net_join()`, after `cyw_net_leave()`): the receiver is off and Bluetooth has the antenna all the
+  time (`mac_rest()`; before, the receiver was on for nothing then);
+- joined and quiet: Bluetooth has it between the beacons, 79 to 89 % of the time, see [Sleep between beacons](#sleep-between-beacons).
+  Wi-Fi takes it 0.5 ms before a beacon and for everything that it sends or that waits for it;
+- while Wi-Fi searches, joins or transfers: Wi-Fi has it all the time. **Wi-Fi never gives way.**
+
+Why so: it needs nothing from the Bluetooth side, it costs Wi-Fi nothing, and Bluetooth LE is made for a partner that is not always there:
+an advertisement or a packet of a connection that does not get through comes again.
+
+The switch does not cut Bluetooth off, it makes it weaker: a second board next to it hears our advertisements with -30 dBm when Bluetooth
+has the antenna and with -62 dBm when Wi-Fi has it, 32 dB less (measured, 9 connections each, in turns). On one desk that is still enough
+for a connection. Across a room it is not (calculated: -70 dBm become -102): there a connection has to live through a transfer on what the
+rule leaves it, and the other side ends it when nothing of ours arrives for its time limit. That was not tried: the boards cannot be moved apart.
+
+Measured with two boards next to each other, the second one as the central (`tests/bt_own.py`, at home on channel 11, -47 to -52 dBm):
+
+| | Wi-Fi | Bluetooth |
+|---|---|---|
+| no network wanted | receiver off 100 % | advertised, found, connected, paired with a passkey, encrypted values both ways |
+| joined, quiet, no Bluetooth | receiver off 79 to 89 %, beacons heard 98.7 to 100 % (4 times 20 or 30 s) | |
+| joined, quiet, advertising each 100 ms | off 85 to 89 %, beacons 98.1 to 100 % | heard as often as with no network wanted: 32 to 50 reports in 3 s, 34 to 52 then |
+| joined, quiet, a connection | off 81 to 87 %, beacons 98.0, 93.5, 98.3 and 99.0 % | all 4 stayed for 20 or 30 s, 200 of 200 values read, median 160 to 165 ms, longest 343 ms |
+| 1 MB each way over TCP, in turns without Bluetooth and with a connection (5 each) | from the board 359 to 448 KB/s without, 172 to 423 with; to it 207 to 532 without, 352 to 472 with. Medians 372 and 339, 430 and 421: no difference that is more than the scatter. No frame given up | 5 of 5 connections stayed, 73 of 73 values read while the data ran, longest 490 ms. With the antenna on Wi-Fi, so only because the boards are so near |
+
+What Bluetooth costs the sleep of Wi-Fi: nothing that shows, the receiver is off as long as without it. The one round with 93.5 % of the
+beacons is not explained; a connection whose packets fall on a beacon could do that, as our Bluetooth transmitter and the Wi-Fi receiver
+are in one chip. How long the Bluetooth radio itself is on is not measured.
+
+The program of `tests/net` with Bluetooth has 196 KB, 82 KB more than without. A round of the main loop took up to 6.1 ms while Bluetooth
+started and up to 4.2 ms with a pairing. Not there yet: HomeKit over Bluetooth with our firmware, and classic Bluetooth next to TCP/IP.
+
+**Later, as a proposal: give way to Bluetooth when it needs the air.** The vendor's firmware does that in the microcode of the MAC, which
+we do not load. What is known of the signals is in [vendor-firmware-bluetooth.md](vendor-firmware-bluetooth.md#coexistence-with-wi-fi): the
+Bluetooth side asks for nothing, the Wi-Fi side looks at what Bluetooth does. Our interrupt could do the same with one read each 10 us
+through the window to the Bluetooth core: `BT_RADIO_SLEEP` tells when its radio is awake for an event, `BT_RADIO_MHZ` the channel and
+whether it sends. Then the antenna could go to Bluetooth for a connection event, which is short (not measured), while Wi-Fi is awake, when no frame of ours
+is on air and the channel of the event is near. The cost: frames for us in that time are lost and come again, so it needs the count of
+those, and whether reads of these registers from the Wi-Fi CPU are safe while the controller runs has to be measured first (the notes in
+[registers.md](registers.md) say they can hang the bus while the block is off). Worth it only when a connection has to hold across a room
+during long transfers.
 
 ## The pool
 
@@ -379,7 +480,8 @@ Flash: 195 KB less than with the vendor firmware (both not packed).
 
 The vendor firmware knows the rules of each country. Ours does not, so it stays well below what is usual:
 
-- it sends only on the channel of the access point that it has heard;
+- in a network it sends only on the channel of the access point that it has heard. As an access point it sends on the one channel that the
+  program has chosen, 1 to 11, without having heard another one;
 - 10 dBm at most;
 - 20 MHz, and it waits for a free channel and a random time before each frame;
 - while it searches it only listens.
@@ -433,7 +535,10 @@ firmware.
 | waiting | signal to the Pico | board: `on_ready`, 300 of 300 signals came |
 | | the Pico sleeps while it waits | board: `idle` 99.6 % asleep, 15 wake-ups/s; `wake` 200 of 200 in time |
 | | chip sleeps until the next timer | planned. Of no use before the radio has an interrupt for each frame: today one each 10 us wakes it |
-| others | access point, Bluetooth, ESP-NOW, mDNS, HomeKit, ESPHome | only with the vendor firmware or lwIP |
+| Bluetooth | LE next to Wi-Fi, the antenna follows the Wi-Fi receiver | board, two of them: [the table](#bluetooth-next-to-wi-fi). Across a room, and a phone or computer as the other side: not tried |
+| access point | with `CYW_NET_AP`, 4 stations, WPA2 or open | board, ours and the vendor firmware as the station in turns, channel 6, beside other networks: all cases of `tests/ap.py` but `new_password`. TCP to and from a station with our firmware 492 to 866 and 617 to 859 KB/s, with the vendor firmware 470 to 498 and 360 to 550; from one station to another 214 to 272. Broadcasts and single frames for a station that sleeps: 30 of 30. 20 joins: 1.5 to 1.9 s (vendor) and 2.8 to 3.0 s (ours). One that vanishes is gone from the list after 66 s. Phones and computers as stations: not tried |
+| | another password while stations are there | board: they are out at once, the old password is refused and the new one works. The vendor firmware as the station says for at least 36 s that it is still in the network, so `new_password` fails with it. With ours: PC (virtual boards) |
+| others | ESP-NOW, mDNS, HomeKit, ESPHome | only with the vendor firmware or lwIP |
 
 ## Next, from the bottom up
 
@@ -483,6 +588,33 @@ has to have in the form that `roots.py` makes. Authorities replace their roots e
   server's. It is updated in the same way, and wins over a trusted root. Sessions kept for such a server are dropped.
 - Not planned: asking the authority for each connection (OCSP) or loading its complete lists (CRL). It costs a second connection or
   much memory, and when it fails the choice is to trust anyway or not to connect.
+
+### To do: a certificate of our own (mutual TLS)
+
+Today the chip proves nothing about itself: it checks the server, and the program logs in with a password or a token. Some servers
+ask the client for a certificate, and AWS IoT and many MQTT brokers accept nothing else. That needs:
+
+- **The handshake.** Answer the server's CertificateRequest with our certificate and a signature over the handshake, with RSA or
+  P-256. Both are in the chip already, for checking servers.
+- **Keep.** A certificate and a private key for each board, in the store in the flash of the Pico. Like the Wi-Fi password the key is
+  not encrypted there, unless the store learns that.
+- **Load.** A call that takes them in PEM or DER at run time, and a tool that puts them on a board.
+
+A TLS server on the board, which does not exist yet either, needs the same storage and the same signature.
+
+### To do: an NTP client for programs
+
+The chip asks a time server already (`firmware/sockets/clock.c`, `pool.ntp.org` or `CYW_NET_TIME_SERVER`), but only in builds with
+TLS and only for itself, as certificates need the time. A program can tell the chip the time (`cyw_tls_time()`), and cannot ask for
+it. Wanted:
+
+- **The time for programs.** A call that gives the Unix time with its fraction, and says when the chip does not know it yet. Also
+  in builds without TLS.
+- **Where.** All in the chip, as today: the request and the answer are one UDP packet of 48 bytes each, so the Pico need not wake,
+  and reads the clock when it wants it. Or split: the chip asks and keeps the offset, the Pico keeps the clock between answers.
+- **Which server and how often.** The server at run time and not only at build time, also the one that DHCP names. Asked again at
+  an interval that keeps the chip's clock within a stated error, and not more often: each question wakes the radio.
+- **The clock between answers.** The chip's own, which goes on while the radio sleeps. Measure its drift, and say how good the time is.
 
 ### Goals for later: TLS 1.3 and what builds on it
 

@@ -75,8 +75,8 @@ All are off at first. `cmake -DCYW_NET_HTTP=ON`, for example, switches one on.
 | `CYW_NET_ESPNOW` | ESP-NOW messages next to the sockets | [espnow.h](../addons/espnow/espnow.h) |
 | `CYW_NET_BLUETOOTH` | Bluetooth LE with pairing next to the sockets | [bluetooth](../addons/bluetooth) |
 | `CYW_FIRMWARE_COMPRESSED` | packs the firmware: less flash, a slower start | [Less flash](#less-flash) |
-| `CYW_NET_TIGHT` | our own TCP/IP in place of lwIP. Sockets, HTTP and TLS; not with MQTT, mDNS, the access point, HomeKit, ESPHome or Bluetooth | [tcpip.md](tcpip.md) |
-| `CYW_NET_BARE` | an experiment: our own firmware in place of the vendor's, WPA2 only. Not with the access point, Bluetooth or ESP-NOW | [own-firmware.md](own-firmware.md) |
+| `CYW_NET_TIGHT` | our own TCP/IP in place of lwIP. Sockets, HTTP and TLS; not with MQTT, mDNS, HomeKit or ESPHome, and with Bluetooth only together with `CYW_NET_BARE` | [tcpip.md](tcpip.md) |
+| `CYW_NET_BARE` | an experiment: our own firmware in place of the vendor's, WPA2 only. Not with ESP-NOW, and the access point only together with `CYW_NET_TIGHT`. With `CYW_NET_TIGHT` and `CYW_NET_BLUETOOTH`: [Bluetooth LE next to it](own-firmware.md#bluetooth-next-to-wi-fi), the same calls of [cyw_bt.h](../addons/bluetooth/cyw_bt.h) | [own-firmware.md](own-firmware.md) |
 
 Bluetooth has its own options, described in [bluetooth.cmake](../addons/bluetooth/bluetooth.cmake):
 
@@ -453,6 +453,20 @@ Access point, from [cyw_ap.h](../addons/ap/cyw_ap.h), with `CYW_NET_AP`:
 | `cyw_net_ap_address()` | address and mask of the board from the next `cyw_net_ap()` on; without this call 192.168.4.1 and 255.255.255.0. No return value |
 | `cyw_net_ap_portal()` | for a login page: from the next `cyw_net_ap()` on the board is gateway and DNS server and answers every name with its own address. No return value |
 | `cyw_net_ap_stations()` | who is there now, with MAC and address. Returns their number |
+
+    cyw_net_start();
+    if (cyw_net_ap("My lamp", "secret password", 6))  // channel 6, http://192.168.4.1/
+        printf("no access point: %s\n", strerror(errno));
+
+What is different with our own firmware (`CYW_NET_BARE` and `CYW_NET_TIGHT`):
+
+| | vendor firmware | our own |
+|---|---|---|
+| stations | as many as the firmware lets in | 4, a fifth one is refused |
+| in another network at the same time | yes, on its channel | no: `cyw_net_ap()` and `cyw_net_join()` fail with `EBUSY` while the other is in use, until `cyw_net_leave()` or `cyw_net_ap_stop()` |
+| MAC of the access point | one of its own | that of `cyw_net_info()` |
+| `cyw_net_info()` | tells of the other network | has the address of the access point, and `up` stays 0 |
+| `cyw_net_ap_stop()` | at once | 0.3 s, as it says goodbye |
 
 mDNS, from [cyw_mdns.h](../addons/mdns/cyw_mdns.h), with `CYW_NET_MDNS`:
 

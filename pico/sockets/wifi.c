@@ -44,10 +44,10 @@ int net_wifi_join(const char *ssid, const char *password, absolute_time_t end) {
         return net_fail(EOPNOTSUPP);  // open networks
     strncpy(n.name, ssid, sizeof n.name - 1);
     strncpy(n.password, password, sizeof n.password - 1);
-    int e = cyw_net_chip_radio_enter(&n);
+    int result = 0, e = cyw_net_chip_radio_enter(&n, &result);
     crypto_wipe(&n, sizeof n);
-    if (e)
-        return net_fail(EIO);
+    if (e || result)
+        return net_fail(e ? EIO : EBUSY);  // the board is an access point
     net_wait_t w = net_wait_until(to_us_since_boot(end));
     for (w.ask_us = JOIN_ASK_US;;) {
         cyw_net_info_t info;

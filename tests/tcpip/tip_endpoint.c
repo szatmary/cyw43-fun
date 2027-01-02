@@ -61,8 +61,8 @@ tip_socket_t *tip_accepts(tip_socket_t *listener) {
     return &tip.sockets[i];
 }
 
-bool tip_datagram(const tip_ends_t *e, const uint8_t *data, uint32_t bytes) {
-    (void)e, (void)data, (void)bytes;
+bool tip_datagram(const tip_ends_t *e, const tip_in_t *in) {
+    (void)e, (void)in;
     return false;
 }
 
