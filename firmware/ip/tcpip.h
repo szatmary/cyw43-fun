@@ -411,6 +411,7 @@ uint8_t *tip_ip_new(uint32_t bytes);  // room for so many bytes after the IP hea
 bool tip_ip_send(const tip_ends_t *e, const uint8_t *mac, uint32_t protocol, uint32_t bytes, uint32_t ttl);
 tip_sent_t tip_mac(uint32_t net, uint32_t ip, const uint8_t **mac);  // where packets for it go. TIP_LATER: has asked
 void tip_mac_learn(uint32_t net, uint32_t ip, const uint8_t *mac);   // from somebody who has proved that it gets there
+void tip_announce(uint32_t net);  // tells everybody our address (ARP)
 uint32_t tip_net_for(uint32_t ip);
 bool tip_port_used(uint16_t port, bool udp, bool reuse);
 void tip_forget_later(tip_socket_t *s);  // what has come after a gap

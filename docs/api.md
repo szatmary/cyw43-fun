@@ -331,6 +331,10 @@ uses it does not link.
   `EOPNOTSUPP`: the network has only WPA3, but the program gave a finished key of 64 digits, which is for WPA2. Or it had
   WPA3 when the board joined it before, and now somebody offers only WPA2 under its name.
 - After a loss the board gets back into the network on its own. Connections can end with an error meanwhile; make new ones.
+- An access point that begins anew, as after a short power cut, has forgotten the board without a word. `up` of `cyw_net_info()`
+  goes to false within 2.5 s with WPA2, and 7.5 s with WPA3, and comes back 7 s and 8 s after that. Measured with a Pico W as the
+  access point, 18 tries: at most 1.3 s until the chip notices, 5.2 s more with WPA3; and a waiting call looks once a second. Until then all that the board sends is lost. The program has to be in a call of ours,
+  or make one from time to time: between calls nothing looks. This is for the vendor firmware, not for `CYW_NET_BARE`.
 - Most calls wait for as long as it takes. `SO_RCVTIMEO` and `SO_SNDTIMEO` set a limit.
 - `EIO` means that the program in the chip has stopped or does not answer. `cyw_print_log()` tells more.
 
@@ -347,7 +351,7 @@ Network, from [cyw_net.h](../pico/sockets/cyw_net.h):
 | `cyw_net_start()` | starts the chip and the stack. Returns 0 or an error of `cyw_err_t`, whose text `cyw_strerror()` has |
 | `cyw_net_join()` | joins a network and waits for an address from DHCP, until the time is over. `EACCES` = wrong password, `ENOENT` = no such network, `ETIMEDOUT` |
 | `cyw_net_leave()` | leaves the network |
-| `cyw_net_info()` | fills a `cyw_net_info_t`: address, mask, gateway, DNS server, MAC, and `up` if joined with an address |
+| `cyw_net_info()` | fills a `cyw_net_info_t`: address, mask, gateway, DNS server, MAC, and `up` if joined with an address. It can stay `up` for a while when the access point has begun anew: [when something goes wrong](#when-something-goes-wrong) |
 | `cyw_net_static()` | a fixed address in place of DHCP, in network byte order; `ip` 0 = DHCP again. Before `cyw_net_join()`, or later: then it takes effect at once |
 | `cyw_net_led()` | switches the LED of the board, which is a pin of the Wi-Fi chip. After `cyw_net_start()`, also with `CYW_NET_BARE` |
 | `cyw_net_on_ready()` | has a function called from an interrupt when a `cyw_poll()` that returned 0 may have changed. Only with `CYW_NET_TIGHT` and `CYW_NET_BARE`, else `EOPNOTSUPP` |

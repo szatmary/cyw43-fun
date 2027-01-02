@@ -105,8 +105,10 @@ bool net_joined(void);                   // in a network, with or without an add
 int net_wifi_start(uint8_t mac[6]);      // the chip and the program in it. Gives our address, returns CYW_OK or an error
 int net_wifi_join(const char *ssid, const char *password, absolute_time_t end);  // as cyw_net_join()
 int net_wifi_leave(void);
+int net_wifi_deauthenticate(int interface, const uint8_t to[6]);  // only wifi_vendor.c. Returns when it is sent
 extern volatile uint32_t net_link_changes;  // it counts every change of net_joined()
-int net_follow_link(void);               // tells the chip of them
+extern volatile bool net_link_doubt;     // the access point may have forgotten us
+int net_follow_link(void);               // tells the chip of both
 
 // TLS, tls/tls.c
 #ifdef CYW_NET_TLS

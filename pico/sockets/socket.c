@@ -17,7 +17,7 @@
 #define BLUETOOTH_HAS(fd, call)
 #endif
 
-enum { KEY_MS = 20000, KEY_ASK_US = 5000, ASK_US = 20 };
+enum { KEY_MS = 20000, KEY_ASK_US = 5000, ASK_US = 20, DOUBT_US = 5000000 };
 // A call that waits asks this often if the chip still runs. Where the chip signals each change nothing else is periodic, and
 // a signal that got lost shows as a wait of a second
 #ifdef CYW_NET_SIGNALS
@@ -72,10 +72,18 @@ int net_outcome(int bus, int result) {
 // ---- Network ------------------------------------------------------------------------------------
 
 volatile uint32_t net_link_changes;  // the chip hears of it in the next call of ours
+volatile bool net_link_doubt;
+static uint64_t doubt_at;  // the last time that we asked
 static uint32_t link_seen;
 
 int net_follow_link(void) {
     uint32_t now = net_link_changes;
+    if (net_link_doubt && time_us_64() - doubt_at >= DOUBT_US) {  // somebody else's beacons must not make us send a lot
+        doubt_at = time_us_64();
+        net_link_doubt = false;
+        if (cyw_net_chip_announce())
+            return net_fail(EIO);
+    }
     if (now == link_seen)
         return 0;
     int result = 0, e = cyw_net_chip_link(net_joined(), &fixed, &result);

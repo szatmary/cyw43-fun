@@ -11,6 +11,7 @@
 
 enum { LEAVE_MS = 1000, SEARCH_MS = 10000, PROVEN = 4 };
 enum { WPA3_REFUSED = 15, WPA3_SILENT = 16 };  // reasons of CYW43_EV_AUTH: status codes of IEEE 802.11, 9.4.1.9
+enum { EVENT_ADDRESS = 8 };  // in the part of the event that the driver does not name: after auth_type and datalen
 enum { NO_KEYS_STATUS = 4, NO_KEYS_REASON = 15 };  // of CYW43_EV_PSK_SUP: the access point sent no keys in time
 
 // CYW43_LINK_JOIN of the driver also means that it still tries, and it does not tell when it is back in an open network
@@ -18,13 +19,15 @@ static volatile bool associated, keyed;
 static bool open_network;
 static bool wpa3;  // the firmware is asked to join with it, and with nothing else
 static volatile bool renews;  // the link ends and begins anew, see on_link_event()
+static volatile bool thrown_out;  // by the access point. The firmware asks to be taken back, and only then ends the link
+static uint8_t bssid[6];  // of the access point
 
 bool net_joined(void) {
-    return associated && (keyed || open_network);
+    return associated && !thrown_out && (keyed || open_network);
 }
 
 static void unlinked(void) {
-    associated = keyed = renews = false;
+    associated = keyed = renews = thrown_out = false;
     net_link_changes++;
 }
 
@@ -32,17 +35,32 @@ static void unlinked(void) {
 void cyw43_cb_tcpip_set_link_up(cyw43_t *self, int itf) {}
 void cyw43_cb_tcpip_set_link_down(cyw43_t *self, int itf) {}
 
+// The clock in the beacons of the access point went back: it has begun anew and does not know us any more. With WPA2 we
+// would hear that only when we send something
+static bool has_begun_anew(const cyw43_async_event_t *event) {
+    enum { CLOCK_WENT_BACK = 22 };
+    return event->event_type == CLOCK_WENT_BACK && !memcmp(event->_1 + EVENT_ADDRESS, bssid, sizeof bssid);
+}
+
 static void on_link_event(const cyw43_async_event_t *event) {
     bool was = net_joined();
+    if (event->event_type == CYW43_EV_DEAUTH_IND || event->event_type == CYW43_EV_DISASSOC_IND) {
+        thrown_out = true;
+        keyed = false;
+    }
     // 6 = done. Other events can come when the access point renews its keys; if that fails, it ends the link
     if (event->event_type == CYW43_EV_PSK_SUP && event->status == 6)
         keyed = true;
     if (event->event_type == CYW43_EV_LINK && event->interface == CYW43_ITF_STA && !event->status) {
         associated = event->flags & 1;
         keyed &= associated;
+        thrown_out = false;
+        memcpy(bssid, event->_1 + EVENT_ADDRESS, sizeof bssid);
     }
     if (net_joined() != was)
         net_link_changes++;
+    if (has_begun_anew(event))
+        net_link_doubt = true;
     // After a loss the firmware asks the access point to take it back. Some do and then send no keys, like that of a
     // Pico W, and the driver would ask the same again for ever. Leaving first makes it a new connection. The firmware
     // only takes the request after the end of the old one
@@ -134,19 +152,22 @@ void cyw_net_led(bool on) {
     cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, on);
 }
 
-// An access point does not hear that the firmware leaves when the connection has protected management frames, as with WPA3. It
-// then still takes the board for connected and holds up its next join for 7 s. It hears this, which has to come first
-static int say_goodbye(void) {
-    enum { GET_BSSID = 23 << 1, DEAUTHENTICATE = 201 << 1 | 1, LEAVING = 3, SEND_MS = 20 };  // the driver does not name them
-    struct { uint32_t reason; uint8_t bssid[6], unused[2]; } to = {LEAVING};
-    if (cyw43_ioctl(&cyw43_state, GET_BSSID, sizeof to.bssid, to.bssid, CYW43_ITF_STA) ||
-        cyw43_ioctl(&cyw43_state, DEAUTHENTICATE, sizeof to, (uint8_t *)&to, CYW43_ITF_STA))
-        return -1;
+int net_wifi_deauthenticate(int interface, const uint8_t to[6]) {
+    enum { DEAUTHENTICATE = 201 << 1 | 1, LEAVING = 3, SEND_MS = 20 };  // the driver does not name the command
+    struct { uint32_t reason; uint8_t to[6], unused[2]; } request = {LEAVING};
+    memcpy(request.to, to, sizeof request.to);
+    if (cyw43_ioctl(&cyw43_state, DEAUTHENTICATE, sizeof request, (uint8_t *)&request, interface))
+        return net_fail(EIO);
     sleep_ms(SEND_MS);
     return 0;
 }
 
-// The firmware is not done at once, up to 36 ms were seen. Until then it drops a request to join, without any event
+// An access point does not hear that the firmware leaves when the connection has protected management frames, as with WPA3. It
+// then still takes the board for connected and holds up its next join for 7 s. It hears this, which has to come first
+static int say_goodbye(void) {
+    return net_wifi_deauthenticate(CYW43_ITF_STA, bssid);
+}
+
 int net_wifi_leave(void) {
     bool there = associated;
 #if CYW_NET_MDNS

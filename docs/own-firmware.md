@@ -273,6 +273,7 @@ firmware.
    (three rounds in turns). So it is not built in.
 2. Calibration with the temperature.
 3. Later: 802.11n, an interrupt for each frame and not each 10 us, then sleep of the chip between frames.
+4. A beacon whose clock went back means the access point started anew: join again. With the vendor firmware: [protocols.md](protocols.md).
 
 The reasons are in [stock-gaps.md](stock-gaps.md).
 
