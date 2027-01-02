@@ -26,7 +26,7 @@ bool cyw_wifi_keep_packet(uint8_t *frame, uint32_t bytes, void *packet) {
     if ((type != 0x0800 && type != 0x0806) || cyw_wifi_interface())
         return false;
     if (!packet) {
-        health.no_room++;
+        tip.no_room++;
         return false;
     }
     __typeof__(queue[0]) *q = &queue[queue_in % QUEUE];

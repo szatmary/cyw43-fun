@@ -127,9 +127,11 @@ void tip_unlock(uint32_t was) {
     cyw_unlock(was);
 }
 
+static uint32_t no_send;
+
 uint8_t *tip_frame_new(uint32_t bytes) {
     uint8_t *frame = link_frame(bytes);
-    health.no_send += !frame;
+    no_send += !frame;
     return frame;
 }
 
@@ -138,15 +140,14 @@ bool tip_frame_send(uint32_t net) {
     if (sent)
         health.frames_out++;
     else
-        health.no_send++;
+        no_send++;
     return sent;
 }
 
-void tip_frame_back(uint32_t net, uint8_t *frame, uint32_t bytes) {
-    if (link_back(frame, bytes))
-        health.frames_out++;
-    else
-        health.no_send++;
+bool tip_frame_back(uint32_t net, uint8_t *frame, uint32_t bytes) {
+    bool sent = link_back(frame, bytes);
+    health.frames_out += sent;
+    return sent;
 }
 
 bool tip_datagram(const tip_ends_t *e, const uint8_t *data, uint32_t bytes) {
@@ -970,6 +971,8 @@ static void do_round(void) {
     tip_round();
     health.tcp_timeouts = tip.timeouts;
     health.tcp_fast = tip.fast;
+    health.no_room = tip.no_room;
+    health.no_send = no_send + tip.answers_lost;
 }
 
 void cyw_loop(void) {

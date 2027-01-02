@@ -44,6 +44,14 @@ void tip_block_give(void *block) {
     tip_unlock(was);
 }
 
+void tip_give_back(void *packet) {
+#if TIP_LENT
+    tip_packet_free(packet);
+#else
+    tip_block_give(packet);
+#endif
+}
+
 // ---- Records -------------------------------------------------------------------------------------
 // A record has blocks of its own, next to the share of its socket. TIP_RECORD of them are always kept, and `owner` has them
 // until its record was read. More records at once take from the rest. The last block of a record can have the beginning of
@@ -121,7 +129,7 @@ static int32_t missing_parts(void) {
 
 // What is there without the radio's, those in use to send, and what is kept for records
 static int32_t there(void) {
-    return TIP_BLOCKS - TIP_RADIO - (int32_t)tip.out - for_records();
+    return TIP_BLOCKS - TIP_RADIO - (int32_t)tip.out - for_records() - (TIP_LENT ? 0 : tip.answers_waiting);
 }
 
 // And without what these shares need
@@ -155,7 +163,11 @@ static int32_t to_receive(const tip_socket_t *me, bool promises) {
 }
 
 static int32_t spare_packets(const tip_socket_t *s, bool promises) {
-    return (TIP_LENT ? TIP_LENT : to_share()) - to_receive(s, promises);
+    return (TIP_LENT ? TIP_LENT - tip.answers_waiting : to_share()) - to_receive(s, promises);
+}
+
+bool tip_may_wait(void) {
+    return spare_packets(NULL, true) > 0;
 }
 
 uint32_t tip_may_promise(const tip_socket_t *s) {
@@ -251,11 +263,7 @@ void tip_drop(tip_socket_t *s, tip_piece_t *p) {
         return;
     s->held--;
     tip.held--;
-#if TIP_LENT
-    tip_packet_free(p->packet);
-#else
-    tip_block_give(p->packet);
-#endif
+    tip_give_back(p->packet);
 }
 
 // The one that is the last to be needed makes room for data that can be used now
