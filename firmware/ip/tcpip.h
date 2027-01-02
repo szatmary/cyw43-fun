@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // A small TCP/IP for the Wi-Fi chip, in place of lwIP. No heap, no callbacks into the protocols above: they look at
 // their socket in every round of the main loop. All of it runs in the main loop, nothing in an interrupt.
-//   ip.c    Ethernet, ARP, IPv4, ICMP echo, UDP
+//   ip.c    Ethernet, ARP, IPv4, ICMP echo both ways, UDP
 //   tcp.c   TCP
 //   dhcp.c  asks for an address
 //   dns.c   asks for the address of a name
@@ -73,9 +73,10 @@ enum {
     TIP_SHARE_SENDING = (TIP_SOCKETS * TIP_SHARE_PARTS + TIP_PARTS - 1) / TIP_PARTS,  // blocks for the shares of all
     TIP_TO_RECEIVE = TIP_LENT ? TIP_LENT : TIP_BLOCKS - TIP_RADIO - TIP_SHARE_SENDING - TIP_RECORD,
     TIP_SHARE_PACKETS = TIP_TO_RECEIVE >= 3 * TIP_SOCKETS ? 2 : 1,
+    // The fewest blocks: all shares, and one more
+    TIP_BLOCKS_LEAST = TIP_RADIO + TIP_SHARE_SENDING + TIP_RECORD + (TIP_LENT ? 0 : TIP_SOCKETS * TIP_SHARE_PACKETS) + 1,
 };
-_Static_assert(TIP_BLOCKS > TIP_RADIO + TIP_SHARE_SENDING + TIP_RECORD + (TIP_LENT ? 0 : TIP_SOCKETS * TIP_SHARE_PACKETS) &&
-               (!TIP_LENT || TIP_LENT >= TIP_SOCKETS), "there must be a share for each socket, and one block more");
+_Static_assert(TIP_BLOCKS >= TIP_BLOCKS_LEAST && (!TIP_LENT || TIP_LENT >= TIP_SOCKETS), "there must be a share for each socket");
 _Static_assert(TIP_WINDOW >= 2 && TIP_WINDOW <= 44 && TIP_SENDING >= TIP_SHARE_PARTS, "");
 
 // Addresses are in network byte order, ports in that of the host. Differences of sequence numbers and times are signed
@@ -191,6 +192,7 @@ typedef struct {
 #if TIP_RECORD
     uint32_t turn, asked_at;     // it waits for memory for a record since then. 0 = it does not
     uint8_t record;              // blocks it may have for one, 0 = none
+    bool owns;                   // they are one of the sets that are kept for records
     bool proved;
     uint32_t record_end;
     uint32_t granted_at, new_at;  // new_at: the last new byte
@@ -224,6 +226,15 @@ typedef struct {
     uint32_t at, used;    // the answer or the last question; the last packet to it
 } tip_arp_t;
 
+enum { TIP_ECHO_NONE, TIP_ECHO_WAITS, TIP_ECHO_ANSWERED, TIP_ECHO_NO_ANSWER, TIP_ECHO_NO_HOST };
+typedef struct {  // a ping of our own, see tip_echo_ask()
+    uint32_t ip, token;
+    uint32_t until;   // ms: no answer by then is none
+    uint32_t at, us;  // when it went out, and how long the answer took
+    uint8_t state;    // TIP_ECHO_...
+    bool sent;
+} tip_echo_t;
+
 typedef struct {
     tip_socket_t sockets[TIP_SOCKETS];
     tip_half_t half[TIP_HALF_OPEN];
@@ -244,10 +255,11 @@ typedef struct {
     uint32_t cookie_at;       // the last one
     bool cookies;             // there can be connections that only know of them
     uint16_t ip_id;
+    tip_echo_t echo;
     uint8_t held;
     uint8_t copies;           // of them, in our blocks with TIP_LENT
 #if TIP_RECORD
-    const tip_socket_t *owner;  // who has the blocks that are kept for a record
+    uint32_t owners;            // how many have blocks that are kept for a record
     uint32_t turns;
 #endif
 } tip_t;
@@ -294,6 +306,7 @@ void tip_proved(tip_socket_t *s);         // the record is complete and may be r
 // It has memory, others wait for that, and for 5 s nothing has come or after 20 s the record is not complete: end it
 bool tip_stalls(const tip_socket_t *s);
 bool tip_starves(const tip_socket_t *s);  // it waits, and only records that the program does not read have the memory
+uint32_t tip_records(void);               // so many records always have memory at the same time
 #endif
 
 // Data to send: where the next bytes go, and how many fit there. Before, *bytes says how many there are. 0 = not now
@@ -318,6 +331,11 @@ tip_sent_t tip_send_datagram(tip_socket_t *s, uint32_t ip, uint16_t port, uint32
 uint8_t *tip_datagram_new(const tip_ends_t *e, uint32_t bytes, tip_sent_t *why);
 uint8_t *tip_datagram_to(const uint8_t mac[6], uint32_t bytes);  // the same to who has no address yet
 bool tip_datagram_go(const tip_ends_t *e, uint32_t bytes, uint32_t ttl);
+
+// Pings this address, one at a time: a new question ends the last one. tip.echo.state says how it went, and tip.echo.us has
+// the time from the moment the question went to the radio until its answer was read. The time for asking who has the
+// address is not in it, but counts for the limit. TIP_ECHO_NO_HOST: nobody in the network has the address, or we have none
+void tip_echo_ask(uint32_t ip, uint32_t limit_ms);
 
 // ---- Services (dhcp.c, dns.c, time.c) ------------------------------------------------------------
 
@@ -352,8 +370,11 @@ bool tip_time_in(const tip_ends_t *e, const uint8_t *data, uint32_t bytes);
 void tip_leased(const tip_lease_t *lease);  // by tip_dhcp_round() and tip_dhcp_in(). ip 0 = it is not ours any more
 
 // By tip_time_in(): the Unix time now, and the answer was `way_ms` on its way there and back, so that is wrong by half of it
-// at most. Returns the ms until the next question
+// at most. Returns the ms until the next question, 0 = this answer took too long to be good: another try, as if none had come
 uint32_t tip_time_is(uint32_t seconds, uint32_t ms, uint32_t way_ms);
+// An answer with the time is on its way, or no longer. A radio that sleeps meanwhile gets it only with the next beacon, up to
+// 100 ms later: then the way back is longer than the way there, and the time is wrong by half of that
+void tip_time_waits(bool on);
 
 typedef struct {  // the packet in work
     uint8_t *frame;
@@ -373,6 +394,7 @@ void tip_packet_free(void *packet);
 uint32_t tip_lock(void);                  // no interrupt may call tip_block_take() until tip_unlock()
 void tip_unlock(uint32_t was);
 uint32_t net_random(void);
+uint32_t tip_us(void);                    // a clock in microseconds, for tip_echo_ask()
 uint32_t net_hash(const uint32_t x[4]);   // with a secret, that nobody else can calculate. For RFC 6528
 // A socket for a new connection to this listener, or NULL. tip_wants() says before how many it would get
 tip_socket_t *tip_accepts(tip_socket_t *listener);

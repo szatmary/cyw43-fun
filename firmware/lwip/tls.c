@@ -39,7 +39,7 @@ typedef struct net_tls {
     uint32_t record_count;
     tls_peer_t peer;
     tls_reader_t reader;
-    tls_keys_t writer;
+    tls_writer_t writer;
     uint32_t filled;         // text in out[]
     uint32_t at, left;       // a finished record there, and what TCP does not have of it
     uint8_t out[TLS_BEFORE + TEXT_BYTES + TLS_AFTER];  // BearSSL has it in the handshake
@@ -59,7 +59,7 @@ static bool shake_send(int i) {
     if (!n || tcp_write(sockets[i].tcp, b, n, TCP_WRITE_FLAG_COPY) != ERR_OK)
         return false;  // again after the next acknowledgement
     link_of(i)->sent += n;
-    work_run(br_ssl_engine_sendrec_ack, n);
+    work_engine_moved(true, n);
     return true;
 }
 
@@ -103,14 +103,14 @@ static bool shake_take(int i) {
     n = LWIP_MIN(n, room);
     memcpy(b, from, n);
     packet_used(i, n);
-    work_run(br_ssl_engine_recvrec_ack, n);
+    work_engine_moved(false, n);
     return true;
 }
 
 static void ready(int i) {
     link_t *l = link_of(i);
     tls_client_remember(&work.client, &l->peer);
-    tls_record_keys(&l->reader, &l->writer, &work.client.eng);
+    tls_client_keys(&l->reader, &l->writer, &work.client);
     work_end();
     l->stage = TLS_READY;
     if (status[i].state == NET_CONNECTS)
@@ -120,7 +120,7 @@ static void ready(int i) {
 // ---- Records ------------------------------------------------------------------------------------
 
 static void seal(link_t *l, int type, uint32_t bytes) {
-    size_t n = bytes;
+    uint32_t n = bytes;
     l->at = tls_seal(&l->writer, type, l->out + TLS_BEFORE, &n) - l->out;
     l->left = n;
     l->filled = 0;
@@ -257,7 +257,7 @@ uint32_t tls_acknowledged(int i, uint32_t bytes) {
 }
 
 static bool handshake_failed(int i) {
-    int error = work_failed();
+    int error = work_engine_failed();
     if (!error && cyw_time_ms() - link_of(i)->begun > TLS_HANDSHAKE_MS)
         error = NET_E_TIMEOUT;
     if (error)
@@ -275,7 +275,8 @@ void tls_round(int i) {
             l->stage = TLS_SHAKES;
             l->begun = cyw_time_ms();
             l->peer.port = sockets[i].tcp->remote_port;
-            work_begin(l, &l->peer, l->out, sizeof l->out);
+            work_begin(l, &l->peer);
+            work_engine(l->out, sizeof l->out);
         } else if (!clock_now() && cyw_time_ms() - l->begun > TLS_TIME_MS)
             net_give_up(i, NET_E_TIME);
         if (l->stage != TLS_SHAKES)
@@ -398,6 +399,13 @@ CYW_CALL(int, tls_verify, uint32_t i, bool on) {
     link_of(i)->peer.socket = i;
     link_of(i)->peer.decides = on;
     return NET_OK;
+}
+
+// TLS 1.3 is only there with CYW_NET_TIGHT
+CYW_CALL(int, tls_version, uint32_t i, uint32_t least) {
+    if (!net_used(i) || status[i].state != NET_OPEN || !link_of(i))
+        return NET_E_STATE;
+    return least == 0x0303 ? NET_OK : NET_E_UNSUPPORTED;
 }
 
 _Static_assert(sizeof links[0].peer.name >= CYW_NET_NAME, "");

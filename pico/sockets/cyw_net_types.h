@@ -96,7 +96,7 @@ typedef struct {
 #endif
     uint32_t tx_out;           // CYW_NET_TIGHT: the end of the room that the Pico may fill
 #ifdef CYW_NET_TIGHT
-    uint32_t head_bytes;       // in front of the text of each TLS record to send, see NET_TLS_AROUND. 0 = no TLS
+    uint32_t head_bytes;       // around the text of each TLS record to send, see NET_TLS_HEAD(). 0 = no TLS
 #endif
     uint32_t parent;           // NET_PARENT() of the socket it came from, while it waits for accept(); 0 = it does not
     uint32_t local_ip, remote_ip;
@@ -131,14 +131,18 @@ typedef struct {
     uint32_t rx[NET_RX_PLACES], tx[NET_TX_PLACES];
 } net_places_t;
 
-// With TLS the Pico writes whole records: head_bytes, of which the last two are the number of bytes of text (the high one
-// first), the text, and room for the tag. The chip seals them in their place. The longest fills one segment.
+// With TLS the Pico writes whole records: the head, of which the last two bytes are the number of bytes of text (the high
+// one first), the text, and room for the tail. The chip seals them in their place. The longest fills one segment.
+// head_bytes says how long the two are: TLS 1.2 has a head of 5 or 13 bytes and the tag of 16, TLS 1.3 a head of 5 and the
+// type of the record before the tag.
 // While a program sends, the chip seals one record and the Pico writes the next. A word of 4 bytes may then only be written
 // by one of them: the Pico writes whole words, and puts back what it has read there before. So it leaves the first three
 // bytes of a record alone, which can be in one word with the end of the last one, and the tag is behind what it writes
-enum { NET_TLS_TAG = 16, NET_TLS_AROUND = 13 + NET_TLS_TAG, NET_TLS_RECORD = 1460,
-       NET_TLS_LENGTH = 2, NET_TLS_HEAD_LEAST = 5 };
-_Static_assert(NET_TLS_HEAD_LEAST - NET_TLS_LENGTH >= 3 && NET_TLS_TAG >= 3, "");
+#define NET_TLS_HEAD(head_bytes) ((head_bytes) & 0xff)
+#define NET_TLS_TAIL(head_bytes) ((head_bytes) >> 8)
+enum { NET_TLS_TAIL_LEAST = 16, NET_TLS_AROUND = 13 + 16,  // the most that head and tail have together
+       NET_TLS_RECORD = 1460, NET_TLS_LENGTH = 2, NET_TLS_HEAD_LEAST = 5 };
+_Static_assert(NET_TLS_HEAD_LEAST - NET_TLS_LENGTH >= 3 && NET_TLS_TAIL_LEAST >= 3, "");
 
 static inline uint32_t net_place_address(uint32_t place) {
     return place & 0x7ffff;
@@ -193,6 +197,11 @@ typedef struct {
     uint32_t state, ip;
 } net_name_t;
 
+enum { NET_ECHO_NONE, NET_ECHO_WAITS, NET_ECHO_ANSWERED, NET_ECHO_NO_ANSWER, NET_ECHO_NO_HOST };
+typedef struct {  // of the last cyw_ping(), CYW_NET_TIGHT
+    uint32_t state, us;
+} net_echo_t;
+
 typedef struct {  // name and password of a network, then only its key
     uint32_t name_bytes, text_bytes;  // text_bytes 0 = the key is not ready. Before text, so a reader sees it first
     uint8_t name[32], text[64];       // the key as hexadecimal digits
@@ -211,6 +220,7 @@ typedef struct {
 #ifdef CYW_NET_TLS
     uint32_t tls_stack_left;
     uint32_t tls_error;  // the last one, its number in BearSSL; 0 = none
+    uint32_t tls_records;  // CYW_NET_TIGHT: so many connections always have memory for a record of 16 KB at the same time
 #endif
 } net_health_t;
 

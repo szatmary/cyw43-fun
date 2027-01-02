@@ -5,7 +5,7 @@
 #include "../sockets/socket.h"
 
 static uint32_t text_most(const net_fd_t *f) {
-    return NET_TLS_RECORD - f->head - NET_TLS_TAG;
+    return NET_TLS_RECORD - f->head - f->tail;
 }
 
 void net_tls_put(int fd, const void *data, uint32_t n) {
@@ -24,13 +24,13 @@ void net_tls_end(int fd) {
     net_fd_t *f = &net_fds[fd];
     const uint8_t text[NET_TLS_LENGTH] = {f->record >> 8, f->record};
     net_ring_write(fd, f->tx_in + f->head - NET_TLS_LENGTH, text, sizeof text);
-    f->tx_in += f->head + f->record + NET_TLS_TAG;
+    f->tx_in += f->head + f->record + f->tail;
     f->record = 0;
 }
 
 uint32_t net_tls_room(int fd, uint32_t bytes) {
     const net_fd_t *f = &net_fds[fd];
-    uint32_t around = f->head + NET_TLS_TAG, last = bytes % NET_TLS_RECORD;
+    uint32_t around = f->head + f->tail, last = bytes % NET_TLS_RECORD;
     uint32_t text = bytes / NET_TLS_RECORD * text_most(f) + (last > around ? last - around : 0);
     return text - f->record;
 }
@@ -38,5 +38,5 @@ uint32_t net_tls_room(int fd, uint32_t bytes) {
 uint32_t net_tls_size(int fd, uint32_t text) {
     const net_fd_t *f = &net_fds[fd];
     text += f->record;
-    return text + (text + text_most(f) - 1) / text_most(f) * (f->head + NET_TLS_TAG);
+    return text + (text + text_most(f) - 1) / text_most(f) * (f->head + f->tail);
 }

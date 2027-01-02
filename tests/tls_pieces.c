@@ -1,38 +1,32 @@
 // SPDX-License-Identifier: MIT
-// Received records with CYW_NET_TIGHT, for tests/tls_native.py: tls_pieces rounds seed. The records of two connections come
-// in segments of any size, and the Pico gets places in them from firmware/sockets/tls_tight.c. It must get the right text
+// Received records with CYW_NET_TIGHT, for tests/tls_native.py: tls_pieces rounds seed. The records of CONNECTIONS connections
+// come in segments of any size, and the Pico gets places in them from firmware/sockets/tls_tight.c. It must get the right text
 // in the right order, nothing of a record that somebody has changed or of what follows it, and the text must stay where it
-// is until the Pico has read it. At the end all blocks are free. With TIP_RECORD there is memory for one record of 16 KB, and
-// the two have to share it.
+// is until the Pico has read it. At the end all blocks are free. With TIP_RECORD there is memory for records of 16 KB: for one
+// that all have to share if there are few blocks, or for one each.
 #include "../firmware/sockets/tls_tight.c"
+#include "tls_alone.h"
 #include "tcpip/packets.h"
 
-enum { HEADERS = 54, MOST_BYTES = 12 * (TEXT_MAX + 1), CONNECTIONS = 2 };
-_Static_assert(CYW_NET_TLS_CONNECTIONS == CONNECTIONS, "");
+#ifndef CONNECTIONS
+#define CONNECTIONS 2
+#endif
+#ifndef SETS
+#define SETS 1  // what tip_records() has to say with the blocks of this build
+#endif
+enum { HEADERS = 54, MOST_BYTES = 12 * (TEXT_MAX + 1) };
+_Static_assert(CONNECTIONS >= 2 && CONNECTIONS < CYW_NET_SOCKETS, "");
 
 // What tls_tight.c and the pool need, but not in this test
 tip_t tip;
-tls_shake_t work;
-void work_begin(const void *owner, const tls_peer_t *peer, uint8_t *out, uint32_t out_bytes) {}
-void work_run(void (*what)(br_ssl_engine_context *, size_t), size_t bytes) {}
-bool work_round(void) { return false; }
-void work_end(void) {}
-int work_failed(void) { return 0; }
 int work_error(int error) { return NET_E_PROTOCOL; }
-void tls_client_remember(const br_ssl_client_context *c, const tls_peer_t *peer) {}
-uint32_t clock_now(void) { return 0; }
-unsigned br_ssl_engine_current_state(const br_ssl_engine_context *c) { return 0; }
-unsigned char *br_ssl_engine_sendrec_buf(const br_ssl_engine_context *c, size_t *n) { return NULL; }
-unsigned char *br_ssl_engine_recvrec_buf(const br_ssl_engine_context *c, size_t *n) { return NULL; }
-void br_ssl_engine_sendrec_ack(br_ssl_engine_context *c, size_t n) {}
-void br_ssl_engine_recvrec_ack(br_ssl_engine_context *c, size_t n) {}
 uint8_t *tip_frame_new(uint32_t bytes) { return NULL; }
 bool tip_frame_send(uint32_t net) { return false; }
 
 typedef struct {
     net_tls_t *tls;
     tip_socket_t *s;
-    tls_keys_t keys;                          // of the server
+    tls_writer_t keys;                        // of the server
     uint8_t wire[2 * MOST_BYTES], text[MOST_BYTES];
     uint32_t wired, sent, texted;
     uint32_t good;                            // so much of the text may be shown
@@ -53,7 +47,7 @@ static uint32_t chance(uint32_t below) {
     return state % below;
 }
 
-static void add_record(side_t *d, int type, const uint8_t *text, size_t n) {
+static void add_record(side_t *d, int type, const uint8_t *text, uint32_t n) {
     static uint8_t record[TLS_BEFORE + TEXT_MAX + 1 + TLS_AFTER];
     memcpy(record + TLS_BEFORE, text, n);
     const uint8_t *from = tls_seal(&d->keys, type, record + TLS_BEFORE, &n);
@@ -75,14 +69,16 @@ static void begin(side_t *d) {  // a connection after its handshake
     memset(d, 0, sizeof *d);
     d->s = &tip.sockets[d - sides];
     d->s->state = TIP_OPEN;
-    d->tls = tls_open((const char[CYW_NET_NAME]){"server"}, 1);
-    d->keys = (tls_keys_t){.aes_bytes = (const uint8_t[]){0, 16, 32}[chance(3)]};
-    for (uint32_t i = 0; i < sizeof d->keys.key; i++)
-        d->keys.key[i] = chance(256);
-    for (uint32_t i = 0; i < sizeof d->keys.iv; i++)
-        d->keys.iv[i] = chance(256);
-    d->tls->reader.keys = d->tls->writer = d->keys;
-    d->tls->writer.key[0] ^= 1;
+    d->tls = tls_open(d - sides, (const char[CYW_NET_NAME]){"server"}, 1);
+    d->keys = (tls_writer_t){{.aes_bytes = (const uint8_t[]){0, 16, 32}[chance(3)]}, chance(2) ? TLS_12 : TLS_13};
+    for (uint32_t i = 0; i < sizeof d->keys.keys.key; i++)
+        d->keys.keys.key[i] = chance(256);
+    for (uint32_t i = 0; i < sizeof d->keys.keys.iv; i++)
+        d->keys.keys.iv[i] = chance(256);
+    d->tls->reader.keys = d->keys.keys;
+    d->tls->reader.form = d->keys.form;
+    d->tls->writer = d->keys;
+    d->tls->writer.keys.key[0] ^= 1;
     d->tls->stage = READY;
 }
 
@@ -165,6 +161,13 @@ static bool over(const side_t *d) {
     return d->shown == d->good && (d->closed || (d->sent == d->wired && !d->s->held));
 }
 
+static bool all_over(void) {
+    for (const side_t *d = sides; d < sides + CONNECTIONS; d++)
+        if (!over(d))
+            return false;
+    return true;
+}
+
 static void end(void) {
     for (side_t *d = sides; d < sides + CONNECTIONS; d++) {
         tls_close(d->tls);
@@ -179,7 +182,7 @@ static void random_records(void) {
         add_records(d);
     }
     uint32_t mss = chance(3) ? TIP_MSS : 30 + chance(700);
-    for (uint32_t steps = 0; !over(&sides[0]) || !over(&sides[1]); steps++) {
+    for (uint32_t steps = 0; !all_over(); steps++) {
         MUST(steps < 1000000);
         side_t *d = &sides[chance(CONNECTIONS)];
         if (d->closed)
@@ -221,19 +224,21 @@ static void come(side_t *d, uint32_t bytes) {  // as much of it as there is memo
     }
 }
 
-static bool pass(uint32_t ms) {  // true = the second one starves
+static bool pass(uint32_t ms) {  // true = somebody starves. Never the first one
     bool starves = false;
     for (; ms; ms--) {
         tip.now++;
         for (side_t *d = sides; d < sides + CONNECTIONS; d++)
             look(d);
         MUST(!tls_starves(sides[0].tls, sides[0].s));
-        starves = tls_starves(sides[1].tls, sides[1].s);
+        starves = false;
+        for (side_t *d = sides + 1; d < sides + CONNECTIONS; d++)
+            starves |= tls_starves(d->tls, d->s);
     }
     return starves;
 }
 
-static void read_all(side_t *d) {
+static void show_all(side_t *d) {
     for (uint32_t i = 0; d->s->rx; i++) {
         MUST(i < 100);
         pico_reads(d);
@@ -242,12 +247,79 @@ static void read_all(side_t *d) {
     MUST(d->shown == d->good && d->sent == d->wired);
 }
 
-static void two_long_records(void) {
+static void long_records(uint32_t each) {
     for (side_t *d = sides; d < sides + CONNECTIONS; d++) {
         begin(d);
-        add_text(d, TLS_RECORD_MAX);
+        for (uint32_t i = 0; i < each; i++)
+            add_text(d, TLS_RECORD_MAX);
     }
 }
+
+static void two_long_records(void) {
+    long_records(1);
+}
+
+// ---- As many records as connections have memory ---------------------------------------------------
+
+// Another socket takes all that is not kept for somebody, and its program does not read
+static void rest_is_taken(void) {
+    tip_socket_t *other = &tip.sockets[CONNECTIONS];
+    while (tip_may_hold(other, 0))
+        packet(other, sides[0].wire, 1);
+}
+
+static void end_all(void) {
+    tip_forget(&tip.sockets[CONNECTIONS]);
+    end();
+}
+
+// The longest record of every connection is there, and no program reads: nobody waits for anybody
+static void all_at_once(void) {
+    long_records(1);
+    rest_is_taken();
+    for (side_t *d = sides; d < sides + CONNECTIONS; d++) {
+        come(d, d->wired);
+        MUST(d->sent == d->wired && d->shown && !d->s->turn);
+    }
+    MUST(!pass(60000));
+    for (side_t *d = sides; d < sides + CONNECTIONS; d++) {
+        MUST(!tls_error(d->tls));
+        show_all(d);
+    }
+    end_all();
+}
+
+// Its records come as there is memory for them, and the Pico reads them, until it has so much text
+static void read_up_to(side_t *d, uint32_t text) {
+    for (uint32_t i = 0; d->shown < text || d->first != d->next; i++) {
+        MUST(i < 1000);
+        come(d, d->wired);
+        look(d);
+        pico_reads(d);
+    }
+}
+
+// The program does not read one connection, or its server stops in the middle of a record: the others go on as if it was
+// not there, and it is not ended either, as nobody waits for its memory
+static void one_stands_still(bool complete) {
+    enum { RECORDS = 6 };
+    side_t *still = &sides[chance(CONNECTIONS)];
+    long_records(RECORDS);
+    rest_is_taken();
+    come(still, complete ? still->wired : 5000);
+    for (uint32_t i = 0; i < RECORDS; i++)
+        for (side_t *d = sides; d < sides + CONNECTIONS; d++) {
+            if (d == still)
+                continue;
+            read_up_to(d, (i + 1) * TLS_RECORD_MAX);
+            MUST(!pass(STARVES_MS + 1));
+        }
+    MUST(!pass(60000) && !tls_error(still->tls));
+    read_up_to(still, still->good);
+    end_all();
+}
+
+// ---- One record for all ---------------------------------------------------------------------------
 
 // A server stops in the middle of its record. That only matters when somebody else waits for the memory
 static void server_stops(void) {
@@ -262,7 +334,7 @@ static void server_stops(void) {
     tip_expect_over(a->s);  // as tcp.c does at the end of a connection
     tls_read_all(a->tls, a->s);
     come(b, b->wired);
-    read_all(b);
+    show_all(b);
     end();
 }
 
@@ -274,7 +346,7 @@ static void program_closes(void) {
     come(b, b->wired);
     MUST(b->sent < b->wired && tls_goodbye(a->tls, a->s));
     come(b, b->wired);
-    read_all(b);
+    show_all(b);
     end();
 }
 
@@ -286,10 +358,10 @@ static void program_does_not_read(void) {
     come(b, b->wired);
     MUST(a->shown && b->sent < b->wired && !pass(STARVES_MS) && pass(60000));
     MUST(!tls_error(a->tls) && !tls_error(b->tls));
-    read_all(a);
+    show_all(a);
     come(b, b->wired);
     MUST(!pass(1));
-    read_all(b);
+    show_all(b);
     end();
 }
 
@@ -308,9 +380,9 @@ static void complete_without_memory(void) {
     MUST(b->s->turn);
     come(b, b->wired);
     MUST(!b->s->turn && b->shown == b->good);
-    read_all(b);
+    show_all(b);
     come(a, a->wired);
-    read_all(a);
+    show_all(a);
     tip_forget(other);
     end();
 }
@@ -320,10 +392,17 @@ int main(int n, char **a) {
     state = strtoul(a[2], NULL, 0) * 2654435761u | 1;
     tip_start();
 #if TIP_RECORD
-    server_stops();
-    program_closes();
-    program_does_not_read();
-    complete_without_memory();
+    MUST(tip_records() == SETS);
+    if (SETS >= CONNECTIONS) {
+        all_at_once();
+        for (uint32_t i = 0; i < 20; i++)
+            one_stands_still(i & 1);
+    } else if (CONNECTIONS == 2) {
+        server_stops();
+        program_closes();
+        program_does_not_read();
+        complete_without_memory();
+    }
 #endif
     for (uint32_t i = strtoul(a[1], NULL, 0); i; i--)
         random_records();

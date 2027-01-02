@@ -7,15 +7,16 @@
 
 typedef struct net_tls net_tls_t;
 
-net_tls_t *tls_open(const char *name, uint32_t trust);  // NULL = all are in use
-void tls_asks(net_tls_t *l, uint32_t socket, bool on);  // the program decides about the server
+net_tls_t *tls_open(uint32_t socket, const char *name, uint32_t trust);  // every socket can have one
+void tls_asks(net_tls_t *l, bool on);                   // the program decides about the server
+bool tls_least(net_tls_t *l, uint32_t version);         // 0x0303 or 0x0304: no older version. False = there is no such
 void tls_close(net_tls_t *l);                           // no keys stay
 void tls_again(net_tls_t *l);                           // for a new connection to the same name
 
 // The handshake, in every round after TCP has connected. 1 = done, 0 = goes on, less = failed, NET_E_...
 int tls_shake(net_tls_t *l, tip_socket_t *s);
 bool tls_busy(const net_tls_t *l);      // it can go on at once
-uint32_t tls_head(const net_tls_t *l);  // net_status_t.head_bytes
+uint32_t tls_head(const net_tls_t *l);  // net_status_t.head_bytes, see NET_TLS_HEAD()
 
 typedef enum {
     TLS_NOTHING,  // all that came is looked at, see tls_error() and tls_peer_goodbye()

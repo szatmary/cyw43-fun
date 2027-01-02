@@ -2,6 +2,7 @@
 #include "tls_client.h"
 #include <string.h>
 #include "ec.h"
+#include "inner.h"
 #include "../crypto/ecc.h"
 
 static br_ssl_engine_context *engine;  // of the handshake in work
@@ -91,4 +92,35 @@ void tls_client_remember(const br_ssl_client_context *c, const tls_peer_t *peer)
     sessions[k].p = p;
     sessions[k].peer = *peer;
     sessions[k].verdict = *certificates_verdict();
+}
+
+// ---- Keys ---------------------------------------------------------------------------------------
+
+static void copy_gcm(tls_keys_t *k, const br_sslrec_gcm_context *from) {
+    const br_aes_big_ctr_keys *aes = (const void *)&from->bc;
+    k->aes_bytes = aes->num_rounds == 10 ? 16 : 32;
+    br_range_enc32be(k->key, aes->skey, k->aes_bytes / 4);  // the schedule begins with the key itself
+    memcpy(k->iv, from->iv, sizeof from->iv);
+    k->number = from->seq;
+}
+
+static void copy_chapol(tls_keys_t *k, const br_sslrec_chapol_context *from) {
+    memcpy(k->key, from->key, sizeof k->key);
+    memcpy(k->iv, from->iv, sizeof k->iv);
+    k->number = from->seq;
+}
+
+void tls_client_keys(tls_reader_t *reader, tls_writer_t *writer, const br_ssl_client_context *c) {
+    const br_ssl_engine_context *engine = &c->eng;
+    memset(reader, 0, sizeof *reader);
+    memset(writer, 0, sizeof *writer);
+    reader->form = writer->form = TLS_12;
+    aead_forget();
+    if (engine->in.vtable == &br_sslrec_in_gcm_vtable.inner) {
+        copy_gcm(&reader->keys, &engine->in.gcm);
+        copy_gcm(&writer->keys, &engine->out.gcm);
+    } else {
+        copy_chapol(&reader->keys, &engine->in.chapol);
+        copy_chapol(&writer->keys, &engine->out.chapol);
+    }
 }

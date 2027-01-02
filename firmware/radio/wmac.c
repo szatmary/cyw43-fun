@@ -3,6 +3,7 @@
 // is sent (cyw_ccmp.h), and it sends at 24 Mb/s. Joining and the keys are in ../wifi.
 #include <string.h>
 #include "cyw_ccmp.h"
+#include "cyw_power.h"
 #include "doze.h"
 #include "frame.h"
 #include "queue.h"
@@ -49,6 +50,7 @@ static struct {
 static uint8_t opens, seals;  // with which of them, not as the access point
 static bool runs;
 static bool rests;  // nobody wants a network now
+static bool off;    // the receiver is, and Bluetooth has the antenna
 static wmac_frame_t *next;  // for the next frame, NULL = there was no room
 _Static_assert(offsetof(wmac_frame_t, data) == CYW_RX_FRAME, "where the DMA puts a frame");
 
@@ -649,7 +651,6 @@ static void go(waiting_t *w) {
 // Switches the receiver, and the antenna with it: while we do not listen, Bluetooth has it. False = it is off, as we sleep
 // or rest and there is nothing to send
 static bool listens(void) {
-    static bool off;
     static uint32_t since;
     if (!off && !rests && !doze_asleep())
         return true;
@@ -734,7 +735,7 @@ CYW_CALL(int, tune, uint32_t channel) {  // 1 to 13
     return e < 0 ? e : CYW_OK;
 }
 
-CYW_CALL(int, start, const uint8_t address[6], int dbm) {
+CYW_CALL(int, start, const uint8_t address[6]) {
     int e = cyw_radio_start();
     if (e)
         return e;
@@ -743,10 +744,19 @@ CYW_CALL(int, start, const uint8_t address[6], int dbm) {
     cyw_rx_start();
     mac_setup();
     mac_timing();
-    cyw_radio_power(dbm);
     e = tune(1);
     runs = !e;
+    if (runs)
+        cyw_power_start(CYW_POWER_MOST), mac_drop();
     return e;
+}
+
+bool mac_calibrate(void) {
+    if (!runs || off || step != NEXT || in.is != QUIET || REG16(MAC_RX_STATUS) & SIGNAL)
+        return false;
+    if (cyw_power_keep())
+        mac_drop();
+    return true;
 }
 
 CYW_CALL(void, slot, bool is_short) {  // as the access point says: 9 or 20 us

@@ -1,8 +1,8 @@
 # TLS 1.3 with a handshake of our own
 
-A study and a prototype, on a PC only. Nothing here is in a program for the chip yet: the connections of today are TLS 1.2 on
-BearSSL, see [protocols.md](protocols.md#tls). "Measured" means on this PC, "board" on a Pico W, "emulator" that instructions were
-counted and the time calculated from them.
+In the chip with `CYW_NET_TIGHT`, for the connections that allow nothing older: `cyw_tls_min_version(TLS_1_3_VERSION)`, or the socket
+option `TLS_MIN_VERSION`. All others are still TLS 1.2 on BearSSL, see [protocols.md](protocols.md#tls), until that is in this handshake
+too. "Measured" means on this PC, "board" on a Pico W, "emulator" that instructions were counted and the time calculated from them.
 
 What is ours: the protocol, its states and its parsers. Ciphers, hashes and curves are published implementations. Certificates are
 always checked up to a root, unless the program decides itself, and an error always ends the connection.
@@ -15,9 +15,10 @@ always checked up to a root, unless the program decides itself, and an error alw
 | certificates with P-256, P-384 and RSA 2048 to 4096, ECDSA and RSA-PSS in the handshake | works. Certificates signed with PSS: no, we do not offer it |
 | HelloRetryRequest with another curve, a cookie, or both | works |
 | request for a certificate of ours | answered with "none" |
-| new keys (KeyUpdate), both directions | tested with a server of our own, not yet with OpenSSL |
+| new keys (KeyUpdate), both directions | work, on the PC with a server of our own, in the chip with the program of OpenSSL |
 | sessions (PSK with a new key exchange) | work with OpenSSL, also after a HelloRetryRequest |
-| records of TLS 1.3 on the chip | missing. In the tests Python makes them |
+| records of TLS 1.3 | `tls_record.c`, in the chip. In the tests of the handshake on the PC Python makes them |
+| in the chip | `tls_tight.c` carries it, see [In the chip](#in-the-chip) |
 | the program decides about a certificate (`tls_decide_t`) | works, also for old sessions |
 | own check of certificates | missing |
 | the server's side | works on the PC with OpenSSL, curl (LibreSSL), Python and our own client, see [Server](#server). Not in the chip yet |
@@ -243,11 +244,35 @@ refused with `internal_error`.
 
 ## Records of TLS 1.3
 
-`tls_record.c` is for 1.2. What changes: no number before the text (8 bytes less with AES), the nonce is the IV with the number of the record
-in it as today with ChaCha20, the tag covers the 5 bytes of the header and not 13, and the type is the last byte of the text that is not 0.
-So the end of the text is known only when the whole record is decrypted; the text that goes to the Pico must be cut after the tag
-was checked, which is when it is given out today. A record of 1024 bytes as the Pico writes it has one byte less for text, and no
-longer 8 bytes of a number.
+`tls_record.c` has three forms of a record: plain, as a handshake begins, TLS 1.2 and TLS 1.3. One reader and one writer do all of them,
+on `aead.h`, which DTLS shares. What 1.3 changes: no number before the text (8 bytes less with AES), the nonce is the IV with the
+number of the record in it as with ChaCha20 in 1.2, the tag covers the 5 bytes of the header and not 13, and the type is the last byte
+of the text that is not 0. So the end of the text is known only when the whole record is decrypted: the reader remembers where the last
+byte was that is not 0, and says with `TLS_SURE` how much of the text counts. Nothing was given out before that anyway. A record of the
+Pico has 5 bytes before its text and 17 after it; the chip tells both numbers in `head_bytes`.
+
+The reader also gives the messages of a handshake to its caller from where they are, so a Certificate of 16 KB needs no memory besides
+the packets it came in. A ChangeCipherSpec that is not encrypted is taken while a handshake of 1.3 goes on, and only then.
+
+## In the chip
+
+`firmware/sockets/tls_tight.c` is the carrier, `tls_work.c` has the stack of the handshake and the questions to the Pico, for this
+handshake and for BearSSL's.
+
+- **Received:** a record stays in its packets until its tag was right, as the text for the Pico does. Then its content goes to
+  `hs_take()` on the other stack, piece by piece from the packets, and the packets are given back. No record is read further while
+  one waits to be used, because a message can change the keys for the next record.
+- **Sent:** `send()` runs on the stack of the handshake. Plain messages (the ClientHello, up to 1.9 KB) are copied into the send
+  queue of TCP under a header of 5 bytes; encrypted ones (Finished, 36 or 52 bytes) are sealed in 147 bytes of that stack. Without
+  room in the queue the stack waits there, and the main loop goes on.
+- **After the handshake** tickets and KeyUpdate are read on the stack of the main loop by `later_take()`. That is done only while the
+  place for a short record that TCP keeps for each connection (`tip_insert()`, 32 bytes) is free, because the answer to a KeyUpdate
+  goes there. So a server that asks for new keys without end gets one answer for each of ours that was acknowledged, and no memory.
+- **Errors:** `health.tls_error` has the alert that fits, as in RFC 8446, or 256 and the alert of the server. We send our alert if
+  there is room at once; the connection is over in any case.
+- **Versions:** a connection is for 1.3 or for 1.2, by `tls_least()`. A server that only has the other one fails with `EPROTO`.
+- **Limits:** without `CYW_NET_BARE` a record may have 4096 bytes of text, also one with a certificate. OpenSSL sends each message
+  of its handshake in a record of its own, so chains up to that size work.
 
 ## Tests
 
@@ -292,7 +317,6 @@ Not done: other peers than OpenSSL and LibreSSL (GnuTLS, NSS, a browser).
 
 ## What remains
 
-1. Records for 1.3, then a first connection on a board.
-2. TLS 1.2 in this handshake. Then BearSSL's handshake can go.
-3. Our own check of certificates.
-4. The server in the chip: a listening socket with TLS, the board's certificate from the program, how many at once, and its time on a board.
+1. TLS 1.2 in this handshake. Then BearSSL's handshake can go, and one ClientHello offers both versions.
+2. Our own check of certificates.
+3. The server in the chip: a listening socket with TLS, the board's certificate from the program, how many at once, and its time on a board.

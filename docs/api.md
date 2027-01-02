@@ -65,7 +65,7 @@ All are off at first. `cmake -DCYW_NET_HTTP=ON`, for example, switches one on.
 | Option | What it adds | Described in |
 |---|---|---|
 | `CYW_NET_HTTP` | HTTP client and server | [cyw_http.h](../pico/http/cyw_http.h) |
-| `CYW_NET_TLS` | TLS 1.2 client for HTTPS, MQTT and sockets. Needs BearSSL and micro-ecc | [cyw_tls.h](../pico/tls/cyw_tls.h) |
+| `CYW_NET_TLS` | TLS 1.2 and 1.3 client for HTTPS, MQTT and sockets. Needs BearSSL and micro-ecc | [cyw_tls.h](../pico/tls/cyw_tls.h) |
 | `CYW_NET_MQTT` | MQTT client | [cyw_mqtt.h](../pico/mqtt/cyw_mqtt.h) |
 | `CYW_NET_MDNS` | a name such as `lamp.local`, and services that others find | [cyw_mdns.h](../addons/mdns/cyw_mdns.h) |
 | `CYW_NET_AP` | a Wi-Fi network of its own with a DHCP server | [cyw_ap.h](../addons/ap/cyw_ap.h) |
@@ -75,7 +75,7 @@ All are off at first. `cmake -DCYW_NET_HTTP=ON`, for example, switches one on.
 | `CYW_NET_BLUETOOTH` | Bluetooth LE with pairing next to the sockets | [bluetooth](../addons/bluetooth) |
 | `CYW_FIRMWARE_COMPRESSED` | packs the firmware: less flash, a slower start | [Less flash](#less-flash) |
 | `CYW_NET_TIGHT` | our own TCP/IP in place of lwIP. Sockets, HTTP and TLS; not with MQTT, mDNS, HomeKit or ESPHome, and with Bluetooth only together with `CYW_NET_BARE` | [tcpip.md](tcpip.md) |
-| `CYW_NET_BARE` | an experiment: our own firmware in place of the vendor's, WPA2 only. Not with ESP-NOW, and the access point only together with `CYW_NET_TIGHT`. With `CYW_NET_TIGHT` and `CYW_NET_BLUETOOTH`: [Bluetooth LE next to it](own-firmware.md#bluetooth-next-to-wi-fi), the same calls of [cyw_bt.h](../addons/bluetooth/cyw_bt.h) | [own-firmware.md](own-firmware.md) |
+| `CYW_NET_BARE` | an experiment: our own firmware in place of the vendor's, WPA2 only. It sends with the vendor's power for each rate, and there is no setting for the country, see [Radio limits](own-firmware.md#radio-limits). Not with ESP-NOW, and the access point only together with `CYW_NET_TIGHT`. With `CYW_NET_TIGHT` and `CYW_NET_BLUETOOTH`: [Bluetooth LE next to it](own-firmware.md#bluetooth-next-to-wi-fi), the same calls of [cyw_bt.h](../addons/bluetooth/cyw_bt.h) | [own-firmware.md](own-firmware.md) |
 
 Bluetooth has its own options, described in [bluetooth.cmake](../addons/bluetooth/bluetooth.cmake):
 
@@ -90,7 +90,7 @@ Some sizes can be changed the same way, for example `cmake -DHTTP_HEAD_MAX=3072`
 | Setting | Default | |
 |---|---:|---|
 | `HTTP_HEAD_MAX` | 2048 | bytes of all headers of a request or reply, at most 8192. HTTP takes this much RAM of the Pico for each socket, as a power of two |
-| `CYW_NET_TLS_CONNECTIONS` | 1 | at a time. Each further one takes 11 KB of the chip and 12 KB of the Pico, with `CYW_NET_TIGHT` 0.5 KB of the chip |
+| `CYW_NET_TLS_CONNECTIONS` | 1 | at a time, with lwIP only: each further one takes 11 KB of the chip and 12 KB of the Pico. With `CYW_NET_TIGHT` it means nothing: every socket can have TLS, see [the pool](own-firmware.md#the-pool) for what they share |
 | `CYW_NET_MDNS_SERVICES` | 3 | at a time |
 | `CYW_NET_ESPHOME_CLIENTS` | 3 | at a time |
 | `CYW_NET_AP_LEASES` | 16 | addresses that the DHCP server has |
@@ -257,6 +257,18 @@ while (cyw_net_time(&now, &wrong_ms) && errno == ETIME)  // the first answer tak
 printf("%s, wrong by %lu ms at most\n", ctime(&now.tv_sec), wrong_ms);
 ```
 
+Ping a host, with `CYW_NET_TIGHT`. The chip sends the ping and measures the time itself, so the bus and the Pico are not in it:
+
+```c
+cyw_net_info_t info;
+uint32_t us;
+cyw_net_info(&info);
+if (cyw_ping(info.gateway, 1000, &us) == 0)  // the address in network byte order, at most 1000 ms
+    printf("the router answers after %lu us\n", (unsigned long)us);
+else
+    printf("%s\n", errno == ETIMEDOUT ? "no answer" : strerror(errno));  // EHOSTUNREACH: nobody has this address
+```
+
 Complete programs: [web_server](../examples/web_server), [tls](../examples/tls), [wifi_setup](../examples/wifi_setup), [esphome](../examples/esphome) and [homekit](../examples/homekit).
 
 ## Power saving and broadcasts
@@ -370,6 +382,7 @@ Network, from [cyw_net.h](../pico/sockets/cyw_net.h):
 | `cyw_net_time()` | the time since 1970 as a `struct timespec`, and by how many ms it can be wrong at most. `ETIME` = the chip does not know it yet. Only with `CYW_NET_TIGHT` |
 | `cyw_clock_gettime()`, `cyw_time()` | the same with the arguments of `clock_gettime(CLOCK_REALTIME, ...)` and `time()` |
 | `cyw_net_time_server()` | the time server, a name or an address, at run time; `NULL` = `CYW_NET_TIME_SERVER` again. Its second argument: first ask the server that DHCP names. `EINVAL` = no name |
+| `cyw_ping()` | pings an address (network byte order) and gives the time until the answer in microseconds, measured in the chip. `ETIMEDOUT` = no answer within the limit, `EHOSTUNREACH` = nobody in the network has the address, or the router is gone. One at a time. Only with `CYW_NET_TIGHT` |
 | `cyw_resolve()` | IPv4 address of a name, in network byte order; names with `.local` are asked from the devices in the network. `ENOENT` = no such name, `ETIMEDOUT` = no answer |
 | `inet_pton()` | an address as text to 4 bytes. Returns 1, or 0 if the text is no address; `AF_INET` only |
 | `inet_ntop()` | 4 bytes to an address as text. Returns the text, or `NULL` if the buffer has less than `INET_ADDRSTRLEN` bytes |
@@ -390,7 +403,7 @@ Sockets, from the same header. Each has the POSIX name too, unless `CYW_NET_NO_P
 | `cyw_recvfrom()`, `recvfrom()` | receives a datagram and tells where it came from |
 | `cyw_shutdown()`, `shutdown()` | ends one or both directions: `SHUT_RD`, `SHUT_WR`, `SHUT_RDWR` |
 | `cyw_closesocket()`, `close()` | ends a socket. `close()` is a macro, as the C library has one of its own |
-| `cyw_setsockopt()`, `setsockopt()` | sets an option: `SO_REUSEADDR`, `SO_KEEPALIVE`, `SO_BROADCAST`, `TCP_NODELAY`, `TLS_HOSTNAME`, and `SO_SNDTIMEO` and `SO_RCVTIMEO` with a `struct timeval` |
+| `cyw_setsockopt()`, `setsockopt()` | sets an option: `SO_REUSEADDR`, `SO_KEEPALIVE`, `SO_BROADCAST`, `TCP_NODELAY`, `TLS_HOSTNAME`, `TLS_MIN_VERSION`, and `SO_SNDTIMEO` and `SO_RCVTIMEO` with a `struct timeval` |
 | `cyw_getsockopt()`, `getsockopt()` | reads an option, for example `SO_ERROR` |
 | `cyw_getsockname()`, `getsockname()` | the local address and port of a socket |
 | `cyw_getpeername()`, `getpeername()` | the address and port of the other side |
@@ -432,6 +445,7 @@ TLS, from [cyw_tls.h](../pico/tls/cyw_tls.h), with `CYW_NET_TLS`. A socket uses 
 |---|---|
 | `cyw_tls_roots()` | trusts the roots of a table and no others, for connections from now on. No return value |
 | `cyw_tls_on_verify()` | the program decides about the server of one connection. After `TLS_HOSTNAME` and before `cyw_connect()`, else `EINVAL` |
+| `cyw_tls_min_version()` | the oldest version of TLS for the connections from now on, also of HTTP and MQTT: `TLS_1_2_VERSION` or `TLS_1_3_VERSION`. For one socket: `TLS_MIN_VERSION` after `TLS_HOSTNAME`. Today a connection uses TLS 1.3 only if nothing older is allowed, and then a server without it fails with `EPROTO`. TLS 1.3 needs `CYW_NET_TIGHT` |
 | `cyw_tls_time()` | tells the chip the Unix time, for networks without a time server. `EINVAL` = before 2026 |
 
 The store in the flash, from [cyw_store.h](../pico/store/cyw_store.h), see [What stays without power](#what-stays-without-power):

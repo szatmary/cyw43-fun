@@ -638,6 +638,8 @@ int cyw_setsockopt(int fd, int level, int option, const void *value, socklen_t b
     }
     if (level == SOL_TLS && option == TLS_HOSTNAME)
         return net_tls_name(fd, value, bytes);
+    if (level == SOL_TLS && option == TLS_MIN_VERSION)
+        return bytes < sizeof(int) ? net_fail(EINVAL) : net_tls_version(fd, *(const int *)value);
     int what = option_of(level, option);
     if (what < 0)
         return net_fail(ENOPROTOOPT);
@@ -823,6 +825,30 @@ int cyw_net_time(struct timespec *now, uint32_t *wrong_ms) {
     if (wrong_ms)
         *wrong_ms = c.wrong_ms;
     return 0;
+}
+
+int cyw_ping(uint32_t address, uint32_t timeout_ms, uint32_t *us) {
+    enum { MORE_MS = 1000 };  // the chip has the limit. This one is for a chip that says nothing
+    net_echo_t p;
+    if (!started)
+        return net_fail(ENETDOWN);
+    int r = 0, e = cyw_net_chip_echo_ask(address, timeout_ms, &r);
+    if (net_outcome(e, r) < 0)
+        return -1;
+    for (net_wait_t w = net_wait_begin(timeout_ms + MORE_MS);;) {
+        if (cyw_net_chip_read_echo(&p))
+            return net_fail(EIO);
+        if (p.state == NET_ECHO_NO_ANSWER)
+            return net_fail(ETIMEDOUT);
+        if (p.state == NET_ECHO_NO_HOST)
+            return net_fail(EHOSTUNREACH);
+        if (p.state == NET_ECHO_ANSWERED) {
+            *us = p.us;
+            return 0;
+        }
+        if (net_tls_serve() || net_others() || net_wait_more(&w, EIO))
+            return -1;
+    }
 }
 #endif
 

@@ -2,12 +2,13 @@
 The PC is the server and has to be on the same network; its certificates are made for the run, and only the board gets
 their root. The name of the network is line 1 of ~/.cyw43-test-wifi, the password line 2; they only go to the board over
 USB. The case "web" uses the internet. --list shows the cases; "notime" is only for a program
-built with -DCYW_NET_TIME_SERVER=none.test, "two" for one with -DCYW_NET_TLS_CONNECTIONS=2 -DCYW_NET_SOCKETS=2
--DCYW_NET_RX_BYTES=2048 -DCYW_NET_TX_BYTES=2048 and without HTTP and MQTT. Needs pyserial and openssl."""
+built with -DCYW_NET_TIME_SERVER=none.test, "four" for one with -DCYW_NET_TIGHT=ON, where every socket can have TLS.
+Needs pyserial and openssl."""
 
 import argparse, contextlib, http.server, os, pathlib, socket, ssl, struct, subprocess, sys, tempfile, threading, time, zlib
 import serial
 
+import tls_server
 from tls_server import NAME, Authority, Listener, context, key_hash, openssl, showing
 import dns_port
 
@@ -174,8 +175,9 @@ def changing(port, at):
     return Listener(serve)
 
 
-def by_record(port, send):
-    """In front of a server: calls send(connection, record, number) for each of its records after the handshake"""
+def by_record(port, send, skip=0):
+    """In front of a server: calls send(connection, record, number) for each of its records after the handshake. With TLS 1.3
+    nobody can tell which those are: skip says how many records with messages of the handshake look like them"""
 
     def serve(c, n):
         s = socket.create_connection(("127.0.0.1", port))
@@ -186,10 +188,13 @@ def by_record(port, send):
                     s.sendall(d)
 
         threading.Thread(target=up, daemon=True).start()
-        f, number = s.makefile("rb"), 0
+        f, number, left = s.makefile("rb"), 0, skip
         while len(head := f.read(5)) == 5:
             record = head + f.read(int.from_bytes(head[3:], "big"))
-            if head[0] == 23:
+            if head[0] == 23 and left:
+                left -= 1
+                c.sendall(record)
+            elif head[0] == 23:
                 send(c, record, number)
                 number += 1
             else:
@@ -271,8 +276,14 @@ class Board:
 
 
 class Test:
-    def __init__(t, board, loss=0):
-        t.b, t.loss = board, loss
+    def __init__(t, board, loss=0, newest=False):
+        t.b, t.loss, t.newest = board, loss, newest
+        if newest:
+            tls_server.newest = ssl.TLSVersion.TLSv1_3
+            board.do("least 0x0304")
+        # What by_record() has to skip of a full handshake with a server without tickets: OpenSSL has a record for each of
+        # EncryptedExtensions, Certificate, CertificateVerify and Finished
+        t.skip = 4 if newest else 0
         u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         u.connect(("192.0.2.1", 9))  # sends nothing
         t.me = u.getsockname()[0]
@@ -312,6 +323,7 @@ class Test:
         ok("right name", t.one() == 0, "errno %d, %d ms" % (t.b.errno, t.b.us / 1000), *t.b.text, t.b.state())
         before = t.server.resumed
         ok("again, with the old session", t.one() == 0 and t.server.resumed == before + 1, "%d ms" % (t.b.us / 1000))
+        ok("the version", t.server.version == ("TLSv1.3" if t.newest else "TLSv1.2"), t.server.version)
 
     def case_sessions(t):
         def old(s):  # None = no connection
@@ -326,10 +338,11 @@ class Test:
         ok("its session ends with it", old(s) is None and t.b.errno == ESTALE, t.b.errno)
         ok("another one", [old(t.server), old(t.server)] == [False, True], t.b.errno)
         now = time.time()
-        t.b.do("time %d" % (now + 23.9 * 3600))
-        ok("after 23.9 hours", old(t.server) is True, t.b.errno)
-        t.b.do("time %d" % (now + 24.1 * 3600))
-        ok("after 24.1 hours, used in between", [old(t.server), old(t.server)] == [False, True], t.b.errno)
+        hours = 2 if t.newest else 24  # so long a ticket of OpenSSL is good, and so long we keep a session of TLS 1.2
+        t.b.do("time %d" % (now + (hours - 0.1) * 3600))
+        ok("after %.1f hours" % (hours - 0.1), old(t.server) is True, t.b.errno)
+        t.b.do("time %d" % (now + (hours + 0.1) * 3600))
+        ok("after %.1f hours, used in between" % (hours + 0.1), [old(t.server), old(t.server)] == [False, True], t.b.errno)
         t.b.do("time %d" % time.time())
 
     def case_clock(t):
@@ -353,10 +366,9 @@ class Test:
                 "-addext", "basicConstraints=critical,CA:TRUE")
         t.fails("another root with the same name", EPERM, listen(fake.server()))
         t.fails("signed by itself", EPERM, listen(Authority.itself(pathlib.Path(t.folder.name) / "own")))
-        new = context(t.files)
-        new.maximum_version = ssl.TLSVersion.TLSv1_3
-        new.minimum_version = ssl.TLSVersion.TLSv1_3
-        t.fails("server with TLS 1.3 only", EPROTO, Listener(commands, new))
+        other = context(t.files)
+        other.maximum_version = other.minimum_version = ssl.TLSVersion.TLSv1_2 if t.newest else ssl.TLSVersion.TLSv1_3
+        t.fails("server with TLS %s only" % ("1.2" if t.newest else "1.3"), EPROTO, Listener(commands, other))
         t.fails("server without TLS", EPROTO, Listener(lambda c, n: (c.sendall(b"HTTP/1.1 400 no\r\n\r\n" * 9), c.recv(999))))
         t.fails("server that ends at once", ECONNRESET, Listener(lambda c, n: None))
         goodbye = bytes.fromhex("15 0303 0002 01 00")  # not encrypted yet, so anybody can send it
@@ -401,12 +413,12 @@ class Test:
             return send
 
         for cipher in "CHACHA20", "ECDSA-AES128-GCM-SHA256":
-            s = Listener(commands, context(t.files, "ECDHE+" + cipher if cipher == "CHACHA20" else "ECDHE-" + cipher))
+            s = Listener(commands, context(t.files, "ECDHE+" + cipher if cipher == "CHACHA20" else "ECDHE-" + cipher, tickets=False))
             for at in 1, 17, 5000, 16000:  # bytes of the second record that wait
                 for forged in 0, 1:
                     go.clear()
                     there.clear()
-                    fd = t.open(by_record(s.port, half(forged)))
+                    fd = t.open(by_record(s.port, half(forged), t.skip))
                     t.b.do("ask %d end 40000" % fd)
                     first = 0
                     while first < 16384 and (r := t.b.do("recv %d" % fd)) > 0:
@@ -464,10 +476,10 @@ class Test:
         ok("name with a slash", t.b.do("name %d a/b" % fd) == -1 and t.b.errno == EINVAL, t.b.errno)
         ok("name", t.b.do("name %d %s" % (fd, NAME)) == 0, t.b.errno)
         ok("listen()", t.b.do("listen %d" % fd) == -1 and t.b.errno == EOPNOTSUPP, t.b.errno)
-        others = []  # as many as CYW_NET_TLS_CONNECTIONS has room for, and one more
-        while len(others) < 8:
+        others = []  # CYW_NET_TLS_CONNECTIONS of lwIP, every socket of our own TCP/IP, and one more
+        while len(others) < 16:
             others.append(t.b.do("socket"))
-            if t.b.do("name %d %s" % (others[-1], NAME)):
+            if others[-1] < 0 or t.b.do("name %d %s" % (others[-1], NAME)):
                 break
         ok("one connection too many", t.b.errno == ENFILE, t.b.errno, "room for %d" % len(others))
         t.b.do("close %d" % fd)
@@ -631,6 +643,8 @@ class Test:
 
     def case_again(t):
         """The server asks for a second handshake. OpenSSL gives up when it is told that there is none"""
+        if t.newest:
+            return print("--   TLS 1.3 has no second handshake")
         with socket.create_server(("", 0)) as free:
             port = free.getsockname()[1]
         chain, key = t.files
@@ -647,6 +661,32 @@ class Test:
             told = p.stdout.read().decode(errors="replace").lower()
         ok("a second handshake is declined", r == 0 and "no renegotiation" in told and end == (-1, EPROTO), r, end, told[-300:])
         t.b.do("close %d" % fd)
+
+    def case_update(t):
+        """TLS 1.3: the server changes its keys and asks us to change ours. Python cannot, so it is the program of OpenSSL"""
+        if not t.newest:
+            return print("--   TLS 1.2 has no new keys")
+        with socket.create_server(("", 0)) as free:
+            port = free.getsockname()[1]
+        chain, key = t.files
+        with subprocess.Popen(["openssl", "s_server", "-accept", str(port), "-tls1_3", "-msg", "-cert", chain, "-cert_chain", chain, "-key", key],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as p:
+            time.sleep(0.5)
+            fd = t.b.do("open %s %s %d" % (NAME, t.me, port))
+            got = []
+            for line in b"one\n", b"second\n", b"the third\n":
+                got.append(t.b.do("send %d 100" % fd))  # the first with the keys of the handshake, the others with new ones
+                time.sleep(0.3)
+                p.stdin.write(b"K\n" + line)
+                p.stdin.flush()
+                got.append(t.b.do("recv %d" % fd))
+            t.b.do("close %d" % fd)
+            time.sleep(0.3)
+            p.kill()
+            told = p.stdout.read().decode(errors="replace")
+        theirs, ours = (told.count(way + " TLS 1.3, Handshake [length 0005], KeyUpdate") for way in (">>>", "<<<"))
+        ok("new keys three times, in both directions", got == [0, 4, 0, 7, 0, 10] and (theirs, ours) == (3, 3) and "error" not in told.lower(),
+           got, theirs, ours, told[-300:])
 
     def case_reply(t):
         """A reply over HTTP with a record that is not complete, or forged: nothing may be known of it"""
@@ -671,7 +711,7 @@ class Test:
                 with contextlib.suppress(OSError):
                     c.recv(1)
 
-            return Listener(serve, t.server.tls)
+            return Listener(serve, context(t.files, tickets=False))
 
         def half(late, at, forged):
             def send(c, record, number):
@@ -691,7 +731,7 @@ class Test:
                 for forged in 0, 1:
                     go.clear()
                     there.clear()
-                    proxy = by_record(server(records).port, half(late, at, forged))
+                    proxy = by_record(server(records).port, half(late, at, forged), t.skip)
                     fd = t.b.do("request https://%s:%d/" % (NAME, proxy.port))
                     if fd < 0:
                         ok("request", False, t.b.errno, "%d ms" % (t.b.us / 1000))
@@ -731,10 +771,27 @@ class Test:
         r = t.b.do("mqtt %s %d other.test 1" % (NAME, s.port))
         ok("MQTT, wrong name", r == -1 and t.b.errno == ENXIO, r, t.b.errno)
 
-    def special_two(t):
+    def special_four(t):
+        """Each connection has a server of its own, so that none can go on with the session of another"""
         t.b.do("root " + t.ca.root())
-        r = t.b.do("two %s %s %d" % (NAME, t.me, t.server.port))
-        ok("two connections at once, 300 KB in both directions of each", r == 0, t.b.errno, "%d ms" % (t.b.us / 1000), *t.b.text)
+        servers = [Listener(commands, context(t.files)) for _ in range(4)]
+        ports = " ".join(str(s.port) for s in servers)
+        alone = t.b.do("together %s %s 100 %d" % (NAME, t.me, Listener(commands, context(t.files)).port), 60), t.b.text
+        echoed.clear()
+        r = t.b.do("together %s %s 300000 %s" % (NAME, t.me, ports), 300)
+        ok("four connections at once, 300 KB in both directions of each", r == 0, t.b.errno, "%d ms" % (t.b.us / 1000),
+           "one alone: " + " ".join(alone[1]), *t.b.text, "records of up to %d bytes came back" % max(echoed, default=0))
+        ok("none with an old session", not any(s.resumed for s in servers), [s.resumed for s in servers])
+        r = t.b.do("give_together %s %s 300000 %s" % (NAME, t.me, ports), 300)
+        ok("four at once receive 300 KB in records of 16 KB", r == 0, t.b.errno, "%d ms" % (t.b.us / 1000), *t.b.text)
+        after = t.b.state()
+        if after["tls_records"] < 4:
+            print("     memory for %d records at once: one that is not read would have to end, see tests/tls_pieces.c" % after["tls_records"])
+        else:
+            r = t.b.do("one_unread %s %s 300000 %s" % (NAME, t.me, ports), 300)
+            ok("the program reads one of four only at the end, records of 16 KB", r == 0, t.b.errno, "%d ms" % (t.b.us / 1000), *t.b.text)
+            after = t.b.state()
+        ok("nothing broken", not after["assert"] and not after["tls_error"], after)
 
     def special_notime(t):
         t.fails("no time known", ETIME, t.server)
@@ -763,15 +820,16 @@ def main():
     p.add_argument("--list", action="store_true", help="show the cases")
     p.add_argument("--loss", type=float, default=0, metavar="PERCENT", help="of the packets that the network loses on purpose, as "
                    "tests/virtual/air.py can: the case data then sends less")
+    p.add_argument("--1.3", dest="newest", action="store_true", help="TLS 1.3 and nothing older, for the board and the servers")
     a = p.parse_args()
     if a.list:
         print(*cases)
         return
     if not a.port:
         p.error("the port is missing")
-    t = Test(Board(a.port), a.loss)
+    t = Test(Board(a.port), a.loss, a.newest)
     for name in a.cases or cases:
-        getattr(t, ("special_" if name in ("notime", "two") else "case_") + name)()
+        getattr(t, ("special_" if name in ("notime", "four") else "case_") + name)()
     print("    ", t.b.state())
     ok("all", not bad)
     sys.exit(bool(bad))

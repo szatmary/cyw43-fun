@@ -377,9 +377,7 @@ def main():
     p.add_argument("--bt", action="store_true", help="for the Bluetooth CPU")
     p.add_argument("--wifi", action="store_true", help="next to the Wi-Fi firmware")
     p.add_argument("--stack", type=int, default=4096, help="bytes, only with --wifi")
-    p.add_argument(
-        "--radio", metavar="PICO_SDK", help="with the radio; needs the path of pico-sdk"
-    )
+    p.add_argument("--radio", action="store_true", help="with the radio")
     p.add_argument(
         "--psm", action="append", default=[], metavar="FILE", help="program for the PSM, with --radio"
     )
@@ -412,8 +410,6 @@ def main():
     outputs = [f"{name}_types.c", f"{name}_arguments.c"]
     if a.c:
         outputs += [f"{name}.c", f"{name}.h"]
-    if a.radio:
-        outputs.append("chan_tab.c")
     for file in outputs:
         path = (out / file).resolve()
         if path in sources or path in headers:
@@ -436,10 +432,7 @@ def main():
     libraries = [pathlib.Path(l).resolve() for l in a.library]
     files = [SDK / f"firmware/base/{f}.c" for f in ("start", "printf", "div64")] + sources
     if a.radio:
-        table = out / "chan_tab.c"
-        fw = pathlib.Path(a.radio) / "lib/cyw43-driver/firmware/w43439A0_7_95_49_00_combined.h"
-        run([sys.executable, SDK / "tools/chan_tab.py", fw, table])
-        files += [SDK / "firmware/radio/cyw_radio.c", SDK / "firmware/radio/cyw_rx.c", SDK / "firmware/radio/cyw_ccmp.c", table]
+        files += [SDK / f"firmware/radio/cyw_{f}.c" for f in ("radio", "power", "rx", "ccmp")]
     if a.psm:
         files.append(SDK / "firmware/base/cyw_psm.c")
         flags += ["-I", out.resolve()]

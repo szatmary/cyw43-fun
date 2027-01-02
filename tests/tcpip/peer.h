@@ -15,6 +15,12 @@ uint32_t net_random(void) {
     return random_state ^= random_state << 5;
 }
 
+static uint32_t extra_us;  // the clock in microseconds is so far ahead of the one in ms
+
+uint32_t tip_us(void) {
+    return tip.now * 1000 + extra_us;
+}
+
 uint32_t net_hash(const uint32_t x[4]) {
     return x[3] ? (x[0] * 31 + x[1] * 17 + x[2] * 7 + x[3]) * 2654435761u : isn - tip.now * 250;
 }
@@ -79,6 +85,12 @@ uint32_t tip_time_is(uint32_t seconds, uint32_t ms, uint32_t way_ms) {
     unix_ms = ms;
     time_way = way_ms;
     return time_again;
+}
+
+static bool time_waited;
+
+void tip_time_waits(bool on) {
+    time_waited = on;
 }
 
 static void receive(const uint8_t *bytes, uint32_t n) {

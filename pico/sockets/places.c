@@ -54,7 +54,8 @@ void net_seen(int first, int count, const net_status_t *s) {
         net_fds[first + i].lists[RX].listed = s[i].rx_in;
         net_fds[first + i].lists[TX].listed = s[i].tx_out;
 #ifdef CYW_NET_TLS
-        net_fds[first + i].head = s[i].head_bytes;
+        net_fds[first + i].head = NET_TLS_HEAD(s[i].head_bytes);
+        net_fds[first + i].tail = NET_TLS_TAIL(s[i].head_bytes);
 #endif
     }
 }
