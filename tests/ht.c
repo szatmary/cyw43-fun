@@ -6,6 +6,7 @@
 #include "wifi_mac.h"
 
 enum { BUFFER = 0x100, ROOM = 512, HEAD = 8, PLCP = 6 };
+enum { SEQUENCE = PLCP + 22 };  // number of a data frame to send
 enum { SIGNAL = MAC_RX_STATUS_SIGNAL_M, HEADER = MAC_RX_STATUS_HEADER_M };
 enum { ANSWER_AT = 16384, ANSWER = 34, CHANGES = 20 };  // Block Ack in the sample memory; bytes; of them known only at the end
 
@@ -321,6 +322,10 @@ CYW_CALL(int, send, const send_t *s) {
     mac_put(0, frame, 6 + s->bytes);
     for (uint32_t n = 0; n < s->count; n++) {
         uint32_t t = cyw_time_us();
+        if (s->bytes >= 24 && s->control & MAC_TX_CONTROL_CHECKSUM_M) {  // a number of its own, or the receiver could count the same one twice
+            frame[SEQUENCE / 4] = (frame[SEQUENCE / 4] & 0xffff000f) | (n & 0xfff) << 4;
+            mac_put(SEQUENCE, &frame[SEQUENCE / 4], 4);
+        }
         mac_backoff(1);
         do {
             do
