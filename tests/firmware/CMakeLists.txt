@@ -1,8 +1,8 @@
 # Starts of the Wi-Fi firmware, packed or not (CYW_FIRMWARE_COMPRESSED). plain.h: the firmware as it has to be in the chip
 cyw_add_program(firmware_echo SOURCES ../beside/echo.c WIFI)
 # The chip needs room for the packed image to unpack it: large_chip has just enough, large_pico not quite
-cyw_add_program(large_chip SOURCES large.c WIFI OPTIONS -DROOM=65650)
-cyw_add_program(large_pico SOURCES large.c WIFI OPTIONS -DROOM=64950)
+cyw_add_program(large_chip SOURCES large.c WIFI OPTIONS -DROOM=64300)
+cyw_add_program(large_pico SOURCES large.c WIFI OPTIONS -DROOM=62300)
 foreach(wifi cyw_wifi cyw_wifi_bt)
   string(REPLACE cyw_wifi firmware name ${wifi})
   set(from w43439A0_7_95_49_00_combined.h)

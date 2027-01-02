@@ -184,6 +184,8 @@ The list of moved words is not packed then, because it is needed from the first 
 | `tests/firmware/large.c`, just below and just above the limit | 87,496 | 57,088 and 55,244 | 67 | 361 | 599 |
 | 334 KB without the Wi-Fi firmware (`cyw_host`) | 333,672 | 227,532 | 114 | no room | 2378 |
 
+The sizes and times in this table are from before the search for the best setting and the contexts for Thumb code; `large.c` has 87,600 bytes now and packs to 56,352 for the chip and 61,516 for the Pico. Not measured again on a board.
+
 It needs 13,240 bytes of heap in one piece. `tests/firmware.py` tests both sides of the limit, damage and too little heap.
 
 ## gzip for HTTP
