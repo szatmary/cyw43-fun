@@ -1561,7 +1561,8 @@ def main():
     p.add_argument("--list", action="store_true", help="show the cases")
     p.add_argument("--wifi", metavar="FILE", help="in place of ~/.cyw43-test-wifi. With --native only tests the way of it")
     p.add_argument("--name", default="example.com", help="name for the case names, default %(default)s")
-    p.add_argument("--idle", action="store_true", help="only start and join. The board then waits for commands, to measure its power")
+    p.add_argument("--idle", nargs="?", const="plain", choices=("plain", "clocks"),
+                   help="only start and join. The board then waits for commands, to measure its power. clocks: with cyw_idle_clocks(0, 0)")
     p.add_argument("--soak", type=int, metavar="SECONDS", help="random transfers after the cases; alone if none are given")
     a = p.parse_args()
     if a.list:
@@ -1582,6 +1583,8 @@ def main():
             run(d, name, cases[name])
     if a.soak:
         run(d, "soak", lambda d: soak(d, a.soak))
+    if a.idle == "clocks":
+        d.do("idle_clocks 0 0")
     d.end()
     print("ALL OK" if not bad else "%d FAILED" % bad)
     sys.exit(bad > 0)

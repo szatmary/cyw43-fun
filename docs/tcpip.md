@@ -271,6 +271,9 @@ again: 20 us of pause, then a read of more than 50 us. With it the chip tells th
   350 now, on a channel where two runs of one build differ as much.
 - What that saves in mW is not measured: it needs a meter. The datasheet of the RP2040 has no number for a processor that
   sleeps against one that runs.
+- For the meter: `python tests/net.py PORT --idle` joins and ends, and the board stays idle in the loop of `tests/net`, asleep
+  for 99.7 %. `--idle clocks` also calls `cyw_idle_clocks(0, 0)`. The same with a build from before (04fb115), whose loop
+  never sleeps, is the comparison.
 
 The numbers come from `cyw_activity()`, which counts the time in `cyw_idle_until()`, its ends and the transfers; `idle` of
 `tests/net.py` prints them.
