@@ -523,7 +523,7 @@ rate-dependent power, and the HT (802.11n) PHY settings.
 | calibration over time | periodic, with temperature and TSSI (from names) | oscillator and DC offset, once at the start |
 | legality | country and power limits (CLM) | 10 dBm at most, no table of countries |
 
-**Worse (for our use):** it leaves about 195 KB of the chip's RAM for our program, without it there are about 505 KB
+**Worse (for our use):** it leaves 189 KB of the chip's RAM for our program, without it there are about 505 KB
 ([own-firmware.md](own-firmware.md)). It carries many features that we do not need (p2p, fbt, wowl, aoe). The host neither sees nor
 decides when a frame is sent or where a received one is stored, and it is a black box when something goes wrong.
 

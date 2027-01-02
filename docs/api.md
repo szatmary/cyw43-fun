@@ -125,7 +125,7 @@ Four CMake settings decide how much memory the sockets take in the chip, for exa
 | `CYW_NET_TX_BYTES` | 4096 (2048) | 2048 to 32768, a power of two | send buffer of each socket; also the longest head of an HTTP reply or MQTT message |
 | `CYW_NET_PACKETS` | 12 (8) | 4 to 15 | received packets that can wait, 1.5 KB each |
 
-The build prints what the program needs. About 195 KB are available, or 175 KB with Bluetooth; `cyw_run()` returns `CYW_E_TOO_BIG` if it does not fit. Examples:
+The build prints what the program needs. A program can have 189 KB, or 169 KB with Bluetooth; `cyw_run()` returns `CYW_E_TOO_BIG` if it does not fit. (The firmware leaves 245 KB free, and 225 KB with Bluetooth: 251076 and 231084 bytes, measured on a Pico W after the start with the program of `tests/net`, before joining. 56 KB of that stay with the firmware. KB are 1024 bytes, as the build prints them.) Examples:
 
 | | KB |
 |---|---:|

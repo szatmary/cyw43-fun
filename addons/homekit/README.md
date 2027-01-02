@@ -22,9 +22,9 @@ for (homekit_event_t e; !homekit_read(home, &e);)
 
 | option | transport | chip program | Wi-Fi firmware |
 |---|---|---|---|
-| `CYW_NET_HOMEKIT` | Wi-Fi, TCP/IP, 8 phones at a time. With `cmake/net.cmake`, library `cyw_net` | 183 KB, 54 KB stay free next to the firmware | needed |
+| `CYW_NET_HOMEKIT` | Wi-Fi, TCP/IP, 8 phones at a time. With `cmake/net.cmake`, library `cyw_net` | 183 KB of the 189 KB that fit next to the firmware | needed |
 | `CYW_BT_HOMEKIT`, `CYW_BT_BONDING=OFF` | Bluetooth LE, one phone at a time. With `addons/bluetooth/bluetooth.cmake`, library `cyw_bt` | 104 KB of 512 KB | not in the flash at all |
-| the same and `CYW_NET_BLUETOOTH` | Bluetooth LE next to sockets. With `cmake/net.cmake`, library `cyw_net` | 166 KB with 3 sockets and rings of 2 KB, of about 174 KB that fit | needed |
+| the same and `CYW_NET_BLUETOOTH` | Bluetooth LE next to sockets. With `cmake/net.cmake`, library `cyw_net` | 166 KB with 3 sockets and rings of 2 KB, of the 169 KB that fit | needed |
 
 HomeKit over Bluetooth has its own pairing and encryption. `CYW_BT_BONDING=OFF` leaves out the one of Bluetooth, which saves 23 KB in the chip; keep it if the same program has other characteristics that need it. Wi-Fi and Bluetooth HomeKit in one program are not possible.
 

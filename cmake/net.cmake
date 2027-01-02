@@ -133,7 +133,7 @@ if(CYW_NET_BLUETOOTH AND CYW_BT_HOMEKIT)  # the rest is in addons/bluetooth/blue
   include(${firmware}/crypto/crypto.cmake)
   list(APPEND libraries cyw_crypto)
   set(stack 8192)
-  # The firmware for Bluetooth leaves 231 KB, and 57 KB of them have to stay free for it
+  # The firmware for Bluetooth leaves 225 KB, and 56 KB of them have to stay free for it
   set(small CYW_NET_SOCKETS=3 CYW_NET_RX_BYTES=2048 CYW_NET_TX_BYTES=2048 CYW_NET_PACKETS=4)
 endif()
 foreach(v ${small})  # defaults with protocols that leave little memory; an application with sockets of its own sets more
