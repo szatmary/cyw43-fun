@@ -84,6 +84,7 @@ emulated() {  # a test that runs a built chip program in an emulator against Bum
 }
 
 python3 "$root/tools/gen_regs.py" --check
+python3 "$root/tools/vendor_tables.py" --check "$PICO_SDK_PATH"
 python3 "$root/tests/psm.py"
 unit offline.py
 python3 "$root/tests/random_native.py"

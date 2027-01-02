@@ -68,7 +68,7 @@ to the build of `examples/`. Each Python file says at its top how to start it.
 | `tests/air.py` | radio test with two boards running the monitor |
 | `tests/psm.py` | tests of the assembler and, with a board running the monitor, the PSM |
 | `tests/rates.py` | frames at each rate from 1 to 54 Mb/s, good, with a wrong key and with a wrong checksum, from one board with the monitor to the receiver of our own firmware (`wmac.c`) on a second one |
-| `tests/ht.py` | 802.11n frames between two boards running the monitor, on the channel of our own access point |
+| `tests/ht.py` | frames of 802.11g and 802.11n between two boards running the monitor, on the channel of our own access point, with the power of the product, or less with `DBM=8`. Its last table, good frames of 50 for each rate and power, shows if the transmitter is clean |
 | `tests/rx.c` | receiving long Wi-Fi frames by DMA |
 | `tests/firmware.py` | starts of the Wi-Fi firmware and of two large programs, which the chip or the Pico unpacks: packed, damaged and with too little heap; with `tests/firmware` on the board |
 | `tests/beside.py` | test of the `WIFI` mode, with `tests/beside` on the board |
