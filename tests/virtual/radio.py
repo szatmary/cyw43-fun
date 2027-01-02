@@ -5,6 +5,7 @@ from dataclasses import dataclass, field, fields
 MAGIC, TUNE, FRAME, ANSWER = 0x31524941, 1, 2, 3
 HEADER = struct.Struct("<IBBbBQIHBB6s")  # air_t
 BUFFER, MOST = 1 << 20, 1552
+FAULTS = {"cut": 1, "damaged": 2, "no_dma": 3}  # of air_t
 AGAIN, HIDDEN, TRIES, DBM, MBIT = 8, 0x40, 7, -40, 24
 
 
@@ -17,6 +18,9 @@ class Trouble:
     lost_from: float = 0    # tries of a board that nobody hears
     unheard_to: float = 0   # a board acknowledged, and it was not heard: the frame comes twice
     unheard_from: float = 0  # the same for the frames of a board
+    cut: float = 0          # tries to a board whose signal ends in the middle
+    damaged: float = 0      # tries to a board with a wrong bit
+    no_dma: float = 0       # long or encrypted frames that a board acknowledges, and the DMA does not bring them into its RAM
     forged: float = 0       # before a frame comes a copy of it with a wrong tag
     drop: float = 0         # packets between the access point and the network, which nobody sends again
     double: float = 0       # packets there that come twice
@@ -94,9 +98,9 @@ class Air:
 
     # ---- messages
 
-    def put(a, b, kind, data=b"", number=0, acknowledged=0):
+    def put(a, b, kind, data=b"", number=0, acknowledged=0, fault=0):
         us = time.clock_gettime_ns(time.CLOCK_MONOTONIC) // 1000
-        b.messages.append(HEADER.pack(MAGIC, kind, b.channel, DBM, MBIT, us, number, len(data), acknowledged, 0,
+        b.messages.append(HEADER.pack(MAGIC, kind, b.channel, DBM, MBIT, us, number, len(data), acknowledged, fault,
                                       a.access_point.address) + data)
         if len(b.messages) == 1:
             a.flush(b)
@@ -194,7 +198,7 @@ class Air:
                     continue
             a.number += 1
             b.waits, b.unheard = a.number, not f.tries or a.trouble.hits("unheard_to", b.address)
-            a.put(b, FRAME, frame, a.number)
+            a.put(b, FRAME, frame, a.number, fault=next((n for kind, n in FAULTS.items() if a.trouble.hits(kind, b.address)), 0))
 
     def answered(a, b, acknowledged):
         b.waits = None
