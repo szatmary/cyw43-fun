@@ -333,6 +333,31 @@ def away(p):
             ok("%s to %s" % (d.name, e.name), e.call("pull %d 8 7 8" % into).ok)
 
 
+def comes_back(p):
+    fd, _ = p.b.bound("udp")
+    p.b.do("timeout %d r 20000" % fd)
+    p.b.start("recvfrom %d 1472" % fd, 40)
+    p.open()
+    start = time.time()
+    while not p.a.stations() and time.time() < start + 20:
+        time.sleep(0.5)
+    after = time.time() - start
+    p.b.finish()
+    p.b.close(fd)
+    return p.a.stations() != {}, "%.0f s" % after
+
+
+@case
+def anew(p):
+    "A begins its network anew within a second. B only waits for data, and still notices and comes back"
+    for security, name in (WPA2, "WPA2"), (WPA3, "WPA3"), (MIXED, "WPA2 and WPA3"):
+        secure(p, security)
+        p.together()
+        back, after = comes_back(p)
+        ok(name, back and answers(p), after)
+    secure(p, WPA2)
+
+
 @case
 def again(p):
     "A closes its network and opens it again, with the portal and another address"
