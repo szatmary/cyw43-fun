@@ -137,6 +137,14 @@ block can be cut into three parts with 512 bytes for data.
 The shares are what makes one pool safe: acknowledgements always find a block, and no connection can stop another one, however slow
 its program reads. Of the rest, one socket may take three times what stays free. A promised TCP window is never taken back.
 
+**Whoever was told a closed window is told when it opens.** A client that may have to wait for a socket gets a window of 0 with the first answer.
+`tip_half_t.closed` remembers that, and when the client gets a socket, `tip_socket_t.opens` counts how often it still hears of its open window,
+until its data comes. It makes no difference if the socket was free at once or somebody else's, closed or reset. In a connection whose program
+did not read, reading opens the window again, and its share makes that possible whatever others hold. This one is told once: if that gets lost, the
+other side asks, as TCP wants it.
+
+One computer can have all 32 places of the waiting line, but not keep them from others: see [tcpip.md](tcpip.md#more-clients-than-sockets).
+
 A ping is answered in the frame it came in, and takes neither a socket nor the Pico. If the radio's queue is full the answer waits there
 for up to 200 ms.
 
@@ -195,6 +203,10 @@ builds of 2027-01-01:
 
 The pool has 50 KB of the 114, and code and constants 38 KB. With TLS it is 218 KB (`tests/tls`): 88 KB for the pool of 56 blocks, 87 KB of
 code and constants.
+
+AES-GCM has one key ready for use, in 508 bytes of RAM (`ready` in `firmware/tls/tls_record.c`): 256 for the table of GHASH and the rest for AES. They
+are there once for all connections, for the direction used last. The table is made from the key, so it cannot be in flash. Each change of the key
+or the direction makes it again. ChaCha20 needs none.
 
 Flash: 195 KB less than with the vendor firmware (both not packed).
 

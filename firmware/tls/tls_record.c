@@ -11,7 +11,7 @@ static uint32_t smaller(uint32_t a, uint32_t b) {
 }
 
 // ---- Keys ---------------------------------------------------------------------------------------
-// AES-GCM needs 520 bytes more for a key that is ready for use. They are there once, for the direction used last
+// AES-GCM needs 508 bytes more for a key that is ready for use. They are there once, for the direction used last
 
 static struct {
     const tls_keys_t *owner;

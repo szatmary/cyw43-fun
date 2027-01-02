@@ -210,8 +210,12 @@ without an answer while 101 that came after it got theirs (measured). So now
 - a free socket goes to the **first in line**. The open window in the next ACK tells the client to begin. Nobody
   acknowledges that, so it is told again after 200 ms, 400 ms and so on, 7 times at most, until the client sends its data. This also goes for a
   client that was told a closed window and then did not have to wait, because a socket was free when its handshake was complete;
-- **32 clients** have a place. The next one gets a reset at once, so its `connect()` fails and the program over there can decide. The same
-  happens to one that has not answered yet when a client with a SYN cookie needs its place. `refused` in the status of the chip counts all
+- **32 clients** have a place. The next one gets a reset at once, so its `connect()` fails and the program over there can decide;
+- one computer can have all places, but not keep them from others. When all are taken, a client with another address gets a SYN cookie, and when it
+  has answered, a place: that of a client that has not answered yet, or else that of the youngest client of the computer with the most places, as
+  long as that one still has more than the newcomer then. A SYN alone pushes nobody out, as it can have any sender. There is no limit for an
+  address: behind a router can be many clients;
+- a client that loses its place gets a reset. `refused` in the status of the chip counts all
   resets of this kind, also those after 60 s;
 - `accept()` takes connections in the order they got their sockets, not by the number of the socket. Else a client in a high one could wait while
   others came and went in the low ones;

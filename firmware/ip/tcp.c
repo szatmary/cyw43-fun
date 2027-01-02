@@ -681,11 +681,11 @@ static uint32_t cookie(const tip_ends_t *e, uint32_t irs, uint32_t period) {
     return net_hash((uint32_t[4]){~period, e->to_ip, (uint32_t)e->port << 16 | e->to_port, irs}) & ~3u;
 }
 
-static void answer_cookie(const tip_ends_t *e, const uint8_t *mac, uint32_t irs, uint32_t mss) {
+static void answer_cookie(const tip_ends_t *e, const uint8_t *mac, uint32_t irs, uint32_t mss, uint32_t window) {
     uint32_t i = 3;
     while (i && cookie_mss[i] > mss)
         i--;
-    segment_t g = {cookie(e, irs, tip.now / COOKIE_MS) + i, irs + 1, SYN | ACK, FIRST_WINDOW};
+    segment_t g = {cookie(e, irs, tip.now / COOKIE_MS) + i, irs + 1, SYN | ACK, window};
     if (transmit(e, mac, &g)) {
         tip.cookies = true;
         tip.cookie_at = tip.now;
@@ -697,6 +697,35 @@ static uint32_t cookie_age(const tip_ends_t *e, uint32_t irs, uint32_t number) {
     while (age < COOKIE_KNOWN && cookie(e, irs, period - age) != (number & ~3u))
         age++;
     return age;
+}
+
+static uint32_t places_of(uint32_t ip) {
+    uint32_t n = 0;
+    for (tip_half_t *p = tip.half; p < tip.half + TIP_HALF_OPEN; p++)
+        n += p->ends.to_port && p->ends.to_ip == ip;
+    return n;
+}
+
+// For a client that is real, as it has answered: a free place, or that of the oldest one that has not. If all have, the computer
+// with the most places loses its youngest, as long as it still has more than this one then. So nobody can keep all of them from
+// others, and clients behind one router can have all while nobody else asks. NULL = none
+static tip_half_t *place_to_wait(const tip_ends_t *e) {
+    tip_half_t *oldest = NULL, *youngest = NULL;
+    uint32_t most_places = places_of(e->to_ip) + 1;
+    for (tip_half_t *p = tip.half; p < tip.half + TIP_HALF_OPEN; p++) {
+        if (!p->ends.to_port)
+            return p;
+        if (!p->complete && (!oldest || after(oldest->at, p->at) > 0))
+            oldest = p;
+    }
+    for (tip_half_t *p = tip.half; !oldest && p < tip.half + TIP_HALF_OPEN; p++) {
+        uint32_t n = places_of(p->ends.to_ip);
+        if (n > most_places || (youngest && n == most_places && after(p->at, youngest->at) > 0)) {
+            most_places = n;
+            youngest = p;
+        }
+    }
+    return oldest ? oldest : youngest;
 }
 
 static void request_in(const tip_ends_t *e, const tcp_t *h, uint32_t header_bytes, uint32_t length,
@@ -712,8 +741,9 @@ static void request_in(const tip_ends_t *e, const tcp_t *h, uint32_t header_byte
         if (same_ends(&k->ends, e) || (!p && !k->ends.to_port))
             p = k;
     if (!p) {
-        if (tip_wants(listener) > tip_waiting(listener)) {
-            answer_cookie(e, mac, irs, mss);
+        uint32_t window = window_of_request(listener, 0);
+        if (window || place_to_wait(e)) {
+            answer_cookie(e, mac, irs, mss, window);
         } else {  // we could not remember that it waits
             answer_reset(e, mac, h, length);
             tip.refused++;
@@ -760,20 +790,6 @@ static tip_half_t *first_waiting(const tip_socket_t *listener) {
     return first;
 }
 
-// For a client that is real, as it has answered: a free place, or the oldest one of a client that has not. NULL = all are real
-static tip_half_t *place_to_wait(void) {
-    tip_half_t *oldest = NULL;
-    for (tip_half_t *p = tip.half; p < tip.half + TIP_HALF_OPEN; p++) {
-        if (!p->ends.to_port)
-            return p;
-        if (!p->complete && (!oldest || after(oldest->at, p->at) > 0))
-            oldest = p;
-    }
-    if (oldest)
-        refuse(oldest);
-    return oldest;
-}
-
 // The last step of the handshake, or a later segment of a client that waits for a socket
 static tip_socket_t *completes(tip_half_t *p, const tcp_t *h, uint32_t length) {
     tip_socket_t *listener = listener_of(&p->ends);
@@ -813,13 +829,15 @@ static tip_socket_t *half_in(const tip_ends_t *e, const tcp_t *h, uint32_t lengt
         // Only the first segment fits to it. It can get lost, so there is no reset for a later one, and it comes again
         uint32_t age = h->flags & (RST | SYN) ? COOKIE_KNOWN : cookie_age(e, seq - 1, iss);
         if (age < 2) {
-            tip_half_t *p = place_to_wait();
+            tip_half_t *p = place_to_wait(e);
             if (!p) {
                 answer_reset(e, mac, h, length);
                 tip.refused++;
                 return NULL;
             }
-            *p = (tip_half_t){.ends = *e, .mss = cookie_mss[iss & 3], .irs = seq - 1, .iss = iss};
+            if (p->ends.to_port)
+                refuse(p);
+            *p = (tip_half_t){.ends = *e, .mss = cookie_mss[iss & 3], .irs = seq - 1, .iss = iss, .closed = true};
             memcpy(p->mac, mac, 6);
             return completes(p, h, length);
         }
