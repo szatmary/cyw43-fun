@@ -72,9 +72,15 @@ static uint32_t find_root(const uint8_t name[32], uint32_t index, uint8_t key[TL
     return inside.key_bytes;
 }
 
-static bool decide(const uint8_t key_hash[32], int fault) {
+static int fault_for_pico(hs_error_t e) {
+    static const int8_t errors[] = {[HS_FINE] = NET_OK,     [HS_PROTOCOL] = NET_E_PROTOCOL, [HS_DAMAGED] = NET_E_DAMAGED, [HS_NAME] = NET_E_NAME,
+                                    [HS_DATE] = NET_E_DATE, [HS_TRUST] = NET_E_TRUST,       [HS_RANDOM] = NET_E_STATE};
+    return errors[e];
+}
+
+static bool decide(const uint8_t key_hash[32], hs_error_t fault) {
     question.socket = work.peer->socket;
-    question.fault = fault ? for_pico(fault) : NET_OK;
+    question.fault = fault_for_pico(fault);
     ask(NET_ASKS_DECISION, key_hash);
     return !inside.refused;
 }

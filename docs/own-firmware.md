@@ -530,7 +530,7 @@ code and constants.
 WPA3 is in every build of our firmware, and costs 15.3 KB of code and constants and 7.5 KB of variables (3 KB of them are the stack for the curve). With TLS,
 which has the curve and SHA-256 already, it is 9.1 KB and 7.5 KB. Both by the program of 2027-01-02 with and without it.
 
-AES-GCM has one key ready for use, in 508 bytes of RAM (`ready` in `firmware/tls/tls_record.c`): 256 for the table of GHASH and the rest for AES. They
+AES-GCM has one key ready for use, in 508 bytes of RAM (`ready` in `firmware/tls/aead.c`): 256 for the table of GHASH and the rest for AES. They
 are there once for all connections, for the direction used last. The table is made from the key, so it cannot be in flash. Each change of the key
 or the direction makes it again. ChaCha20 needs none.
 

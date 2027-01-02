@@ -10,26 +10,6 @@ static uECC_Curve ec_curve(int curve) {
                                       : NULL;
 }
 
-uint32_t ec_verify(const br_ec_impl *im, const void *h, size_t hl, const br_ec_public_key *pk, const void *sig,
-                   size_t sl) {
-    uECC_Curve c = ec_curve(pk->curve);
-    uint8_t a[224], raw[96];  // unpacking can double the length of a bad signature
-    if (!c || sl > sizeof a / 2)
-        return 0;
-    size_t size = uECC_curve_private_key_size(c);
-    if (pk->qlen != 1 + 2 * size || pk->q[0] != 4)
-        return 0;
-    memcpy(a, sig, sl);
-    size_t n = br_ecdsa_asn1_to_raw(a, sl), k = n / 2;
-    if (!n || k > size)
-        return 0;
-    memset(raw, 0, sizeof raw);
-    memcpy(raw + size - k, a, k);
-    memcpy(raw + 2 * size - k, a + k, k);
-    side_pause();
-    return uECC_verify(pk->q + 1, h, hl, raw, c);  // checks the key too
-}
-
 static void
 ec_swap(uint8_t *to,
         const uint8_t *x) {  // BearSSL has the secret number of X25519 the other way round
