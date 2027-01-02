@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "endpoint.h"
+#include "lwip/dhcp.h"
 #include "lwip/etharp.h"
 #include "lwip/init.h"
 #include "lwip/priv/tcp_priv.h"
@@ -281,5 +282,15 @@ static void counts(uint32_t *timeouts, uint32_t *fast) {
     *timeouts = *fast = 0;
 }
 
+static void ask_address(void) {
+#if LWIP_DHCP
+    dhcp_start(&nif);
+#endif
+}
+
+static uint32_t address(void) {
+    return ip4_addr_get_u32(netif_ip4_addr(&nif));
+}
+
 const endpoint_t endpoint = {start, input, rounds, listens, accepts, connects, sends, recvs, has_ended, ends, closes,
-                             condition, in_use, counts};
+                             condition, in_use, counts, ask_address, address};

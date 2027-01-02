@@ -7,7 +7,7 @@ enum { CLIENT = 68, SERVER = 67, COOKIE = 0x63825363, OPTIONS = 60, BROADCAST = 
 enum { DISCOVER = 1, OFFER, REQUEST, DECLINE, ACK, NAK };
 enum { O_MASK = 1, O_ROUTER = 3, O_DNS = 6, O_NAME = 12, O_ADDRESS = 50, O_TIME = 51, O_TYPE = 53, O_SERVER = 54,
        O_WANTED = 55, O_SIZE = 57, O_RENEW = 58, O_REBIND = 59, O_END = 255 };
-enum { FIRST_MS = 1000, MOST_MS = 16000, LEAST_RENEW_MS = 60000, REQUESTS = 4, LONGEST_S = 2000000 };
+enum { FIRST_MS = 1000, MOST_MS = 16000, LEAST_RENEW_MS = 60000, SHORT = 16, REQUESTS = 4, LONGEST_S = 2000000 };
 
 typedef struct __attribute__((packed)) {
     uint8_t what, hardware, mac_bytes, hops;
@@ -98,7 +98,8 @@ void tip_dhcp_round(void) {
                 dhcp.id = net_random();
             if (ask(REQUEST, anybody ? BROADCAST : dhcp.server)) {  // else in the next round, not after the wait
                 dhcp.state = RENEWS;
-                dhcp.wait = most(((anybody ? dhcp.end : dhcp.rebind) - age) / 2, LEAST_RENEW_MS);
+                // At least a minute, as the RFC wants it, but with a short lease there must be time for several tries
+                dhcp.wait = most(((anybody ? dhcp.end : dhcp.rebind) - age) / 2, least(LEAST_RENEW_MS, dhcp.end / SHORT));
             }
         }
     } else if (!dhcp.tries || waited >= dhcp.wait) {
@@ -153,7 +154,7 @@ static void read_options(const uint8_t *o, const uint8_t *end, answer_t *a) {
 static void granted(const answer_t *a) {
     uint32_t end = least(a->time, LONGEST_S), rebind = a->rebind, renew = a->renew;
     if (!rebind || rebind >= end)
-        rebind = end / 8 * 7;
+        rebind = end * 7 / 8;
     if (!renew || renew >= rebind)
         renew = least(end / 2, rebind);
     dhcp.since = tip.now;

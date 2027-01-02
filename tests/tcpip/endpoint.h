@@ -1,4 +1,4 @@
-// One side of the network in sim.c: a TCP/IP stack in a shared library, so that several can be in one process, also two
+// One side of the network in sim.c and lease.c: a TCP/IP stack in a shared library, so that several can be in one process, also two
 // with the same names. tip_endpoint.c has ours, lwip_endpoint.c has lwIP.
 #pragma once
 #include <stdbool.h>
@@ -29,6 +29,8 @@ typedef struct {
     condition_t (*condition)(int s);
     int (*in_use)(void);       // sockets, packets and blocks that are not free
     void (*counts)(uint32_t *timeouts, uint32_t *fast);
+    void (*ask_address)(void);  // with DHCP
+    uint32_t (*address)(void);  // 0 = none
 } endpoint_t;
 
 extern const endpoint_t endpoint;

@@ -57,7 +57,7 @@ def setUpModule():
         ("pool", *ours, *sources, HERE / "pool.c"), ("pool_lent", *ours, LENT, *sources, HERE / "pool.c"),
         ("pool_records", *ours, "-DTIP_RECORD=13", *sources, HERE / "pool.c"),
         ("lent", *ours, LENT, *library, *sources, HERE / "tip_endpoint.c"),
-        ("sim", *ours, HERE / "sim.c"), ("small", *ours, *library, *sources, HERE / "tip_endpoint.c"),
+        ("sim", *ours, HERE / "sim.c"), ("lease", *ours, HERE / "lease.c"), ("small", *ours, *library, *sources, HERE / "tip_endpoint.c"),
         ("big", *ours, *library, *BIG, *sources, HERE / "tip_endpoint.c"),
         ("lwip", f"-I{HERE / 'pc'}", *lwip),                  # like a PC
         ("lwip_chip", f"-I{ROOT / 'tests/mdns'}", *lwip)])    # with the lwipopts.h of the chip
@@ -106,6 +106,12 @@ class TcpIp(unittest.TestCase):
     def test_services(self):
         """DHCP and DNS"""
         self.all_good([run("services")])
+
+    def test_leases(self):
+        """Our DHCP client and that of lwIP renew in time, also when the server does not hear each message"""
+        self.all_good(parallel(lambda c: run("lease", folder / c[0], *c[1:]),
+                               [(client, seconds, lost, dead) for client in ("small", "lwip_chip")
+                                for seconds in (10, 60, 600, 86400) for lost, dead in ((0, 0), (1, 0), (2, 0), (0, 1))]))
 
     def test_close_with_tls(self):
         self.all_good([run("close")])

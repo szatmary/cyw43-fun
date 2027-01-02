@@ -62,12 +62,11 @@ tip_socket_t *tip_accepts(tip_socket_t *listener) {
 }
 
 bool tip_datagram(const tip_ends_t *e, const uint8_t *data, uint32_t bytes) {
-    (void)e, (void)data, (void)bytes;
-    return false;
+    return tip_dhcp_in(e, data, bytes);
 }
 
-void tip_leased(const tip_lease_t *lease) {
-    (void)lease;
+void tip_leased(const tip_lease_t *l) {
+    tip_address(0, l->ip, l->mask, l->gateway);
 }
 
 void tip_time_is(uint32_t seconds) {
@@ -90,6 +89,7 @@ static void input(const uint8_t *from, uint32_t bytes, uint32_t now) {
 static void rounds(uint32_t now) {
     tip.now = now;
     tip_round();
+    tip_dhcp_round();
     invariants();
 }
 
@@ -172,5 +172,13 @@ static void counts(uint32_t *timeouts, uint32_t *fast) {
     *fast = tip.fast;
 }
 
+static void ask_address(void) {
+    tip_dhcp_start("pico");
+}
+
+static uint32_t address(void) {
+    return tip.nets[0].ip;
+}
+
 const endpoint_t endpoint = {start, input, rounds, listens, accepts, connects, sends, recvs, has_ended, ends, closes,
-                             condition, in_use, counts};
+                             condition, in_use, counts, ask_address, address};

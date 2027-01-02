@@ -400,8 +400,14 @@ The firmware of our access point never renews a key, and no command for it was f
 - New group keys did no harm. 24 MB over TCP, half in each direction, arrived with a new key every 2 to 5 s, in 10.2 to
   11.9 s for 6 MB; without new keys it was 9.1 to 12.3 s. After each of 10 renewals 10 of 10 broadcasts arrived. When the
   access point used a new key that it had not told, none of 50 did, so the test would notice a wrong key.
-  An earlier run, with DHCP leases of 60 s, lost a TCP connection while keys were renewed. Two HomeKit runs with such leases
-  lost theirs without new keys, so the lease is the likely cause; with the default of 600 s it did not happen again.
+  An earlier run, with DHCP leases of 60 s, lost a TCP connection while keys were renewed, and two HomeKit runs lost theirs
+  without new keys. That was the lease, see below.
+- **Short DHCP leases.** lwIP counts leases in steps of 60 s. One of 60 s was over at the first step and never renewed: the
+  address was gone for 0.4 s (two boards), and with it the connections. It counts in steps of 1 s now. That wakes nobody: lwIP
+  has no alarm, it looks at its times whenever the chip is awake. Our own client (`firmware/ip/dhcp.c`) lost the address when one
+  message got lost, as it waited at least 60 s for an answer also with a short lease. Both renew after half of the time, then after
+  half of what is left. On a PC they keep the address with leases of 10 s, 60 s, 10 minutes and a day, also when two
+  messages in a row get lost at each renewal. 10 s is the shortest lease that we support, and the least that our access point can give.
 - While there was TCP traffic, the access point did not take the answer to 7 of 13 new group keys, though the station
   reported each one. Why is not known. Ours ignores that; another access point may sign the device off.
 - New pairwise keys can end the connection. While the station was sending, 2 of 2 renewals did: the firmware reported the

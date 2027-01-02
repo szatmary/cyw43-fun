@@ -30,6 +30,17 @@
 #define LWIP_ICMP                 1
 #define LWIP_DHCP                 1
 #define DHCP_DOES_ARP_CHECK       0
+// lwIP counts the time of a lease in steps of 60 s. One of 60 s was over at the first step and never renewed, so the address
+// was gone for a moment, and with it all connections. With steps of 1 s the numbers need 32 bits. After a renewal without an
+// answer it waits for half of the time left, at least a minute (RFC 2131, 4.4.5) or 1/16 of a short lease
+#define DHCP_COARSE_TIMER_SECS    1
+#define DHCP_TIMEOUT_SIZE_T       u32_t
+#define DHCP_DEFINE_CUSTOM_TIMEOUTS
+#define DHCP_SET_TIMEOUT_FROM_OFFERED_T0_LEASE(result, dhcp)  ((result) = LWIP_MAX((dhcp)->offered_t0_lease, 1))
+#define DHCP_SET_TIMEOUT_FROM_OFFERED_T1_RENEW(result, dhcp)  ((result) = LWIP_MAX((dhcp)->offered_t1_renew, 1))
+#define DHCP_SET_TIMEOUT_FROM_OFFERED_T2_REBIND(result, dhcp) ((result) = LWIP_MAX((dhcp)->offered_t2_rebind, 1))
+#define DHCP_NEXT_TIMEOUT_THRESHOLD LWIP_MAX(LWIP_MIN(dhcp->t0_timeout / 16, 60), 1)
+#define DHCP_REQUEST_BACKOFF_SEQUENCE(tries) (((tries) < 6 ? 1 << (tries) : 60) * 1000)  // as in lwIP
 #define LWIP_DHCP_DOES_ACD_CHECK  0
 #define LWIP_DNS                  1
 // One for the program, and two for SNTP, which leaves its request behind when it is started again in another network.
