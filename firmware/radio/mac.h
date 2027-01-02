@@ -10,7 +10,11 @@ int start(const uint8_t address[6], int dbm);
 int tune(uint32_t channel);
 void slot(bool is_short);
 void join(const uint8_t address[6], uint32_t rates);
-void key(const uint8_t k[16], uint32_t number);
+// For the frames between the access point and us. number: 1 to 255, another one for every key; 0 = no key. While there is
+// one from before, too, the MAC tries both in turns to open frames, until one is good
+enum { KEY, KEY_BEFORE, MAC_KEYS };
+void key(uint32_t which, const uint8_t k[16], uint32_t number);
+void key_to_send(uint32_t which);        // for the next frames of mac_send()
 bool mac_full(void);                     // no place for one more frame to send
 uint32_t mac_waiting(void);              // frames that are not sent yet
 bool mac_send(const uint8_t *f, uint32_t bytes, bool fast);  // puts it into the queue, see wmac.c

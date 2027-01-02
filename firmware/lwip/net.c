@@ -604,6 +604,11 @@ static void step_udp(int i) {
         uint32_t out = status[i].tx_out;
         net_datagram_t h;
         tx_copy(i, out, &h, sizeof h);
+        if (h.bytes > CYW_NET_DATAGRAM) {  // the Pico never sends it, and the rest of its ring cannot be read
+            status[i].error = NET_E_ARGUMENT;
+            status[i].tx_out = pico[i].tx_in;
+            break;
+        }
         struct pbuf *b = pbuf_alloc(PBUF_TRANSPORT, h.bytes, PBUF_RAM);
         if (!b)
             return;  // again in the next round

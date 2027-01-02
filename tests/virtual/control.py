@@ -5,6 +5,7 @@
     group_keys, pair_keys           new keys for the frames to everybody, or for each board
     off, on                         the access point goes away without a word, and comes back
     throw_out reason=2              all boards, with a message
+    asleep                          the access point believes it of all boards, until the next frame from one
     ping to=192.0.2.10              a board
     mac to=192.0.2.10               its hardware address, or "no entry"""
 import json, os, socket, sys

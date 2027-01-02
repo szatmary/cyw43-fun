@@ -9,13 +9,22 @@ enum { ONE = 0x3f800000 };                                     // 1.0f
 
 // ---- Entities -----------------------------------------------------------------------------------
 
-void esphome_device_open(esphome_device_t *d, const esphome_setup_t *setup, uint8_t *ring, uint32_t ring_size,
+// The setup comes from the other processor: each text must end in its place
+static bool sound(const esphome_setup_t *s) {
+    return memchr(s->name, 0, sizeof s->name) && memchr(s->friendly_name, 0, sizeof s->friendly_name) &&
+           memchr(s->model, 0, sizeof s->model) && memchr(s->version, 0, sizeof s->version);
+}
+
+bool esphome_device_open(esphome_device_t *d, const esphome_setup_t *setup, uint8_t *ring, uint32_t ring_size,
                          uint32_t ring_at) {
+    if (!sound(setup))
+        return false;
     memset(d, 0, sizeof *d);
     d->is = *setup;
     d->ring = ring;
     d->ring_size = ring_size;
     d->ring_in = d->ring_out = ring_at;
+    return true;
 }
 
 static uint32_t key_of(uint32_t type, const char *name) {  // FNV-1a

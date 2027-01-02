@@ -190,8 +190,9 @@ CYW_CALL(int, esphome_open, uint32_t i, const esphome_setup_t *setup) {
     for (int k = 0; k < CYW_NET_SOCKETS; k++)
         if (sockets[k].protocol == &esphome && sockets[k].owned)
             return NET_E_IN_USE;
+    if (!esphome_device_open(&device, setup, rings[i].rx, CYW_NET_RX_BYTES, status[i].rx_in))
+        return NET_E_ARGUMENT;
     crypto_random_add(&random, setup->seed, sizeof setup->seed);
-    esphome_device_open(&device, setup, rings[i].rx, CYW_NET_RX_BYTES, status[i].rx_in);
     conn_of[i] = NONE;
     sockets[i].protocol = &esphome;
     return NET_OK;

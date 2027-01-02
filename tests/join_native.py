@@ -1,6 +1,7 @@
 """Joining a Wi-Fi network on the PC, without a board: python tests/join_native.py     needs clang or gcc with sanitizers
 join.c, wpa.c, ccmp.c and tkip.c of firmware/wifi as the chip has them, against an access point and random frames of join/join.c:
-frames that are too short, without encryption, in pieces, repeated or out of order. --long MINUTES runs new random cases for so long."""
+frames that are too short, without encryption, in pieces, repeated or out of order. And whether both find back to each other when
+frames get lost, the access point starts again, gives new keys or has no beacons. --long MINUTES runs new random cases for so long."""
 
 from pathlib import Path
 import random
