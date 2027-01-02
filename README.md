@@ -61,6 +61,9 @@ Hold BOOTSEL while plugging the board in, then copy `build/web_server/web_server
 | [`homekit`](examples/homekit) | the LED as a light in HomeKit, over Wi-Fi or Bluetooth LE. Not certified by Apple | `-DCYW_NET_HOMEKIT=ON` or `-DCYW_BT_HOMEKIT=ON` |
 | [`espnow`](examples/espnow) | ESP-NOW with the vendor firmware, also while connected to a network | nothing of this library |
 
+`web_server` and `tls` also build with our own firmware (`-DCYW_NET_BARE=ON`, and `-DCYW_NET_TIGHT=ON` for our TCP/IP). `wifi_setup` needs the
+vendor firmware for its access point, and the build says so. `espnow` is a program for the vendor firmware in any case.
+
 ## Where things are
 
 | | |

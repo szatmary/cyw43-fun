@@ -1,6 +1,26 @@
 # Tests
 
-`tools/ci.sh pico_w` runs all tests that need no board and builds every variant. The programs for the boards are built together with the
+`tools/ci.sh pico_w` runs all tests that need no board and builds every variant. For the whole check it needs:
+
+| | for |
+|---|---|
+| `PICO_SDK_PATH`, `arm-none-eabi-gcc`, CMake, Ninja, a C compiler with sanitizers | all of it |
+| `BEARSSL_PATH` and `MICRO_ECC_PATH` | TLS: its tests and builds (`tls`) |
+| `WYCHEPROOF_PATH`, a copy of [Wycheproof](https://github.com/C2SP/wycheproof) | `tests/wycheproof.py` (`wycheproof`) |
+| `FUZZ_CLANG`, a clang with libFuzzer, which that of Apple is not | `tests/hs_fuzz.py` (`fuzz`) |
+| Python package `cryptography` | HomeKit, TLS, CCMP, WPA and the virtual boards |
+| Python package `pyserial` | `tests/net.py` with a virtual board, on a Mac |
+| Python package `aioesphomeapi` | 30 cases of `tests/esphome_native.py` |
+| Python packages `unicorn` and `bumble` | `tests/emulate.py` (`unicorn` alone), `tests/bt_pairing.py`, `tests/homekit_ble.py` |
+| Mosquitto in `PATH` | the cases of `tests/mqtt_native.py` against it (`mosquitto`) |
+
+    python3 -m venv venv && venv/bin/pip install cryptography pyserial aioesphomeapi unicorn bumble
+    PATH=$PWD/venv/bin:$PATH tools/ci.sh pico_w
+
+If one of them is missing, it stops with an error before the first test, and so it does when a test skips cases by itself. Who wants to do
+without some says so: `tools/ci.sh pico_w --without aioesphomeapi unicorn bumble mosquitto tls`, with the names that are in code style above.
+The last lines list the tests that were left out, so that a test that did not run cannot look like one that passed. The virtual board needs
+a Mac; elsewhere it is left out and listed too. The programs for the boards are built together with the
 examples, with `-DCYW_GUARD=1`: that adds `tests/guard.c`, which restarts a board after a crash or a hang, and the programs of `tests/`
 to the build of `examples/`. Each Python file says at its top how to start it.
 
@@ -20,14 +40,14 @@ to the build of `examples/`. Each Python file says at its top how to start it.
 | `tests/homekit_native.py` | HomeKit of `addons/homekit` on a PC, with a controller of its own, and with random input. Needs the Python package `cryptography` |
 | `tests/homekit_ble_native.py` | the same over Bluetooth LE |
 | `tests/homekit_ble.py` | HomeKit over Bluetooth LE: the chip program in the emulator, against Bumble. Needs `unicorn`, `bumble` and `cryptography` |
-| `tests/emulate.py` | optional chip tests with Unicorn 2 after building examples with `-DCYW_GUARD=1` |
+| `tests/emulate.py` | clock and radio of built chip programs in an emulator, after building examples with `-DCYW_GUARD=1`. Needs `unicorn` |
 | `tests/tls_native.py` | on the PC: the TLS records, cut everywhere, forged and in the wrong order. Needs `BEARSSL_PATH` and the Python package cryptography |
 | `tests/tls_client_native.py` | on the PC: how the chip checks a server, in handshakes with OpenSSL: good, bad and damaged certificates, the program that decides, attacks on it, old sessions. Needs `openssl`, `BEARSSL_PATH` and `MICRO_ECC_PATH` |
 | `tests/hs_native.py` | on the PC: the handshake of TLS 1.3 ([tls13.md](tls13.md)) against RFC 8448, OpenSSL and a server that breaks rules. Needs `openssl`, `BEARSSL_PATH`, `MICRO_ECC_PATH` and the Python package cryptography |
 | `tests/wycheproof.py` | on the PC: X25519, P-256, ECDSA and RSA of the chip against the vectors of [Wycheproof](https://github.com/C2SP/wycheproof), a copy of which is at `WYCHEPROOF_PATH`. Needs `BEARSSL_PATH` and `MICRO_ECC_PATH` too |
 | `tests/hs_fuzz.py` | on the PC: random messages for the handshake of TLS 1.3, led by the coverage (libFuzzer). `FUZZ_CLANG` is a clang that has it, which that of Apple is not. Needs what `hs_native.py` needs |
 | `tests/hs_chip.py` | size of that handshake on the chip, and its instructions in an emulator. Needs `unicorn` too |
-| `tests/bt_pairing.py` | chip program of `addons/bluetooth` in an emulator, pairing with Bumble |
+| `tests/bt_pairing.py` | chip program of `addons/bluetooth` in an emulator, pairing with Bumble. Needs `unicorn` and `bumble` |
 | `tests/join_native.py` | joining a network with our own Wi-Fi client on a PC: frames that are short, in pieces, repeated, not encrypted or out of order, and random ones. Then an access point that repeats, throws out, starts again, gives new keys and stops its beacons, while frames get lost: both sides must find back to each other, and no number of a frame may be used twice with one key. Needs a C compiler with sanitizers |
 | `tests/ccmp_native.py`, `tests/wpa_native.py` | encryption and keys of our own Wi-Fi client on a PC. Need the Python package `cryptography` |
 | `tests/virtual_native.py` | the access point and the network for [virtual boards](#virtual-boards), with our own Wi-Fi client and TCP/IP as the station. Needs `PICO_SDK_PATH` and the Python package `cryptography` |
@@ -77,7 +97,7 @@ answers must wait for one, and what does not go out must be counted.
 Without a command the boards run until Ctrl-C, and `tests/virtual/control.py` gives commands: trouble, new keys, the access point goes
 away and comes back. `air.py --help` and `control.py` list everything. `--capture FILE` keeps
 the packets of the network for `tcpdump -r` and Wireshark. On a Mac `tools/ci.sh` runs some cases
-of `tests/net.py` this way.
+of `tests/net.py` and `tests/virtual/full_queue.py` this way.
 
 - **The access point** (`access_point.py`, `cipher.py`): WPA2, and with `--mixed` WPA/WPA2 with TKIP for the frames to everybody. Written from
   the standard, not from our code.

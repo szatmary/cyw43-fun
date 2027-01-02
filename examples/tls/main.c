@@ -2,7 +2,7 @@
 // firmware; this program only has a file descriptor with the plain text. Commands on USB, with Enter:
 //   w                      joins a network, asks for its name and password; they are not stored
 //   g https://host/path    gets a page and prints the beginning of it
-//   s                      state
+//   s                      how much memory the vendor firmware has free. Our own (CYW_NET_BARE) has no heap
 // The second visit of a server is much faster, the chip goes on with the old session.
 #include <stdio.h>
 #include <string.h>
@@ -86,8 +86,10 @@ int main(void) {
             join();
         else if (text[0] == 'g' && text[1] == ' ')
             get(text + 2);
+#if !CYW_NET_BARE
         else if (text[0] == 's')
             printf("the chip has %lu bytes free\n", cyw_wifi_free());
+#endif
         else
             printf("w, g https://host/path, s\n");
     }

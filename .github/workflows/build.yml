@@ -21,7 +21,8 @@ jobs:
           git init -q ../micro-ecc
           git -C ../micro-ecc fetch -q --depth 1 https://github.com/kmackay/micro-ecc 13d27b5c093ff99246b87bad0b4e496afcd5fa41
           git -C ../micro-ecc checkout -q FETCH_HEAD
-      - run: bash tools/ci.sh ${{ matrix.board }}
+      # What the runner does not have is named here, and tools/ci.sh lists the tests that it leaves out for it
+      - run: bash tools/ci.sh ${{ matrix.board }} --without aioesphomeapi unicorn bumble mosquitto wycheproof fuzz
         env:
           PICO_SDK_PATH: ${{ github.workspace }}/../pico-sdk
           BEARSSL_PATH: ${{ github.workspace }}/../BearSSL

@@ -17,7 +17,7 @@
 #include "cyw_bt.h"
 #endif
 #if !CYW_BT_HOMEKIT || CYW_NET_BLUETOOTH
-#include "pico/cyw43_arch.h"
+#include "cyw_net.h"
 #endif
 
 enum { LAMP };  // our own numbers
@@ -43,7 +43,7 @@ static void put_led(bool on) {
 #if CYW_BT_HOMEKIT && !CYW_NET_BLUETOOTH  // without Wi-Fi and its driver
     cyw_pin_out(CYW_LED, on);
 #else
-    cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, on);
+    cyw_net_led(on);
 #endif
 }
 

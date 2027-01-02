@@ -87,7 +87,8 @@ int esphome_clients(int fd);  // how many want the states now
 int esphome_time(int fd, uint32_t *seconds);  // since 1970, from Home Assistant. EAGAIN = not known yet
 
 enum { ESPHOME_ERROR = 1, ESPHOME_WARNING = 2, ESPHOME_INFO = 3, ESPHOME_DEBUG = 5 };
-// For clients that show the log. Lost if there is none. EMSGSIZE = over ESPHOME_TEXT_MAX
+// For clients that show the log. Lost if there is none. level: 1 to 7 as in ESPHome, else EINVAL. EMSGSIZE = over
+// ESPHOME_TEXT_MAX
 int esphome_log(int fd, int level, const char *text);
 
 #ifdef __cplusplus
