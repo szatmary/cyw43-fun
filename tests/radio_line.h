@@ -19,10 +19,10 @@ static inline bool radio_line(char *text, size_t size) {
         return false;
     before = now;
     const wmac_count_t *w = &f.mac;
-    snprintf(text, size, "ms=%lu irq_percent=%lu deaf_us=%lu full=%lu up=%d dbm=%d good=%lu bad=%lu answered=%lu again=%lu "
-             "rts=%lu cts=%lu rts_again=%lu broken=%lu missing=%lu strange=%lu sent=%lu lost=%lu old=%lu wrong=%lu "
-             "no_send=%lu waiting=%lu beacon_ms=%lu ours_ms=%lu", us / 1000, (uint32_t)(c.cycles / 96ull * 100 / us),
-             c.deaf / 96, c.full, j.up, j.dbm, w->good, w->bad, w->acknowledged, w->again, w->rts, w->cts, w->rts_again, w->broken, w->missing, w->strange, w->sent, w->lost,
+    snprintf(text, size, "ms=%lu off_ms=%lu irq_percent=%lu deaf_us=%lu full=%lu up=%d dbm=%d good=%lu bad=%lu answered=%lu again=%lu "
+             "rts=%lu cts=%lu rts_bad=%lu rts_again=%lu broken=%lu missing=%lu strange=%lu sent=%lu lost=%lu old=%lu wrong=%lu "
+             "no_send=%lu waiting=%lu beacon_ms=%lu ours_ms=%lu", us / 1000, w->off_us / 1000, (uint32_t)(c.cycles / 96ull * 100 / us),
+             c.deaf / 96, c.full, j.up, j.dbm, w->good, w->bad, w->acknowledged, w->again, w->rts, w->cts, w->rts_bad, w->rts_again, w->broken, w->missing, w->strange, w->sent, w->lost,
              f.old, f.wrong, h.no_send, f.waiting, f.beacon_ms, f.ours_ms);
     static const char *const rate[] = {"48", "24", "12", "6", "54", "36", "18", "9", "1", "2", "5.5", "11"};
     for (int i = 0; i < 12; i++)  // at so many Mb/s: if they are few, the access point loses frames

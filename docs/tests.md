@@ -49,6 +49,7 @@ to the build of `examples/`. Each Python file says at its top how to start it.
 | `tests/hs_fuzz.py` | on the PC: random messages for the handshake of TLS 1.3, led by the coverage (libFuzzer). `FUZZ_CLANG` is a clang that has it, which that of Apple is not. Needs what `hs_native.py` needs |
 | `tests/hs_chip.py` | size of that handshake on the chip, and its instructions in an emulator: it must end without an alert and within its stack. Needs `unicorn` too |
 | `tests/bt_pairing.py` | chip program of `addons/bluetooth` in an emulator, pairing with Bumble. Needs `unicorn` and `bumble` |
+| `tests/doze_native.py` | when our own Wi-Fi client switches its receiver off between beacons, on a PC: late and missing beacons, a wrong clock, waiting packets, broadcasts. Needs a C compiler with sanitizers |
 | `tests/join_native.py` | joining a network with our own Wi-Fi client on a PC: frames that are short, in pieces, repeated, not encrypted or out of order, and random ones. Then an access point that repeats, throws out, starts again, gives new keys and stops its beacons, while frames get lost: both sides must find back to each other, and no number of a frame may be used twice with one key. Needs a C compiler with sanitizers |
 | `tests/ccmp_native.py`, `tests/wpa_native.py` | encryption and keys of our own Wi-Fi client on a PC. Need the Python package `cryptography` |
 | `tests/virtual_native.py` | the access point and the network for [virtual boards](#virtual-boards), with our own Wi-Fi client and TCP/IP as the station. Needs `PICO_SDK_PATH` and the Python package `cryptography` |
@@ -95,12 +96,13 @@ network, and runs the tests for a board with it. They need no change. For exampl
     python tests/virtual/air.py --trouble lost_to=10 --trouble drop=1 -- tests/net.py PORT tcp_client udp_address
 
 `tests/virtual/full_queue.py` is a test of its own, run the same way: many pings while all places for frames to send are taken. Their
-answers must wait for one, and what does not go out must be counted.
+answers must wait for one, and what does not go out must be counted. `tests/virtual/stranger.py` is another: frames that only look as if they
+came from the access point.
 
 Without a command the boards run until Ctrl-C, and `tests/virtual/control.py` gives commands: trouble, new keys, the access point goes
 away and comes back. `air.py --help` and `control.py` list everything. `--capture FILE` keeps
 the packets of the network for `tcpdump -r` and Wireshark. On a Mac `tools/ci.sh` runs some cases
-of `tests/net.py` and `tests/virtual/full_queue.py` this way.
+of `tests/net.py`, `tests/virtual/full_queue.py` and `tests/virtual/stranger.py` this way.
 
 Many runs can go on at the same moment. The port of a board is a `/dev/ttys...` of the system, and when it closes the next board of any run may
 get the same name. So a run ends when one of its boards ends, and the board and the command end with their `air.py`, even if that is killed. Our
@@ -146,6 +148,7 @@ and shows the longest gap and what the board's command `radio` has counted. To f
 | new keys, 20 in 1 s, for ours or for everybody | no gap | no gap | nothing |
 | new keys for ours, and our last message about them got lost | 1 s: the access point repeats after that time. 6 s before we kept the old key | the same | nothing |
 | the access point believes that we sleep (`asleep`) | until we send something, whatever it is | the same | nothing grows, `ours_ms` is large and `beacon_ms` small |
+| nothing to do for 2 s (`quiet`), so the board sleeps | nothing lost, the first answer up to a beacon later | the same | nothing |
 | no beacons for 1 or 3 s | no gap | no gap | nothing, only `beacon_ms` during it |
 | no beacons for 7 s | no gap. Before packets counted, too: 3.8 s, as we left after 5 s and joined again | no gap, before 4 to 10 s | `beacon_ms` |
 | nothing at all for more than 5 s | until about 3 s after it: we leave and join again. New connections fail, too | longer, the PC repeats later and later | nothing afterwards. Only the log of the chip has "the network is gone", with the times of the last beacon and packet |
@@ -158,7 +161,7 @@ and shows the longest gap and what the board's command `radio` has counted. To f
 HTTP, `-DCYW_NET_MQTT=1` MQTT for `tests/mqtt.py`, with `-DCYW_NET_TLS=1` also for its `--tls`. `--tls` makes a board with TLS and `tests/tls`. They go
 to `air.py --board`. Needs clang on a Mac. The broker of `tests/mqtt.py` is a real Mosquitto on the PC.
 
-- **Real code:** of the chip `wmac.c`, `cyw_rx.c` and `cyw_ccmp.c` of `firmware/radio` and everything from `firmware/wifi` up (joining, keys,
+- **Real code:** of the chip `wmac.c`, `doze.c`, `cyw_rx.c` and `cyw_ccmp.c` of `firmware/radio` and everything from `firmware/wifi` up (joining, keys,
   encryption, TCP/IP, sockets, TLS), of the Pico everything from `pico/bus/cyw_host.c` up. In place of the rest are `chip/main.c` (start, main
   loop, the functions of the ROM), `chip/radio.c` (tuning), `mac.c` (the hardware of the MAC), `bus.c` (bus, registers, mailbox) and
   `pico/sdk.c` (pico-sdk).
@@ -193,7 +196,7 @@ It shows mistakes in the logic, in the protocols, and in what chip and Pico do a
 - **The radio:** signals, tuning, `cyw_radio.c`, and everything about the MAC that `mac.c` does not know or only assumes, such as what happens to a
   frame that begins before the last one was dropped. It has no RTS, no aggregates, no other devices on the channel.
 - **Exact time:** whether something takes 8 or 12 us in reality must be measured on a board. Code of BearSSL and of the ROM takes no time at all.
-  Nor power, nor sleep.
+  Nor power. The receiver goes off between beacons here too, and hears nothing then, but the beacons are not as punctual as in reality.
 - **ARM with 32 bits:** the compiler for the chip, accesses that are not aligned, the order in which a write on the bus becomes visible, memory
   that is too small, and the depth of the stack. The stack and heap numbers of `memory` are made up.
 - **Starting the chip:** the program is not loaded over the bus. The PIO program and DMA are not there, and a transfer is over when it has begun.

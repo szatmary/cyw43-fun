@@ -11,7 +11,7 @@ import net
 from control import Control
 
 EVERY, BEFORE, AFTER, LAST, SIZE = 0.005, 1.0, 3.0, 20.0, 100
-SINCE_START = "good bad answered again rts cts rts_again broken missing strange sent lost old wrong no_send".split()  # the others are values of now
+SINCE_START = "off_ms good bad answered again rts cts rts_bad rts_again broken missing strange sent lost old wrong no_send".split()  # the others are values of now
 
 air = Control(os.environ["CYW_AIR"])
 
@@ -40,6 +40,13 @@ def asleep(pause):
     pause.clear()
 
 
+def quiet(pause):
+    """Nothing to do for the board, so it sleeps between the beacons"""
+    pause.set()
+    time.sleep(2)
+    pause.clear()
+
+
 def message_4_lost(pause):
     """New keys for the board, and the access point misses the last of the four messages"""
     air.ask("set", no_message_4=100)
@@ -65,6 +72,7 @@ CASES = {
     "pair_keys": repeated("pair_keys", 20),
     "message_4_lost": message_4_lost,
     "asleep": asleep,
+    "quiet": quiet,
     "no_beacon_1s": trouble(1, no_beacon=100),
     "no_beacon_3s": trouble(3, no_beacon=100),
     "no_beacon_7s": trouble(7, no_beacon=100),

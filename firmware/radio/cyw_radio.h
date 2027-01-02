@@ -20,7 +20,9 @@ int cyw_radio_start(void);
 enum { CYW_RADIO_MHZ_MIN = 2300, CYW_RADIO_MHZ_MAX = 2860 };
 
 int cyw_radio_tune(uint32_t mhz);
-// The same in Hz, in steps of 48 Hz. The crystal adds its own error, the same share of every
+// The receiver is on after cyw_radio_start(). Takes 1 us, and needs no new calibration
+void cyw_radio_receive(bool on);
+// cyw_radio_tune() in Hz, in steps of 48 Hz. The crystal adds its own error, the same share of every
 // frequency: two boards were 42 kHz apart.
 int cyw_radio_tune_hz(uint32_t hz);
 

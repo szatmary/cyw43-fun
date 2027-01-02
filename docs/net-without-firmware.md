@@ -15,9 +15,9 @@ any difference is within the scatter.
 
 - **Gained:** about 285 KB of free memory in the chip instead of 17, and 195 KB of flash (93 KB if both are packed). No
   vendor code runs on the Wi-Fi CPU, and we decide when a frame is sent and where a received one is put.
-- **Lost:** much of what makes a normal Wi-Fi device: power saving, 802.11n with its aggregation, WPA3 and PMF,
+- **Lost:** much of what makes a normal Wi-Fi device: sleep with the clocks off, 802.11n with its aggregation, WPA3 and PMF,
   the access point, Bluetooth next to it, and somebody who keeps the radio within the law.
-- **For efficiency the vendor firmware is the better one today**, see [Pipeline](#pipeline): it can sleep between beacons, and
+- **For efficiency the vendor firmware is the better one today**, see [Pipeline](#pipeline): it can switch its clocks off between beacons, and
   it can send more data in less time on air. What we could do better is memory and copies.
 
 **For whom:** people who want to see or change all of the Wi-Fi, and devices of one's own that need much memory in the
@@ -33,7 +33,7 @@ table of 462 numbers for tuning the radio still comes from the firmware file, se
 |---|---|---|
 | `firmware/radio/wmac.c` | chip, interrupt | looks every 10 us whether a frame is on air, takes and acknowledges it, and sends those that wait |
 | `firmware/wifi/link.c` | chip, main loop | the places for received frames, numbers of the frames, between `join.c` and `net.c` or `tight.c` |
-| `firmware/wifi/ccmp.c` | chip, main loop | the keys and the check for repeated frames; short frames with the AES in the ROM |
+| `firmware/wifi/ccmp.c` | chip, main loop | the keys and the check for repeated frames; frames to everybody with the AES in the ROM |
 | `firmware/wifi/join.c`, `wpa.c` | chip, main loop | search, joining, coming back, the key messages, with the SHA-1 and AES of the ROM |
 | `pico/sockets/wifi.c` | Pico | gives them the name and the key of the network |
 
@@ -72,7 +72,7 @@ chip in `firmware/vendor/link.c`. `net.c`, HTTP, MQTT, TLS, mDNS, ESPHome and Ho
   on air. The shortest frame that matters, an encrypted TCP acknowledgement at 54 Mb/s, needs its answer 42 us after it
   begins (calculated). The CPU must look at least about every 20 us to be ready in time.
 - **The main loop cannot do that**: one step of TLS took 63 ms. So the prototype looks from a timer interrupt, every 10 us.
-  Everything else, decryption of short frames too, is done in the main loop.
+  Everything else, decryption of frames to everybody too, is done in the main loop.
 - **Locks:** what is left is lwIP's protection of its memory and `cyw_queue_push()`, which copies up to 1.5 KB. **Measured:** never
   more than 21 us between two looks, in all runs, with 1 MB each way and pings.
 - **With long rounds (measured):** the main loop was blocked for 63 ms of every 126 ms. No frame was lost for want of room,
@@ -191,7 +191,7 @@ offered for normal use.
 | WPA3 | none | 8 | high: SAE with P-256 in constant time, in slices | later. Networks with only WPA3 stay out |
 | 802.11n | none: no MCS, no aggregation, no QoS | 20 or more | high: how the PHY sends HT frames is not known here | later. Routers set to "n only" or newer refuse the client |
 | rate control | starts each frame at 24 Mb/s, after 4 tries 6, then 1 | 2 | low. Tried, no gain near the access point; at the edge of the range not tried | **forbids**: a weak link loses 4 tries of each frame |
-| power saving | the receiver is always on | 8 | high: sleep between beacons, wake-up of the radio, clocks | later. Forbids battery devices |
+| power saving | the receiver is off between beacons, the clocks stay on | 8 | the clocks: high | later |
 | temperature | the oscillator is calibrated when the radio is tuned, the zero once at the start | 3 | medium: needs tests with cold and heat; 3 h 50 min at room temperature is all there is | **forbids** |
 | region and transmit power | see below | 2, and a laboratory | high: law, not technology | **forbids products** |
 | Bluetooth next to it | one antenna, nobody shares it out | 15 or more | high | the normal version has it |
@@ -266,12 +266,12 @@ acknowledgement, whatever the rate. With 1460 bytes of data in a frame of 1552:
 | received twice, as our answer got lost | **about 2 % (measured)**, 175 of 9614 | not known |
 | TCP acknowledgements to receive 1 MB | **600 to 642 transmissions (measured)**. 360 would do | the same lwIP, so probably as many |
 | CPU of the chip, for the radio alone | **11 % with little traffic, 32 to 35 % while receiving 1 MB, 30 to 32 % while sending (measured)**, on a full channel. 15, 45 to 49 and 34 to 37 % on the same board in turns when the CPU waited for each frame | not measured. The PSM acknowledges by itself |
-| CPU and receiver asleep between beacons | no, neither | yes: the version with it switches power saving on with a wake time of 200 ms after the last packet |
-| AES | hardware for all that is sent and for received frames to us above 512 bytes, else software | hardware |
+| CPU and receiver asleep between beacons | the receiver, 100 ms after the last packet | yes: the version with it switches power saving on with a wake time of 200 ms after the last packet |
+| AES | hardware for all that is sent and for received frames to us, else software | hardware |
 | aggregation | none | yes, if the access point has 802.11n |
 | slow rates for a weak link | 24, 6, 1 Mb/s, always from the top | follows the link |
 
-**Plainly: for power and air time the normal version is ahead**, and will stay so until we have sleep and 802.11n. Without
+**Plainly: for power and air time the normal version is ahead**, and will stay so until the clocks sleep too and we have 802.11n. Without
 firmware only our share could become smaller: fewer acknowledgements of TCP (they come from our small windows, and can be had with the
 firmware too), fewer copies, and fewer wake-ups.
 
@@ -284,10 +284,8 @@ firmware too), fewer copies, and fewer wake-ups.
   interrupt status at spr042 and spr043 (read in its code). That a program of ours can do the same, and with which interrupt number of the CPU,
   is still to be tried: [stock-gaps.md](stock-gaps.md#4-acknowledgement-in-the-psm).
 
-**Sleeping between beacons** is possible in principle. The client tells the access point that it sleeps, wakes for a beacon every 102 ms
-and reads there whether something waits for it. 3 ms of each 102 would be 3 % of the time. A clock that runs on meanwhile is there: the vendor's
-microcode uses `PMU_TIMER` and measures it against the crystal before each sleep. Missing: turning the receiver off and on without a new
-calibration, and telling the access point. The time to turn the radio on is not known and decides what it is worth. See
+**Sleeping between beacons:** the receiver does, see [own-firmware.md](own-firmware.md#sleep-between-beacons). The clocks do not. One that runs on
+meanwhile is there: the vendor's microcode uses `PMU_TIMER` and measures it against the crystal before each sleep. See
 [stock-gaps.md](stock-gaps.md#2-sleep-between-beacons).
 
 ### AES without the firmware
@@ -299,7 +297,6 @@ time of the CPU. What limits it:
 - It is not a unit for memory to memory, so TLS cannot use it.
 - Received frames must go to RAM by DMA. It has to begin after 54 bytes and before the end of the frame. That works for all packets
   of TCP/IP: of 1513 frames, most of about 100 bytes, 1511 were good, none was missing.
-  Our firmware leaves frames up to 512 bytes to the CPU for now: see the state in [own-firmware.md](own-firmware.md).
 - It checks neither repeated numbers nor makes new ones. `ccmp.c` does.
 - It knows a header of 24 bytes only. The two more of QoS, and so 802.11n, need another setting, which is not known.
 
