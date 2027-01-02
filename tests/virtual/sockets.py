@@ -2,7 +2,7 @@
 air.py does that, with the folder of the air in CYW_AIR. The PC has the address 192.0.2.2 there. Its sockets are ordinary ones of
 127.0.0.1. Here they only learn the addresses of that network, and how to reach a board: TCP through a SOCKS 5 proxy, which
 knows from which port it is asked, UDP through a port that stands for the one of the board."""
-import errno, os, pathlib, runpy, socket, struct, sys, threading
+import contextlib, errno, os, pathlib, runpy, signal, socket, struct, sys, threading
 from control import Control
 from network import LOOPBACK, NAMES, PC, PREFIX
 
@@ -175,8 +175,19 @@ class Socket(Real):
         return s.other if s.other and super().getpeername() else super().getpeername()
 
 
+def watch_air():
+    """Without it the program must end, or it would look for its board where the next run has one"""
+    end = Control(FOLDER)
+    end.s.settimeout(None)
+    with contextlib.suppress(OSError):
+        end.s.recv(1)
+    print("the air has gone", file=sys.stderr, flush=True)
+    os.kill(os.getpid(), signal.SIGTERM)
+
+
 def main():
     program = sys.argv[1]
+    threading.Thread(target=watch_air, daemon=True).start()
     socket.socket = socket.SocketType = Socket
     for name in "getaddrinfo", "gethostbyname":
         setattr(socket, name, only_known(getattr(socket, name)))

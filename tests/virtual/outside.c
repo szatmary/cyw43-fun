@@ -22,6 +22,7 @@ static FILE *tape;
 static bool replays;
 static struct sockaddr_un air, own;
 static int radio = -1, serial = -1, serial_end = -1;  // the last: the end of a client, so that it never closes completely
+static pid_t parent;  // air.py
 static uint8_t channel;
 static uint8_t typed[256];  // by the client, and not read yet
 static uint32_t typed_in, typed_out;
@@ -57,6 +58,8 @@ uint32_t vb_outside_us(void) {
     static uint64_t last;
     uint16_t d = 0;
     if (!replays) {
+        if (getppid() != parent)
+            vb_fail("who started it has gone");
         uint64_t now = clock_us(), passed = last ? now - last : 0;
         last = now;
         d = passed < LONGEST_US ? passed : LONGEST_US;
@@ -207,6 +210,7 @@ void vb_outside_begin(const char *air_path, const char *to, const char *record, 
     outside(seed, sizeof *seed);
     if (replays)
         return;
+    parent = getppid();
     air = address(air_path);
     snprintf(path, sizeof path, "%s/radio", folder);
     own = address(path);
@@ -220,10 +224,14 @@ void vb_outside_begin(const char *air_path, const char *to, const char *record, 
 }
 
 void vb_outside_end(void) {
+    char path[PATH_MAX];
     if (tape)
         fflush(tape);
     if (radio < 0)
         return;
+    // While the port still has its name. After that the board of another run may get the same one, see air.py
+    snprintf(path, sizeof path, "%s/serial", folder);
+    unlink(path);
     if (channel)
         sendto(radio, &(air_t){.magic = AIR_MAGIC, .kind = AIR_TUNE, .us = clock_us()}, AIR_HEAD, 0, (struct sockaddr *)&air,
                sizeof air);
