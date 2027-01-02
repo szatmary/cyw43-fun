@@ -59,12 +59,15 @@ static void give(const uint8_t *f, bool ours) {
         return;
     if (ours) {
         static uint8_t last[2];
+        count.ours_at = cyw_time_us();
         if (f[1] & AGAIN && !memcmp(f + 22, last, 2)) {
             count.again++;
             return;
         }
         memcpy(last, f + 22, 2);
     }
+    if (f[0] == 0x80 && !searching())
+        count.beacon_at = cyw_time_us();
     mac_take(next);
     next = NULL;
 }
@@ -105,8 +108,12 @@ static void hear(const air_t *m) {
 
 // ---- Sending -------------------------------------------------------------------------------------
 
+uint32_t mac_waiting(void) {
+    return waiting_in - waiting_out;
+}
+
 bool mac_full(void) {
-    return waiting_in - waiting_out == PLACES;
+    return mac_waiting() == PLACES;
 }
 
 bool mac_send(const uint8_t *f, uint32_t bytes, bool fast) {
