@@ -257,6 +257,7 @@ firmware.
 | | the last of the four messages got lost | PC (`tests/virtual_native.py`): the access point has no keys then, and repeats the third without encryption. We answer it the same way, and install nothing again. Only until the first frame with the new key |
 | | an access point that starts again | PC (there, too): its clock goes back, also if the last beacon was the one of the search |
 | | new keys for ours, and the last message got lost | PC (there, too), not yet on a board: the access point repeats the third with the old key. That one stays until the first frame with the new one, and the answer goes with it: 1 s without traffic, 6 s before. While there are two, the MAC takes the other one after each frame that does not open, as that comes again, and the CPU tries both for the frames that it opens |
+| | open: new keys for ours while we send at full speed | board: in 3 of 3 runs of `pair` in `tests/rekey.py`, in two of them after 26 and 34 new keys, nothing got through any more after one that the access point counted as not answered. We still said that we are joined. New keys for everybody: all 82 fine, 41 of them during TCP and UDP |
 | | a network that is silent | PC (there, too): we leave after 5 s without a beacon and without a good packet. Before, beacons alone counted: if they did not come, all stood still for 4 to 8 s, and up to 10 s for TCP |
 | main loop | a round should be short | board: at most 2 to 6 ms in all runs without TLS, up to 190 ms before. The CPU had waited in the interrupt for each frame. With TLS only measured without this change: up to 270 ms in 12 transfers and handshakes. The two over 100 ms, 205 and 270 ms, were spent in `link_round()`, which goes on until no received frame is left, and not in TLS. A handshake alone makes rounds of up to 71 ms |
 | | WPA3, open networks, roaming | missing |
@@ -282,13 +283,17 @@ firmware.
    CPU share in quiet falls from 10 or 11 to 7 or 8 %. While 1 MB goes through nothing changes (29 to 35 %), nor do speed and repeats
    (three rounds in turns). So it is not built in.
 2. Calibration with the temperature.
-3. Slow transfers to the board. Measured with 7523eab:
-   - the time is lost at the access point on channel 11. A datagram there and back takes 9 to 10 ms to the PC, which has another channel, and 22 to
-     24 ms between two boards (medians of 300);
+3. Slow transfers to the board. They are slow because the access point sends to others, and other networks take the channel. Nothing of ours waits:
    - in between nothing comes for 60 to 200 ms, while our window is open, all blocks are free and our ACK is out. It is not power saving: in
-     338 of them no frame of ours said that we sleep, and no beacon that something waits for us;
-   - a window of 16 packets and not 6 does not help: median 130 KB/s and not 190, in 12 transfers each in turns. The vendor firmware had
-     255 in the same hour. 802.11n, with several packets each time the channel is free, would have to explain that; it is not proved.
+     338 of these gaps no frame of ours said that we sleep, and no beacon that something waits for us;
+   - in 100 ms without a frame for us the access point sends to other devices for 28 % of the time, and other networks for 28 %. In 100 ms
+     with 40 and more frames for us it is 4 and 12 %. The speed follows that (31 transfers, correlation -0.77 with the first of them);
+   - nearly all data comes at 24 Mb/s, also in the slow ones, and an answer in time to each RTS does not help: 6 % repeated and not 14, but
+     310 KB/s and not 324 (medians of 16 each, in turns);
+   - the PC's own Wi-Fi is not the reason. A datagram there and back takes 9 to 10 ms to the PC, which has another channel, and 22 to 24 ms
+     between two boards (medians of 300);
+   - a window of 16 packets and not 6 does not help: 130 KB/s and not 190 (medians of 12, in turns). The vendor firmware had 255 in the same
+     hour. 802.11n, with several packets each time the access point sends to us, would have to explain that; it is not proved.
 4. Later: 802.11n, an interrupt for each frame and not each 10 us, then sleep of the chip between frames.
 
 The reasons are in [stock-gaps.md](stock-gaps.md).
