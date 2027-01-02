@@ -13,6 +13,7 @@
 #include "../firmware/tls/hs/session.c"
 #define chain_end real_chain_end
 #define chain_signature real_chain_signature
+#include "../firmware/tls/certificates.c"
 #include "../firmware/tls/hs/chain.c"
 #undef chain_end
 #undef chain_signature
@@ -20,7 +21,7 @@
 #include "hs_numbers.h"
 
 enum { LAX = 1, PIECES = 2 };
-enum { TAKE, FINISHED, LATER, START, ROOT, KINDS };  // steps. FINISHED: a right one, in place of the bytes
+enum { TAKE, GOOD_FINISHED, LATER, START, ROOT, KINDS };  // steps. GOOD_FINISHED: a right one, in place of the bytes
 enum { NOW = 1767225600 };
 
 static hs_t h;
@@ -109,10 +110,10 @@ static void guarded(uint32_t kind, const uint8_t *data, uint32_t n, uint8_t *buf
 
 static void take(const uint8_t *data, uint32_t n) {  // one message or its head at a time
     for (uint32_t part; n && !h.done && !h.fault.alert; data += part, n -= part) {
-        bool head = h.have < 4 && !h.stream.left;
-        uint32_t left = h.stream.left ? h.stream.left : head ? 4 - h.have : h.size - h.have;
+        bool head = h.frame.have < 4 && !h.stream.left;
+        uint32_t left = h.stream.left ? h.stream.left : head ? 4 - h.frame.have : h.frame.size - h.frame.have;
         part = n < left ? n : left;
-        guarded(TAKE, data, part, h.message, sizeof h.message, h.stream.left ? 4 : head ? 4 : h.size);
+        guarded(TAKE, data, part, h.frame.message, sizeof h.frame.message, h.stream.left ? 4 : head ? 4 : h.frame.size);
         need(!h.done);  // only finished() knows what a right Finished has in it
     }
 }
@@ -128,7 +129,7 @@ static void take_later(const uint8_t *data, uint32_t n) {
 static void step(uint32_t kind, const uint8_t *data, uint32_t n) {
     if (kind == TAKE)
         take(data, n);
-    else if (kind == FINISHED)
+    else if (kind == GOOD_FINISHED)
         finished();
     else if (kind == LATER && h.done)
         take_later(data, n);

@@ -17,7 +17,7 @@ CHANGE_CIPHER_SPEC, ALERT, MESSAGES, DATA = 20, 21, 22, 23  # records
 
 
 def build(folder, main="hs_native.c", without=(), fuzz=None):
-    """Returns the program. without: files of the handshake that main includes itself. fuzz: a clang with libFuzzer, which
+    """Returns the program. without: files of ours that main includes itself. fuzz: a clang with libFuzzer, which
     watches BearSSL too, but not the curves: they have no branches worth it, and take most of the time"""
     program = Path(folder) / Path(main).stem
     objects, bear, ecc, tls = program.with_suffix(".o"), Path(os.environ["BEARSSL_PATH"]), os.environ["MICRO_ECC_PATH"], ROOT / "firmware/tls"
@@ -34,7 +34,8 @@ def build(folder, main="hs_native.c", without=(), fuzz=None):
     jobs = [(ROOT / "firmware/crypto" / f, []) for f in ("ecc.c", "monocypher.c", "monocypher-ed25519.c")]
     jobs += [(f, ours) for f in (tls / "certificates.c", tls / "key.c", tls / "rsa.c", ROOT / "firmware/crypto/hash.c",
                                  ROOT / "firmware/crypto/sha256.c", ROOT / "tests/sha256_blocks.c", ROOT / "tests" / main)]
-    jobs += [(f, ours) for f in (tls / "hs").glob("*.c") if f.name not in without]
+    jobs += [(f, ours) for f in (tls / "hs").glob("*.c")]
+    jobs = [j for j in jobs if j[0].name not in without]
 
     def compile(job):
         source, more = job

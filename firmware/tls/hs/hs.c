@@ -2,54 +2,19 @@
 #include "hs.h"
 #include <string.h>
 #include "chain.h"
+#include "common.h"
 #include "monocypher.h"
 #include "wire.h"
 
-enum {  // messages
-    CLIENT_HELLO = 1,
-    SERVER_HELLO = 2,
-    ENCRYPTED_EXTENSIONS = 8,
-    CERTIFICATE = 11,
-    CERTIFICATE_REQUEST = 13,
-    CERTIFICATE_VERIFY = 15,
-    FINISHED = 20,
-};
-
-enum {  // extensions
-    SERVER_NAME = 0,
-    SUPPORTED_GROUPS = 10,
-    SIGNATURE_ALGORITHMS = 13,
-    RECORD_SIZE_LIMIT = 28,
-    PRE_SHARED_KEY = 41,
-    SUPPORTED_VERSIONS = 43,
-    COOKIE = 44,
-    PSK_MODES = 45,
-    SIGNATURE_ALGORITHMS_CERT = 50,
-    KEY_SHARE = 51,
-};
-
 enum { WANTS_HELLO, WANTS_EXTENSIONS, WANTS_REQUEST_OR_CERTIFICATE, WANTS_CERTIFICATE, WANTS_VERIFY, WANTS_FINISHED };  // state
 
-enum { TLS_1_2 = 0x0303, TLS_1_3 = 0x0304 };
-
-static const uint16_t suites[] = {CHACHA20_POLY1305, AES_128_GCM, AES_256_GCM};
-static const uint16_t groups[] = {X25519, P256};
 // ECDSA with P-256 and P-384, RSA-PSS. In certificates PKCS #1 in place of PSS, which BearSSL does not know there
 static const uint16_t signatures[] = {0x0403, 0x0503, 0x0804, 0x0805, 0x0806};
 static const uint16_t signatures_cert[] = {0x0403, 0x0503, 0x0401, 0x0501, 0x0601};
 
-#define COUNT(a) (sizeof(a) / sizeof *(a))
-
 static void fail(hs_t *h, int alert, hs_error_t error) {
     if (!h->fault.alert)
         h->fault = (hs_fault_t){alert, error};
-}
-
-static bool knows(const uint16_t *list, uint32_t n, uint32_t value) {
-    while (n--)
-        if (list[n] == value)
-            return true;
-    return false;
 }
 
 static void send(hs_t *h, hs_level_t level, const uint8_t *message, uint32_t n) {
@@ -58,17 +23,6 @@ static void send(hs_t *h, hs_level_t level, const uint8_t *message, uint32_t n) 
 }
 
 // ---- ClientHello --------------------------------------------------------------------------------
-
-static void put_numbers(writer_t *w, const uint16_t *list, uint32_t n) {
-    put_number(w, 2 * n, 2);
-    for (uint32_t i = 0; i < n; i++)
-        put_number(w, list[i], 2);
-}
-
-static uint8_t *extension(writer_t *w, uint32_t type) {
-    put_number(w, type, 2);
-    return put_begin(w, 2);
-}
 
 static void put_extensions(const hs_t *h, writer_t *w, const uint8_t *public, const uint8_t *cookie, uint32_t cookie_bytes) {
     uint8_t *e = extension(w, SERVER_NAME), *list = put_begin(w, 2);
@@ -79,7 +33,7 @@ static void put_extensions(const hs_t *h, writer_t *w, const uint8_t *public, co
     put_end(w, e, 2);
 
     e = extension(w, SUPPORTED_GROUPS);
-    put_numbers(w, groups, COUNT(groups));
+    put_numbers(w, hs_groups, HS_GROUPS);
     put_end(w, e, 2);
     e = extension(w, SIGNATURE_ALGORITHMS);
     put_numbers(w, signatures, COUNT(signatures));
@@ -159,7 +113,7 @@ static void send_hello(hs_t *h, const uint8_t *public, const uint8_t *cookie, ui
     put_bytes(&w, h->random, sizeof h->random);
     put_number(&w, h->setup.session_id ? sizeof h->session : 0, 1);
     put_bytes(&w, h->session, h->setup.session_id ? sizeof h->session : 0);
-    put_numbers(&w, suites, COUNT(suites));
+    put_numbers(&w, hs_suites, HS_SUITES);
     put_number(&w, 0x0100, 2);  // no compression
     uint8_t *extensions = put_begin(&w, 2);
     put_extensions(h, &w, public, cookie, cookie_bytes);
@@ -186,7 +140,7 @@ void hs_start(hs_t *h, const hs_setup_t *setup) {
     uint8_t public[PUBLIC_MAX];
     memset(h, 0, sizeof *h);
     h->setup = *setup;
-    h->group = groups[0];
+    h->group = hs_groups[0];
     transcript_start(&h->transcript);
     chain_begin(setup->peer->name, setup->find_root, setup->decide, setup->now);
     curve_random(setup->random);
@@ -206,31 +160,6 @@ static void wrong_extension(hs_t *h, uint32_t type) {
     bool asked = knows(sent, COUNT(sent), type) || (type == RECORD_SIZE_LIMIT && h->setup.record_max) ||
                  (type == PRE_SHARED_KEY && h->offers);
     fail(h, asked ? ILLEGAL_PARAMETER : UNSUPPORTED_EXTENSION, HS_PROTOCOL);
-}
-
-// Each message may have an extension only once. 0 = the list is good, else the alert
-static int list_fault(reader_t list) {
-    bool twice = false;
-    while (read_left(&list)) {
-        uint32_t type = read_number(&list, 2);
-        read_list(&list, 2);
-        for (reader_t rest = list; read_left(&rest); read_list(&rest, 2))
-            twice |= read_number(&rest, 2) == type;
-    }
-    return list.bad ? DECODE_ERROR : twice ? ILLEGAL_PARAMETER : 0;
-}
-
-static reader_t find_extension(reader_t list, uint32_t type, bool *found) {
-    *found = false;
-    while (read_left(&list)) {
-        uint32_t t = read_number(&list, 2);
-        reader_t body = read_list(&list, 2);
-        if (t == type) {
-            *found = true;
-            return body;
-        }
-    }
-    return (reader_t){.bad = true};
 }
 
 static void check_version(hs_t *h, reader_t extensions, const uint8_t *random) {
@@ -267,7 +196,7 @@ static void take_retry(hs_t *h, reader_t extensions) {
         reader_t body = read_list(&extensions, 2);
         if (type == KEY_SHARE) {
             group = read_number(&body, 2);
-            if (read_all(&body) && (group == h->group || !knows(groups, COUNT(groups), group)))
+            if (read_all(&body) && (group == h->group || !knows(hs_groups, HS_GROUPS, group)))
                 fail(h, ILLEGAL_PARAMETER, HS_PROTOCOL);
         } else if (type == COOKIE) {
             cookie = read_list(&body, 2);
@@ -284,7 +213,7 @@ static void take_retry(hs_t *h, reader_t extensions) {
     if (h->fault.alert)
         return;
     transcript_retry(&h->transcript);
-    transcript_add(&h->transcript, h->message, h->size);
+    transcript_add(&h->transcript, h->frame.message, h->frame.size);
     h->retried = true;
     h->offers &= suite_hash(h->ticket.suite) == suite_hash(h->suite);  // else the ticket is of no use any more
     // With a cookie alone the key could stay. A new one costs time, but this is rare, and then there is one way
@@ -318,7 +247,7 @@ static void take_share(hs_t *h, reader_t extensions) {
     if (group != h->group || !curve_shared(group, h->secret, key.at, read_left(&key), shared))
         return fail(h, ILLEGAL_PARAMETER, HS_PROTOCOL);
     crypto_wipe(h->secret, sizeof h->secret);
-    transcript_add(&h->transcript, h->message, h->size);
+    transcript_add(&h->transcript, h->frame.message, h->frame.size);
     use_secrets(h, shared);
     crypto_wipe(shared, sizeof shared);
     h->state = WANTS_EXTENSIONS;
@@ -341,7 +270,7 @@ static void take_hello(hs_t *h, reader_t r) {
     bool again = !memcmp(random, retry, sizeof retry);
     uint32_t sent = h->setup.session_id ? sizeof h->session : 0;
     if (version != TLS_1_2 || compression || read_left(&session) != sent || (sent && memcmp(session.at, h->session, sent)) ||
-        !knows(suites, COUNT(suites), suite) || (h->retried && suite != h->suite))
+        !knows(hs_suites, HS_SUITES, suite) || (h->retried && suite != h->suite))
         fail(h, ILLEGAL_PARAMETER, HS_PROTOCOL);
     if (again && h->retried)
         fail(h, UNEXPECTED_MESSAGE, HS_PROTOCOL);
@@ -415,16 +344,14 @@ static void finish(hs_t *h, later_t *l) {
 
 static void take_finished(hs_t *h, reader_t r, later_t *l) {
     uint8_t mac[HASH_MAX];
-    uint32_t n = suite_hash(h->suite), different = 0;
+    uint32_t n = suite_hash(h->suite);
     const uint8_t *theirs = read_bytes(&r, n);
     if (!read_all(&r))
         return fail(h, DECODE_ERROR, HS_PROTOCOL);
     finished_mac(suite_hash(h->suite), h->theirs, &h->transcript, mac);
-    for (uint32_t i = 0; i < n; i++)  // the time must not tell where
-        different |= mac[i] ^ theirs[i];
-    if (different)
+    if (!same_bytes(mac, theirs, n))
         return fail(h, DECRYPT_ERROR, HS_DAMAGED);
-    transcript_add(&h->transcript, h->message, h->size);
+    transcript_add(&h->transcript, h->frame.message, h->frame.size);
     finish(h, l);
 }
 
@@ -432,19 +359,6 @@ static void take_finished(hs_t *h, reader_t r, later_t *l) {
 // They are used as they come, as they can be longer than the memory that we have
 
 enum { LIST_HEAD, ITEM_HEAD, ITEM, ITEM_END };  // stream.part
-
-static bool collect(hs_t *h, const uint8_t **data, uint32_t *n, uint32_t size, reader_t *r) {  // true = r has all these bytes
-    uint32_t part = *n < size - h->have ? *n : size - h->have;
-    memcpy(h->message + h->have, *data, part);
-    h->have += part;
-    *data += part;
-    *n -= part;
-    if (h->have < size)
-        return false;
-    h->have = 0;
-    *r = (reader_t){h->message, h->message + size, false};
-    return true;
-}
 
 // A certificate goes to the check. Of a request we only want to know that it is well formed, as we have no certificate
 static void stream_take(hs_t *h, const uint8_t *data, uint32_t n) {
@@ -454,7 +368,7 @@ static void stream_take(hs_t *h, const uint8_t *data, uint32_t n) {
     while (n && !h->fault.alert) {
         switch (h->stream.part) {
         case LIST_HEAD:
-            if (!collect(h, &data, &n, request ? 3 : 4, &r))
+            if (!frame_collect(&h->frame, &data, &n, request ? 3 : 4, &r))
                 return;
             context = read_number(&r, 1);
             size = read_number(&r, request ? 2 : 3);
@@ -465,7 +379,7 @@ static void stream_take(hs_t *h, const uint8_t *data, uint32_t n) {
             h->stream.part = ITEM_HEAD;
             break;
         case ITEM_HEAD:
-            if (!collect(h, &data, &n, request ? 4 : 3, &r))
+            if (!frame_collect(&h->frame, &data, &n, request ? 4 : 3, &r))
                 return;
             type = request ? read_number(&r, 2) : 0;
             size = h->stream.item = read_number(&r, request ? 2 : 3);
@@ -494,7 +408,7 @@ static void stream_take(hs_t *h, const uint8_t *data, uint32_t n) {
             h->stream.part = request ? ITEM_HEAD : ITEM_END;
             break;
         case ITEM_END:  // extensions of a certificate
-            if (!collect(h, &data, &n, 2, &r))
+            if (!frame_collect(&h->frame, &data, &n, 2, &r))
                 return;
             if (read_number(&r, 2))  // we have asked for none
                 return fail(h, UNSUPPORTED_EXTENSION, HS_PROTOCOL);
@@ -510,7 +424,7 @@ static void take_stream(hs_t *h, const uint8_t *data, uint32_t n) {  // some byt
     stream_take(h, data, n);
     if (h->stream.left || h->fault.alert)
         return;
-    if (h->stream.part != ITEM_HEAD || h->have)
+    if (h->stream.part != ITEM_HEAD || h->frame.have)
         return fail(h, DECODE_ERROR, HS_PROTOCOL);
     if (h->stream.type == CERTIFICATE_REQUEST) {
         if (!h->stream.found)
@@ -539,56 +453,49 @@ static bool expected(const hs_t *h, uint8_t type) {
 }
 
 static void take_head(hs_t *h) {
-    reader_t r = {h->message + 1, h->message + 4, false};
-    uint32_t size = read_number(&r, 3);
-    h->size = 4 + size;
-    if (!expected(h, h->message[0]))
+    uint32_t size = h->frame.size - 4;
+    if (!expected(h, h->frame.message[0]))
         fail(h, UNEXPECTED_MESSAGE, HS_PROTOCOL);
-    else if (h->message[0] == CERTIFICATE || h->message[0] == CERTIFICATE_REQUEST) {
-        transcript_add(&h->transcript, h->message, 4);
+    else if (h->frame.message[0] == CERTIFICATE || h->frame.message[0] == CERTIFICATE_REQUEST) {
+        transcript_add(&h->transcript, h->frame.message, 4);
         memset(&h->stream, 0, sizeof h->stream);
-        h->stream.type = h->message[0];
+        h->stream.type = h->frame.message[0];
         h->stream.left = size;
-        h->have = 0;
+        h->frame.have = 0;
         if (!size)
             fail(h, DECODE_ERROR, HS_PROTOCOL);
-    } else if (h->size > sizeof h->message)
+    } else if (h->frame.size > sizeof h->frame.message)
         fail(h, INTERNAL_ERROR, HS_PROTOCOL);
 }
 
 static void take_message(hs_t *h, later_t *l) {
-    reader_t r = {h->message + 4, h->message + h->size, false};
-    uint8_t type = h->message[0];
-    h->have = 0;
+    reader_t r = {h->frame.message + 4, h->frame.message + h->frame.size, false};
+    uint8_t type = h->frame.message[0];
+    h->frame.have = 0;
     switch (type) {
     case SERVER_HELLO: take_hello(h, r); return;     // these two add themselves to the transcript
     case FINISHED: take_finished(h, r, l); return;
     case ENCRYPTED_EXTENSIONS: take_extensions(h, r); break;
     case CERTIFICATE_VERIFY: take_verify(h, r); break;
     }
-    transcript_add(&h->transcript, h->message, h->size);
+    transcript_add(&h->transcript, h->frame.message, h->frame.size);
 }
 
 void hs_take(hs_t *h, later_t *l, hs_level_t level, const uint8_t *data, uint32_t n) {
     while (n && !h->fault.alert) {
         if (level != h->level || h->done)  // also the rest of a record after the message that ends its keys
             return fail(h, UNEXPECTED_MESSAGE, HS_PROTOCOL);
-        uint32_t part;
         if (h->stream.left) {
-            part = n < h->stream.left ? n : h->stream.left;
+            uint32_t part = n < h->stream.left ? n : h->stream.left;
             take_stream(h, data, part);
-        } else {
-            uint32_t all = h->have < 4 ? 4 : h->size;
-            part = n < all - h->have ? n : all - h->have;
-            memcpy(h->message + h->have, data, part);
-            h->have += part;
-            if (h->have == all && all == 4)
-                take_head(h);
-            if (!h->fault.alert && h->have >= 4 && h->have == h->size)
-                take_message(h, l);
+            data += part;
+            n -= part;
+            continue;
         }
-        data += part;
-        n -= part;
+        if (frame_take(&h->frame, &data, &n))
+            take_head(h);
+        if (!h->fault.alert && frame_whole(&h->frame))
+            take_message(h, l);
     }
 }
 

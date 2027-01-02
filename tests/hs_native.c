@@ -157,7 +157,7 @@ int main(void) {
         }
         hs_fault_t f = h.fault.alert ? h.fault : later.fault;
         uint32_t state[3] = {h.suite, h.record_max, h.resumed};
-        tell((event_t){STATE, sizeof state, f.alert, f.error, h.done, h.have || h.stream.left || later_inside(&later)}, state);
+        tell((event_t){STATE, sizeof state, f.alert, f.error, h.done, h.frame.have || h.stream.left || later_inside(&later)}, state);
         fflush(stdout);
         free(data);
     }
