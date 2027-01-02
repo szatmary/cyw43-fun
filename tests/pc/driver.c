@@ -312,16 +312,8 @@ int net_adopt(int fd, int kind, const net_status_t *s) {
     return net_tell(fd);
 }
 
-// Waits here have no limit. Work between two waits has one, by a clock that goes on by 1 ms with each look at it, so that a
-// test gets the same result on every PC
-static uint64_t looks;
-
 net_wait_t net_wait_begin(uint32_t ms) {
-    return (net_wait_t){.start = looks, .limit_us = ms * 1000ull};
-}
-
-bool net_wait_late(const net_wait_t *w) {
-    return w->limit_us && (++looks - w->start) * 1000 >= w->limit_us;
+    return (net_wait_t){0};
 }
 
 int net_wait_more(net_wait_t *w, int late) {
@@ -346,10 +338,6 @@ int cyw_socket(int domain, int type, int protocol) {
 }
 
 int cyw_setsockopt(int fd, int level, int option, const void *value, socklen_t bytes) {
-    if (level == SOL_SOCKET && option == SO_RCVTIMEO) {
-        const struct timeval *t = value;
-        net_fds[fd].rx_timeout_ms = t->tv_sec * 1000 + (t->tv_usec + 999) / 1000;
-    }
     return 0;
 }
 

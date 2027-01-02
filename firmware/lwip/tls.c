@@ -362,7 +362,7 @@ void tls_over(int i) {
     if (work.owner == l)
         work_end();
     memset(l, 0, sizeof *l);  // no keys stay
-    tls_record_forget();
+    aead_forget();
     l->used = true;
     l->peer = peer;
 }

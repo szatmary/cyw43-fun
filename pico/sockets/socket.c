@@ -797,6 +797,35 @@ int cyw_resolve(const char *text, uint32_t *to) {
     }
 }
 
+#ifdef CYW_NET_TIGHT
+int cyw_net_time_server(const char *server, bool first_of_network) {
+    char padded[CYW_NET_NAME] = {0};
+    uint32_t ip = 0;
+    if (!started)
+        return net_fail(ENETDOWN);
+    if (server && inet_pton(AF_INET, server, &ip) != 1) {
+        if (strlen(server) >= sizeof padded)
+            return net_fail(ENAMETOOLONG);
+        strcpy(padded, server);
+    }
+    int r = 0, e = cyw_net_chip_time_server(padded, ip, first_of_network, &r);
+    return net_outcome(e, r);
+}
+
+int cyw_net_time(struct timespec *now, uint32_t *wrong_ms) {
+    net_clock_t c;
+    if (!started)
+        return net_fail(ENETDOWN);
+    int r = 0, e = cyw_net_chip_time_read(&c, &r);
+    if (net_outcome(e, r) < 0)
+        return -1;
+    *now = (struct timespec){c.seconds, c.nanoseconds};
+    if (wrong_ms)
+        *wrong_ms = c.wrong_ms;
+    return 0;
+}
+#endif
+
 int inet_pton(int family, const char *text, void *address) {
     uint8_t *to = address;
     if (family != AF_INET)

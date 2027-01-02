@@ -638,7 +638,7 @@ class Sessions(Case):
 class Decisions(Case):
     """The program decides about the server. tls_client_native.py has more, for the part that both handshakes use"""
 
-    NOT_TRUSTED, EXPIRED, OTHER_NAME = 62, 54, 56  # BR_ERR_X509_...
+    NOT_TRUSTED, EXPIRED, OTHER_NAME = TRUST, DATE, WRONG_NAME  # what the program is told: hs_error_t
 
     def talk(t, files, name=NAME, pin=None, key=None, psk=None, **start):
         """Returns the PSK of the next ticket"""

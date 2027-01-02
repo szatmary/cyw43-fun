@@ -84,10 +84,17 @@ needed before it had pauses; SHA-256 of the ROM is added with its 68 cycles per 
 
 | | |
 |---|---|
-| there | SHA-256 (ROM), SHA-384 and SHA-512 (BearSSL), HMAC, ECDSA and key exchange (micro-ecc), RSA (`rsa.h`), ChaCha20, AES-GCM |
-| RSA-PSS | the unpacking is in BearSSL (`br_rsa_pss_sig_unpad()`, 0.5 KB), on top of our RSA |
-| HKDF, transcript | written, on BearSSL's HMAC. Both hashes run until the server has chosen one, so ClientHello need not be kept |
-| certificates without BearSSL | missing, see [below](#certificates) |
+| there | SHA-256 (ROM), ECDSA and key exchange (micro-ecc), RSA (`rsa.h`), ChaCha20, AES-GCM |
+| SHA-384, SHA-512, HMAC | `firmware/crypto/hash.h`: one type for the three hashes. SHA-256 is `sha256.h` with the ROM, the other two are Monocypher's SHA-512, which Ed25519 needed already; SHA-384 is the same function with another start, cut to 48 bytes. No second implementation, and WPA3 and certificates use the same |
+| signatures | `firmware/tls/key.h`: ECDSA in strict DER, PKCS #1 v1.5 and PSS, ours, on micro-ecc and `rsa.h`. PKCS #1 is checked by making the whole block that must come out and comparing it, so nothing is parsed |
+| HKDF, transcript | ours, on `hash.h`. Both hashes run until the server has chosen one, so ClientHello need not be kept |
+| certificates without BearSSL | missing, see [below](#certificates). It is the last thing that BearSSL does for this handshake |
+
+The handshake itself names no type of BearSSL any more: `hs/chain.h` gives the key of the server as `tls_key_t`, and the faults of
+the check as `hs_fault_t`. Only `certificates.c` knows BearSSL.
+
+Monocypher's SHA-512 is slower on this chip than BearSSL's: a handshake with SHA-384 takes 20 to 40 ms more (emulator: 625 in
+place of 584 ms with P-384 and a retry, 124 in place of 104 ms with an old session). Those with SHA-256 do not change.
 
 ### What stays of BearSSL
 
@@ -188,9 +195,9 @@ longer 8 bytes of a number.
 | sessions | each limit of time, one use for each ticket, other servers, a server that does not take it or does not know the secret, damaged tickets |
 | damaged messages | each byte changed, cut at each place, longer, left out, twice, exchanged, and 20000 random changes |
 
-`tests/wycheproof.py`: 2915 vectors for X25519, P-256, ECDSA with P-256 and P-384, RSA-PSS and PKCS#1. All as they should be but
-8 signatures with ECDSA that are not DER to the letter: BearSSL takes them. They have the right numbers, so nobody can forge one that way.
-Not for HMAC and HKDF.
+`tests/wycheproof.py`: the vectors for X25519, P-256, ECDSA with P-256 and P-384, RSA-PSS, PKCS#1 and HMAC with the three hashes.
+All as they should be. Signatures that are not DER to the letter, and PKCS#1 without the NULL after the name of the hash, are
+refused. Not for HKDF, which the examples of RFC 8448 cover.
 
 `tests/hs_fuzz.py`: libFuzzer with lists of messages that start from good handshakes. It leaves out, repeats and changes messages and keeps
 their lengths right. To get past the signature of the server, which no fuzzer can make, it takes each one as good in most runs; in the
