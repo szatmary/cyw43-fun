@@ -286,8 +286,8 @@ chip together with Bluetooth, ESPHome or HomeKit; CMake refuses that.
   the lasting part, because then anybody could lock the board out of a network with WPA2 by showing its name once.
 - Two others would go down by themselves. The driver of pico-sdk switches to the first WPA when an access point does not
   fit; `wifi_vendor.c` takes that back. The firmware also takes WPA2 when it is asked for WPA3 only and the access point has only
-  WPA2; its variable `sae_transition_mode`, on by default, allows that, and `wifi_vendor.c` switches it off. The second is read in the
-  code of the firmware (RAM 0xb604 to 0xb690 and ROM 0x87ecbc in version 7.95.49), not measured.
+  WPA2; its variable `sae_transition_mode`, on by default, allows that, and `wifi_vendor.c` switches it off. Measured against an
+  access point with only WPA2: with 1 the board joins it, with 0 it does not.
 - The PC test of `offer.c` is in `tests/ap_native.py`, the cases `wpa3` and `no_step_down` of `tests/ap.py` join our own
   access point. No router with WPA3 was there to test with.
 
@@ -300,6 +300,20 @@ side has stopped answering. That one is busy looks the same. So `cyw_net_join()`
 is over. Reason 15 is what an access point sends that refuses the password, and is `EACCES` at once; the firmware passes on
 such codes as they come (read), but none of ours sends it, so that is not tested. When the frames are not even acknowledged, the
 event has status 5 (read), and that is no sign of a wrong password.
+
+**Old sessions.** After a join with WPA3 the firmware keeps the session for the address of that access point, and next time shows
+it instead of proving the password again. When the access point has been opened anew it refuses that (reason 53). The
+firmware then asks once more, still without the proof, and our access point takes it and sends no keys: 6.9 s are lost, and the end
+looks like a failed key exchange. So `cyw_net_join()` makes the firmware forget its sessions before each join; a change of
+`sae_password` does that (ROM 0x87d436). A failed key exchange after WPA3 is not taken for a wrong password.
+
+The firmware can also begin to join by itself while `cyw_net_join()` searches. It then ends the search with status 10, which the
+driver does not know as an end. `wifi_vendor.c` notices it and waits for that join.
+
+**Leaving.** With protected management frames, which WPA3 always has and WPA2 when both sides can, our access point does not hear
+that the firmware leaves. It refuses the next join for the moment (reason 30), which the firmware of the board takes for a yes, and the join takes
+8.7 s. So `wifi_vendor.c` sends a deauthentication before it leaves: the access point hears it after 5 ms, and the next join takes 1.5 s.
+After it, or a disassociation with address and reason, does not help.
 
 ## Access point
 
@@ -338,9 +352,10 @@ event has status 5 (read), and that is no sign of a wrong password.
   can only ask for its own MAC, so it cannot use up all addresses. A new address is offered only if nobody answers to ARP.
 - `cyw_net_ap_security()` has WPA3 alone or together with WPA2. WPA2 alone stays the default: every device knows it, and with
   both the firmware needs the password instead of the finished key, so it makes the key again for every device that joins
-  with WPA2, which takes 2.2 s in which the chip stands still. With WPA3 the firmware seems to take a changed password only
-  after a restart of the board: the code for `sae_password` (ROM 0x87d436) refuses it for an access point while the
-  firmware runs, and the driver does not pass on errors of the firmware. Read, not measured.
+  with WPA2, which takes 2.2 s in which the chip stands still. With WPA3 the firmware refuses another password while its
+  radio is on (`sae_password`, ROM 0x87d436), and the driver does not pass on errors of the firmware: measured, the
+  first password stayed valid. So `cyw_net_ap()` turns the radio off for about 0.1 s when that password changes, and gives `EBUSY`
+  while the board is in a network itself, which would be lost.
 - The DHCP server tells of no gateway and no DNS server unless the portal is on. Option 114 (RFC 8910) is not sent, because
   the address in it has to be https.
 - Multicast DNS only works in the station's network. Devices of the access point get no answer to names with `.local`.
