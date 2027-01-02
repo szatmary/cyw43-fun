@@ -82,6 +82,7 @@ vendor firmware for its access point, and the build says so. `espnow` is a progr
 | `pico/sockets`, `pico/tls` | the calls of POSIX |
 | `pico/random` | random numbers for keys |
 | `pico/http`, `pico/mqtt` | HTTP and MQTT on top of the sockets |
+| `pico/inflate` | unpacks gzip, for HTTP |
 | **`addons/`** | access point, mDNS, HomeKit, ESPHome, ESP-NOW, Bluetooth. What is in a folder `chip/` there runs only in the chip |
 | `include/cyw` | headers for both sides |
 | `cmake/net.cmake`, `cyw43_fun.cmake` | the library for your `CMakeLists.txt`: the network stack, and programs of your own |
@@ -93,6 +94,7 @@ vendor firmware for its access point, and the build says so. `espnow` is a progr
 |---|---|
 | [api.md](docs/api.md) | how to use the network stack, options, memory |
 | [own-firmware.md](docs/own-firmware.md) | design and state of our own firmware |
+| [tls13.md](docs/tls13.md) | TLS 1.3 with a handshake of our own: study and prototype on a PC |
 | [tcpip.md](docs/tcpip.md) | our own TCP/IP and its pool in detail |
 | [protocols.md](docs/protocols.md) | how the stack with lwIP, TLS and the protocols works inside, and what was measured |
 | [net-without-firmware.md](docs/net-without-firmware.md) | the study that our own firmware began with |
@@ -100,7 +102,7 @@ vendor firmware for its access point, and the build says so. `espnow` is a progr
 | [chip-programs.md](docs/chip-programs.md) | programs of your own for the chip, direct use of the radio, Python |
 | [registers.md](docs/registers.md), [psm.md](docs/psm.md) | the hardware |
 | [80211n.md](docs/80211n.md) | how the chip sends and receives 802.11n, and what it is worth |
-| [compression.md](docs/compression.md) | packing the vendor firmware |
+| [compression.md](docs/compression.md) | packing the firmware, and gzip for HTTP |
 | [tests.md](docs/tests.md) | all tests |
 
 ## Where it comes from

@@ -29,7 +29,7 @@
 #define TIP_RECORD    0     // blocks kept for what has to be there as a whole, see tip_expect(). Not with TIP_LENT
 #endif
 #ifndef TIP_BLOCKS
-#define TIP_BLOCKS    (TIP_LENT ? 10 : TIP_RECORD ? 56 : 32)  // of 1600 bytes: everything that waits for something, of all sockets together
+#define TIP_BLOCKS    (TIP_LENT ? 14 : TIP_RECORD ? 56 : 32)  // of 1600 bytes: everything that waits for something, of all sockets together
 #endif
 #ifndef TIP_WINDOW
 #define TIP_WINDOW    6     // the most received packets that one connection gets, at most 44
@@ -38,13 +38,16 @@
 #define TIP_SENDING   16    // the most blocks and parts with data to send that one socket gets
 #endif
 #ifndef TIP_HALF_OPEN
-#define TIP_HALF_OPEN 4     // requests for connections that we remember. More of them get a cookie
+#define TIP_HALF_OPEN 32    // requests for connections that we remember, also while they wait for a socket
 #endif
 #ifndef TIP_WAITS
 #define TIP_WAITS     12    // connections that are over, see tip_wait_t
 #endif
 #ifndef TIP_ARP
 #define TIP_ARP       8
+#endif
+#ifndef TIP_ANSWERS_WAIT
+#define TIP_ANSWERS_WAIT 10  // answers to pings and ARP that can wait for a place in the radio's queue
 #endif
 #ifndef TIP_SHARE_PARTS
 #define TIP_SHARE_PARTS 1   // of blocks, to send: each socket can always have so many, whatever the others do
@@ -104,6 +107,14 @@ static inline uint8_t *tip_piece_data(const tip_piece_t *p) {
     return (uint8_t *)p + p->start;
 }
 
+typedef struct {  // a received frame that has become the answer. Nobody sends it again, so it waits if the radio has no place
+    uint8_t *frame;
+    void *packet;
+    uint32_t at;
+    uint16_t bytes;
+    uint8_t net;
+} tip_answer_t;
+
 typedef struct tip_out {  // data to send, in a block or a part of one
     struct tip_out *next;
     uint16_t start, bytes;
@@ -133,6 +144,7 @@ typedef struct {
     uint8_t state, error;
     bool closed : 1;       // tip_close(): nobody reads any more
     bool nodelay : 1;
+    bool hurries : 1;      // the same for a while, whatever the program wants: the handshake of TLS
     bool keepalive : 1;
     bool broadcast : 1;    // unused here, for the API
     bool end_wanted : 1;   // our FIN follows after `ready`
@@ -148,6 +160,7 @@ typedef struct {
     bool first_end : 1;    // we ended before they did: TIME-WAIT is ours
     bool lent : 1;         // somebody knows where the free rest of the blocks is, and will write there
     uint8_t dup_acks, tries;
+    uint8_t opens;         // so often it still hears that its window is open now, at ack_at
     // Sending. una <= nxt <= max; una <= ready
     uint32_t una, nxt, max;  // max: the end of everything that was ever sent
     uint32_t ready;          // the end of the data
@@ -183,12 +196,14 @@ typedef struct {
 #endif
 } tip_socket_t;
 
-typedef struct {  // a request for a connection that got our answer, but not theirs yet. No socket until then
+typedef struct {  // a request for a connection, until it gets a socket
     tip_ends_t ends;      // to_port 0 = free
     uint8_t mac[6];
     uint8_t tries;
-    uint16_t mss;
-    uint32_t iss, irs, at;
+    bool complete;        // we have their answer to ours: it only waits for a socket, with a closed window
+    uint16_t mss, window;  // theirs
+    uint32_t iss, irs;
+    uint32_t at;          // our last answer, or since when it is complete
 } tip_half_t;
 
 typedef struct {  // what is left of a connection that is over: FIN-WAIT-2 after tip_close(), and TIME-WAIT
@@ -218,10 +233,14 @@ typedef struct {
     uint32_t now;         // ms, written by the main loop
     uint32_t timeouts, fast;  // segments sent again: by the timer, and because later ones arrived
     uint32_t no_room;         // received packets with data for which there was no memory
+    uint32_t answers_lost;    // there was no place for them in time
+    tip_answer_t answers[TIP_ANSWERS_WAIT];  // the first one has waited the longest
+    uint8_t answers_waiting;
     uint32_t cookie_at;       // the last one
     bool cookies;             // there can be connections that only know of them
     uint16_t ip_id;
     uint8_t held;
+    uint8_t copies;           // of them, in our blocks with TIP_LENT
 #if TIP_RECORD
     const tip_socket_t *owner;  // who has the blocks that are kept for a record
     uint32_t turns;
@@ -324,7 +343,8 @@ void tip_time_is(uint32_t seconds);         // by tip_time_in(): Unix time
 
 uint8_t *tip_frame_new(uint32_t bytes);   // one at a time, 2 bytes before a multiple of 4. NULL = not now
 bool tip_frame_send(uint32_t net);        // the one from tip_frame_new(). False = it got lost
-void tip_frame_back(uint32_t net, uint8_t *frame, uint32_t bytes);  // sends a received one that was changed in its place
+bool tip_frame_back(uint32_t net, uint8_t *frame, uint32_t bytes);  // sends a received one that was changed in its place.
+                                          // False = not now, and it is as it was
 #if TIP_LENT
 void tip_packet_free(void *packet);
 #endif
@@ -332,9 +352,10 @@ uint32_t tip_lock(void);                  // no interrupt may call tip_block_tak
 void tip_unlock(uint32_t was);
 uint32_t net_random(void);
 uint32_t net_hash(const uint32_t x[4]);   // with a secret, that nobody else can calculate. For RFC 6528
-// A socket for a new connection to this listener, or NULL. tip_wants() says before if there would be one
+// A socket for a new connection to this listener, or NULL. tip_wants() says before how many it would get
 tip_socket_t *tip_accepts(tip_socket_t *listener);
-bool tip_wants(tip_socket_t *listener);
+uint32_t tip_wants(const tip_socket_t *listener);
+uint32_t tip_waiting(const tip_socket_t *listener);  // so many clients wait for a socket, in the order they came
 // A datagram before the sockets get it. True = it was for a protocol in the chip
 bool tip_datagram(const tip_ends_t *e, const uint8_t *data, uint32_t bytes);
 
@@ -371,6 +392,7 @@ typedef struct {  // the packet in work
     void *packet;
     uint8_t *data;
     uint32_t bytes, room;
+    bool kept;  // by tip_keep(), it is not free again. Else that has copied it
 } tip_in_t;
 
 bool tcp_segment(const tip_ends_t *e, const tcp_t *h, uint32_t header_bytes, tip_in_t *in);  // true = kept
@@ -397,6 +419,8 @@ tip_piece_t *tip_keep(tip_socket_t *s, tip_in_t *in);  // the packet in work. As
 tip_piece_t *tip_keep_small(tip_socket_t *s, const tip_in_t *in);  // copied into the last packet. NULL = no room there
 void tip_join(tip_socket_t *s, tip_piece_t *p);    // to what can be read. rcv_nxt is its first byte
 tip_piece_t *tip_last(const tip_socket_t *s);      // of that
+void tip_give_back(void *packet);  // a received one
+bool tip_may_wait(void);           // it is not needed for what the windows promise
 void tip_drop(tip_socket_t *s, tip_piece_t *p);
 bool tip_drop_latest(tip_socket_t *s);             // of those after a gap. False = there are none
 bool tip_may_hold(const tip_socket_t *s, uint32_t seq);  // of the first byte

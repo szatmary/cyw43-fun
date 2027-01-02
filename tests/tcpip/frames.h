@@ -85,16 +85,21 @@ static void send_segment(seg_t g) {
     receive(f, make_tcp(f, &g));
 }
 
-static void send_arp_answer(uint32_t ip, const uint8_t *mac) {
+static void send_arp(uint32_t ip, const uint8_t *mac, uint32_t what) {
     uint8_t f[42] = {0};
     memcpy(f, our_mac, 6);
     memcpy(f + 6, mac, 6);
-    memcpy(f + 12, "\x08\x06\0\1\x08\0\6\4\0\2", 10);
+    memcpy(f + 12, "\x08\x06\0\1\x08\0\6\4\0", 10);
+    f[21] = what;
     memcpy(f + 22, mac, 6);
     memcpy(f + 28, &ip, 4);
     memcpy(f + 32, our_mac, 6);
     memcpy(f + 38, &(uint32_t){US}, 4);
     receive(f, sizeof f);
+}
+
+static void send_arp_answer(uint32_t ip, const uint8_t *mac) {
+    send_arp(ip, mac, 2);
 }
 
 // ---- What came back ------------------------------------------------------------------------------

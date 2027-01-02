@@ -1,8 +1,9 @@
 #!/bin/bash
 # Builds everything from nothing and runs all tests that need no board: tools/ci.sh pico_w|pico2_w [--without NAME ...]
-# Needs PICO_SDK_PATH, BEARSSL_PATH and MICRO_ECC_PATH, Mosquitto in PATH, and the Python packages cryptography, pyserial,
-# aioesphomeapi, unicorn and bumble: docs/tests.md says what for. If one is missing it stops with an error, before any test.
-# --without names what the caller wants to do without: aioesphomeapi, unicorn, bumble, mosquitto, tls. The last lines
+# Needs PICO_SDK_PATH, BEARSSL_PATH and MICRO_ECC_PATH, the vectors of Wycheproof in WYCHEPROOF_PATH, a clang with libFuzzer in
+# FUZZ_CLANG, Mosquitto in PATH, and the Python packages cryptography, pyserial, aioesphomeapi, unicorn and bumble: docs/tests.md
+# says what for. If one is missing it stops with an error, before any test.
+# --without names what the caller wants to do without: aioesphomeapi, unicorn, bumble, mosquitto, tls, wycheproof, fuzz. The last lines
 # list every test that was left out, so that a test that did not run cannot look like one that passed.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd) board=${1:?pico_w or pico2_w} out=$(mktemp -d)
@@ -46,11 +47,21 @@ tls_paths() {
   [ -f "${BEARSSL_PATH:-}/inc/bearssl.h" ] && [ -f "${MICRO_ECC_PATH:-}/uECC.h" ]
 }
 
+vectors() {  # they are for TLS, so nobody misses them without it
+  ! wanted tls || [ -d "${WYCHEPROOF_PATH:-}/testvectors_v1" ]
+}
+
+fuzz_clang() {
+  ! wanted tls || [ -x "${FUZZ_CLANG:-}" ]
+}
+
 need aioesphomeapi "30 cases of tests/esphome_native.py" "needs aioesphomeapi" package aioesphomeapi
 need unicorn "tests/emulate.py, tests/bt_pairing.py and tests/homekit_ble.py" "" package unicorn
 need bumble "tests/bt_pairing.py and tests/homekit_ble.py" "" package bumble
 need mosquitto "the cases of tests/mqtt_native.py against Mosquitto" "mosquitto is not in PATH" command -v mosquitto
-need tls "tests/tls_native.py, tests/tls_client_native.py and all builds with TLS, which want BEARSSL_PATH and MICRO_ECC_PATH," "" tls_paths
+need tls "tests/tls_native.py, tests/tls_client_native.py, tests/hs_native.py, tests/wycheproof.py, tests/hs_fuzz.py and all builds with TLS, which want BEARSSL_PATH and MICRO_ECC_PATH," "" tls_paths
+need wycheproof "tests/wycheproof.py, which wants a copy of the vectors in WYCHEPROOF_PATH," "" vectors
+need fuzz "tests/hs_fuzz.py, which wants a clang with libFuzzer in FUZZ_CLANG," "" fuzz_clang
 for name in $without; do
   case " $known " in *" $name "*) ;; *) echo "tools/ci.sh: --without $name is not known. Known:$known" >&2; exit 2 ;; esac
 done
@@ -75,6 +86,7 @@ python3 "$root/tests/psm.py"
 unit offline.py
 python3 "$root/tests/random_native.py"
 unit http_native.py
+python3 "$root/tests/deflate_native.py"
 unit mqtt_native.py
 unit ap_native.py
 unit mdns_native.py
@@ -87,9 +99,10 @@ python3 "$root/tests/wpa_native.py"
 unit virtual_native.py
 if [ "$(uname)" = Darwin ]; then
   board_of_pc=$(python3 "$root/tests/virtual/build.py" --out "$out/virtual")
-  python3 "$root/tests/virtual/air.py" --board "$board_of_pc" -- "$root/tests/net.py" PORT tcp_client tcp_server bulk many udp_ring poll dns
+  python3 "$root/tests/virtual/air.py" --board "$board_of_pc" -- "$root/tests/net.py" PORT tcp_client tcp_server bulk lengths many udp_ring poll dns
+  python3 "$root/tests/virtual/air.py" --board "$board_of_pc" -- "$root/tests/virtual/full_queue.py" PORT
 else
-  left_out "tests/net.py with a virtual board" "tests/virtual/build.py needs a Mac"
+  left_out "tests/net.py and tests/virtual/full_queue.py with a virtual board" "tests/virtual/build.py needs a Mac"
 fi
 python3 "$root/tests/join_native.py"
 cmake -S "$root/examples" -B "$out/examples" -G Ninja -DPICO_BOARD=$board -DCYW_GUARD=1
@@ -100,6 +113,13 @@ fi
 if wanted tls; then
   unit tls_native.py
   unit tls_client_native.py
+  unit hs_native.py
+  if wanted wycheproof; then
+    unit wycheproof.py
+  fi
+  if wanted fuzz; then
+    python3 "$root/tests/hs_fuzz.py"
+  fi
   cmake -S "$root/examples" -B "$out/tls" -G Ninja -DPICO_BOARD=$board -DCYW_GUARD=1 -DCYW_NET_TLS=ON -DCYW_NET_HTTP=ON -DCYW_NET_MQTT=ON \
     -DBEARSSL_PATH="$BEARSSL_PATH" -DMICRO_ECC_PATH="$MICRO_ECC_PATH"
   cmake --build "$out/tls" --target tls tls_test web_server
@@ -112,7 +132,7 @@ fi
 cmake -S "$root/examples" -B "$out/bare" -G Ninja -DPICO_BOARD=$board -DCYW_GUARD=1 -DCYW_NET_BARE=ON -DCYW_NET_HTTP=ON -DCYW_NET_MQTT=ON
 cmake --build "$out/bare" --target net_test web_server
 n=0
-for o in "-DCYW_NET_AP=ON -DCYW_NET_REKEY=ON -DCYW_NET_HTTP=ON -DCYW_NET_MDNS=ON -DCYW_FIRMWARE_COMPRESSED=ON" "-DCYW_NET_ESPHOME=ON" "-DCYW_NET_HOMEKIT=ON" \
+for o in "-DCYW_NET_AP=ON -DCYW_NET_REKEY=ON -DCYW_NET_HTTP=ON -DCYW_NET_HTTP_GZIP=ON -DCYW_NET_MDNS=ON -DCYW_FIRMWARE_COMPRESSED=ON" "-DCYW_NET_ESPHOME=ON" "-DCYW_NET_HOMEKIT=ON" \
   "-DCYW_BT_HOMEKIT=ON -DCYW_BT_BONDING=OFF" "-DCYW_BT_HOMEKIT=ON -DCYW_BT_BONDING=OFF -DCYW_NET_BLUETOOTH=ON" \
   "-DCYW_NET_ESPNOW=ON -DCYW_NET_MQTT=ON"; do
   cmake -S "$root/examples" -B "$out/option$((++n))" -G Ninja -DPICO_BOARD=$board -DCYW_GUARD=1 $o

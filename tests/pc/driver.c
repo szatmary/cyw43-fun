@@ -124,18 +124,12 @@ static void transmit(int i) {
         over(i, NET_OK, !swallows(i) && s->rx_in != pico[i].rx_out);
 }
 
-#ifdef CYW_NET_MQTT  // which is not ready for CYW_NET_TIGHT yet
-static void grant(int i) {
-    chips[i].tx_granted = status[i].tx_out + CYW_NET_TX_BYTES;
-}
-#else
 static void grant(int i) {
     uint32_t end = chips[i].tx_granted, most = status[i].tx_out + CYW_NET_TX_BYTES;
     if (end != pico[i].tx_in && (int32_t)(chips[i].tx_wanted - end) <= 0)
         return;
     chips[i].tx_granted = (int32_t)(end + GRANT - most) > 0 ? most : end + GRANT;
 }
-#endif
 
 #ifdef CYW_NET_MQTT
 static void step_ping(int i) {  // as in firmware/lwip/net.c
@@ -221,6 +215,7 @@ int cyw_net_chip_again(uint32_t i, uint32_t ip, uint32_t port, int *r) {
     uint32_t rx = pico[i].rx_out;
     status[i] = (net_status_t){.rx_start = rx, .rx_in = rx, .tx_out = pico[i].tx_in};
     memset(&chips[i], 0, sizeof chips[i]);
+    chips[i].tx_granted = chips[i].tx_wanted = wanted[i] = pico[i].tx_in;
     chips[i].owned = true;
     return cyw_net_chip_connect(i, ip, port, r);
 }

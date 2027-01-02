@@ -8,6 +8,7 @@ enum { TYPE_IP = 0x0800, TYPE_ARP = 0x0806 };
 enum { NOT_FRAGMENTS = 0x4000, TTL = 64 };
 enum { ARP_ASK = 1, ARP_ANSWER = 2 };
 enum { ARP_MS = 1000, ARP_TRIES = 4, ARP_OLD_MS = 300000, FIRST_ANSWER_MS = 1000 };
+enum { ANSWER_MS = 200 };  // so long an answer waits for a place in the radio's queue
 enum { FIRST_PORT = 49152 };  // RFC 6335
 
 typedef struct __attribute__((packed)) {
@@ -59,22 +60,48 @@ uint32_t tip_sum_ends(const tip_ends_t *e, uint32_t protocol, uint32_t bytes) {
     return tip_sum(0, x, sizeof x);
 }
 
+// ---- Answers -------------------------------------------------------------------------------------
+
+// The received frame has become its answer. True = it is kept until there is a place to send it
+static bool answer(uint32_t net, const tip_in_t *in, uint32_t bytes) {
+    if (!tip.answers_waiting && tip_frame_back(net, in->frame, bytes))
+        return false;
+    if (tip.answers_waiting == TIP_ANSWERS_WAIT || !tip_may_wait()) {
+        tip.answers_lost++;
+        return false;
+    }
+    tip.answers[tip.answers_waiting++] = (tip_answer_t){in->frame, in->packet, tip.now, bytes, net};
+    return true;
+}
+
+static void rounds_answers(void) {
+    uint32_t n = 0;
+    for (; n < tip.answers_waiting; n++) {
+        tip_answer_t *a = &tip.answers[n];
+        if (after(tip.now, a->at) > ANSWER_MS)
+            tip.answers_lost++;
+        else if (!tip_frame_back(a->net, a->frame, a->bytes))
+            break;
+        tip_give_back(a->packet);
+    }
+    tip.answers_waiting -= n;
+    memmove(tip.answers, tip.answers + n, tip.answers_waiting * sizeof *tip.answers);
+}
+
 // ---- ARP -----------------------------------------------------------------------------------------
 
 static const uint8_t everybody[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
 
-static void send_arp(uint32_t net, uint32_t what, const uint8_t *mac, uint32_t ip) {
+static void ask_everybody(uint32_t net, uint32_t ip) {
     if (!(out = tip_frame_new(ETHERNET_BYTES + sizeof(arp_t))))
         return;
     ethernet_t *h = (ethernet_t *)out;
     arp_t *a = (arp_t *)(h + 1);
-    *a = (arp_t){swap16(1), swap16(TYPE_IP), 6, 4, swap16(what), .from = tip.nets[net].ip, .to = ip};
-    memcpy(h->to, mac, 6);
+    *a = (arp_t){swap16(1), swap16(TYPE_IP), 6, 4, swap16(ARP_ASK), .from = tip.nets[net].ip, .to = ip};
+    memcpy(h->to, everybody, 6);
     memcpy(h->from, tip.nets[net].mac, 6);
     h->type = swap16(TYPE_ARP);
     memcpy(a->from_mac, tip.nets[net].mac, 6);
-    if (what == ARP_ANSWER)
-        memcpy(a->to_mac, mac, 6);
     tip_frame_send(net);
 }
 
@@ -97,7 +124,7 @@ static tip_arp_t *new_arp(uint32_t net, uint32_t ip) {
 static void ask(tip_arp_t *a) {
     a->at = tip.now;
     a->tries++;
-    send_arp(a->net, ARP_ASK, everybody, a->ip);
+    ask_everybody(a->net, a->ip);
 }
 
 static void rounds_arp(void) {
@@ -153,9 +180,11 @@ tip_sent_t tip_mac(uint32_t net, uint32_t ip, const uint8_t **mac) {
 
 // Only what we have asked for gets into the table. Two devices can have one address by mistake, and both answer: the
 // first answer counts for a second, as in Linux
-static void arp_in(uint32_t net, const arp_t *h) {
+static bool arp_in(uint32_t net, const tip_in_t *in) {  // true = it is kept
+    ethernet_t *ethernet = (ethernet_t *)in->frame;
+    arp_t *h = (arp_t *)(ethernet + 1);
     if (h->hardware != swap16(1) || h->protocol != swap16(TYPE_IP) || h->mac_bytes != 6 || h->ip_bytes != 4)
-        return;
+        return false;
     uint32_t from = h->from;
     tip_arp_t *a = from ? find_arp(net, from) : NULL;
     if (a && !(h->from_mac[0] & 1) && (!a->known || a->tries || after(tip.now, a->at) > FIRST_ANSWER_MS)) {
@@ -164,8 +193,16 @@ static void arp_in(uint32_t net, const arp_t *h) {
         a->tries = 0;
         a->at = tip.now;
     }
-    if (h->what == swap16(ARP_ASK) && h->to == tip.nets[net].ip && h->to)
-        send_arp(net, ARP_ANSWER, h->from_mac, from);
+    if (h->what != swap16(ARP_ASK) || h->to != tip.nets[net].ip || !h->to)
+        return false;
+    h->what = swap16(ARP_ANSWER);
+    memcpy(h->to_mac, h->from_mac, 6);
+    memcpy(h->from_mac, tip.nets[net].mac, 6);
+    h->from = h->to;
+    h->to = from;
+    memcpy(ethernet->to, h->to_mac, 6);
+    memcpy(ethernet->from, h->from_mac, 6);
+    return answer(net, in, ETHERNET_BYTES + sizeof *h);
 }
 
 // ---- IP ------------------------------------------------------------------------------------------
@@ -196,13 +233,13 @@ uint8_t *tip_ip_new(uint32_t bytes) {
 }
 
 // The answer to a ping goes back in the frame of the question
-static void icmp_in(const tip_ends_t *e, uint8_t *frame, icmp_t *h, uint32_t bytes) {
-    ethernet_t *ethernet = (ethernet_t *)frame;
+static bool icmp_in(const tip_ends_t *e, const tip_in_t *in, icmp_t *h, uint32_t bytes) {  // true = it is kept
+    ethernet_t *ethernet = (ethernet_t *)in->frame;
     ip_t *p = (ip_t *)(ethernet + 1);
     uint32_t header = (uint8_t *)h - (uint8_t *)p;
     enum { ECHO_ASK = 8 };
     if (bytes < ICMP_BYTES || h->type != ECHO_ASK || h->code || tip_sum_end(tip_sum(0, h, bytes)))
-        return;
+        return false;
     memcpy(ethernet->to, ethernet->from, 6);
     memcpy(ethernet->from, tip.nets[e->net].mac, 6);
     p->from = e->ip;
@@ -212,7 +249,7 @@ static void icmp_in(const tip_ends_t *e, uint8_t *frame, icmp_t *h, uint32_t byt
     p->sum = tip_sum_end(tip_sum(0, p, header));
     h->type = 0;
     h->sum = tip_sum_end((uint16_t)~h->sum + (uint16_t)~ECHO_ASK);  // RFC 1624
-    tip_frame_back(e->net, frame, ETHERNET_BYTES + header + bytes);
+    return answer(e->net, in, ETHERNET_BYTES + header + bytes);
 }
 
 // ---- UDP -----------------------------------------------------------------------------------------
@@ -242,8 +279,7 @@ static bool udp_in(tip_ends_t *e, const uint8_t *data, uint32_t bytes, tip_in_t 
     if (!s)
         return false;
     tip_piece_t *p = tip_keep_small(s, in);
-    bool kept = !p && tip_may_promise(s);  // not what connections were promised
-    if (kept)
+    if (!p && tip_may_promise(s))  // not what connections were promised
         p = tip_keep(s, in);
     if (!p) {
         tip.no_room++;
@@ -252,7 +288,7 @@ static bool udp_in(tip_ends_t *e, const uint8_t *data, uint32_t bytes, tip_in_t 
     p->ip = e->to_ip;
     p->port = e->to_port;
     tip_join(s, p);
-    return kept;
+    return in->kept;
 }
 
 uint8_t *tip_datagram_new(const tip_ends_t *e, uint32_t bytes, tip_sent_t *why) {
@@ -317,7 +353,7 @@ static bool ip_in(uint32_t net, tip_in_t *in, uint32_t bytes) {
     if (!ours || in->frame[0] & 1 || !from)  // no answers to broadcasts
         return false;
     if (h->protocol == IP_ICMP)
-        icmp_in(&e, in->frame, (icmp_t *)data, bytes);
+        return icmp_in(&e, in, (icmp_t *)data, bytes);
     if (h->protocol != IP_TCP || bytes < sizeof(tcp_t))
         return false;
     const tcp_t *t = (const tcp_t *)data;
@@ -337,11 +373,11 @@ bool tip_input(uint32_t net, uint8_t *frame, uint32_t bytes, uint32_t room, void
     if (bytes < ETHERNET_BYTES)
         return false;
     bytes -= ETHERNET_BYTES;
+    tip_in_t in = {.frame = frame, .packet = packet, .room = room};
     if (h->type == swap16(TYPE_ARP) && bytes >= sizeof(arp_t))
-        arp_in(net, (const arp_t *)(h + 1));
+        return arp_in(net, &in);
     if (h->type != swap16(TYPE_IP))
         return false;
-    tip_in_t in = {.frame = frame, .packet = packet, .room = room};
     return ip_in(net, &in, bytes);
 }
 
@@ -380,10 +416,11 @@ void tip_address(uint32_t net, uint32_t ip, uint32_t mask, uint32_t gateway) {
             a->ip = 0;
     tcp_address(net, ip);
     if (ip)
-        send_arp(net, ARP_ASK, everybody, ip);  // tells the others
+        ask_everybody(net, ip);  // tells the others
 }
 
 void tip_round(void) {
+    rounds_answers();
     rounds_arp();
     tcp_rounds();
     for (tip_socket_t *s = tip.sockets; s < tip.sockets + TIP_SOCKETS; s++)

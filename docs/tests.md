@@ -6,6 +6,8 @@
 |---|---|
 | `PICO_SDK_PATH`, `arm-none-eabi-gcc`, CMake, Ninja, a C compiler with sanitizers | all of it |
 | `BEARSSL_PATH` and `MICRO_ECC_PATH` | TLS: its tests and builds (`tls`) |
+| `WYCHEPROOF_PATH`, a copy of [Wycheproof](https://github.com/C2SP/wycheproof) | `tests/wycheproof.py` (`wycheproof`) |
+| `FUZZ_CLANG`, a clang with libFuzzer, which that of Apple is not | `tests/hs_fuzz.py` (`fuzz`) |
 | Python package `cryptography` | HomeKit, TLS, CCMP, WPA and the virtual boards |
 | Python package `pyserial` | `tests/net.py` with a virtual board, on a Mac |
 | Python package `aioesphomeapi` | 30 cases of `tests/esphome_native.py` |
@@ -28,7 +30,8 @@ to the build of `examples/`. Each Python file says at its top how to start it.
 |---|---|
 | `tests/offline.py` | generator, Python API and host tests with a simulated bus, and the division of `firmware/base/div64.c`, using GCC and arm-none-eabi-gcc |
 | `tests/random_native.py` | the random numbers of `pico/random`, with oscillators that work and that do not. Needs a C compiler with sanitizers |
-| `tests/http_native.py` | HTTP of `pico/http` on a PC, with its sockets and with random input. Needs a C compiler with sanitizers |
+| `tests/http_native.py` | HTTP of `pico/http` on a PC, with its sockets and with random input, also replies packed with gzip. Needs a C compiler with sanitizers |
+| `tests/deflate_native.py` | the unpacker of `pico/inflate` on a PC, compared with zlib: all levels and strategies, every size of pieces, streams cut off, damaged and malformed, windows that are too small. `--fuzz MINUTES` runs libFuzzer, with the clang in `$CLANG` or of Homebrew. Needs a C compiler with sanitizers |
 | `tests/mqtt_native.py` | MQTT client of `pico/mqtt` against a broker on the PC, and with random input. Also against Mosquitto if it is in `PATH` |
 | `tests/ap_native.py` | DHCP and DNS server of the access point of `addons/ap` with clients of its own, and with random input. Needs a C compiler with sanitizers |
 | `tests/mdns_native.py` | multicast DNS of `addons/mdns` with lwIP on a PC. Needs `PICO_SDK_PATH` |
@@ -40,6 +43,10 @@ to the build of `examples/`. Each Python file says at its top how to start it.
 | `tests/emulate.py` | clock and radio of built chip programs in an emulator, after building examples with `-DCYW_GUARD=1`. Needs `unicorn` |
 | `tests/tls_native.py` | on the PC: the TLS records, cut everywhere, forged and in the wrong order. Needs `BEARSSL_PATH` and the Python package cryptography |
 | `tests/tls_client_native.py` | on the PC: how the chip checks a server, in handshakes with OpenSSL: good, bad and damaged certificates, the program that decides, attacks on it, old sessions. Needs `openssl`, `BEARSSL_PATH` and `MICRO_ECC_PATH` |
+| `tests/hs_native.py` | on the PC: the handshake of TLS 1.3 ([tls13.md](tls13.md)) against RFC 8448, OpenSSL and a server that breaks rules. Needs `openssl`, `BEARSSL_PATH`, `MICRO_ECC_PATH` and the Python package cryptography |
+| `tests/wycheproof.py` | on the PC: X25519, P-256, ECDSA and RSA of the chip against the vectors of [Wycheproof](https://github.com/C2SP/wycheproof), a copy of which is at `WYCHEPROOF_PATH`. Needs `BEARSSL_PATH` and `MICRO_ECC_PATH` too |
+| `tests/hs_fuzz.py` | on the PC: random messages for the handshake of TLS 1.3, led by the coverage (libFuzzer). `FUZZ_CLANG` is a clang that has it, which that of Apple is not. Needs what `hs_native.py` needs |
+| `tests/hs_chip.py` | size of that handshake on the chip, and its instructions in an emulator. Needs `unicorn` too |
 | `tests/bt_pairing.py` | chip program of `addons/bluetooth` in an emulator, pairing with Bumble. Needs `unicorn` and `bumble` |
 | `tests/join_native.py` | joining a network with our own Wi-Fi client on a PC: frames that are short, in pieces, repeated, not encrypted or out of order, and random ones. Then an access point that repeats, throws out, starts again, gives new keys and stops its beacons, while frames get lost: both sides must find back to each other, and no number of a frame may be used twice with one key. Needs a C compiler with sanitizers |
 | `tests/ccmp_native.py`, `tests/wpa_native.py` | encryption and keys of our own Wi-Fi client on a PC. Need the Python package `cryptography` |
@@ -61,7 +68,7 @@ to the build of `examples/`. Each Python file says at its top how to start it.
 | `tests/beside.py` | test of the `WIFI` mode, with `tests/beside` on the board |
 | `tests/tls.py` | TLS for the sockets, with `tests/tls` on the board; the PC makes certificates, good and bad ones, and is the server |
 | `tests/stream.py` | TCP next to Bluetooth LE in all its states, bytes both ways as fast as they go, with `tests/stream` on the board and for Bluetooth a second one with `tests/homekit/radio` |
-| `tests/net.py` | sockets, with `tests/net` on the board and the PC as the peer; `--native` checks the tests with the sockets of a Mac |
+| `tests/net.py` | sockets, with `tests/net` on the board and the PC as the peer; `--native` checks the tests with the sockets of a Mac. `http_crowd` allows no lost request: it fails on a board when the radio brings nothing for 1.5 s, as in 2 of 5 runs |
 | `tests/ap.py` | access point of `addons/ap` between two boards with `tests/net` |
 | `tests/rekey.py` | new WPA2 keys while connections are open, between two boards with `tests/net`, built with `-DCYW_NET_AP=ON -DCYW_NET_REKEY=ON` |
 | `tests/api`, `tests/host_log` | host–chip communication tests; `host_log` prints the result on USB |
@@ -70,6 +77,9 @@ to the build of `examples/`. Each Python file says at its top how to start it.
 | `tests/wifi_bt` | `addons/bluetooth` on a board; `pair.py` pairs it with a second one that runs `peer`. `-DALONE=ON` builds it without Wi-Fi and TCP/IP, and then `-DCYW_BT_CLASSIC=ON` adds classic Bluetooth |
 | `tests/bt_mac.py` | pairs a Mac with `tests/wifi_bt`. Not run yet |
 | `tests/bt.py` | connects from a Windows PC to `tests/bt_echo` |
+
+A command of `tests/net` or `tests/tls` over its time limit ends in a restart of the board. Before that, 12 and 4 s ahead of the limit, it shows
+what the radio, each connection and the memory of the chip are doing (`tests/limit.c`). `tell` shows the same at any time.
 
 `tests/net.py` and `tests/tls.py` answer names themselves on port 53 of the PC. Only one of them can have it, the other waits.
 
@@ -81,13 +91,13 @@ network, and runs the tests for a board with it. They need no change. For exampl
     python tests/virtual/build.py
     python tests/virtual/air.py --trouble lost_to=10 --trouble drop=1 -- tests/net.py PORT tcp_client udp_address
 
-`tests/virtual/full_queue.py` is a test of its own, run the same way: many pings while all places for frames to send are taken. It fails
-until answers that nobody repeats wait for a place.
+`tests/virtual/full_queue.py` is a test of its own, run the same way: many pings while all places for frames to send are taken. Their
+answers must wait for one, and what does not go out must be counted.
 
 Without a command the boards run until Ctrl-C, and `tests/virtual/control.py` gives commands: trouble, new keys, the access point goes
 away and comes back. `air.py --help` and `control.py` list everything. `--capture FILE` keeps
 the packets of the network for `tcpdump -r` and Wireshark. On a Mac `tools/ci.sh` runs some cases
-of `tests/net.py` this way.
+of `tests/net.py` and `tests/virtual/full_queue.py` this way.
 
 - **The access point** (`access_point.py`, `cipher.py`): WPA2, and with `--mixed` WPA/WPA2 with TKIP for the frames to everybody. Written from
   the standard, not from our code.
@@ -125,7 +135,8 @@ and shows the longest gap and what the board's command `radio` has counted. To f
 ### The board
 
 `tests/virtual/build.py` makes `build/virtual/board`, with `CYW_NET_BARE`, `CYW_NET_TIGHT` and `tests/net` as its program. `-DCYW_NET_HTTP=1` adds
-HTTP, `--tls` makes one with TLS and `tests/tls`, for `air.py --board`. Needs clang on a Mac.
+HTTP, `-DCYW_NET_MQTT=1` MQTT for `tests/mqtt.py`, with `-DCYW_NET_TLS=1` also for its `--tls`. `--tls` makes a board with TLS and `tests/tls`. They go
+to `air.py --board`. Needs clang on a Mac. The broker of `tests/mqtt.py` is a real Mosquitto on the PC.
 
 - **Real code:** of the chip `wmac.c`, `cyw_rx.c` and `cyw_ccmp.c` of `firmware/radio` and everything from `firmware/wifi` up (joining, keys,
   encryption, TCP/IP, sockets, TLS), of the Pico everything from `pico/bus/cyw_host.c` up. In place of the rest are `chip/main.c` (start, main

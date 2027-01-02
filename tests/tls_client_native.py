@@ -29,7 +29,8 @@ def setUpModule():
             "-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
     # What the ROM of the chip does is BearSSL's here
     jobs = [(f, []) for f in (bear / "src").rglob("*.c") if f.name != "sysrng.c"]
-    jobs += [(tls / "ecc.c", []), (tls / "tls_client.c", ours), (ROOT / "tests/tls_client.c", [*ours, "-o", at / "main.o"])]
+    jobs += [(tls / "ecc.c", []), *((tls / f, ours) for f in ("tls_client.c", "certificates.c", "ec.c", "rsa.c"))]
+    jobs += [(ROOT / "tests/tls_client.c", [*ours, "-o", at / "main.o"])]
 
     def compile(job):
         source, more = job
@@ -218,6 +219,13 @@ class Client(unittest.TestCase):
         self.assertEqual(self.again(server, "pin " + pin, 1), ("connected", [("X509_NOT_TRUSTED", pin)]))
         self.assertEqual(self.again(server, "strict", 0), ("X509_NOT_TRUSTED", []))
         self.assertEqual(self.again(server, "first", 0)[0], "X509_NOT_TRUSTED")
+
+    def test_no_session_after_the_end_of_the_certificate(self):
+        for end in "20251231000000Z", "19690101000000Z":  # the second one is no Unix time
+            files = ca.server(start="19600101000000Z", end=end)
+            server, pin = listen(files), key_hash(files[0])
+            for _ in range(2):
+                self.assertEqual(self.again(server, "pin " + pin, 0), ("connected", [("X509_EXPIRED", pin)]))
 
     def test_new_key_and_new_hash_at_once(self):
         old, new = ca.server(), ca.server()

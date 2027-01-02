@@ -1,5 +1,6 @@
-// How firmware/sockets/tight.c ends connections with TLS. TLS itself is only imagined here: one connection at a time may
-// have it, and its goodbye is 31 bytes.
+// How firmware/sockets/tight.c ends connections, also when the Pico writes nonsense, keeps them alive, makes them again, and
+// gives their sockets to others. TLS itself is only imagined here: one connection at a time may have it, and its goodbye is
+// 31 bytes.
 #include "../../firmware/sockets/tight.c"
 #include "frames.h"
 
@@ -18,6 +19,8 @@ net_tls_t *tls_open(const char *name, uint32_t trust) {
     return tls_places;
 }
 void tls_close(net_tls_t *l) { l->used = false; }
+void tls_again(net_tls_t *l) {}
+bool tls_ping(net_tls_t *l, tip_socket_t *s, uint16_t text) { return tip_insert(s, &text, sizeof text); }
 static int shake_result = 1;
 int tls_shake(net_tls_t *l, tip_socket_t *s) { return shake_result; }
 bool tls_busy(const net_tls_t *l) { return false; }
@@ -28,7 +31,7 @@ void tls_read_all(net_tls_t *l, tip_socket_t *s) {}
 int tls_error(const net_tls_t *l) { return 0; }
 bool tls_starves(net_tls_t *l, const tip_socket_t *s) { return false; }
 bool tls_peer_goodbye(const net_tls_t *l) { return false; }
-uint32_t tls_written(net_tls_t *l, tip_socket_t *s) { return 0; }
+uint32_t tls_written(net_tls_t *l, tip_socket_t *s, uint32_t bytes) { return 0; }
 bool tls_goodbye(net_tls_t *l, tip_socket_t *s) { return tip_insert(s, (uint8_t[GOODBYE]){21}, GOODBYE); }
 
 bool clock_set(uint32_t now) { return true; }
@@ -163,6 +166,192 @@ static void silent_peer(void) {
     SAME(status[i].state, NET_FREE);
 }
 
+static int connect_plain(got_t *syn) {
+    int i = chip_open(NET_TCP);
+    SAME(chip_connect(i, THEM, 443), NET_OK);
+    pass(1);
+    *syn = segment(-1);
+    send_segment((seg_t){.from_port = 443, .to_port = syn->from_port, .seq = their_seq, .ack = syn->seq + 1, .flags = S | A,
+                         .window = 60000});
+    SAME(status[i].state, NET_CONNECTED);
+    control[i].whole = control[i].tx_in;
+    sents = 0;
+    return i;
+}
+
+static void plain(const got_t *syn, uint32_t flags, uint32_t at, uint32_t acked, uint32_t bytes) {
+    send_segment((seg_t){.from_port = 443, .to_port = syn->from_port, .seq = their_seq + 1 + at, .ack = syn->seq + 1 + acked,
+                         .flags = A | flags, .window = 60000, .bytes = bytes});
+}
+
+static void pings(void) {
+    got_t syn;
+    int i = connect_plain(&syn);
+    SAME(chip_ping(i, 1000, 500, 0x00c0), NET_OK);
+    pass(990);
+    SAME(segments(), 0);
+    pass(20);
+    SAME(segments(), 1);
+    SAME(segment(0).bytes, 2);
+    plain(&syn, 0, 0, 2, 2);
+    sents = 0;
+    control[i].rx_out = status[i].rx_in;
+    control[i].whole--;  // the Pico is in the middle of a packet
+    pass(1100);
+    for (uint32_t k = 0; k < segments(); k++)
+        SAME(segment(k).bytes, 0);
+    control[i].whole++;
+    pass(2);
+    SAME(segment(-1).bytes, 2);
+    plain(&syn, 0, 2, 4, 0);  // that the bytes have arrived is not enough
+    pass(600);
+    SAME(status[i].state, NET_ENDED);
+    SAME(status[i].error, NET_E_TIMEOUT);
+    SAME(chip_again(i, THEM, 444), NET_OK);
+    pass(1);
+    SAME(status[i].state, NET_CONNECTS);
+    SAME(segment(-1).flags, S);
+    SAME(segment(-1).to_port, 444);
+    SAME(status[i].rx_in, control[i].rx_out);
+    SAME(chip_close(i), NET_OK);
+    SAME(tip.held, 0);
+}
+
+// The broker still sends when the Pico has closed: no reset, or our last words could get lost
+static void close_with_answers(void) {
+    got_t syn;
+    int i = connect_plain(&syn);
+    SAME(chip_ping(i, 1000, 500, 0x00c0), NET_OK);
+    plain(&syn, 0, 0, 0, 100);  // not read
+    SAME(chip_close(i), NET_OK);
+    plain(&syn, 0, 100, 0, 1000);
+    plain(&syn, 0, 1100, 1, 1000);
+    pass(200);  // for the late acknowledgement
+    for (uint32_t k = 0; k < segments(); k++)
+        MUST(!(segment(k).flags & R));
+    SAME(segment(-1).ack, their_seq + 2101);
+    plain(&syn, F, 2100, 1, 0);
+    SAME(status[i].state, NET_FREE);
+    SAME(tip.held, 0);
+}
+
+// Data that nobody reads: a reset, and the place for TLS is free in the same call
+static void unread(void) {
+    got_t syn;
+    int i = connect_tls(&syn);
+    plain(&syn, 0, 0, 0, 100);
+    SAME(chip_close(i), NET_OK);
+    MUST(segment(-1).flags & R);
+    SAME(status[i].state, NET_FREE);
+    MUST(!tls_places[0].used);
+}
+
+static void wrong(int i) {
+    pass(2);
+    SAME(status[i].state, NET_ENDED);
+    SAME(status[i].error, NET_E_ARGUMENT);
+    control[i].rx_out = status[i].rx_in;
+    SAME(chip_close(i), NET_OK);
+    SAME(status[i].state, NET_FREE);
+    SAME(tip.held, 0);
+    SAME(tip.out, 0);
+}
+
+static int udp_says(uint32_t bytes, uint32_t count) {
+    int i = chip_open(NET_UDP);
+    control[i].tx_wanted = control[i].tx_in + 64;
+    pass(1);
+    *(net_datagram_t *)tip.sockets[i].tx->data = (net_datagram_t){THEM, 7, bytes};
+    control[i].tx_in += count;
+    return i;
+}
+
+// What the Pico says about its data cannot be: this socket ends, and the chip goes on
+static void wrong_counts(void) {
+    got_t syn;
+    SAME(chip_open(NET_UDP + NET_TCP + 1), NET_E_UNSUPPORTED);
+    int i = connect_plain(&syn);
+    control[i].tx_in = status[i].tx_out + 1;
+    wrong(i);
+    MUST(segment(-1).flags & R);
+    i = connect_plain(&syn);
+    control[i].rx_out = status[i].rx_in + 1;
+    wrong(i);
+    i = connect_tls(&syn);
+    control[i].tx_in++;  // the one of this test says 0 to every record
+    wrong(i);
+    wrong(udp_says(1473, 64));
+    wrong(udp_says(57, 64));
+    wrong(udp_says(0, 7));
+    static char longest[CYW_NET_NAME];  // and a name without an end
+    for (uint32_t i = 0; i < sizeof longest; i++)
+        longest[i] = i % 9 ? 'a' : 'b' + i % 2;
+    for (uint32_t i = 5; i < sizeof longest - 1; i += 9)
+        longest[i] = '.';
+    SAME(chip_resolve(longest), NET_OK);
+    SAME(name.state, NAME_UNKNOWN);
+}
+
+static void client(uint32_t k, uint32_t flags, uint32_t seq, uint32_t ack, uint32_t bytes) {
+    send_segment((seg_t){.from_port = 6000 + k, .to_port = 80, .seq = seq, .ack = ack, .flags = flags, .window = 60000,
+                         .bytes = bytes});
+}
+
+static uint32_t connects(uint32_t k) {  // gives the next number of ours
+    client(k, S, 100, 0, 0);
+    uint32_t next = segment(-1).seq + 1;
+    client(k, A, 101, next, 0);
+    return next;
+}
+
+static int socket_of(uint32_t k) {
+    for (int i = 0; i < CYW_NET_SOCKETS; i++)
+        if (status[i].state == NET_CONNECTED && status[i].remote_port == 6000 + k)
+            return i;
+    return -1;
+}
+
+static void adopt(int i) {  // as http.c does for a connection that waits for a request
+    control[i].rx_out = status[i].rx_start;
+    SAME(chip_take(i), NET_OK);
+    control[i].spare = 1;
+}
+
+// More clients than sockets, and each stays connected after its answer
+static void more_clients(void) {
+    enum { ROOM = CYW_NET_SOCKETS - 1 };
+    uint32_t next[ROOM + 2];
+    int l = chip_open(NET_TCP);
+    SAME(chip_bind(l, 0, 80), NET_OK);
+    SAME(chip_listen(l, ROOM), NET_OK);
+    for (uint32_t k = 0; k < ROOM; k++) {
+        next[k] = connects(k);
+        adopt(socket_of(k));
+    }
+    pass(SERVED_MS + 100);
+    next[ROOM] = connects(ROOM);  // nobody has asked for anything yet, so nobody goes
+    SAME(segment(-1).window, 0);
+    SAME(socket_of(ROOM), -1);
+    SAME(status[l].lost, 1);
+    client(3, A, 101, next[3], 50);  // one asks, and its answer is read
+    int i = socket_of(3);
+    control[i].rx_out = status[i].rx_in;
+    pass(SERVED_MS + 100);
+    SAME(socket_of(3), -1);  // it had its turn
+    SAME(socket_of(ROOM), i);
+    SAME(status[l].lost, 0);
+    adopt(i);  // the chip has not seen that `spare` was 0 meanwhile
+    connects(ROOM + 1);
+    pass(SERVED_MS);
+    SAME(socket_of(ROOM), i);  // it got the socket just now
+    for (i = 0; i < CYW_NET_SOCKETS; i++) {
+        control[i].spare = 0;
+        chip_close(i);
+    }
+    pass(LINGER_MS + 100);
+    SAME(tip.held, 0);
+}
+
 int main(void) {
     net_setup_t setup = {0};
     memcpy(setup.mac, our_mac, 6);
@@ -172,5 +361,10 @@ int main(void) {
     data_after_goodbye();
     refused_by_the_program();
     silent_peer();
+    pings();
+    close_with_answers();
+    unread();
+    wrong_counts();
+    more_clients();
     puts("ok");
 }

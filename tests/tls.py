@@ -238,7 +238,10 @@ class Board:
         b.text, end = [], time.time() + limit
         line = b""
         while time.time() < end:
-            line += b.s.readline()
+            try:
+                line += b.s.readline()
+            except serial.SerialException:  # over its limit, or it has crashed
+                sys.exit("\n    ".join(["the board restarts during '%s', it said" % command.split("\n")[0].split(" ")[0], *b.text]))
             if not line.endswith(b"\n"):
                 continue
             text, line = line.decode(errors="replace").strip(), b""
@@ -257,9 +260,10 @@ class Board:
         w = b.text[-1].split()
         return dict(zip(w[::2], map(int, w[1::2])))
 
-    def radio(b):
-        """What our own radio has counted, nothing with the vendor firmware"""
-        return b.text if b.do("radio") == 0 else []
+    def tell(b):
+        """What the radio, each connection and the memory of the chip are doing"""
+        b.do("tell")
+        return ["\n    " + line for line in b.text]
 
 
 class Test:
@@ -475,7 +479,7 @@ class Test:
             s = Listener(commands, context(t.files, "ECDHE+" + cipher if cipher == "CHACHA20" else "ECDHE-ECDSA-" + cipher))
             fd = t.open(s)
             if fd < 0:
-                ok("open, " + cipher, False, "errno %d" % t.b.errno, *t.b.radio())
+                ok("open, " + cipher, False, "errno %d" % t.b.errno, *t.b.tell())
                 continue
             for what in "give", "take", "echo":
                 r = t.b.do("%s %d %d" % (what, fd, MB))
@@ -483,9 +487,21 @@ class Test:
                 if r == 0:
                     ok(name, True, "%d KB/s" % (1e3 * 1024 / ms))
                 else:
-                    ok(name, False, "errno %d after %d ms" % (t.b.errno, ms), *t.b.text, *t.b.radio())
+                    ok(name, False, "errno %d after %d ms" % (t.b.errno, ms), *t.b.text, *t.b.tell())
             t.b.do("close %d" % fd)
         print("    ", t.b.state())
+
+    def case_small(t):
+        """Many small records, in the last socket: nothing that was there before may hide a fault"""
+        others = []
+        while (fd := t.b.do("socket")) >= 0:
+            others.append(fd)
+        t.b.do("close %d" % others.pop())
+        fd = t.open()
+        r = t.b.do("small %d 50000" % fd)
+        ok("50 KB in small records", r == 0, "errno %d, %d ms" % (t.b.errno, t.b.us / 1000), *t.b.text)
+        for fd in [fd, *others]:
+            t.b.do("close %d" % fd)
 
     def case_slow(t):
         fd = t.open()

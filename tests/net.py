@@ -114,11 +114,9 @@ class Device:
     def values(d, command, limit=30):
         return dict(w.split("=", 1) for w in d.do(command, limit).words)
 
-    def show_radio(d):
-        """What our own radio has counted. The vendor firmware and the PC have nothing to show"""
-        r = d.call("radio")
-        if r.ok:
-            note("radio", *r.words)
+    def tell(d):
+        """Shows what the radio, each connection and the memory of the chip are doing. The PC has nothing to show"""
+        d.call("tell")
 
     # Sockets of the device
     def open(d, kind="tcp"):
@@ -549,7 +547,7 @@ def latency(d):
     ok("UDP 64 bytes, from the device, us", not lost, *("%s=%s" % x for x in v.items()),
        "%d of 50 came to the PC" % len(came))
     if lost:
-        d.show_radio()
+        d.tell()
 
 
 @case
@@ -758,6 +756,42 @@ def crowd(d):
         c.result()
     ok("%d clients get all their data, none is reset" % count, results == ["good"] * count,
        *("%d %s" % (n, r) for r, n in collections.Counter(results).items()), "%d asked again" % len(late))
+
+
+@case(board=True)
+def http_crowd(d):
+    """A web server with more clients at once than sockets, and none closes its connection: nobody may be forgotten"""
+    count, each = 20, 8
+    if d.call("http_get x").words[0] == "USAGE":
+        return note("not in this build")
+    waits, bad = [], []
+
+    def client(i):
+        for k in range(each):
+            path = b"/%d/%d" % (i, k)
+            begin = time.time()
+            try:
+                s = socket.create_connection((d.ip, 80), 60)
+                d.peers.append(s)
+                s.settimeout(60)
+                s.sendall(b"GET %s HTTP/1.1\r\nHost: x\r\n\r\n" % path)
+                reply = b""
+                while not reply.endswith(path) and (more := s.recv(4096)):
+                    reply += more
+                if not reply.endswith(path):
+                    bad.append("end")
+            except OSError as e:
+                bad.append(type(e).__name__)
+            waits.append(time.time() - begin)
+    d.start("http_serve 80 %d" % (count * each), 120)
+    for c in [go(client, i) for i in range(count)]:
+        c.result()
+    waits.sort()
+    ok("%d requests of %d clients" % (count * each, count), not bad, *("%d %s" % (n, r) for r, n in collections.Counter(bad).items()),
+       "median %.2f s, longest %.2f s" % (waits[len(waits) // 2], waits[-1]))
+    if bad:  # the server still waits for the rest
+        raise Failed("requests are missing")
+    d.good()
 
 
 @case
@@ -1169,7 +1203,7 @@ def unused(d, before):
     end = time.time() + 25
     while (now := d.room()[0]) < before and time.time() < end:
         time.sleep(0.5)
-    ok("all sockets are back", now == before, now, "of", before)
+    ok("all sockets are back", now >= before, now, "of", before)  # one of the case before may have been closing then
 
 
 def memory(d, before=None):
@@ -1502,7 +1536,7 @@ def run(d, name, f):
                 for s in d.peers:
                     s.close()
                 d.finish()
-            d.show_radio()
+            d.tell()
             d.clean()
         except Lost as e:
             note("it is back, reset: " + d.recover())

@@ -22,7 +22,7 @@ TCP/IP of our own in place of lwIP. This page tells what runs today.
 | `firmware/wifi/wpa_key.c` | makes the key of a network's name and password, in `key.c` between everything else: 0.7 s, rounds of the main loop of up to 4 ms. The firmware needs 2.2 s for it, in which the whole chip stands still. Password and key are wiped from the chip program's memory afterwards |
 | `pico/http` | HTTP/1.1 client and server, with the CMake option `CYW_NET_HTTP`. Runs on the Pico on top of the sockets, and in the chip for HomeKit; requests are file descriptors |
 | `pico/mqtt` | MQTT 3.1.1 client engine, with the CMake option `CYW_NET_MQTT`. Runs on the Pico on top of the sockets; the pings come from the chip |
-| `firmware/tls`, `pico/tls` | TLS 1.2 client, with the CMake option `CYW_NET_TLS`: `tls_client.c` is the handshake with BearSSL, micro-ecc and the chip's ROM, `tls_record.c` the records after it; roots, names, random numbers and text that is not checked yet on the Pico |
+| `firmware/tls`, `pico/tls` | TLS 1.2 client, with the CMake option `CYW_NET_TLS`: `tls_client.c` is the handshake with BearSSL, micro-ecc and the chip's ROM, `certificates.c` checks the server, `tls_record.c` the records after it; roots, names, random numbers and text that is not checked yet on the Pico |
 | `addons/ap` | access point with a DHCP and a DNS server, with the CMake option `CYW_NET_AP`. Both servers run in the chip |
 | `addons/mdns` | the device's name and services in the local network (multicast DNS, DNS-SD), with the CMake option `CYW_NET_MDNS`. Runs in the chip, for the Pico (`cyw_mdns.h`) and for protocols in the chip (`net_mdns.h`) |
 | `addons/esphome` | the device side of ESPHome's native API for Home Assistant, with the CMake option `CYW_NET_ESPHOME`. Runs in the chip; the Pico has one file descriptor for the device |
@@ -63,11 +63,18 @@ bytes for the choice of the interface. On the Pico, `socket.h` is the inside of 
 - Nothing is copied for sending: the engine says what comes next, and it goes straight into the send ring of the chip. A
   chunk only begins when all of it has room there, so its end never depends on what the program does next. The head of
   a reply with a body waits in the ring for the first bytes of the body, to be in one packet with them.
+- **Packed replies** (`CYW_NET_HTTP_GZIP`): `http_in.c` notes `Content-Encoding`, and `http_unpack.c` puts `pico/inflate` between
+  the ring and `cyw_recv()`. It works from the ring into the window that the program gave, and from there into the buffer of
+  the call, so no packed or unpacked byte waits anywhere else. There is one window, and the request that has it is the only one
+  that asks for gzip. See [compression.md](compression.md#gzip-for-http).
 - **Time limits** only count time in which the program makes calls: pauses between two looks count as at most a second
   (`net_watched_ms()`), and what has come is handled first. The other side did nothing wrong in a pause, its bytes wait.
 - **Idle connections** must not keep new clients away while the program is busy. The library marks those without a
   request with `spare`, and the chip gives up the oldest one when it needs its socket, if the Pico has read all that came
   on it. The library sees that the socket is free or has a new parent.
+- **More clients than sockets**, with `CYW_NET_TIGHT`: they wait in the chip in the order they came, see "More clients than sockets"
+  in [tcpip.md](tcpip.md). While somebody waits, replies say `Connection: close`, and a connection goes when 200 ms have passed
+  since its last answer.
 
 `tests/http_native.py` runs all of this on the PC with real connections.
 
@@ -93,6 +100,10 @@ bytes for the choice of the interface. On the Pico, `socket.h` is the inside of 
   is more than half full, the broker may have no room to answer. Then it is enough that its TCP acknowledges the ping.
 - `cyw_closesocket()` sends DISCONNECT right behind the messages and does not wait for their PUBACK, because nobody would
   send them again. The chip throws away what comes after that; a reset could destroy what is still on its way.
+- With `CYW_NET_TIGHT` the chip gives room in small parts, so a message can still be half on the Pico when `mqtt_publish()` has
+  put it into the ring. The call then only returns when the chip has all that may go out, and so does `cyw_closesocket()`: a
+  program that does something else for minutes must not leave half a packet, as no ping can follow that. A socket that does not
+  block goes on in later calls.
 
 `tests/mqtt_native.py` tests the engine and the calls on the PC, `tests/mqtt.py` the whole with Mosquitto and a board: refused users, QoS
 0 and 1, kept messages, the will, silence, lengths up to the limit, a broker that restarts, connections that break, and a
@@ -222,7 +233,7 @@ with the ring of 4096, did not help enough to be an option.
   looks at a socket answers with `tls_root()`.
 - **The program can decide about a server** with `cyw_tls_on_verify()`, for one connection. The question goes the same way, with the
   first fault of our own check and the SHA-256 of the server's key, and the answer is `tls_decide()`. What makes it safe:
-  - BearSSL stops at the first fault and then gives no key. So `tls_client.c` reads the key from the certificate itself, and both the
+  - BearSSL stops at the first fault and then gives no key. So `certificates.c` reads the key from the certificate itself, and both the
     hash and the check of the signature in the handshake use these bytes. A server that shows the certificate of another one fails.
   - A wrong date does not end the check, so `ESTALE` comes only if all else was right. Any other fault can hide more.
   - A session keeps the hash and the fault. The program is asked before the chip offers it to the server; if it refuses, there is a
@@ -242,10 +253,10 @@ Measured on a Pico W with a PC as the server, 3 sockets, rings of 4 KB and one T
 
 | | |
 |---|---|
-| new connection, P-256 | 0.25 to 0.32 s; with the last session 0.04 to 0.07 s |
+| new connection, P-256 | 0.25 to 0.32 s, before P-256 had pauses, which make it a quarter slower; with the last session 0.04 to 0.07 s |
 | chains with RSA-4096 or P-384 | 0.35 to 0.9 s |
 | 1 MB | 150 to 260 KB/s received, 100 to 190 KB/s sent, depending on the cipher |
-| longest round of the main loop | 63 ms: one signature with P-256 |
+| longest round of the main loop | 63 ms: one signature with P-256, which had no pauses then. With them not measured yet; 33 ms calculated, for X25519 |
 | chip program | 159 KB, with and without HTTP; 160 KB with MQTT |
 | heap left for the firmware, joined | 78 to 82 KB |
 | flash | 60 KB more, 41 KB with `CYW_FIRMWARE_COMPRESSED` |
