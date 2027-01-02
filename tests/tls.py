@@ -511,6 +511,15 @@ class Test:
         for fd in [fd, *others]:
             t.b.do("close %d" % fd)
 
+    def case_pieces(t):
+        """A message written in pieces with MSG_MORE"""
+        fd = t.open(Listener(commands, context(t.files, "ECDHE+CHACHA20")))
+        for size in 400, 1000, 3000:
+            echoed.clear()
+            r = t.b.do("pieces %d %d" % (fd, size))
+            ok("%d bytes in pieces of 50" % size, r == 0 and len(echoed) <= size // 1400 + 2, "errno %d, records:" % t.b.errno, *echoed)
+        t.b.do("close %d" % fd)
+
     def case_slow(t):
         fd = t.open()
         ok("slow reader, 200 KB", t.b.do("give %d 200000 50" % fd) == 0, "errno %d, %d ms" % (t.b.errno, t.b.us / 1000))

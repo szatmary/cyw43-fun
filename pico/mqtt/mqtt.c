@@ -30,6 +30,7 @@ typedef struct {
 } broker_t;
 static broker_t brokers[CYW_NET_MQTT_CLIENTS];
 static uint8_t broker_of[CYW_NET_SOCKETS];
+static uint8_t piece[PIECE];  // on its way to the engine, or from it
 
 static int over(const broker_t *b) {
     static const uint8_t all[] = {
@@ -43,7 +44,6 @@ static int over(const broker_t *b) {
 // ---- Rounds -------------------------------------------------------------------------------------
 
 static int receive(broker_t *b, int fd, const net_status_t *s) {
-    static uint8_t piece[PIECE];
     mqtt_conn_t *c = &b->conn;
     while (!c->error) {
         uint32_t n = MIN(net_readable(fd, s), MIN(mqtt_conn_room(c), sizeof piece));
@@ -61,7 +61,6 @@ static int receive(broker_t *b, int fd, const net_status_t *s) {
 // A packet only begins when all of it has room in the chip, so that a ping can follow while the application does
 // something else. The longest ones have a few bytes more than the ring, and need it empty
 static int transmit(broker_t *b, int fd, const net_status_t *s) {
-    static uint8_t piece[PIECE];
     net_fd_t *f = &net_fds[fd];
     uint32_t room = net_room(fd, s), filled = 0, left;
     bool whole = f->whole == f->tx_in, any = false;
@@ -89,7 +88,9 @@ static int transmit(broker_t *b, int fd, const net_status_t *s) {
         net_put_end(fd);
         f->whole = f->tx_in;
     }
-    return net_want(fd, left) || any ? net_tell(fd) : 0;
+    net_want(fd, left);
+    net_more(fd, left);
+    return net_tell_news(fd);
 }
 
 // After the application has read or written

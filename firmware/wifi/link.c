@@ -8,7 +8,6 @@
 #include "../sockets/loop.h"
 #include "../sockets/link.h"
 #include "../ip/tcpip.h"
-enum { PACKETS = TIP_BLOCKS };
 #else
 #include "../lwip/net.h"
 enum { PACKETS = 8 };
@@ -26,13 +25,11 @@ enum { PACKETS = 8 };
 #include "wpa.h"
 #include "wpa_parts.h"
 
-enum { LOOK_US = 10, FAST = 1, QUEUE = 64 };  // the shortest frames for us need an answer 42 us after they begin
+enum { LOOK_US = 10, FAST = 1 };  // the shortest frames for us need an answer 42 us after they begin
 
 CYW_SHARED(link_count_t, radio);
 CYW_SHARED(link_joined_t, joined);
-static wmac_frame_t *volatile queue[QUEUE];  // those that have come
-static volatile uint32_t queue_in, queue_out;
-_Static_assert((int)QUEUE >= (int)PACKETS, "");
+static wmac_frame_t *volatile first, *last;  // of those that have come
 enum { CHECK_US = 1000000 };  // between looks at the temperature, 0.13 ms each
 static volatile bool busy;  // the main loop has the radio
 static uint32_t looked;     // cycles, end of the last look
@@ -74,9 +71,21 @@ wmac_frame_t *mac_place(void) {
 }
 
 void mac_take(wmac_frame_t *m) {
-    queue[queue_in % QUEUE] = m;
-    publish();
-    queue_in++;
+    m->next = NULL;
+    if (first)
+        last->next = m;
+    else
+        first = m;
+    last = m;
+}
+
+static wmac_frame_t *take_first(void) {
+    uint32_t was = cyw_lock();
+    wmac_frame_t *m = first;
+    if (m)
+        first = m->next;
+    cyw_unlock(was);
+    return m;
 }
 
 static uint32_t larger(uint32_t a, uint32_t b) {
@@ -253,12 +262,9 @@ static bool got_frame(wmac_frame_t *m) {
 }
 
 void link_round(void) {
-    while (queue_in != queue_out) {
-        wmac_frame_t *m = queue[queue_out % QUEUE];
-        queue_out++;
+    for (wmac_frame_t *m; (m = take_first());)
         if (!got_frame(m))
             give_back(m);
-    }
 #if CYW_NET_AP
     ap_step();
 #endif
@@ -271,7 +277,7 @@ void link_round(void) {
 }
 
 bool link_idle(void) {
-    return queue_in == queue_out && !join_busy();
+    return !first && !join_busy();
 }
 
 void link_awake(bool on) {

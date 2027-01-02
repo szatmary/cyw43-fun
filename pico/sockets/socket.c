@@ -245,7 +245,8 @@ int net_tell(int fd) {
 #ifdef CYW_NET_TIGHT
     net_places_used(fd);
 #endif
-    net_control_t c = {.spare = net_fds[fd].spare, .rx_out = net_fds[fd].rx_out, .tx_in = net_fds[fd].tx_in};
+    net_control_t c = {.spare = net_fds[fd].spare, .rx_out = net_fds[fd].rx_out, .tx_in = net_fds[fd].tx_in,
+                       .tx_end = net_fds[fd].tx_in - net_fds[fd].more};
 #ifdef CYW_NET_TIGHT
     c.tx_wanted = net_fds[fd].tx_wanted;
 #endif
@@ -255,7 +256,17 @@ int net_tell(int fd) {
     if (cyw_net_chip_write_control(fd, 1, &c))
         return net_fail(EIO);
     cyw_w32(SDIO_MAILBOX, SDIO_MAILBOX_INT_ACK_M);  // wakes the program
+    net_fds[fd].untold = false;
     return 0;
+}
+
+int net_tell_news(int fd) {
+    return net_fds[fd].untold ? net_tell(fd) : 0;
+}
+
+void net_more(int fd, bool more) {
+    net_fds[fd].untold |= more != net_fds[fd].more;
+    net_fds[fd].more = more;
 }
 
 // ---- Rings --------------------------------------------------------------------------------------
@@ -281,12 +292,11 @@ uint32_t net_room(int fd, const net_status_t *s) {
     return CYW_NET_TX_BYTES - (net_fds[fd].tx_in - s->tx_out);
 }
 
-bool net_want(int fd, uint32_t bytes) {
-    return false;  // all the room there can be is there
-}
+void net_want(int fd, uint32_t bytes) {}  // all the room there can be is there
 #endif
 
 void net_put(int fd, const void *data, uint32_t n) {
+    net_fds[fd].untold = true;
 #if defined CYW_NET_TIGHT && defined CYW_NET_TLS
     if (net_fds[fd].head) {
         net_tls_put(fd, data, n);
@@ -448,6 +458,7 @@ int cyw_connect(int fd, const struct sockaddr *address, socklen_t bytes) {
 
 static int send_stream(int fd, const uint8_t *data, size_t bytes, int flags) {
     size_t sent = 0;
+    bool waits = !net_fds[fd].nonblocking && !(flags & MSG_DONTWAIT), more = flags & MSG_MORE;
     for (net_wait_t w = net_wait_begin(net_fds[fd].tx_timeout_ms);;) {
         net_status_t s;
         if (net_fds[fd].write_ended)
@@ -462,20 +473,28 @@ static int send_stream(int fd, const uint8_t *data, size_t bytes, int flags) {
             sent += n;
             w = net_wait_begin(net_fds[fd].tx_timeout_ms);
         }
-        if ((net_want(fd, bytes - sent) || n) && net_tell(fd))
+        net_want(fd, bytes - sent);
+        net_more(fd, more || (sent < bytes && waits));
+        if (sent == bytes && more)
+            return sent;  // the chip hears of it with the rest
+        if (net_tell_news(fd))
             return -1;
         if (sent == bytes)
             return sent;
-        if (net_fds[fd].nonblocking || flags & MSG_DONTWAIT)
+        if (!waits)
             return sent ? (int)sent : net_fail(EAGAIN);
-        if (!n && net_wait_more(&w, EAGAIN))
-            return sent ? (int)sent : -1;
+        if (!n && net_wait_more(&w, EAGAIN)) {
+            net_more(fd, more);
+            return !net_tell_news(fd) && sent ? (int)sent : -1;
+        }
     }
 }
 
 static int send_datagram(int fd, const void *data, size_t bytes, int flags, uint32_t ip, uint16_t port) {
     if (bytes > CYW_NET_DATAGRAM)
         return net_fail(EMSGSIZE);
+    if (flags & MSG_MORE)
+        return net_fail(EOPNOTSUPP);
     uint32_t size = net_datagram_size(bytes);
     for (net_wait_t w = net_wait_begin(net_fds[fd].tx_timeout_ms);;) {
         net_status_t s;
@@ -496,7 +515,8 @@ static int send_datagram(int fd, const void *data, size_t bytes, int flags, uint
             net_fds[fd].tx_in += size - sizeof h - bytes;
             return net_tell(fd) ? -1 : (int)bytes;
         }
-        if (net_want(fd, size) && net_tell(fd))
+        net_want(fd, size);
+        if (net_tell_news(fd))
             return -1;
         if (net_fds[fd].nonblocking || flags & MSG_DONTWAIT)
             return net_fail(EAGAIN);
@@ -595,6 +615,9 @@ int cyw_shutdown(int fd, int how) {
     if (how == SHUT_RD || net_fds[fd].write_ended)
         return 0;
     HTTP_HAS(fd, net_http_end(fd));
+    net_more(fd, false);
+    if (net_tell_news(fd))
+        return -1;
     int r = 0, e = cyw_net_chip_end(fd, &r);
     if (!e && r == NET_E_STATE)
         return net_fail(ENOTCONN);
@@ -608,9 +631,48 @@ int cyw_closesocket(int fd) {
         return net_fail(EBADF);
     HTTP_HAS(fd, net_http_close(fd));
     MQTT_HAS(fd, net_mqtt_close(fd));
+    net_more(fd, false);
+    bool lost = net_tell_news(fd);
     net_fds[fd].open = false;
     int r = 0, e = cyw_net_chip_close(fd, &r);
+    if (lost)
+        return net_fail(EIO);
     return net_outcome(e, r);
+}
+
+// ---- Room to send -------------------------------------------------------------------------------
+
+static uint32_t writable(int fd, const net_status_t *s) {
+    HTTP_HAS(fd, net_http_room(fd, s));
+    return net_room(fd, s);
+}
+
+// Room for `bytes` at once comes later: the chip gives more only to those who ask, and only when it knows what is written
+static int ask_room(int fd, const net_status_t *s, uint32_t bytes) {
+    if (s->state != NET_CONNECTED || writable(fd, s) >= bytes)
+        return 0;
+    HTTP_HAS(fd, net_http_want(fd, s, bytes));
+    net_want(fd, bytes);
+    return net_tell_news(fd);
+}
+
+static bool can_ask(int fd) {
+    return net_valid(fd) && net_fds[fd].kind == NET_TCP && !net_fds[fd].records;
+}
+
+int cyw_room(int fd, size_t bytes) {
+    net_status_t s;
+    if (!net_valid(fd))
+        return net_fail(EBADF);
+    if (!can_ask(fd))
+        return net_fail(EOPNOTSUPP);
+    if (net_look(fd, &s))
+        return -1;
+    if (net_fds[fd].write_ended || s.state == NET_ENDED || s.error)
+        return net_fail(s.error ? net_errno(s.error) : EPIPE);
+    if (s.state != NET_CONNECTED)
+        return net_fail(ENOTCONN);
+    return ask_room(fd, &s, bytes) ? -1 : (int)writable(fd, &s);
 }
 
 // ---- Options and addresses ----------------------------------------------------------------------
@@ -636,6 +698,13 @@ int cyw_setsockopt(int fd, int level, int option, const void *value, socklen_t b
         *(option == SO_RCVTIMEO ? &net_fds[fd].rx_timeout_ms : &net_fds[fd].tx_timeout_ms) = ms;
         return 0;
     }
+    if (level == SOL_SOCKET && option == SO_SNDLOWAT) {
+        int low = bytes < sizeof low ? 0 : *(const int *)value;
+        if (low < 1 || low > CYW_NET_TX_BYTES / 2)
+            return net_fail(EINVAL);
+        net_fds[fd].room_low = low;
+        return 0;
+    }
     if (level == SOL_TLS && option == TLS_HOSTNAME)
         return net_tls_name(fd, value, bytes);
     int what = option_of(level, option);
@@ -656,13 +725,17 @@ int cyw_getsockopt(int fd, int level, int option, void *value, socklen_t *bytes)
     if (!net_valid(fd))
         return net_fail(EBADF);
     int what = option_of(level, option);
-    if (what < 0 && (level != SOL_SOCKET || option != SO_ERROR))
+    if (what < 0 && (level != SOL_SOCKET || (option != SO_ERROR && option != SO_SNDLOWAT)))
         return net_fail(ENOPROTOOPT);
     if (*bytes < sizeof(int))
         return net_fail(EINVAL);
     *bytes = sizeof(int);
     if (what >= 0) {
         *(int *)value = net_fds[fd].options >> what & 1;
+        return 0;
+    }
+    if (option == SO_SNDLOWAT) {
+        *(int *)value = net_room_low(fd);
         return 0;
     }
     if (net_look(fd, &s))
@@ -719,7 +792,7 @@ static short events_of(int fd, const net_status_t all[CYW_NET_SOCKETS]) {
         return (net_fds[fd].records == NET_HOMEKIT ? s->head : waiting_for(fd, all) >= 0) ? POLLIN : 0;
     case NET_CONNECTED:
         return (data || s->eof || net_fds[fd].read_ended ? POLLIN : 0) |
-               (room && !net_fds[fd].write_ended ? POLLOUT : 0);
+               (room >= net_room_low(fd) && !net_fds[fd].write_ended ? POLLOUT : 0);
     case NET_ENDED: return POLLIN | POLLOUT | POLLHUP | (s->error ? POLLERR : 0);
     default: return 0;
     }
@@ -746,6 +819,9 @@ int cyw_poll(struct pollfd *fds, uint32_t count, int timeout_ms) {
                 continue;
             fds[i].revents = look_at(fds[i].fd, all) & (fds[i].events | POLLERR | POLLHUP | POLLNVAL);
             ready += fds[i].revents != 0;
+            if (fds[i].events & POLLOUT && !fds[i].revents && can_ask(fds[i].fd) &&
+                ask_room(fds[i].fd, &all[fds[i].fd], net_room_low(fds[i].fd)))
+                return -1;
         }
         if (ready || !timeout_ms)
             return ready;

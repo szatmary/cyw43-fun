@@ -4,6 +4,13 @@
 #include <string.h>
 #include "invariants.h"
 
+#ifndef TIP_BLOCKS
+#define TIP_BLOCKS (TIP_LENT ? 14 : TIP_RECORD ? 56 : 32)
+#endif
+static tip_block_t pool[TIP_BLOCKS];
+_Static_assert(TIP_BLOCKS >= TIP_BLOCKS_LEAST, "");
+enum { TO_RECEIVE = TIP_LENT ? TIP_LENT : TIP_BLOCKS - TIP_RADIO - TIP_SHARE_SENDING - TIP_RECORD };
+
 enum { BEFORE = 6 };  // 2 bytes before a multiple of 8
 
 #if TIP_LENT

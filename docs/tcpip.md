@@ -122,13 +122,14 @@ only whole free blocks and free parts count, and nothing depends on how they are
 With the vendor firmware (`TIP_LENT`) full segments stay in its packets, and our blocks are for short ones and for data to send.
 That is the whole difference, and it is in `pool.c`.
 
-`CYW_NET_BLOCKS` is the number of blocks: 32 with `CYW_NET_BARE`, 14 with the vendor firmware. The build fails if there are
-fewer than what is guaranteed and one more. 8 sockets:
+With `CYW_NET_BARE` the pool is all memory that the program leaves, see [own-firmware.md](own-firmware.md#the-pool). With the vendor firmware it has 14
+blocks. `CYW_NET_BLOCKS` changes the 14, and limits the other one. The build fails if there are
+fewer than what is guaranteed and 4 more. 8 sockets:
 
 | | radio | to receive | to send | rest | all | KB |
 |---|---:|---:|---:|---:|---:|---:|
-| `CYW_NET_BARE` | 4 | 16 | 3 | 9 | 32 | 50 |
-| the least that is useful | 4 | 8 | 3 | 9 | 24 | 37.5 |
+| `CYW_NET_BARE` with HTTP | 4 | 16 | 3 | 236 | 259 | 405 |
+| the fewest | 4 | 16 | 3 | 4 | 27 | 42.2 |
 | vendor firmware | | its packets | 3 | 11 | 14 | 21.9 |
 
 The radio takes blocks in its interrupt with `tip_block_take()`. Sockets never have more than all but `TIP_RADIO` of them, so

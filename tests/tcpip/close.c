@@ -35,6 +35,11 @@ uint32_t clock_set_exact(uint32_t seconds, uint32_t ms, uint32_t wrong_ms) { ret
 bool clock_read(net_clock_t *c) { return false; }
 bool key_round(void) { return false; }
 uint32_t cyw_stack_left(void) { return 0; }
+void *cyw_rest(uint32_t *bytes) {
+    static tip_block_t rest[32];
+    *bytes = sizeof rest;
+    return rest;
+}
 
 // ---- The link ------------------------------------------------------------------------------------
 

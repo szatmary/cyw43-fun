@@ -338,16 +338,38 @@ better than the rule above), what it costs, and a first experiment are in [own-b
 ## The pool
 
 All that waits for something is in **one pool of blocks with 1600 bytes**: received packets and data to send, TCP and UDP.
+It is **one generic pool, and the shares in it are counters, not partitions**. No block belongs to a socket, a direction or a purpose: any free
+one can hold a received packet, data to send or a part of a TLS record, and goes back to all. The table says how many must stay free for
+whom when somebody asks for one more, not which.
 1600 bytes hold one whole frame with all that the radio puts around it, and are a multiple of 16, as the DMA wants. To send little, a
 block can be cut into three parts with 512 bytes for data.
 
-| blocks, 8 sockets | |
+| blocks that are counted for, with 8 sockets | |
 |---|---:|
 | always for the radio | 4 |
 | a share for each socket to receive, 2 each | 16 |
 | a share for each socket to send, one part each | 3 |
-| for everybody | 9 |
-| **all**, 50 KB (`CYW_NET_BLOCKS`) | **32** |
+| for everybody: all others | 236 |
+| **all**, 405 KB (`tests/net` with HTTP) | **259** |
+
+**The pool takes all RAM that the program leaves.** `cyw_rest()` gives the chip program everything between the end of its variables and the 4 KB of the stack, and
+`tip_start()` makes blocks of it. The number is counted at start and not chosen: 259 with sockets and HTTP, 215 with TLS
+(`tests/tls`), see [Memory](#memory). Whoever compiles in more gets fewer, without a setting to change. What follows from it:
+
+- Nothing else may have a size for a certain number of blocks. Received frames that wait for the main loop are a chain through the blocks themselves,
+  not a list of 64 places, and a block that is cut into parts has the bits for them in the 16 bytes at its end.
+- No block is zeroed at start, each only gets its link to the next. The image for the chip grew by about 100 bytes.
+- **The floor:** the shares, and 4 blocks with which one socket gets room for 4 KB or a whole datagram to send while the others take nothing. That is 27 blocks
+  with 8 sockets, and 43 with TLS; 46 and 64 with 16 sockets. If there is no room for them, the linker stops: "The chip has too little memory left for the
+  blocks of received and sent data. Switch something off." With one spare block and not 4, a datagram of 1291 bytes waited for ever
+  (virtual board), as it needs three parts while the last one is still open.
+- With a pool at the floor everything works, but slowly: on a board 94 to 178 KB/s from it, and 423 to 568 with all blocks. `CYW_NET_BLOCKS` sets
+  an upper limit, for tests of exactly that.
+- The stack has its 4 KB and no more now, as there is no free memory below it. The watchpoint that stops a program whose stack is full lies at the end of these 4 KB.
+- How much a socket may hold did not grow with it: its window is still at most 6 segments.
+
+The Pico can read how many blocks there are, how many are free, and the fewest that were free since the start: `blocks`, `blocks_free` and `blocks_least`
+in `net_health_t`. 12 cases of `tests/net.py` on a board left at least 209 of 276 free, before WPA3 took 16 of them.
 
 The shares are what makes one pool safe: acknowledgements always find a block, and no connection can stop another one, however slow
 its program reads. Of the rest, one socket may take three times what stays free. A promised TCP window is never taken back,
@@ -372,7 +394,7 @@ A ping is answered in the frame it came in, and takes neither a socket nor the P
 for up to 200 ms.
 
 **For TLS:** a received record of up to 16 KB waits in its packets until its tag has proved it. Its 13 blocks are
-reserved together or not at all, as two halves would wait for each other for ever. The default is then 56 blocks.
+reserved together or not at all, as two halves would wait for each other for ever.
 
 **How many TLS connections:** every socket can have TLS, there is no setting for it. What a connection keeps after its handshake are
 its keys and counts, 464 bytes (`links` in `tls_tight.c`, 3.7 KB for 8 sockets); the handshake has its memory once, about 15.8 KB, and
@@ -380,9 +402,9 @@ connections that begin together do theirs one after the other. What differs with
 16 KB at the same moment without waiting for each other: the pool always keeps 13 blocks for one, and for one more with every 26 blocks
 it has beyond the fewest it needs (`tip_records()`, in `net_health_t.tls_records` for the program). Only every second spare block
 goes there, as what is kept is missing in the windows of all. Connections beyond that number work too: they take from the rest and take turns, and
-one whose program does not read while others wait is ended, as before. With 56 blocks one set is kept. Four sets need 118 blocks with
-8 sockets, 189 KB, and each of the fifth to eighth 26 blocks more, 41.6 KB, and no other memory: all 8 at 222 blocks. That is there
-once the pool has all free memory of the chip.
+one whose program does not read while others wait is ended, as before. With 56 blocks one set is kept. Four sets need 121 blocks with
+8 sockets, 189 KB, and each of the fifth to eighth 26 blocks more, 41.6 KB, and no other memory: all 8 at 225 blocks. With all free
+memory of the chip `tests/tls` has 215 blocks and so 7 sets.
 
 ## Between chip and Pico
 
@@ -396,6 +418,28 @@ the Pico.
 - No word is ever written by both at the same time. The bus writes whole words, and puts back what was around our bytes.
 
 A transfer costs 53 us and 0.5 us for each byte (measured). So few large ones are better than many small ones.
+
+**The Pico keeps no buffer for data to send or received data of TCP.** `recv()` copies from the chip's block into the memory of the program, and `send()` from
+there, or from flash, into the chip's block. That copy is the only one on the Pico.
+
+**A message in pieces.** With `MSG_MORE` the bytes go into the granted blocks, and the chip hears nothing of them until the rest comes or the
+room is used up. So a header, a body from flash and an end become the packets that one buffer would have given, without that buffer. If the
+chip has to hear of a part before, `tx_end` says that the message does not end at `tx_in`, and TCP keeps a packet that is not full
+(`more` in `tip_socket_t`) without a timer. It is a count and not a flag, as the chip can look between two words that the Pico writes: a flag that
+was cleared before the new `tx_in` arrived let the unfinished packet go (virtual board, up to 4 of 22 messages in a run took one packet too many). The
+hold only lasts while there is room for the rest: without a free block the packet goes, as only
+its acknowledgement would bring one. HTTP and MQTT write the same way: `net_put()`, `net_more()` and `net_tell_news()` in `pico/sockets/socket.h`
+are what `send()` is made of. They do not call it because what they write is made in steps, and only begins when all of it has room.
+
+`send()` says itself that more follows while it waits for room. Before, a socket after a pause had room for 512 bytes, so each message over that
+went out as two packets, and the second often waited for the acknowledgement of the first. Now each takes as many as its bytes need
+(`tests/virtual/packets.py`). On a board, medians of 4 runs in turns with 40 messages each, before and after:
+
+| for each message | frames on air, with repeats | frames that came |
+|---|---:|---:|
+| `send()` of 1000 bytes | 2.5, 1.7 | 4.1, 2.2 |
+| `send()` of 3000 bytes | 4.2, 4.5 | 5.5, 4.5 |
+| reply of HTTP with 601 bytes | 2.6, 1.6 | 4.8, 4.3 |
 
 **To wait,** the Pico writes a number, looks once more, and sleeps. At the end of a round in which something has changed that
 a call can wait for (the status of a socket, the answer for a name, our address, the link, a key, a question of TLS) the chip answers
@@ -555,7 +599,7 @@ own one sent back to us: anybody can send it, and the right one may still come.
 ## Memory
 
 RAM of the chip for our program: about 505 KB, with a stack of 4 KB at the end. `tests/net` with 8 sockets,
-builds of 2027-01-01, and of 2027-01-02 with our own firmware:
+builds of 2027-01-01, and of 2027-01-02 with our own firmware. The pool counts as 32 blocks here; since then it takes all that is free:
 
 | | program | free |
 |---|---:|---:|
@@ -564,8 +608,16 @@ builds of 2027-01-01, and of 2027-01-02 with our own firmware:
 | own firmware, lwIP | 246 KB | about 259 KB |
 | **own firmware, our TCP/IP** | **147 KB** | **about 358 KB** |
 
-The pool has 50 KB of the 147, and code and constants 61 KB. With TLS it is 246 KB (`tests/tls`): 88 KB for the pool of 56 blocks, 104 KB of
-code and constants.
+The pool had 50 KB of the 147, and code and constants 61 KB. With TLS it was 246 KB (`tests/tls`): 88 KB for a pool of 56 blocks, 104 KB of
+code and constants. Now [the pool](#the-pool) has what is free, too. With 8 sockets and HTTP:
+
+| | blocks | KB |
+|---|---:|---:|
+| sockets and HTTP | 259 | 405 |
+| and the access point | 251 | 392 |
+| and Bluetooth LE | 217 | 339 |
+| TLS, `tests/tls` without HTTP | 215 | 336 |
+| TLS, HTTP, MQTT and the access point | 207 | 323 |
 
 WPA3 is in every build of our firmware, and costs 15.3 KB of code and constants and 7.5 KB of variables (3 KB of them are the stack for the curve). With TLS,
 which has the curve and SHA-256 already, it is 9.1 KB and 7.5 KB. Both by the program of 2027-01-02 with and without it.
@@ -743,8 +795,8 @@ loop restless, up to a reading of 21.9 dBm. Why is not known, and without it our
    - the vendor firmware with the same TCP is not clearly faster: 214, 367 and 147 KB/s on three boards, ours 246, 336 and 393 (medians of 16
      each, in turns), better in 7 of 12 rounds. On the third one the vendor firmware had 255 and ours 190
      about five hours earlier, so one board at one time proves nothing here;
-   - a window of 16 packets and not 6 helps: 291, 395 and 474 KB/s in the same runs, better in 11 of 12 rounds. Not built in, as 16 packets are
-     more than a third of the pool for one connection: first TLS and many clients have to be measured with it.
+   - a window of 16 packets and not 6 helps: 291, 395 and 474 KB/s in the same runs, better in 11 of 12 rounds. Not built in yet: that was with a pool of 32
+     blocks, and TLS and many clients have to be measured with it.
 5. Frames to us over 500 bytes that are not encrypted: the CPU cannot read them, and the MAC decrypts nothing there. We say "no answer" if the
    answer to our request to join is so long. At home it has 87 bytes, and the messages about keys 135 and 239 (7 times each). Those cannot be
    longer than about 390, as we take at most 256 bytes of keys. Our own access point (`addons/ap`, 5 times): 64, 135 and 229. Others

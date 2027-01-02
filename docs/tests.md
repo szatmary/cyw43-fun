@@ -36,7 +36,7 @@ to the build of `examples/`. Each Python file says at its top how to start it.
 | `tests/mqtt_native.py` | MQTT client of `pico/mqtt` against a broker on the PC, and with random input. Also against Mosquitto if it is in `PATH` |
 | `tests/ap_native.py` | DHCP and DNS server of the access point of `addons/ap` with clients of its own, and with random input. Needs a C compiler with sanitizers |
 | `tests/mdns_native.py` | multicast DNS of `addons/mdns` with lwIP on a PC. Needs `PICO_SDK_PATH` |
-| `tests/tcpip_native.py` | our own TCP/IP ([tcpip.md](tcpip.md)) on a PC: against itself and lwIP through a simulated network, and with random input. Needs `PICO_SDK_PATH` |
+| `tests/tcpip_native.py` | our own TCP/IP ([tcpip.md](tcpip.md)) on a PC: against itself and lwIP through a simulated network, and with random input. The random ones also run with the fewest blocks that the pool may have, and with 276, about as many as on a board. Needs `PICO_SDK_PATH` |
 | `tests/esphome_native.py` | ESPHome native API of `addons/esphome` against aioesphomeapi on the PC, and with random input |
 | `tests/homekit_native.py` | HomeKit of `addons/homekit` on a PC, with a controller of its own, and with random input. Needs the Python package `cryptography` |
 | `tests/homekit_ble_native.py` | the same over Bluetooth LE |
@@ -100,7 +100,8 @@ network, and runs the tests for a board with it. They need no change. For exampl
 
 `tests/virtual/full_queue.py` is a test of its own, run the same way: many pings while all places for frames to send are taken. Their
 answers must wait for one, and what does not go out must be counted. `tests/virtual/stranger.py` is another: frames that only look as if they
-came from the access point. `tests/virtual/new_keys.py` is the third: new pairwise keys while data goes
+came from the access point. `tests/virtual/packets.py` counts the packets of messages that are sent at once or in
+pieces: never more than the bytes need. `tests/virtual/new_keys.py` is the fourth: new pairwise keys while data goes
 both ways, also if frames or the last message about the keys get lost, or the access point goes on with its old numbers.
 
 `air.py --security wpa3` or `both` gives the access points WPA3, `--hunting` without hash-to-element, as older ones are, and `--token` with a token for each join:
@@ -119,8 +120,9 @@ it gives the answer. Two that send to each other at the same moment do not hear 
 
 Without a command the boards run until Ctrl-C, and `tests/virtual/control.py` gives commands: trouble, new keys, the access point goes
 away and comes back. `air.py --help` and `control.py` list everything. `--capture FILE` keeps
-the packets of the network for `tcpdump -r` and Wireshark. On a Mac `tools/ci.sh` runs some cases
-of `tests/net.py` and `tests/ap.py`, `tests/virtual/full_queue.py`, `stranger.py` and `new_keys.py` this way.
+the packets of the network for `tcpdump -r` and Wireshark. `build.py -DCYW_NET_BLOCKS=27` makes a board whose pool is at its floor, so that what
+happens without a free block stays tested. On a Mac `tools/ci.sh` runs some cases
+of `tests/net.py` with that and with all blocks, `tests/ap.py`, `tests/virtual/full_queue.py`, `packets.py`, `stranger.py` and `new_keys.py` this way.
 
 Many runs can go on at the same moment. The port of a board is a `/dev/ttys...` of the system, and when it closes the next board of any run may
 get the same name. So a run ends when one of its boards ends, and the board and the command end with their `air.py`, even if that is killed. Our

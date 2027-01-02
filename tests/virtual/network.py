@@ -191,6 +191,7 @@ class Network:
         elif protocol == ICMP:
             n.ping_came(source, to, data)
         elif protocol == TCP and to == PC:
+            n.count["segments with data"] += len(data) > (data[12] >> 4) * 4
             n.gateway.tcp(source, p[:size], data)
 
     def icmp(n, kind, rest):

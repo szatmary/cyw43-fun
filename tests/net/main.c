@@ -221,10 +221,18 @@ static void do_hold(char **a, int n) {  // ms
 }
 
 #if CYW_NET_HTTP
-static void do_http_serve(char **a, int n) {  // port requests: answers each with its path
+static void do_http_listen(char **a, int n) {  // port
+    int server = http_listen(atoi(a[0]));
+    if (server < 0)
+        ops_errno("");
+    else
+        ops_ok("%d", server);
+}
+
+static void do_http_serve(char **a, int n) {  // server requests: answers each with its path, then closes the server
     static http_head_t head;
-    int server = http_listen(atoi(a[0])), fd;
-    bool good = server >= 0;
+    int server = atoi(a[0]), fd;
+    bool good = true;
     for (int i = 0; good && i < atoi(a[1]); i++) {
         fd = http_accept(server, &head);
         good = fd >= 0 && !http_reply_text(fd, 200, "text/plain", head.path);
@@ -232,8 +240,7 @@ static void do_http_serve(char **a, int n) {  // port requests: answers each wit
             good &= !cyw_closesocket(fd);
     }
     int e = errno;
-    if (server >= 0)
-        cyw_closesocket(server);
+    cyw_closesocket(server);
     errno = e;
     if (good)
         ops_ok("");
@@ -277,6 +284,20 @@ static void do_memory(char **a, int n) {
         ops_ok("chip=%lu chip_program=%lu chip_stack=%lu pico_heap_used=%u no_room=%lu no_send=%lu lwip_assert=%lu",
                cyw_wifi_free(), cyw_net_chip.total, h.stack_left, (unsigned)mallinfo().uordblks, h.no_room, h.no_send,
                h.lwip_assert);
+}
+
+static void do_pool(char **a, int n) {  // its blocks, and how many were free when there were the fewest
+#ifdef CYW_NET_TIGHT
+    net_health_t h;
+    int e = cyw_net_chip_read_health(&h);
+    if (e)
+        chip_result(e);
+    else
+        ops_ok("blocks=%lu free=%lu least=%lu", h.blocks, h.blocks_free, h.blocks_least);
+#else
+    errno = EOPNOTSUPP;
+    ops_errno("");
+#endif
 }
 
 #ifdef CYW_NET_TIGHT
@@ -412,6 +433,7 @@ const command_t platform_commands[] = {
     {"events", 0, do_events},
 #endif
 #if CYW_NET_HTTP
+    {"http_listen", 1, do_http_listen},
     {"http_serve", 2, do_http_serve},
     {"http_get", 1, do_http_get},
     {"http_form", 2, do_http_form},
@@ -439,6 +461,7 @@ const command_t platform_commands[] = {
 #endif
     {"frames", 0, do_frames},
     {"refused", 0, do_refused},
+    {"pool", 0, do_pool},
     {"loss", 1, do_loss},
     {"tell", 0, do_tell},
     {"restart", 0, do_restart},

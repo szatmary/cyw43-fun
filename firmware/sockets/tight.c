@@ -558,6 +558,13 @@ static void list_room(int i) {
     }
 }
 
+// The Pico is still writing, and a segment that is not full waits for the rest. But not without room for the rest: that may
+// only come when this one is acknowledged
+static void mark_more(int i) {
+    uint32_t around = tls_of(i) ? NET_TLS_AROUND : 0;
+    tip.sockets[i].more = pico[i].tx_end != (uint16_t)sides[i].tx_in && status[i].tx_out - sides[i].tx_in > around;
+}
+
 static int error_of(const tip_socket_t *s) {
     return s->error == TIP_REFUSED ? NET_E_REFUSED : s->error == TIP_RESET ? NET_E_RESET :
            s->error == TIP_TIMEOUT ? NET_E_TIMEOUT : NET_OK;
@@ -626,6 +633,7 @@ static void step_tcp(int i) {
             take_written(i);
         if (s->state == TIP_OPEN) {
             list_room(i);
+            mark_more(i);
             step_ping(i);
         }
         if (!list_received(i))
@@ -681,9 +689,31 @@ static bool used(uint32_t i) {
     return i < CYW_NET_SOCKETS && sides[i].owned;
 }
 
+#if TIP_LENT
+#ifndef CYW_NET_BLOCKS
+#define CYW_NET_BLOCKS 14
+#endif
+static void start_pool(void) {
+    static tip_block_t blocks[CYW_NET_BLOCKS];
+    tip_start(blocks, CYW_NET_BLOCKS);
+}
+#else
+#ifndef CYW_NET_BLOCKS
+#define CYW_NET_BLOCKS UINT32_MAX
+#endif
+// All memory that the program leaves, and CYW_NET_BLOCKS at most
+static void start_pool(void) {
+    static CYW_REST tip_block_t fewest[TIP_BLOCKS_LEAST];
+    uint32_t bytes;
+    tip_block_t *blocks = cyw_rest(&bytes);
+    tip_start(blocks, least(bytes / sizeof *blocks, CYW_NET_BLOCKS));
+}
+#endif
+_Static_assert(CYW_NET_BLOCKS >= TIP_BLOCKS_LEAST, "CYW_NET_BLOCKS: each socket needs its share, and there must be one more");
+
 CYW_CALL(void, begin, const net_setup_t *setup) {
     memcpy(secret, setup->seed, sizeof secret);
-    tip_start();
+    start_pool();
     memcpy(tip.nets[0].mac, setup->mac, 6);
     started = true;
 }
@@ -1081,7 +1111,7 @@ static bool idle(void) {
         return false;
     for (int i = 0; i < CYW_NET_SOCKETS; i++)
         if (status[i].state != NET_FREE && (pico[i].rx_out != seen[i].rx_out || pico[i].tx_in != seen[i].tx_in ||
-                                            pico[i].tx_wanted != seen[i].tx_wanted))
+                                            pico[i].tx_wanted != seen[i].tx_wanted || pico[i].tx_end != seen[i].tx_end))
             return false;
     return true;
 }
@@ -1112,6 +1142,9 @@ static void do_round(void) {
     health.tcp_timeouts = tip.timeouts;
     health.tcp_fast = tip.fast;
     health.no_room = tip.no_room;
+    health.blocks = tip.count;
+    health.blocks_free = tip.free;
+    health.blocks_least = tip.free_least;
     health.refused = tip.refused;
     health.no_send = no_send + tip.answers_lost;
 #if CYW_NET_TLS && TIP_RECORD

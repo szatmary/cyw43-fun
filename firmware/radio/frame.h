@@ -5,11 +5,14 @@
 
 enum { WMAC_MOST = 1552 };  // 1500 of IP, 24 + 8 of headers, 16 of encryption
 
-typedef struct {     // the DMA puts a long frame here itself, see cyw_rx.h
+typedef struct wmac_frame {  // the DMA puts a long frame here itself, see cyw_rx.h
     uint16_t bytes;  // without the checksum
     int8_t dbm;      // strength
     uint8_t opened;  // by the chip with the key of this number, and the proof was right; 0 = not
-    uint8_t before[40];       // the DMA writes here too
+    union {
+        uint8_t before[40];       // the DMA writes here too
+        struct wmac_frame *next;  // when it is complete, in the line of link.c
+    } __attribute__((packed, aligned(4)));
     uint8_t data[WMAC_MOST];  // from the frame control on
     uint8_t checksum[4];
 } __attribute__((aligned(16))) wmac_frame_t;

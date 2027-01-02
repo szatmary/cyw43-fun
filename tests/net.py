@@ -458,6 +458,41 @@ def tcp_client(d):
 
 
 @case
+def pieces(d):
+    """A message written in pieces, and room asked for before"""
+    fd, s = d.outgoing()
+    for seed, sizes in enumerate(((10, 20, 30), (1, 1459, 1), (100, 4000, 5), (700, 700, 700, 700), (3000, 0))):
+        d.start("pieces %d %d %s" % (fd, seed, " ".join(map(str, sizes))))
+        got = read(s, sum(sizes))
+        d.good()
+        ok("in pieces of %s bytes" % (sizes,), got == pattern(seed, sum(sizes)))
+    for n in (600, 1460, 2000):
+        d.do("option %d room %d" % (fd, n))
+        r = d.do("poll 10000 %d:4" % fd)
+        room, sent = int(d.do("room %d %d" % (fd, n)).words[0]), d.call("send %d %d 1 d" % (fd, n))
+        ok("%d bytes fit at once when poll() says so" % n, r.words[0] == "1" and room >= n and sent.words == [str(n)], *r.words, room)
+        ok("they arrive", read(s, n) == pattern(1, n))
+    if not d.native:
+        s.settimeout(1)
+        for what, end in (("an empty send()", "send %d 0 1"), ("the end of sending", "shutdown %d 1")):
+            d.do("send %d 100 1 m" % fd)
+            try:
+                early = s.recv(1)
+            except TimeoutError:
+                early = None
+            d.do(end % fd)
+            ok("they wait for %s" % what, early is None and read(s, 100) == pattern(1, 100))
+        ok("and the end comes", s.recv(1) == b"")
+        d.close(fd)
+        fd, s = d.outgoing()
+        d.do("send %d 100 1 m" % fd)
+        d.close(fd)
+        ok("closing sends them too", read(s, 100) == pattern(1, 100) and s.recv(1) == b"")
+        r = d.call("option %d room 100000" % d.open())
+        ok("more room than there can be", r.words[0] == "EINVAL", *r.words)
+
+
+@case
 def tcp_server(d):
     """The device accepts; each size on its own connection, both sides end it"""
     listener, port = d.listener()
@@ -868,7 +903,8 @@ def http_crowd(d):
             except OSError as e:
                 bad.append(type(e).__name__)
             waits.append(time.time() - begin)
-    d.start("http_serve 80 %d" % (count * each), 120)
+    server = d.do("http_listen 80").words[0]  # before the first client comes
+    d.start("http_serve %s %d" % (server, count * each), 120)
     for c in [go(client, i) for i in range(count)]:
         c.result()
     waits.sort()
@@ -1365,7 +1401,11 @@ def unused(d, before):
 
 def memory(d, before=None):
     now = {k: int(v) for k, v in d.values("memory").items()}
+    r = d.call("pool")
+    now |= {"pool_" + k: int(v) for k, v in (w.split("=") for w in r.words)} if r.ok else {}
     if before:
+        if r.ok:
+            ok("all blocks are back", now["pool_free"] >= before["pool_free"] - 2, r.words)  # a frame may be there now
         lost = now["files"] - before["files"] if d.native else before["chip"] - now["chip"]
         ok("no memory is lost", lost <= (0 if d.native else 4000), lost, *("%s=%d" % i for i in now.items()))
         if not d.native:

@@ -38,6 +38,15 @@ uint32_t cyw_stack_left(void) {
 
 void cyw_stack_mark(void) {}
 
+// Less than on a board, as all else in the chip is larger here. It has to end before the log
+void *cyw_rest(uint32_t *bytes) {
+    static __attribute__((aligned(16))) uint8_t rest[256 * 1024];
+    if (chip_address(rest) + sizeof rest > CYW_RAM_TOP)
+        vb_fail("the memory for the blocks goes over the log");
+    *bytes = sizeof rest;
+    return rest;
+}
+
 // ---- Second stacks -------------------------------------------------------------------------------
 
 static struct stack {  // 0: the one of the main loop

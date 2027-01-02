@@ -110,8 +110,10 @@ typedef struct {
 
 // Written by the Pico
 typedef struct {
-    uint32_t spare;  // 1: the chip may give the connection up when a new one needs its place. Before rx_out, so that it
+    uint16_t spare;  // 1: the chip may give the connection up when a new one needs its place. Before rx_out, so that it
                      // never gives up one of which the Pico has just read a part of a request
+    uint16_t tx_end;  // the end of a message, as the low bits of tx_in: a packet that is not full waits while the chip has not come that far,
+                      // or is beyond it. In whatever order the chip sees this and tx_in change, they are only equal if that is true
     uint32_t rx_out, tx_in;
 #ifdef CYW_NET_TIGHT
     uint32_t tx_wanted;  // the Pico would like to write up to here
@@ -211,6 +213,7 @@ typedef struct {
     uint32_t tcp_timeouts, tcp_fast;  // segments sent again: nobody acknowledged them in time, or later ones arrived
     uint32_t tcp_rto_ms;  // the longest of these times. The Pico may set it to 0
 #ifdef CYW_NET_TIGHT
+    uint32_t blocks, blocks_free, blocks_least;  // of the pool: all, those free now, and the fewest that were free since the start
     uint32_t refused;  // resets for clients, as too many waited for a socket, or for too long. Who asks again gets one more
 #endif
 #ifdef CYW_NET_TLS

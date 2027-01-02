@@ -41,6 +41,9 @@ static inline void chip_wait_us(uint32_t us) {
 #define REG16(address) (*(volatile uint16_t *)(vb_registers + ((address) - 0x18001000u)))
 #define REG32(address) (*(volatile uint32_t *)(vb_registers + ((address) - 0x18001000u)))
 
+#undef CYW_REST
+#define CYW_REST __attribute__((used))
+
 #define TIP_UNUSED vb_chip_unused  // ../../../firmware/ip/pool.c
 
 #define CYW_ROM(function, ...) chip_##function(__VA_ARGS__)

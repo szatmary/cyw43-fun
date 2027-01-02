@@ -944,6 +944,30 @@ static void nagle(void) {
     GIVES(F | A, isn + 557, HIS + 1, 20);
 }
 
+static void written_in_pieces(void) {  // more follows, so only full segments go, and no timer runs for the rest
+    open_();
+    one->more = true;
+    put(one, 100);
+    GIVES_NOTHING();
+    tip.now += 5000;
+    GIVES_NOTHING();
+    put(one, 500);
+    GIVES(A, isn + 1, HIS + 1, 536);
+    send_segment(in(HIS + 1, isn + 537, A, 0));
+    tip.now += 5000;
+    GIVES_NOTHING();
+    one->nodelay = true;
+    GIVES_NOTHING();
+    one->more = false;
+    GIVES(A, isn + 537, HIS + 1, 64);
+    send_segment(in(HIS + 1, isn + 601, A, 0));
+    one->more = true;
+    put(one, 7);
+    GIVES_NOTHING();
+    tip_end(one);  // nothing follows after all
+    GIVES(F | A, isn + 601, HIS + 1, 7);
+}
+
 static uint32_t full_flight(uint32_t n) {  // n segments of 536 bytes are on their way
     open_();
     one->cwnd = 65535;
@@ -1269,7 +1293,7 @@ static void blocks(void) {  // whole ones and parts, and a full datagram when ot
         while (tip_grant(&tip.sockets[i], i % 2 ? TIP_WHOLE : 1, &n))
             invariants();
     }
-    for (uint32_t i = 0; i < TIP_TO_RECEIVE; i++)
+    for (uint32_t i = 0; i < TO_RECEIVE; i++)
         send_segment(in(one->rcv_nxt, isn + 1, A, least(one->rcv_adv - one->rcv_nxt, 1460)));
     tip_socket_t *u = &tip.sockets[TIP_SOCKETS - 1];
     tip_forget(u);
@@ -1342,7 +1366,7 @@ static void udp(void) {
     SAME(one->rx->next->bytes, 1472);
     for (uint32_t i = 0; i < 100; i++)
         receive(f, datagram(f, NULL, THEM, US, 9, 700, 100));
-    SAME(one->held <= TIP_TO_RECEIVE, true);
+    SAME((uint32_t)one->held <= TO_RECEIVE, true);
     SAME(tip.no_room > 0, true);
 
     forget_sent();
@@ -1446,7 +1470,7 @@ static void small_datagrams(void) {  // share packets, and do not take those tha
     for (uint32_t k = 1; k < TIP_SOCKETS - 1; k++) {  // all others are full of large ones
         if (k > 1)
             tip_reserve(&tip.sockets[k], 0, 699 + k, true, false);
-        for (uint32_t i = 0; i < TIP_TO_RECEIVE; i++)
+        for (uint32_t i = 0; i < TO_RECEIVE; i++)
             receive(f, datagram(f, NULL, THEM, US, 9, 699 + k, 1472));
         SAME(tip.sockets[k].held >= TIP_SHARE_PACKETS, true);
     }
@@ -1686,7 +1710,7 @@ static const struct {
              {"all_segments", all_segments}, {"no_connection", no_connection}, {"half_open", half_open}, {"line", line}, {"flood", flood},
              {"line_of_requests", line_of_requests}, {"place_after_all", place_after_all}, {"fair_line", fair_line}, {"waits", waits}, {"aborts", aborts}, {"round_trip", round_trip}, {"order", order}, {"small_ones", small_ones}, {"gap_makes_room", gap_makes_room},
              {"acks", acks}, {"old_numbers", old_numbers}, {"blind", blind}, {"urgent", urgent}, {"window", window}, {"their_window", their_window_},
-             {"nagle", nagle}, {"lost", lost}, {"keepalive", keepalive}, {"no_memory", no_memory}, {"share", share}, {"closed_by_others", closed_by_others}, {"fair", fair}, {"lent_blocks", lent_blocks},
+             {"nagle", nagle}, {"written_in_pieces", written_in_pieces}, {"lost", lost}, {"keepalive", keepalive}, {"no_memory", no_memory}, {"share", share}, {"closed_by_others", closed_by_others}, {"fair", fair}, {"lent_blocks", lent_blocks},
              {"last_block", last_block}, {"small_datagrams", small_datagrams},
              {"inserted", inserted}, {"broken", broken}, {"short_segments", short_segments}, {"udp", udp}, {"udp_filters", udp_filters}, {"nets", nets}, {"arp", arp}, {"full_queue", full_queue}, {"below", below}, {"address", address}};
 

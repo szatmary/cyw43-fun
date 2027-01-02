@@ -136,6 +136,7 @@ static void call(void) {
         break;
     case 7:
         s->nodelay = one_of(2);
+        s->more = one_of(2);
         s->keepalive = one_of(2);
         break;
     case 8:

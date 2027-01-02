@@ -7,7 +7,7 @@
 # CYW_NET_AP_LEASES and CYW_NET_AP_LEASE_S are in addons/ap/ap_config.h.
 # ESPHOME_ENTITIES, ESPHOME_TEXT_BYTES and ESPHOME_TEXT_MAX are in addons/esphome/esphome_types.h, HK_SERVICES, HK_CHARACTERISTICS
 # and HK_TEXT_BYTES in addons/homekit/hk_types.h. The chip and the Pico must agree on all of these, so they are given here.
-# CYW_NET_BLOCKS: memory for waiting data with CYW_NET_TIGHT, in blocks of 1600 bytes, see docs/tcpip.md.
+# CYW_NET_BLOCKS: the most blocks of 1600 bytes for waiting data with CYW_NET_TIGHT. Without it all free memory, see docs/own-firmware.md.
 include_guard(GLOBAL)
 option(CYW_NET_BLUETOOTH "Bluetooth LE in the chip too, see addons/bluetooth/cyw_bt.h" OFF)
 option(CYW_NET_AP "Access point with a DHCP server in the chip, see addons/ap/cyw_ap.h" OFF)
@@ -85,7 +85,7 @@ if(CYW_NET_TIGHT)
     list(APPEND definitions CYW_NET_SIGNALS=1)
   endif()
   if(CYW_NET_BLOCKS)
-    list(APPEND options -DTIP_BLOCKS=${CYW_NET_BLOCKS})
+    list(APPEND options -DCYW_NET_BLOCKS=${CYW_NET_BLOCKS})
   endif()
   foreach(f dhcp dns ip pool tcp time)
     list(APPEND chip ${firmware}/ip/${f}.c)

@@ -55,6 +55,15 @@ static inline int native_socket(int domain, int type, int protocol) {
 }
 #define socket(domain, type, protocol) native_socket(domain, type, protocol)
 
+// macOS has neither of them. Without MSG_MORE the bytes are the same, only not the packets
+#define MSG_MORE 0
+static inline int cyw_room(int fd, size_t bytes) {
+    int size, waiting;
+    socklen_t size_bytes = sizeof size, waiting_bytes = sizeof waiting;
+    return getsockopt(fd, SOL_SOCKET, SO_SNDBUF, &size, &size_bytes) ||
+           getsockopt(fd, SOL_SOCKET, SO_NWRITE, &waiting, &waiting_bytes) ? -1 : size - waiting;
+}
+
 // macOS waits in send() in spite of MSG_DONTWAIT
 static inline ssize_t native_send(int fd, const void *data, size_t bytes, int flags) {
     int was = fcntl(fd, F_GETFL);

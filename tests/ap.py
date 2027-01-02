@@ -147,12 +147,10 @@ def udp(p, alone=True):
 def http(p):
     "A is a web server for B"
     p.together()
-    p.a.start("http_serve 80 20", 60)
-    good, end = 0, time.time() + 5
+    p.a.start("http_serve %s 20" % p.a.do("http_listen 80").words[0], 60)
+    good = 0
     for i in range(20):
         r = p.b.call("http_get http://%s/page%d" % (ME, i))
-        while not i and r.words == ["ECONNREFUSED"] and time.time() < end:  # A does not listen yet
-            r = p.b.call("http_get http://%s/page0" % ME)
         good += r.ok and r.words == ["status=200", "page=/page%d" % i]
     r = p.a.finish()
     ok("20 pages", good == 20 and r.ok, good, *r.words)

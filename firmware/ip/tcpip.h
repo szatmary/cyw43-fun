@@ -28,9 +28,6 @@
 #ifndef TIP_RECORD
 #define TIP_RECORD    0     // blocks kept for what has to be there as a whole, see tip_expect(). Not with TIP_LENT
 #endif
-#ifndef TIP_BLOCKS
-#define TIP_BLOCKS    (TIP_LENT ? 14 : TIP_RECORD ? 56 : 32)  // of 1600 bytes: everything that waits for something, of all sockets together
-#endif
 #ifndef TIP_WINDOW
 #define TIP_WINDOW    6     // the most received packets that one connection gets, at most 44
 #endif
@@ -71,12 +68,12 @@ enum {
     TIP_RECORD_MOST = 16384 + 5 + 8 + 16,  // of TLS
     // Each socket can always have so many packets, whatever the others do
     TIP_SHARE_SENDING = (TIP_SOCKETS * TIP_SHARE_PARTS + TIP_PARTS - 1) / TIP_PARTS,  // blocks for the shares of all
-    TIP_TO_RECEIVE = TIP_LENT ? TIP_LENT : TIP_BLOCKS - TIP_RADIO - TIP_SHARE_SENDING - TIP_RECORD,
-    TIP_SHARE_PACKETS = TIP_TO_RECEIVE >= 3 * TIP_SOCKETS ? 2 : 1,
-    // The fewest blocks: all shares, and one more
-    TIP_BLOCKS_LEAST = TIP_RADIO + TIP_SHARE_SENDING + TIP_RECORD + (TIP_LENT ? 0 : TIP_SOCKETS * TIP_SHARE_PACKETS) + 1,
+    TIP_SHARE_PACKETS = !TIP_LENT || TIP_LENT >= 3 * TIP_SOCKETS ? 2 : 1,
+    TIP_ALONE = 4,  // blocks with which a socket gets room for 4 KB or a whole datagram to send while the others take nothing
+    // The fewest blocks for tip_start(): all shares, and these
+    TIP_BLOCKS_LEAST = TIP_RADIO + TIP_SHARE_SENDING + TIP_RECORD + (TIP_LENT ? 0 : TIP_SOCKETS * TIP_SHARE_PACKETS) + TIP_ALONE,
 };
-_Static_assert(TIP_BLOCKS >= TIP_BLOCKS_LEAST && (!TIP_LENT || TIP_LENT >= TIP_SOCKETS), "there must be a share for each socket");
+_Static_assert(!TIP_LENT || TIP_LENT >= TIP_SOCKETS, "there must be a share for each socket");
 _Static_assert(TIP_WINDOW >= 2 && TIP_WINDOW <= 44 && TIP_SENDING >= TIP_SHARE_PARTS, "");
 
 // Addresses are in network byte order, ports in that of the host. Differences of sequence numbers and times are signed
@@ -127,6 +124,11 @@ typedef union tip_block {
     _Alignas(16) uint8_t bytes[TIP_BLOCK_BYTES];
 } tip_block_t;
 
+typedef struct tip_cut {  // at the end of a block that is cut into parts
+    struct tip_cut *next;
+    uint8_t used;         // a bit for each part
+} tip_cut_t;
+
 typedef enum {
     TIP_FREE,      // after tip_close() also as soon as the connection no longer needs the socket
     TIP_RESERVED,  // in use, but there is no connection yet
@@ -146,6 +148,7 @@ typedef struct {
     bool closed : 1;       // tip_close(): nobody reads any more
     bool nodelay : 1;
     bool hurries : 1;      // the same for a while, whatever the program wants: the handshake of TLS
+    bool more : 1;         // more data comes soon: a last segment that is not full waits for it
     bool keepalive : 1;
     bool broadcast : 1;    // unused here, for the API
     bool end_wanted : 1;   // our FIN follows after `ready`
@@ -244,7 +247,9 @@ typedef struct {
     tip_block_t *free_list;
     volatile uint32_t free;   // blocks there. The radio can take them at any time
     uint32_t out, free_parts;  // blocks for sending, and the parts of them that are free
-    uint8_t used_parts[TIP_BLOCKS];  // a bit for each
+    tip_cut_t *cut;            // blocks that are cut into parts and have a free one
+    tip_block_t *blocks;       // all of them, side by side
+    uint32_t count, free_least;  // how many, and the fewest that were ever free
     uint32_t now;         // ms, written by the main loop
     uint32_t timeouts, fast;  // segments sent again: by the timer, and because later ones arrived
     uint32_t no_room;         // received packets with data for which there was no memory
@@ -256,7 +261,7 @@ typedef struct {
     bool cookies;             // there can be connections that only know of them
     uint16_t ip_id;
     tip_echo_t echo;
-    uint8_t held;
+    uint16_t held;
     uint8_t copies;           // of them, in our blocks with TIP_LENT
 #if TIP_RECORD
     uint32_t owners;            // how many have blocks that are kept for a record
@@ -264,11 +269,10 @@ typedef struct {
 #endif
 } tip_t;
 extern tip_t tip;
-extern tip_block_t tip_blocks[TIP_BLOCKS];
 
 // ---- From outside --------------------------------------------------------------------------------
 
-void tip_start(void);
+void tip_start(tip_block_t *blocks, uint32_t count);  // the memory for everything that waits. Nothing has to be in it
 // In every round of the main loop: write tip.now, then tip_input() for what has arrived, then this, which looks at the
 // timers and sends what can be sent
 void tip_round(void);

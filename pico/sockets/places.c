@@ -97,12 +97,12 @@ uint32_t net_room(int fd, const net_status_t *s) {
     return bytes;
 }
 
-bool net_want(int fd, uint32_t bytes) {
+void net_want(int fd, uint32_t bytes) {
 #ifdef CYW_NET_TLS
     if (net_fds[fd].head)
         bytes = net_tls_size(fd, bytes);
 #endif
-    uint32_t to = net_fds[fd].tx_in + bytes, was = net_fds[fd].tx_wanted;
+    uint32_t to = net_fds[fd].tx_in + bytes;
+    net_fds[fd].untold |= to != net_fds[fd].tx_wanted;
     net_fds[fd].tx_wanted = to;
-    return to != was;
 }

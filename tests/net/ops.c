@@ -80,7 +80,7 @@ uint32_t ops_number(const char *text) {
 }
 
 static int message_flags(const char *letters) {
-    return (strchr(letters, 'p') ? MSG_PEEK : 0) | (strchr(letters, 'd') ? MSG_DONTWAIT : 0);
+    return (strchr(letters, 'p') ? MSG_PEEK : 0) | (strchr(letters, 'd') ? MSG_DONTWAIT : 0) | (strchr(letters, 'm') ? MSG_MORE : 0);
 }
 
 static bool address(struct sockaddr_in *to, const char *ip, const char *port) {
@@ -183,10 +183,27 @@ static void do_connect(char **a, int n) {
         ops_result(connect(ops_number(a[0]), (struct sockaddr *)&to, sizeof to));
 }
 
-static void do_send(char **a, int n) {  // fd bytes seed [d]
+static void do_send(char **a, int n) {  // fd bytes seed [dm]
     size_t bytes = block_size(a[1]);
     ops_pattern(block, bytes, ops_number(a[2]), 0);
     ops_result(send(ops_number(a[0]), block, bytes, n > 3 ? message_flags(a[3]) : 0));
+}
+
+static void do_pieces(char **a, int n) {  // fd seed bytes ...   one message, written in these pieces
+    for (int i = 2, at = 0, r; i < n; i++, at += r) {
+        size_t bytes = block_size(a[i]);
+        ops_pattern(block, bytes, ops_number(a[1]), at);
+        r = send(ops_number(a[0]), block, bytes, i < n - 1 ? MSG_MORE : 0);
+        if (r != (int)bytes) {
+            ops_errno(" piece %d gave %d", i - 2, r);
+            return;
+        }
+    }
+    ops_ok("");
+}
+
+static void do_room(char **a, int n) {  // fd bytes
+    ops_result(cyw_room(ops_number(a[0]), ops_number(a[1])));
 }
 
 static void do_recv(char **a, int n) {  // fd bytes [pd]
@@ -274,6 +291,7 @@ static const struct {
     {"keepalive", SOL_SOCKET, SO_KEEPALIVE},
     {"broadcast", SOL_SOCKET, SO_BROADCAST},
     {"nodelay", IPPROTO_TCP, TCP_NODELAY},
+    {"room", SOL_SOCKET, SO_SNDLOWAT},
 };
 
 static void do_option(char **a, int n) {  // fd name [value]
@@ -696,6 +714,8 @@ static const command_t commands[] = {
     {"accept", 1, do_accept},
     {"connect", 3, do_connect},
     {"send", 3, do_send},
+    {"pieces", 3, do_pieces},
+    {"room", 2, do_room},
     {"recv", 2, do_recv},
     {"say", 2, do_say},
     {"hear", 1, do_hear},

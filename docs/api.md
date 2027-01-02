@@ -100,7 +100,7 @@ Some sizes can be changed the same way, for example `cmake -DHTTP_HEAD_MAX=3072`
 | `ESPHOME_TEXT_MAX` | 127 | state of a text sensor and a line of the log, at most 255 |
 | `HK_SERVICES`, `HK_CHARACTERISTICS` | 8, 32 | of the HomeKit accessory over Wi-Fi, HomeKit's own included. At most 64 characteristics |
 | `HK_TEXT_BYTES` | 384 | all texts of the HomeKit accessory, each with a zero byte |
-| `CYW_NET_BLOCKS` | 32, 56 or 10 | with `CYW_NET_TIGHT`: blocks of 1600 bytes for all data that waits, see [tcpip.md](tcpip.md#one-pool-for-everything-that-waits). 32 with `CYW_NET_BARE`, 56 with TLS too, 10 with the vendor firmware |
+| `CYW_NET_BLOCKS` | all free memory, or 14 | with `CYW_NET_TIGHT`: blocks of 1600 bytes for all data that waits. With `CYW_NET_BARE` it is the most that are used, and normally not set: the [pool](own-firmware.md#the-pool) takes what the program leaves. With the vendor firmware there are 14 |
 | `CYW_NET_TIME_SERVER` | `pool.ntp.org` | the server that the chip asks for the time, until the program names another one with `cyw_net_time_server()` |
 | `CYW_NET_TIME_GOOD_MS` | 100 | with `CYW_NET_TIGHT`: the chip asks the time server again before its clock can be wrong by more, see [the time of day](own-firmware.md#the-time-of-day) |
 
@@ -245,6 +245,34 @@ while (cyw_poll(all, 1, 1000) >= 0) {
     }
 }
 ```
+
+### A message in pieces
+
+`send()` copies straight into the memory of the chip, so a message does not have to be put together in the RAM of the Pico first. With `MSG_MORE`
+the pieces wait there, and go out as the packets that one buffer would have given:
+
+```c
+char head[40];
+int n = snprintf(head, sizeof head, "%u bytes\n", (unsigned)sizeof page);
+send(fd, head, n, MSG_MORE);
+send(fd, page, sizeof page, MSG_MORE);  // from flash
+send(fd, "\n", 1, 0);                   // now all of it goes out
+```
+
+What waits also goes out with `send(fd, "", 0, 0)`, `shutdown()` and `close()`, but not by itself after a time. Full packets do not wait.
+It works with TLS and for the body of an HTTP reply or request too. With UDP it is `EOPNOTSUPP`.
+
+To write only when all of it fits, without `send()` waiting or taking a part:
+
+```c
+int low = 600;                           // at most CYW_NET_TX_BYTES / 2
+setsockopt(fd, SOL_SOCKET, SO_SNDLOWAT, &low, sizeof low);
+struct pollfd p = {.fd = fd, .events = POLLOUT};
+if (poll(&p, 1, 1000) == 1 && cyw_room(fd, 600) >= 600)  // also 1 if the connection is over
+    send(fd, data, 600, MSG_DONTWAIT);
+```
+
+Without `poll()`: `cyw_room(fd, 600)` says how much fits now, and asks the chip for the rest. Ask again later.
 
 The time of day, with `CYW_NET_TIGHT`. The chip asks a time server and keeps the clock, the Pico reads it:
 
@@ -397,13 +425,14 @@ Sockets, from the same header. Each has the POSIX name too, unless `CYW_NET_NO_P
 | `cyw_listen()`, `listen()` | waits for TCP connections. Each connection needs a socket, also before `accept()` |
 | `cyw_accept()`, `accept()` | the next connection, as a new file descriptor |
 | `cyw_connect()`, `connect()` | connects to an address. `EINPROGRESS` = not done within `SO_SNDTIMEO`; it goes on: `cyw_poll()` for `POLLOUT`, then `SO_ERROR` |
-| `cyw_send()`, `send()` | sends bytes. Returns their number |
+| `cyw_send()`, `send()` | sends bytes. Returns their number. `MSG_DONTWAIT` = only what fits now, `MSG_MORE` = more follows, see [A message in pieces](#a-message-in-pieces) |
+| `cyw_room()` | how many bytes `send()` takes now without waiting; asks the chip for more if that is less than wanted. TCP only |
 | `cyw_recv()`, `recv()` | receives bytes. Returns their number, 0 = the other side has ended |
 | `cyw_sendto()`, `sendto()` | sends a datagram to an address. `EMSGSIZE` = over 1472 bytes |
 | `cyw_recvfrom()`, `recvfrom()` | receives a datagram and tells where it came from |
 | `cyw_shutdown()`, `shutdown()` | ends one or both directions: `SHUT_RD`, `SHUT_WR`, `SHUT_RDWR` |
 | `cyw_closesocket()`, `close()` | ends a socket. `close()` is a macro, as the C library has one of its own |
-| `cyw_setsockopt()`, `setsockopt()` | sets an option: `SO_REUSEADDR`, `SO_KEEPALIVE`, `SO_BROADCAST`, `TCP_NODELAY`, `TLS_HOSTNAME`, and `SO_SNDTIMEO` and `SO_RCVTIMEO` with a `struct timeval` |
+| `cyw_setsockopt()`, `setsockopt()` | sets an option: `SO_REUSEADDR`, `SO_KEEPALIVE`, `SO_BROADCAST`, `TCP_NODELAY`, `TLS_HOSTNAME`, `SO_SNDLOWAT`, and `SO_SNDTIMEO` and `SO_RCVTIMEO` with a `struct timeval` |
 | `cyw_getsockopt()`, `getsockopt()` | reads an option, for example `SO_ERROR` |
 | `cyw_getsockname()`, `getsockname()` | the local address and port of a socket |
 | `cyw_getpeername()`, `getpeername()` | the address and port of the other side |
