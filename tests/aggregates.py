@@ -173,7 +173,7 @@ def main(port_a, port_b):
     c = Chip(port_b)
     c.up(96)
     b = c.load(str(HERE.parent / "build/rates.bin") if len(sys.argv) < 4 else sys.argv[3])
-    for e in b.start(ht.YOU, ht.DBM), b.tune(channel):
+    for e in b.start(ht.YOU), b.tune(channel):
         if e:
             sys.exit("the radio does not start: %d" % e)
     b.join(ht.ME, 7)
