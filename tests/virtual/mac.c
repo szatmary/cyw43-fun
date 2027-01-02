@@ -264,9 +264,9 @@ static void tell(bool acknowledged) {  // the air, about the frame that came
 static void open_frame(void) {  // by the AES, when all of it has come
     rx.opened = true;
     bool ran = aes.on && aes.ofdm == rx.ofdm && aes.since < rx.ends && rx.streams && rx.fault != AIR_CUT_OFF;
-    uint32_t bytes = rx.bytes - HEAD - CHECKSUM;
+    bool wrong = ran && !run_aes(rx.data + HEAD, rx.bytes - HEAD - CHECKSUM, false) && rx.fault != AIR_TRUSTED;
     *reg16(MAC_AES_STATE) = ran ? 0 : AES_MISSED;
-    *reg16(MAC_CRYPTO) = (OPEN_TO_DMA & ~MAC_CRYPTO_WRONG_M) | (ran && !run_aes(rx.data + HEAD, bytes, false) ? MAC_CRYPTO_WRONG_M : 0);
+    *reg16(MAC_CRYPTO) = (OPEN_TO_DMA & ~MAC_CRYPTO_WRONG_M) | (wrong ? MAC_CRYPTO_WRONG_M : 0);
 }
 
 // ---- DMA -----------------------------------------------------------------------------------------

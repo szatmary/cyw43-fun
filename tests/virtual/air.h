@@ -32,7 +32,8 @@
 
 enum { AIR_MAGIC = 0x31524941 };  // "AIR1". Another format gets another number
 enum { AIR_TUNE = 1, AIR_FRAME = 2, AIR_ANSWER = 3 };
-enum { AIR_CUT_OFF = 1, AIR_DAMAGED = 2, AIR_NO_DMA = 3 };  // the signal ends in the middle; a bit is wrong; the DMA does not bring it
+// The signal ends in the middle; a bit is wrong; the DMA does not bring it; the AES says that a wrong proof is right
+enum { AIR_CUT_OFF = 1, AIR_DAMAGED = 2, AIR_NO_DMA = 3, AIR_TRUSTED = 4 };
 enum { AIR_MOST = 1552, AIR_BUFFER = 1024 * 1024 };
 
 typedef struct {
