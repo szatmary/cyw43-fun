@@ -19,6 +19,8 @@ static const uint8_t me[6] = {2, 0, 0, 0, 0, 1}, ap[6] = {2, 0, 0, 0, 0, 2}, all
 static const uint8_t rsn[22] = {48, 20, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 2};
 static const uint8_t llc[8] = {0xaa, 0xaa, 3, 0, 0, 0, 8, 0}, llc_keys[8] = {0xaa, 0xaa, 3, 0, 0, 0, 0x88, 0x8e};
 
+void wpa_seed(const uint8_t seed[32]);  // of wpa_parts.h, which has the bits above under the same names
+
 uint32_t now_us = 1;
 static uint8_t sent[WMAC_MOST], ptk[60], counter[8];
 static uint32_t sent_bytes, sent_with, packets, links, random_state = 1;

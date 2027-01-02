@@ -9,7 +9,10 @@ enum { CCMP_PAIR, CCMP_GROUP, CCMP_KEYS = CCMP_GROUP + 4 };  // the keys: with t
 extern uint32_t ccmp_wrong, ccmp_old;        // frames thrown away: wrong proof, a number that was there
 extern uint32_t ccmp_new;                    // keys that were not there before
 
-void ccmp_forget(void);  // all keys
+// There are two sets of keys, one in use. Another access point is tried with the other set, and the old one is as it was if that fails
+enum { CCMP_SETS = 2 };
+void ccmp_select(uint32_t set);  // from now on this one, for everything below. Tells the MAC its keys
+void ccmp_forget(void);  // all keys of the set
 // bytes: 16 = AES, 32 = TKIP, not for CCMP_PAIR. last: number of the last frame that used the key. The one of CCMP_PAIR
 // from before still opens frames, until the first comes with the new one
 void ccmp_key(uint32_t which, const uint8_t *key, uint32_t bytes, uint64_t last);

@@ -152,6 +152,18 @@ The access point may change the key for our frames at any time, with the same fo
 - **Keys that do not fit.** If frames for us come for 5 s and none opens with the newest key, we join again. Beacons do not show this.
   A stranger in range can force it with two forged short frames 5 s apart. That gives him nothing new: one forged goodbye of the access point does it at once.
 
+## Another access point
+
+A network can have several access points with one name. Moving from one to another is not built yet, only what it stands on:
+
+- **One way to an access point.** `approach()` in `join.c` takes what a beacon said about one (`point_t`: address, channel, rates, interval,
+  clock, its offer of ciphers), tunes to it and authenticates, and `ask_to_join()` goes on when it has answered. The first join and every
+  later one go this way.
+- **Two sets of keys.** Everything that we have with one access point is in a set: in `wpa.c` the key of the network, the keys of the four
+  messages and their counters, in `ccmp.c` the keys of the frames with their numbers. There are two sets and one is in use
+  (`wpa_select()`, which also tells the MAC its keys). So another access point can be tried with the second set, and if it does not prove
+  the password, the first is as it was. The number that the MAC gives a key counts on over both sets.
+
 ## Sleep between beacons
 
 The receiver takes nearly all the power while nothing happens, so it is off then. `doze.c` decides when, the interrupt switches it.
