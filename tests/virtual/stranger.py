@@ -55,6 +55,17 @@ def asleep(air, d, name, **forged):
     net.ok(name, len(came) == 10, "%d of 10 pings, at most %d ms" % (len(came), max(came, default=0)))
 
 
+def kept_awake(air, d):
+    """What has no good proof is no traffic. It begins while the board is awake, later it would not hear it"""
+    air.ask("ping", to=d.ip)
+    before, began = int(d.values("radio")["off_ms"]), time.monotonic()
+    while time.monotonic() < began + 3:
+        air.ask("junk")
+        time.sleep(0.03)
+    off, ms = int(d.values("radio")["off_ms"]) - before, (time.monotonic() - began) * 1000
+    net.ok("packets without encryption do not keep it awake", off > ms / 2, "receiver off for %d of %d ms" % (off, ms))
+
+
 def main():
     d = net.Board(sys.argv[1], "~/.cyw43-test-wifi")
     air = Control(os.environ["CYW_AIR"])
@@ -64,6 +75,7 @@ def main():
     asleep(air, d, "a beacon that says the next comes in 67 s", times=1, early_ms=0.2, interval=65535)
     asleep(air, d, "one 40 ms early", times=1, early_ms=40)
     asleep(air, d, "each time one 5 ms early", times=60, early_ms=5)
+    kept_awake(air, d)
     d.end()
     sys.exit(net.bad > 0)
 

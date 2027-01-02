@@ -39,6 +39,10 @@ void radio_doze(uint32_t number, uint32_t interval) {
     (void)number, (void)interval;
 }
 
+void radio_doze_group(bool more) {
+    (void)more;
+}
+
 doze_wish_t radio_doze_wish(void) {  // this one never sleeps by itself
     return DOZE_NOTHING;
 }

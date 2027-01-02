@@ -203,8 +203,7 @@ static int give(const uint8_t *f, uint32_t bytes, bool ours, uint8_t opened, int
     if (f[0] == 0x80 && !searching()) {
         count.beacon_at = cyw_time_us();
         doze_beacon(f, bytes, began);
-    } else if (f[4] & 1)
-        doze_group(f[1] & 0x20);  // that bit: more of them follow
+    }
     if (!have_place())
         return HEARD;
     if (f != next->data)
@@ -638,6 +637,12 @@ void key_to_send(uint32_t which) {
 void mac_doze(uint32_t number, uint32_t interval) {
     uint32_t was = cyw_lock();
     doze_begin(number, interval);
+    cyw_unlock(was);
+}
+
+void mac_doze_group(bool more) {
+    uint32_t was = cyw_lock();
+    doze_group(more);
     cyw_unlock(was);
 }
 

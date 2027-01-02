@@ -200,6 +200,12 @@ class Air:
         sender = STRANGER if stranger else a.access_point.address
         a.put(b, FRAME, struct.pack("<BBH", RTS, HIDDEN * hidden, us) + b.address + sender + bytes(more), a.number)
 
+    def junk(a, b):
+        """A packet for a board without encryption, so it is from nobody it knows"""
+        a.number += 1
+        sender = a.access_point.address
+        a.put(b, FRAME, bytes([8, 2, 44, 0]) + b.address + sender + sender + struct.pack("<H", a.number % 4096 << 4) + bytes(40), a.number)
+
     def next(a, b):
         while b.waits is None and b.frames:
             f = b.frames[0]

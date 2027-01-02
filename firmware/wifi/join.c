@@ -6,7 +6,7 @@
 
 enum { HEAD = 24, SNAP = 6, CHANNELS = 13 };
 enum { BEACON = 0x80, AUTH = 0xb0, ASK = 0x00, ASKED = 0x10, BYE = 0xa0, OUT = 0xc0, DATA = 0x08, EMPTY = 0x48 };
-enum { TO_NET = 1, FROM_NET = 2, MORE = 4, HIDDEN = 0x40 };  // in the second byte of a frame
+enum { TO_NET = 1, FROM_NET = 2, MORE = 4, FOLLOWS = 0x20, HIDDEN = 0x40 };  // in the second byte of a frame
 enum { NAME = 0, RATES = 1, CHANNEL = 3, RSN = 48, MORE_RATES = 50 };  // parts of a beacon
 
 static const uint8_t none[6], snap[SNAP] = {0xaa, 0xaa, 3};
@@ -227,15 +227,18 @@ void join_step(void) {
 static bool got_data(wmac_frame_t *m) {
     uint8_t *f = m->data, *p = f + HEAD;
     bool hidden = f[1] & HIDDEN;
-    if (!(f[4] & 1))
-        traffic = radio_us();
     int n = m->bytes - HEAD;
     if ((f[1] & 3) != FROM_NET || f[1] & MORE || f[22] & 15)  // pieces of a frame are not put together
         return false;
     if (hidden)
         n = ccmp_open(f, m->bytes, m->opened), p += CCMP_HEAD;
-    if (hidden && n >= 0)
+    if (hidden && n >= 0) {  // only now it is known who sent it
         last_packet = radio_us();
+        if (f[4] & 1)
+            radio_doze_group(f[1] & FOLLOWS);
+        else
+            traffic = last_packet;
+    }
     if (n < SNAP + 2 || memcmp(p, snap, SNAP))
         return false;
     if (p[6] == 0x88 && p[7] == 0x8e) {

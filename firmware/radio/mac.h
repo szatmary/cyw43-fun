@@ -21,6 +21,7 @@ bool mac_send(const uint8_t *f, uint32_t bytes, bool fast);  // puts it into the
 void mac_poll(void);
 // Sleep between beacons, doze.h. It begins when a frame with SLEEPS was acknowledged, and ends with one without
 void mac_doze(uint32_t number, uint32_t interval);  // see doze_begin(); join() and tune() end it
+void mac_doze_group(bool more);  // see doze_group()
 doze_wish_t mac_doze_wish(void);
 
 // The program has these two. They run where mac_poll() does
