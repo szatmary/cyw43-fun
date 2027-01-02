@@ -208,7 +208,8 @@ without an answer while 101 that came after it got theirs (measured). So now
 - a request for a connection that will have to wait is answered with a **closed window**. The client keeps its data;
 - when its handshake is complete it stands in line (`tip_half_t.complete`, no socket, no packets), at most for 60 s;
 - a free socket goes to the **first in line**. The open window in the next ACK tells the client to begin. Nobody
-  acknowledges that, so it is told again after 200 ms, 400 ms and so on, 7 times at most, until the client sends its data;
+  acknowledges that, so it is told again after 200 ms, 400 ms and so on, 7 times at most, until the client sends its data. This also goes for a
+  client that was told a closed window and then did not have to wait, because a socket was free when its handshake was complete;
 - **32 clients** have a place. The next one gets a reset at once, so its `connect()` fails and the program over there can decide. The same
   happens to one that has not answered yet when a client with a SYN cookie needs its place. `refused` in the status of the chip counts all
   resets of this kind, also those after 60 s;
@@ -225,8 +226,12 @@ anything yet. If the radio brings nothing for that long, a client that did ask l
 |---|---|---|
 | before, on a board | 155 of 160 | 60 s |
 | now, on a virtual board, 3 runs | all | 3.0 s |
-| now, on a board, 4 of 5 runs | all | 3.3 s |
-| the other run | 159 of 160, one was reset | 7.0 s |
+| on a board, 27 of 34 runs | all | 3.3 to 10.9 s |
+| the other 7 runs | 1 to 7 were reset | |
+| now, on a board, 20 runs | all | 3.3 to 4.1 s |
+
+The resets were our fault: nobody told a client that its window was open if it got its socket without waiting after all. Each of them had its request ready and
+a window of 0, and after 1.5 s it lost its socket as one that had sent nothing.
 
 ## Sleeping
 

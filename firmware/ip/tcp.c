@@ -653,6 +653,7 @@ static uint32_t window_of_request(const tip_socket_t *listener, uint32_t before)
 static void answer_half(tip_half_t *p) {
     const tip_socket_t *listener = listener_of(&p->ends);
     segment_t g = {p->iss, p->irs + 1, SYN | ACK, listener ? window_of_request(listener, requests(listener, false) - 1) : 0};
+    p->closed |= !g.window;
     if (transmit(&p->ends, p->mac, &g)) {
         p->at = tip.now;
         p->tries += p->tries < HALF_TRIES;  // also when he asks again
@@ -743,6 +744,10 @@ static tip_socket_t *gets_socket(tip_half_t *p, tip_socket_t *listener) {
     tip_mac_learn(p->ends.net, p->ends.to_ip, p->mac);
     if (p->tries == 1 && !p->complete)
         measured(s, after(tip.now, p->at));
+    if (p->closed) {
+        s->opens = OPEN_TRIES;
+        s->ack_at = tip.now;
+    }
     p->ends.to_port = 0;
     return s;
 }
@@ -781,7 +786,7 @@ static tip_socket_t *completes(tip_half_t *p, const tcp_t *h, uint32_t length) {
         transmit(&p->ends, p->mac, &g);
     if (!p->complete)
         p->at = tip.now;
-    p->complete = true;
+    p->complete = p->closed = true;
     return NULL;
 }
 
@@ -1003,10 +1008,8 @@ void tcp_rounds(void) {
         else
             answer_half(p);
     }
-    for (tip_socket_t *l = tip.sockets, *s; l < tip.sockets + TIP_SOCKETS; l++)
-        for (tip_half_t *p; l->state == TIP_LISTENS && (p = first_waiting(l)) && (s = gets_socket(p, l));) {
-            s->opens = OPEN_TRIES;
-            s->ack_at = tip.now;
+    for (tip_socket_t *l = tip.sockets; l < tip.sockets + TIP_SOCKETS; l++)
+        for (tip_half_t *p; l->state == TIP_LISTENS && (p = first_waiting(l)) && gets_socket(p, l);) {
         }
     for (tip_wait_t *w = tip.waits; w < tip.waits + TIP_WAITS; w++)
         if (after(tip.now, w->at) > WAIT_MS)

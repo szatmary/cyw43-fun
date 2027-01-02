@@ -200,7 +200,8 @@ typedef struct {  // a request for a connection, until it gets a socket
     tip_ends_t ends;      // to_port 0 = free
     uint8_t mac[6];
     uint8_t tries;
-    bool complete;        // we have their answer to ours: it only waits for a socket, with a closed window
+    bool complete;        // we have their answer to ours: it only waits for a socket
+    bool closed;          // it was told a closed window, and has to hear when it gets a socket
     uint16_t mss, window;  // theirs
     uint32_t iss, irs;
     uint32_t at;          // our last answer, or since when it is complete

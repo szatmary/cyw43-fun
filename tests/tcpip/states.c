@@ -471,6 +471,24 @@ static void line(void) {
     SAME(segment(-1).flags & R, R);
 }
 
+// Told to wait, but there is a socket as soon as its handshake is complete: then it has to hear that it can begin
+static void place_after_all(void) {
+    listen_();
+    accept_limit = 0;
+    line_step(5000, S, 0, 0);
+    SAME(segment(-1).window, 0);
+    uint32_t iss = segment(-1).seq;
+    accept_limit = TIP_SOCKETS;
+    forget_sent();
+    line_step(5000, A, iss + 1, 0);
+    rounds();
+    SAME(segments_to(5000), 1);
+    SAME(segment(-1).flags, A);
+    SAME(segment(-1).window > 0, true);
+    pass(250);  // that one can get lost
+    SAME(segments_to(5000), 2);
+}
+
 // A client without a place among the requests, but with a cookie: it is real, so another one has to go, and that one is told
 static void line_of_requests(void) {
     tip_socket_t *l = listen_();
@@ -1602,7 +1620,7 @@ static const struct {
     void (*run)(void);
 } tests[] = {{"handshakes", handshakes}, {"requests", requests}, {"both_at_once", both_at_once}, {"ends", ends},
              {"all_segments", all_segments}, {"no_connection", no_connection}, {"half_open", half_open}, {"line", line}, {"flood", flood},
-             {"line_of_requests", line_of_requests}, {"waits", waits}, {"aborts", aborts}, {"round_trip", round_trip}, {"order", order}, {"small_ones", small_ones}, {"gap_makes_room", gap_makes_room},
+             {"line_of_requests", line_of_requests}, {"place_after_all", place_after_all}, {"waits", waits}, {"aborts", aborts}, {"round_trip", round_trip}, {"order", order}, {"small_ones", small_ones}, {"gap_makes_room", gap_makes_room},
              {"acks", acks}, {"old_numbers", old_numbers}, {"blind", blind}, {"urgent", urgent}, {"window", window}, {"their_window", their_window_},
              {"nagle", nagle}, {"lost", lost}, {"keepalive", keepalive}, {"no_memory", no_memory}, {"share", share}, {"fair", fair}, {"lent_blocks", lent_blocks},
              {"last_block", last_block}, {"small_datagrams", small_datagrams},
