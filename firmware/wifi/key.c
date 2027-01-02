@@ -7,6 +7,7 @@
 CYW_SHARED(net_key_t, wpa);
 static wpa_key_t work;
 static bool runs;
+static uint32_t made;
 
 CYW_CALL(void, key_make) {  // of what is in wpa
     wpa_key_start(&work, wpa.name, wpa.name_bytes, wpa.text, wpa.text_bytes);
@@ -29,5 +30,10 @@ bool key_round(void) {
     wipe(&work, sizeof work);
     publish();
     wpa.text_bytes = sizeof wpa.text;
+    made++;
     return false;
+}
+
+uint32_t key_made(void) {
+    return made;
 }

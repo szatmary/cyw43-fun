@@ -1015,6 +1015,50 @@ def on_ready(d):
 
 
 @case
+def wake(d):
+    """A call that waits ends when something comes, at whatever moment. A wake-up that got lost would take a second"""
+    fd, s = d.outgoing()
+    slow = []
+    for i in range(200):
+        d.start("poll 5000 %d:1" % fd)
+        time.sleep(0.0015 * (i % 9))  # before, while and after the program begins to wait
+        s.sendall(b"x")
+        r = d.good()
+        if r.words[0] != "1" or r.us > 500e3:
+            slow.append((i, r.us))
+        d.do("recv %d 1" % fd)
+    ok("200 waits ended in time", not slow, "late, us:", slow)
+
+
+def activity(d, name, seconds, work):
+    """What the Pico did during work(): the share of time asleep, and wake-ups and bus transfers in a second. seconds: what it
+    has to take, 0 = any time"""
+    before = d.values("activity")
+    work()
+    after = d.values("activity")
+    us, asleep, wakes, transfers = ((int(after[k]) - int(before[k])) % (1 << 32) for k in ("us", "asleep", "wakes", "transfers"))
+    ok(name, not seconds or seconds * 1e6 <= us <= (seconds + 0.5) * 1e6, "%.1f %% asleep, %.0f wake-ups/s, %.0f transfers/s in %.2f s"
+       % (100 * asleep / us, wakes * 1e6 / us, transfers * 1e6 / us, us / 1e6))
+
+
+@case(board=True)
+def idle(d):
+    """How much the Pico sleeps while it waits, and how often it wakes"""
+    d.do("leave")
+    activity(d, "joining", 0, d.join)
+    listener, _ = d.listener()
+    fd, s = d.outgoing()
+    d.do("timeout %d r 2000" % fd)
+    d.do("timeout %d r 2000" % listener)
+    activity(d, "between two commands", 2, lambda: time.sleep(2))
+    activity(d, "poll() of a listener and a connection", 2, lambda: d.do("poll 2000 %d:1 %d:1" % (listener, fd)))
+    activity(d, "recv() with a time limit", 2, lambda: d.fails("recv %d 10" % fd, "EAGAIN"))
+    activity(d, "accept() with a time limit", 2, lambda: d.fails("accept %d" % listener, "EAGAIN"))
+    d.close(fd)
+    activity(d, "1 MB from the device and 1 MB to it", 0, lambda: one_way(d, (8192,)))
+
+
+@case
 def nonblocking(d):
     """Calls that must not wait"""
     listener, _ = d.listener()
@@ -1500,6 +1544,7 @@ def main():
     p.add_argument("--list", action="store_true", help="show the cases")
     p.add_argument("--wifi", metavar="FILE", help="in place of ~/.cyw43-test-wifi. With --native only tests the way of it")
     p.add_argument("--name", default="example.com", help="name for the case names, default %(default)s")
+    p.add_argument("--idle", action="store_true", help="only start and join. The board then waits for commands, to measure its power")
     p.add_argument("--soak", type=int, metavar="SECONDS", help="random transfers after the cases; alone if none are given")
     a = p.parse_args()
     if a.list:
@@ -1513,7 +1558,7 @@ def main():
         p.error("unknown cases: " + " ".join(sorted(unknown)))
     d = Native(a.wifi) if a.native else Board(a.arguments[0], a.wifi or "~/.cyw43-test-wifi")
     d.name = a.name
-    for name in wanted or (() if a.soak else cases):
+    for name in wanted or (() if a.soak or a.idle else cases):
         if cases[name].board and d.native:
             print("--", name, "needs the board", flush=True)
         else:

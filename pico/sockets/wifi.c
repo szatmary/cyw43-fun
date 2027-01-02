@@ -8,6 +8,8 @@
 #include "../random/cyw_random.h"
 #include "socket.h"
 
+enum { JOIN_ASK_US = 500 };
+
 bool net_joined(void) {
     link_joined_t j;
     return !cyw_net_chip_read_joined(&j) && j.up;
@@ -43,7 +45,8 @@ int net_wifi_join(const char *ssid, const char *key, absolute_time_t end) {
     crypto_wipe(&n, sizeof n);
     if (e)
         return net_fail(EIO);
-    for (;;) {
+    net_wait_t w = net_wait_until(to_us_since_boot(end));
+    for (w.ask_us = JOIN_ASK_US;;) {
         cyw_net_info_t info;
         link_joined_t j;
         if (cyw_net_info(&info))
@@ -52,8 +55,7 @@ int net_wifi_join(const char *ssid, const char *key, absolute_time_t end) {
             return 0;
         if (cyw_net_chip_read_joined(&j) || j.error)
             return net_fail(EIO);
-        if (time_reached(end))
-            return net_fail(!j.channel ? ENOENT : j.up ? ETIMEDOUT : EACCES);
-        sleep_us(500);
+        if (net_wait_more(&w, ETIMEDOUT))
+            return errno != ETIMEDOUT ? -1 : net_fail(!j.channel ? ENOENT : j.up ? ETIMEDOUT : EACCES);
     }
 }

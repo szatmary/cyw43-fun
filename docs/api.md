@@ -54,7 +54,7 @@ What differs from POSIX:
 - A socket ends with `cyw_closesocket()`.
 - `cyw_nonblock(fd, true)` stands for `fcntl()` with `O_NONBLOCK`, and `cyw_resolve()` for `getaddrinfo()`.
 - Every call also has a name with `cyw_`. With `CYW_NET_NO_POSIX_NAMES` defined, only these exist.
-- IPv4 only. All calls come from one core, and not from interrupts.
+- IPv4 only. All calls come from one core, with interrupts on, and not from interrupts.
 
 [cyw_net.h](../pico/sockets/cyw_net.h) describes every call and its errors.
 
@@ -210,6 +210,42 @@ cyw43_wifi_pm(&cyw43_state, CYW43_NONE_PM);
 ```
 
 Nobody sends a lost broadcast again, so some can get lost in any case.
+
+## The Pico sleeps while it waits
+
+With our own firmware (`CYW_NET_BARE` and `CYW_NET_TIGHT`) a call that waits lets the processor of the Pico sleep: `cyw_poll()`,
+`recv()`, `accept()`, `connect()`, `send()` without room, joining, and the calls of HTTP and MQTT. It wakes when the chip signals
+that something has changed, when its time limit ends, and once a second to ask if the chip still runs. Measured on a Pico W: asleep for
+99.6 % of a wait and for 99.7 % of joining, with 15 wake-ups a second; before, 98 % with 305 wake-ups and as many transfers on
+the bus, and joining did not sleep at all ([tcpip.md](tcpip.md#sleeping)). With the vendor firmware calls still ask again and again.
+
+A program with a loop of its own can do the same:
+
+```c
+static volatile bool ready;
+static void on_ready(void *context) {  // in an interrupt
+    ready = true;
+}
+
+cyw_net_on_ready(on_ready, NULL);
+for (;;) {
+    ready = false;
+    while (cyw_poll(sockets, count, 0) > 0)
+        work();
+    uint64_t second = time_us_64() + 1000000;
+    while (!ready && !cyw_idle_until(second)) {
+    }
+}
+```
+
+`cyw_idle_until()` sleeps until an interrupt of this core has called `__sev()`, as the one behind `on_ready` does, or until the
+time. An interrupt of your own that sets a flag for the loop has to call `__sev()` too. `cyw_activity()` tells how long
+the Pico has slept this way, how often it woke, and how many transfers went over the bus ([host.h](../include/cyw/host.h)).
+
+With the vendor firmware or lwIP the chip cannot signal yet, and a call that waits asks over the bus again and again.
+
+What is not in our hands: `getchar_timeout_us()` of pico-sdk never sleeps. `tests/net/main.c` shows a loop that waits for
+input over USB and sleeps: 14 wake-ups a second in all.
 
 ## When something goes wrong
 

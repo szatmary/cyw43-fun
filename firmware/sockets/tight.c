@@ -785,15 +785,33 @@ void cyw_setup(void) {
 #if CYW_NET_BARE
 CYW_SHARED(volatile uint32_t, watch);  // the Pico writes a new number, and looks at the status after that
 
-// Signals once for each number, if the status has changed in a round that was not over when it came
+// True = it is not what was told, which is then brought up to date
+static bool news(void *told, const void *now, size_t bytes) {
+    if (!memcmp(told, now, bytes))
+        return false;
+    memcpy(told, now, bytes);
+    return true;
+}
+
+// Signals once for each number, if something that a call of the Pico can wait for has changed in a round that was not over
+// when the number came: the status of a socket, the answer for a name, our address, the link, a key made of a password, a
+// question of TLS
 static void tell_change(void) {
     static net_status_t told[CYW_NET_SOCKETS];
     static net_name_t told_name;
-    static uint32_t answered;
-    if (!memcmp(told, status, sizeof told) && !memcmp(&told_name, &name, sizeof name))
+    static net_address_t told_address;
+    static uint32_t told_rest[3], answered;
+#ifdef CYW_NET_TLS
+    uint32_t rest[3] = {link_told(), key_made(), work_question()};
+#else
+    uint32_t rest[3] = {link_told(), key_made()};
+#endif
+    bool any = news(told, status, sizeof told);  // each part has to be remembered, so no ||
+    any |= news(&told_name, &name, sizeof name);
+    any |= news(&told_address, &address, sizeof address);
+    any |= news(told_rest, rest, sizeof rest);
+    if (!any)
         return;
-    memcpy(told, status, sizeof told);
-    memcpy(&told_name, &name, sizeof name);
     publish();
     if (watch != answered) {
         answered = watch;

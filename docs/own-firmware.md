@@ -155,10 +155,16 @@ the Pico.
 
 A transfer costs 53 us and 0.5 us for each byte (measured). So few large ones are better than many small ones.
 
-**To wait,** the Pico writes a number, looks at the status once more, and sleeps. At the end of a round in which the status has
-changed the chip answers that number with a signal over the data line. So no change gets lost, and nobody asks again and again. The Pico
-looks after at most 10 ms anyway. It sleeps 99.4 % of the time in a `recv()` that waits (measured), 39 % when it asked again and again.
-Programs that do not want to wait in a call get one with `cyw_net_on_ready()`.
+**To wait,** the Pico writes a number, looks once more, and sleeps. At the end of a round in which something has changed that
+a call can wait for (the status of a socket, the answer for a name, our address, the link, a key, a question of TLS) the chip answers
+that number with a signal over the data line. So no change gets lost, and nobody asks again and again; joining waits this way
+too. Nothing gets lost between the look and the sleep either: the sleep is WFE, and the interrupt of the signal sets the event
+that ends it (`pico/bus/cyw_idle.c`). What is left on a period: once a second a call that waits asks if the chip still runs,
+and ten times a second while HTTP or MQTT have connections, for their time limits. So the Pico is asleep for
+99.6 % of a wait, with 15 wake-ups and 6 transfers a second (before: 98 %, 305 and 296), and for 99.7 % of joining (before: not
+at all); [tcpip.md](tcpip.md#sleeping) has the table.
+Programs that do not want to wait in a call get one with `cyw_net_on_ready()`, and sleep in their own loop with
+`cyw_idle_until()`, see [api.md](api.md#the-pico-sleeps-while-it-waits).
 
 The other way there is no signal: the interrupt each 10 us wakes the chip, and it looks at the counters then.
 
@@ -232,6 +238,7 @@ firmware.
 | HTTP | client, also over TLS, and server | board. Open: of 160 requests by 20 clients at once that keep their connections, 155 or 156 got an answer, with lwIP and the vendor firmware 138 |
 | MQTT | | not yet with our TCP/IP |
 | waiting | signal to the Pico | board: `on_ready`, 300 of 300 signals came |
+| | the Pico sleeps while it waits | board: `idle` 99.6 % asleep, 15 wake-ups/s; `wake` 200 of 200 in time |
 | | chip sleeps until the next timer | planned. Of no use before the radio has an interrupt for each frame: today one each 10 us wakes it |
 | others | access point, Bluetooth, ESP-NOW, mDNS, HomeKit, ESPHome | only with the vendor firmware or lwIP |
 

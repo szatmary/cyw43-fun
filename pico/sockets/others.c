@@ -5,10 +5,18 @@
 #include "socket.h"
 
 enum {
-    OTHERS_US = 1000,  // a call that waits for one socket looks at the others this often
-    PAUSE_MS = 1000,   // longer ones between two looks do not count
+    OTHERS_US = 1000,    // a call that waits for one socket looks at the others this often
+    PAUSE_MS = 1000,     // longer ones between two looks do not count
+    LIMITS_US = 100000,  // how exact their time limits are while a call sleeps
 };
 static uint32_t watched;
+
+static bool any_protocol(void) {
+    for (int i = 0; i < CYW_NET_SOCKETS; i++)
+        if (net_fds[i].open && (net_fds[i].http || net_is_mqtt(i)))
+            return true;
+    return false;
+}
 
 // The time limits of the protocols go by this: milliseconds in which somebody looked at the sockets. In the rest the other
 // side cannot be blamed, its bytes may wait here
@@ -24,13 +32,15 @@ int net_round(int first, int count, const net_status_t *s) {
     return net_http_round(first, count, s) || net_mqtt_round(first, count, s) ? -1 : 0;
 }
 
+// Their limits end by themselves, without a change in the chip that it would signal
+uint64_t net_protocols_due(uint64_t now_us) {
+    return any_protocol() ? now_us + LIMITS_US : UINT64_MAX;
+}
+
 int net_others(void) {
     static uint32_t last;
     uint32_t now = time_us_32();
-    bool any = false;
-    for (int i = 0; i < CYW_NET_SOCKETS; i++)
-        any |= net_fds[i].open && (net_fds[i].http || net_is_mqtt(i));
-    if (!any || now - last < OTHERS_US)
+    if (now - last < OTHERS_US || !any_protocol())
         return 0;
     last = now;
     net_status_t all[CYW_NET_SOCKETS];

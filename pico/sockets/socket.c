@@ -17,7 +17,14 @@
 #define BLUETOOTH_HAS(fd, call)
 #endif
 
-enum { CHECK_US = 10000, KEY_MS = 20000 };
+enum { KEY_MS = 20000, KEY_ASK_US = 5000, ASK_US = 20 };
+// A call that waits asks this often if the chip still runs. Where the chip signals each change nothing else is periodic, and
+// a signal that got lost shows as a wait of a second
+#ifdef CYW_NET_SIGNALS
+enum { CHECK_US = 1000000 };
+#else
+enum { CHECK_US = 10000 };
+#endif
 
 net_fd_t net_fds[CYW_NET_SOCKETS];
 
@@ -99,12 +106,14 @@ int cyw_net_start(void) {
 static int make_key(net_key_t *k) {  // in the chip
     if (cyw_net_chip_write_wpa(k) || cyw_net_chip_key_make())
         return net_fail(EIO);
-    for (absolute_time_t late = make_timeout_time_ms(KEY_MS);;) {
-        if (cyw_net_chip_read_wpa(k) || (!k->text_bytes && time_reached(late)))
+    net_wait_t w = net_wait_begin(KEY_MS);
+    for (w.ask_us = KEY_ASK_US;;) {
+        if (cyw_net_chip_read_wpa(k))
             return net_fail(EIO);
         if (k->text_bytes)
             break;
-        sleep_ms(5);
+        if (net_wait_more(&w, EIO))
+            return -1;
     }
     return cyw_net_chip_key_wipe() ? net_fail(EIO) : 0;
 }
@@ -167,7 +176,12 @@ int cyw_net_static(uint32_t ip, uint32_t mask, uint32_t gateway, uint32_t dns) {
 
 net_wait_t net_wait_begin(uint32_t ms) {
     uint64_t now = time_us_64();
-    return (net_wait_t){now, now, ms * 1000ull};
+    return (net_wait_t){now, now, ms * 1000ull, ASK_US};
+}
+
+net_wait_t net_wait_until(uint64_t end_us) {
+    uint64_t now = time_us_64();
+    return (net_wait_t){now, now, end_us > now ? end_us - now : 1, ASK_US};
 }
 
 // Before the next look at the chip. -1 = no use in waiting any longer, see errno
@@ -182,8 +196,8 @@ int net_wait_more(net_wait_t *w, int late) {
         if (cyw_box(&cyw_net_chip).state != CYW_ALIVE)
             return net_fail(EIO);  // cyw_print_log() tells why
     }
-    uint64_t check = w->checked + CHECK_US, end = w->start + w->limit_us;
-    return net_pause(w->limit_us && end < check ? end : check);
+    uint64_t next = MIN(w->checked + CHECK_US, net_protocols_due(now));
+    return net_pause(w->limit_us ? MIN(next, w->start + w->limit_us) : next, w->ask_us);
 }
 
 int net_wait_received(net_wait_t *w, const net_status_t *s) {
@@ -732,8 +746,8 @@ int cyw_poll(struct pollfd *fds, uint32_t count, int timeout_ms) {
 }
 
 #ifndef CYW_NET_SIGNALS
-int net_pause(uint64_t until_us) {
-    sleep_us(20);
+int net_pause(uint64_t until_us, uint32_t ask_us) {
+    sleep_us(ask_us);
     return 0;
 }
 

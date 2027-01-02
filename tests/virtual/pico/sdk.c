@@ -73,14 +73,44 @@ int snprintf(char *to, size_t size, const char *format, ...) {
     return n;
 }
 
+// ---- Input ---------------------------------------------------------------------------------------
+// As the USB of pico-sdk: it looks for input in an interrupt of its own each ms, and tells the program
+
+enum { LOOK_US = 1000 };
+static int typed = -1;  // read from the port and not yet by the program
+static void (*on_typed)(void *);
+static void *on_typed_argument;
+
+static bool is_typed(void) {
+    if (typed < 0)
+        typed = vb_serial_get();
+    return typed >= 0;
+}
+
 int getchar_timeout_us(uint32_t us) {
     uint64_t end = vb_us() + us;
-    int c;
     if (used)
         stdio_flush();
-    while ((c = vb_serial_get()) < 0 && vb_us() < end)
+    while (!is_typed() && vb_us() < end)
         vb_pico_sleep(MIN(vb_us() + 200, end));
-    return c < 0 ? PICO_ERROR_TIMEOUT : c;
+    int c = typed < 0 ? PICO_ERROR_TIMEOUT : typed;
+    typed = -1;
+    return c;
+}
+
+void stdio_set_chars_available_callback(void (*f)(void *), void *argument) {
+    on_typed = f;
+    on_typed_argument = argument;
+}
+
+bool best_effort_wfe_or_timeout(absolute_time_t t) {
+    while (vb_us() < t) {
+        if (on_typed && is_typed())
+            on_typed(on_typed_argument);
+        if (vb_pico_event(MIN(t, vb_us() + LOOK_US)))
+            break;
+    }
+    return vb_us() >= t;
 }
 
 bool stdio_init_all(void) {

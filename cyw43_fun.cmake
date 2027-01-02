@@ -54,8 +54,11 @@ endif()
 set(CYW_PACK_FILES ${CYW_ROOT}/tools/pack.py ${CYW_ROOT}/firmware/base/unpack.h ${CYW_ROOT}/firmware/base/unpack.c ${CYW_ROOT}/firmware/base/unpack.ld
   ${CYW_ROOT}/firmware/base/unpack_boot.S)
 
+# The same for the bus to our own programs and to the vendor firmware
+set(CYW_COMMON_SOURCE ${CYW_ROOT}/pico/bus/cyw_program.c ${CYW_ROOT}/pico/bus/cyw_idle.c ${CYW_ROOT}/pico/bus/cyw_log.c ${CYW_PACK_SOURCE})
+
 add_library(cyw_host INTERFACE)
-target_sources(cyw_host INTERFACE ${CYW_ROOT}/pico/bus/cyw_host.c ${CYW_ROOT}/pico/bus/cyw_program.c ${CYW_ROOT}/pico/bus/cyw_log.c ${CYW_PACK_SOURCE})
+target_sources(cyw_host INTERFACE ${CYW_ROOT}/pico/bus/cyw_host.c ${CYW_COMMON_SOURCE})
 target_include_directories(cyw_host INTERFACE ${CYW_ROOT}/include)
 target_compile_definitions(cyw_host INTERFACE ${CYW_PACK_DEFINITION})
 target_link_libraries(cyw_host INTERFACE pico_stdlib hardware_pio hardware_dma hardware_clocks)
@@ -89,7 +92,7 @@ function(cyw_add_wifi NAME IMAGE)
   add_custom_target(${NAME}_firmware DEPENDS ${to})
   add_library(${NAME} INTERFACE)
   add_dependencies(${NAME} ${NAME}_firmware)
-  target_sources(${NAME} INTERFACE ${CYW_ROOT}/pico/bus/cyw_wifi.c ${CYW_ROOT}/pico/bus/cyw_program.c ${CYW_ROOT}/pico/bus/cyw_log.c ${CYW_PACK_SOURCE})
+  target_sources(${NAME} INTERFACE ${CYW_ROOT}/pico/bus/cyw_wifi.c ${CYW_COMMON_SOURCE})
   target_include_directories(${NAME} INTERFACE ${CYW_ROOT}/include)
   target_compile_definitions(${NAME} INTERFACE CYW43_CHIPSET_FIRMWARE_INCLUDE_FILE="${to}" ${CYW_PACK_DEFINITION})
   target_link_libraries(${NAME} INTERFACE pico_stdlib)
