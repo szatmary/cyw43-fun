@@ -23,7 +23,7 @@ def build(folder, main="hs_native.c", without=(), fuzz=None):
     objects, bear, ecc, tls = program.with_suffix(".o"), Path(os.environ["BEARSSL_PATH"]), os.environ["MICRO_ECC_PATH"], ROOT / "firmware/tls"
     objects.mkdir()
     flags = ["-g", "-O2" if fuzz else "-O1", "-DBR_USE_UNIX_TIME=0", "-DBR_USE_URANDOM=0", f"-I{bear}/inc", f"-I{bear}/src", f"-I{ecc}", f"-I{tls}",
-             f"-I{tls}/hs", f"-I{ROOT}/firmware/crypto", "-DuECC_SUPPORTS_secp384r1=1", "-DuECC_SUPPORTS_x25519=1"]
+             f"-I{tls}/hs", f"-I{ROOT}/firmware/crypto"]
     ours = ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-Wno-unused-function", "-Wno-sign-compare",
             "-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
     theirs = ["-fsanitize=address,fuzzer-no-link"] if fuzz else []
@@ -31,7 +31,7 @@ def build(folder, main="hs_native.c", without=(), fuzz=None):
         ours.append("-fsanitize=fuzzer-no-link")
     # What the ROM of the chip does is BearSSL's here
     library = [(f, theirs) for f in (bear / "src").rglob("*.c") if f.name != "sysrng.c"]
-    jobs = [(f, []) for f in (tls / "ecc.c", ROOT / "firmware/crypto/monocypher.c")]
+    jobs = [(f, []) for f in (ROOT / "firmware/crypto/ecc.c", ROOT / "firmware/crypto/monocypher.c")]
     jobs += [(f, ours) for f in (tls / "certificates.c", tls / "ec.c", tls / "rsa.c", ROOT / "tests" / main)]
     jobs += [(f, ours) for f in (tls / "hs").glob("*.c") if f.name not in without]
 

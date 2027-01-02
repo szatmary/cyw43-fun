@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// firmware/base/second_stack.h for a PC, whose compiler needs more room than that stack has: it gets another one
+// firmware/base/second_stack.h for a PC, whose compiler needs more room than such a stack has: each gets another one
 #pragma once
 #include <stdint.h>
 
