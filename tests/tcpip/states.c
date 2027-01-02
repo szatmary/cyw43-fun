@@ -1301,6 +1301,50 @@ static void nets(void) {  // an access point next to the station
     SAME(tip_net_for(GUEST), 0);
 }
 
+// The radio has no place for a while: answers wait for one, as nobody sends them again
+static void full_queue(void) {
+    uint8_t ask[200] = {0};
+    ask[34] = 8;
+    uint16_t sum = tip_sum_end(tip_sum(0, ask + 34, 64));
+    memcpy(ask + 36, &sum, 2);
+    uint32_t n = make_ip(ask, THEM, US, IP_ICMP, 64), most = 0;
+    begin_test();
+    no_frames = true;
+    send_arp(THEM, their_mac, 1);
+    for (uint32_t i = 1; i < 3; i++) {
+        ask[40] = i;  // number of the ping
+        memset(ask + 36, 0, 2);
+        sum = tip_sum_end(tip_sum(0, ask + 34, 64));
+        memcpy(ask + 36, &sum, 2);
+        receive(ask, n);
+    }
+    SAME(sents, 0);
+    SAME(tip.answers_waiting, 3);
+    pass(100);
+    no_frames = false;
+    receive(ask, n);  // behind the others
+    SAME(sents, 0);
+    rounds();
+    SAME(sents, 4);
+    SAME(tip.answers_waiting, 0);
+    SAME(memcmp(sent[0].data, their_mac, 6), 0);
+    SAME(sent[0].data[21], 2);
+    SAME(memcmp(sent[0].data + 32, their_mac, 6), 0);
+    for (uint32_t i = 1; i < 4; i++)
+        SAME(sent[i].data[40], i < 3 ? i : 2);
+    SAME(tip.answers_lost, 0);
+    no_frames = true;  // too long, and too many
+    for (uint32_t i = 0; i < TIP_ANSWERS_WAIT + 3; i++)
+        receive(ask, n);
+    most = tip.answers_waiting;
+    MUST(most > 3 && most <= TIP_ANSWERS_WAIT);
+    SAME(tip.answers_lost, TIP_ANSWERS_WAIT + 3 - most);
+    pass(300);
+    SAME(tip.answers_waiting, 0);
+    SAME(tip.answers_lost, TIP_ANSWERS_WAIT + 3);
+    no_frames = false;
+}
+
 static void arp(void) {
     static const uint8_t other[6] = {2, 0, 0, 0, 0, 9};
     const uint8_t *mac;
@@ -1461,7 +1505,7 @@ static const struct {
              {"acks", acks}, {"old_numbers", old_numbers}, {"blind", blind}, {"urgent", urgent}, {"window", window}, {"their_window", their_window_},
              {"nagle", nagle}, {"lost", lost}, {"keepalive", keepalive}, {"no_memory", no_memory}, {"share", share}, {"fair", fair}, {"lent_blocks", lent_blocks},
              {"last_block", last_block}, {"small_datagrams", small_datagrams},
-             {"inserted", inserted}, {"broken", broken}, {"udp", udp}, {"udp_filters", udp_filters}, {"nets", nets}, {"arp", arp}, {"below", below}, {"address", address}};
+             {"inserted", inserted}, {"broken", broken}, {"udp", udp}, {"udp_filters", udp_filters}, {"nets", nets}, {"arp", arp}, {"full_queue", full_queue}, {"below", below}, {"address", address}};
 
 int main(int n, char **a) {
     setvbuf(stdout, NULL, _IOLBF, 0);

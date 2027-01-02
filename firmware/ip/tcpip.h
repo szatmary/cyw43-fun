@@ -46,6 +46,9 @@
 #ifndef TIP_ARP
 #define TIP_ARP       8
 #endif
+#ifndef TIP_ANSWERS_WAIT
+#define TIP_ANSWERS_WAIT 16  // answers to pings and ARP that can wait for a place in the radio's queue
+#endif
 #ifndef TIP_SHARE_PARTS
 #define TIP_SHARE_PARTS 1   // of blocks, to send: each socket can always have so many, whatever the others do
 #endif
@@ -103,6 +106,14 @@ typedef struct tip_piece {
 static inline uint8_t *tip_piece_data(const tip_piece_t *p) {
     return (uint8_t *)p + p->start;
 }
+
+typedef struct {  // a received frame that has become the answer. Nobody sends it again, so it waits if the radio has no place
+    uint8_t *frame;
+    void *packet;
+    uint32_t at;
+    uint16_t bytes;
+    uint8_t net;
+} tip_answer_t;
 
 typedef struct tip_out {  // data to send, in a block or a part of one
     struct tip_out *next;
@@ -221,6 +232,9 @@ typedef struct {
     uint32_t now;         // ms, written by the main loop
     uint32_t timeouts, fast;  // segments sent again: by the timer, and because later ones arrived
     uint32_t no_room;         // received packets with data for which there was no memory
+    uint32_t answers_lost;    // there was no place for them in time
+    tip_answer_t answers[TIP_ANSWERS_WAIT];  // the first one has waited the longest
+    uint8_t answers_waiting;
     uint32_t cookie_at;       // the last one
     bool cookies;             // there can be connections that only know of them
     uint16_t ip_id;
@@ -327,7 +341,8 @@ void tip_time_is(uint32_t seconds);         // by tip_time_in(): Unix time
 
 uint8_t *tip_frame_new(uint32_t bytes);   // one at a time, 2 bytes before a multiple of 4. NULL = not now
 bool tip_frame_send(uint32_t net);        // the one from tip_frame_new(). False = it got lost
-void tip_frame_back(uint32_t net, uint8_t *frame, uint32_t bytes);  // sends a received one that was changed in its place
+bool tip_frame_back(uint32_t net, uint8_t *frame, uint32_t bytes);  // sends a received one that was changed in its place.
+                                          // False = not now, and it is as it was
 #if TIP_LENT
 void tip_packet_free(void *packet);
 #endif
@@ -401,6 +416,8 @@ tip_piece_t *tip_keep(tip_socket_t *s, tip_in_t *in);  // the packet in work. As
 tip_piece_t *tip_keep_small(tip_socket_t *s, const tip_in_t *in);  // copied into the last packet. NULL = no room there
 void tip_join(tip_socket_t *s, tip_piece_t *p);    // to what can be read. rcv_nxt is its first byte
 tip_piece_t *tip_last(const tip_socket_t *s);      // of that
+void tip_give_back(void *packet);  // a received one
+bool tip_may_wait(void);           // it is not needed for what the windows promise
 void tip_drop(tip_socket_t *s, tip_piece_t *p);
 bool tip_drop_latest(tip_socket_t *s);             // of those after a gap. False = there are none
 bool tip_may_hold(const tip_socket_t *s, uint32_t seq);  // of the first byte

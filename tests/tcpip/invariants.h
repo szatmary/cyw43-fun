@@ -44,5 +44,5 @@ static void invariants(void) {
     for (const tip_block_t *b = tip.free_list; b; b = b->next)
         blocks++;
     MUST(held == tip.held && held <= TIP_TO_RECEIVE + TIP_RECORD && blocks == tip.free);
-    MUST(blocks + tip.out + (TIP_LENT ? 0 : held) == TIP_BLOCKS && parts + tip.free_parts == TIP_PARTS * tip.out);
+    MUST(blocks + tip.out + (TIP_LENT ? 0 : held + tip.answers_waiting) == TIP_BLOCKS && parts + tip.free_parts == TIP_PARTS * tip.out);
 }

@@ -137,7 +137,8 @@ block can be cut into three parts with 512 bytes for data.
 The shares are what makes one pool safe: acknowledgements always find a block, and no connection can stop another one, however slow
 its program reads. Of the rest, one socket may take three times what stays free. A promised TCP window is never taken back.
 
-A ping is answered in the frame it came in, and takes neither a socket nor the Pico.
+A ping is answered in the frame it came in, and takes neither a socket nor the Pico. If the radio's queue is full the answer waits there
+for up to 200 ms.
 
 **For TLS:** a received record of up to 16 KB waits in its packets until its tag has proved it. Its 13 blocks are
 reserved together or not at all, as two halves would wait for each other for ever. The default is then 56 blocks.
