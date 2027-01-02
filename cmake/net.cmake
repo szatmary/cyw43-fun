@@ -18,7 +18,7 @@ option(CYW_NET_MDNS "Names and services for the local network (multicast DNS), s
 option(CYW_NET_ESPHOME "ESPHome native API for Home Assistant, see addons/esphome/cyw_esphome.h; switches CYW_NET_MDNS on" OFF)
 option(CYW_NET_ESPNOW "ESP-NOW messages next to the sockets, see addons/espnow/espnow.h" OFF)
 option(CYW_NET_TIGHT "New: TCP/IP of our own in place of lwIP, without a copy of received data, see docs/tcpip.md" OFF)
-option(CYW_NET_BARE "EXPERIMENT: without the vendor firmware, WPA2 only, see docs/net-without-firmware.md" OFF)
+option(CYW_NET_BARE "EXPERIMENT: our own firmware in place of the vendor's, WPA2 only, see docs/own-firmware.md" OFF)
 set(firmware ${CYW_ROOT}/firmware)
 set(side ${CYW_ROOT}/pico)
 set(addons ${CYW_ROOT}/addons)

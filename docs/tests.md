@@ -1,13 +1,14 @@
 # Tests
 
 `tools/ci.sh pico_w` runs all tests that need no board and builds every variant. The programs for the boards are built together with the
-examples, with `-DCYW_GUARD=1`. Each Python file says at its top how to start it.
+examples, with `-DCYW_GUARD=1`: that adds `tests/guard.c`, which restarts a board after a crash or a hang, and the programs of `tests/`
+to the build of `examples/`. Each Python file says at its top how to start it.
 
 ## On a PC
 
 | | |
 |---|---|
-| `tests/offline.py` | generator, Python API and host tests with a simulated bus, using GCC and arm-none-eabi-gcc |
+| `tests/offline.py` | generator, Python API and host tests with a simulated bus, and the division of `firmware/base/div64.c`, using GCC and arm-none-eabi-gcc |
 | `tests/random_native.py` | the random numbers of `pico/random`, with oscillators that work and that do not. Needs a C compiler with sanitizers |
 | `tests/http_native.py` | HTTP of `pico/http` on a PC, with its sockets and with random input. Needs a C compiler with sanitizers |
 | `tests/mqtt_native.py` | MQTT client of `pico/mqtt` against a broker on the PC, and with random input. Also against Mosquitto if it is in `PATH` |
@@ -41,13 +42,14 @@ examples, with `-DCYW_GUARD=1`. Each Python file says at its top how to start it
 | `tests/firmware.py` | starts of the Wi-Fi firmware and of two large programs, which the chip or the Pico unpacks: packed, damaged and with too little heap; with `tests/firmware` on the board |
 | `tests/beside.py` | test of the `WIFI` mode, with `tests/beside` on the board |
 | `tests/tls.py` | TLS for the sockets, with `tests/tls` on the board; the PC makes certificates, good and bad ones, and is the server |
+| `tests/stream.py` | TCP next to Bluetooth LE in all its states, bytes both ways as fast as they go, with `tests/stream` on the board and for Bluetooth a second one with `tests/homekit/radio` |
 | `tests/net.py` | sockets, with `tests/net` on the board and the PC as the peer; `--native` checks the tests with the sockets of a Mac. `http_crowd` allows no lost request: it fails on a board when the radio brings nothing for 1.5 s, as in 2 of 5 runs |
 | `tests/ap.py` | access point of `addons/ap` between two boards with `tests/net` |
 | `tests/rekey.py` | new WPA2 keys while connections are open, between two boards with `tests/net`, built with `-DCYW_NET_AP=ON -DCYW_NET_REKEY=ON` |
 | `tests/api`, `tests/host_log` | host–chip communication tests; `host_log` prints the result on USB |
 | `tests/bt_bus` | passive BLE reception interleaved with RAM transfers. Build with `-DCYW_GUARD=1` and open USB serial to run |
 | `tests/bt_ram.py` | how much RAM the vendor Bluetooth firmware leaves free, with a board running the monitor. Does not work with this firmware: it refuses the command to read its RAM (status 0x12) for every address and length |
-| `tests/wifi_bt` | `addons/bluetooth` on a board; `pair.py` pairs it with a second one that runs `peer` |
+| `tests/wifi_bt` | `addons/bluetooth` on a board; `pair.py` pairs it with a second one that runs `peer`. `-DALONE=ON` builds it without Wi-Fi and TCP/IP, and then `-DCYW_BT_CLASSIC=ON` adds classic Bluetooth |
 | `tests/bt_mac.py` | pairs a Mac with `tests/wifi_bt`. Not run yet |
 | `tests/bt.py` | connects from a Windows PC to `tests/bt_echo` |
 

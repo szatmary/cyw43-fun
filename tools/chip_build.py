@@ -435,7 +435,7 @@ def main():
         build_library(a, out, tool, flags)
         return
     libraries = [pathlib.Path(l).resolve() for l in a.library]
-    files = [SDK / "firmware/base/start.c", SDK / "firmware/base/printf.c"] + sources
+    files = [SDK / f"firmware/base/{f}.c" for f in ("start", "printf", "div64")] + sources
     if a.radio:
         table = out / "chan_tab.c"
         fw = pathlib.Path(a.radio) / "lib/cyw43-driver/firmware/w43439A0_7_95_49_00_combined.h"

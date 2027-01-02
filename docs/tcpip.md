@@ -92,7 +92,7 @@ Its pool has 50 packets of 1920 bytes. It keeps 4 back and wants 16 posted for t
 | 30 | **nothing arrives any more** | | | 4 |
 
 So the limit must be impossible to reach, not only unlikely. **One counter** in the interrupt has all packets that we
-have, waiting in the queue or kept by a socket. At `LENT` = 20 the next one is given back at once, as if it was lost on
+have, waiting in the queue or kept by a socket. At `KEPT` = 20 the next one is given back at once, as if it was lost on
 the air. Sockets keep at most `TIP_LENT` = 16 of them, so at least 4 are always there for ACKs. Both are checked when
 the program is built. The distance to the edge is 10 packets.
 
@@ -225,9 +225,9 @@ anything yet. If the radio brings nothing for that long, a client that did ask l
 
 ## Sleeping
 
-Efficiency goes before the highest speed: fewer wake-ups, frames and bus transfers for the same data. None of this is
-built or measured yet. It comes in this order: the Pico without the vendor firmware, the timer of the chip, and the Pico with
-the vendor firmware.
+Efficiency goes before the highest speed: fewer wake-ups, frames and bus transfers for the same data. It comes in
+this order: the Pico without the vendor firmware, which is built and measured, then the timer of the chip and the Pico with
+the vendor firmware, which are plans.
 
 **The chip** sleeps (`cyw_sleep()`, WFI) until there is a reason. Two exist today:
 
@@ -237,7 +237,7 @@ the vendor firmware.
 
 The third one is new, in place of a timer that wakes the chip every 10 ms, also when nothing is going on:
 
-- the next timer. `tcpip/` gets a function `tip_next()`: the earliest time at which `tip_round()` has something to do.
+- the next timer. `firmware/ip` gets a function `tip_next()`: the earliest time at which `tip_round()` has something to do.
   The candidates are the timer, the waiting ACK, keepalive and the end of each connection, requests, TIME-WAIT, ARP, and
   those of DHCP, DNS and IGMP. One timer interrupt is set for that time, or none. Timers that may be late (ARP, TIME-WAIT,
   keepalive) are rounded up to whole seconds, so that they come together.

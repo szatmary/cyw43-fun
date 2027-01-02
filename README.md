@@ -50,7 +50,7 @@ Hold BOOTSEL while plugging the board in, then copy `build/web_server/web_server
 
 - On Windows without the extension, download prebuilt `picotool` and `pioasm` from [pico-sdk-tools](https://github.com/raspberrypi/pico-sdk-tools/releases) and set `picotool_DIR` and `pioasm_DIR` to the folders with `picotoolConfig.cmake` and `pioasmConfig.cmake`. Otherwise pico-sdk needs a Windows compiler to build them.
 - On Windows, the paths of the project and pico-sdk must not contain accented characters.
-- Warnings about missing lwIP and mbedTLS submodules can be ignored for this project.
+- A warning about the missing mbedTLS submodule can be ignored for this project. lwIP is needed, unless you build with `CYW_NET_TIGHT`.
 
 | Example | | needs |
 |---|---|---|
