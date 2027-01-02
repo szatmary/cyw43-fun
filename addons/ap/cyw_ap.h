@@ -22,7 +22,7 @@
 extern "C" {
 #endif
 
-// Opens the network, WPA2. Calling it again starts it anew, with other settings.
+// Opens the network, with WPA2 if cyw_net_ap_security() says nothing else. Calling it again starts it anew, with other settings.
 //   ssid      1 to 32 bytes
 //   password  8 to 63 characters, or 64 hexadecimal digits, which are the finished WPA2 key. NULL or
 //             "" = open network, everybody can join and listen
@@ -32,7 +32,7 @@ extern "C" {
 int cyw_net_ap(const char *ssid, const char *password, int channel);
 int cyw_net_ap_stop(void);  // also ends the connections with its devices
 
-// These two count from the next cyw_net_ap() on.
+// These count from the next cyw_net_ap() on.
 // Address of the board, in network byte order; without this call 192.168.4.1, 255.255.255.0. The devices get the
 // first CYW_NET_AP_LEASES other addresses of the network. Use another one if the board also joins a network with the
 // same addresses, otherwise it does not reach that network's devices
@@ -42,6 +42,10 @@ void cyw_net_ap_address(uint32_t ip, uint32_t mask);
 // phones look for when they open a login page on their own. Off at first: then devices learn that there is no way to
 // the internet here
 void cyw_net_ap_portal(bool on);
+// How devices prove the password. The two with WPA3 need the password itself: EINVAL without one or with a finished key, and our own firmware:
+// EOPNOTSUPP with the vendor's. CYW_AP_WPA2_WPA3: devices that know WPA3 use it, all others WPA2
+enum { CYW_AP_WPA2, CYW_AP_WPA2_WPA3, CYW_AP_WPA3 };
+void cyw_net_ap_security(int security);  // without this call CYW_AP_WPA2
 
 typedef struct {
     uint8_t mac[6];

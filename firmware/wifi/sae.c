@@ -63,6 +63,34 @@ const uint8_t *sae_token(bool by_hash, const uint8_t *in, uint32_t bytes, uint32
     return *token_bytes && *token_bytes <= SAE_TOKEN ? in + 2 : NULL;
 }
 
+uint32_t sae_want_token(bool by_hash, const uint8_t *token, uint32_t token_bytes, uint8_t *to) {
+    uint8_t *p = to;
+    *p++ = SAE_GROUP, *p++ = 0;
+    if (by_hash)
+        *p++ = ELEMENT, *p++ = 1 + token_bytes, *p++ = TOKEN;
+    memcpy(p, token, token_bytes);
+    return p + token_bytes - to;
+}
+
+uint32_t sae_cut_token(bool by_hash, uint8_t *in, uint32_t bytes, uint8_t token[SAE_TOKEN], uint32_t *token_bytes) {
+    *token_bytes = 0;
+    if (bytes <= SAE_COMMIT)
+        return bytes;
+    if (!by_hash) {
+        uint32_t n = bytes - SAE_COMMIT;
+        if (n > SAE_TOKEN)
+            return 0;
+        memcpy(token, in + 2, *token_bytes = n);
+        memmove(in + 2, in + 2 + n, SAE_COMMIT - 2);
+        return SAE_COMMIT;
+    }
+    const uint8_t *t = find(in + SAE_COMMIT, bytes - SAE_COMMIT, TOKEN, token_bytes);
+    if (!t)
+        return bytes;
+    memcpy(token, t, *token_bytes);
+    return t - 3 - in;  // it is the last element that we know
+}
+
 // What the other side has refused before. Group 19 is the only one that we have, so it cannot be one of them: somebody has changed
 // what we sent. Others are part of the key
 static bool take_rejected(const uint8_t *in, uint32_t bytes, uint8_t salt[32]) {

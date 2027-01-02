@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // SAE, the handshake of WPA3 (IEEE 802.11, 12.4), with group 19: both sides prove that they know the password and get a new key,
 // and who listens, or tries a password, learns nothing that helps to try others later. It works for both sides, and knows no
-// frames and no time: join.c has those. In this order, sae_begin() and sae_take_commit() take long and call side_pause():
+// frames and no time: sae_join.c has those, and for our own access point sae_ap.c. In this order, sae_begin() and sae_take_commit() take long and call side_pause():
 //
 //   sae_begin(), sae_commit() sent, sae_take_commit(), sae_confirm() sent, sae_take_confirm(). Then pmk and pmkid are good
 //
@@ -17,6 +17,7 @@ enum {
     SAE_CONFIRM = 2 + 32,
     SAE_BY_HASH = 126,           // status of a commit that uses hash-to-element, 0 = hunting-and-pecking
     SAE_WANTS_TOKEN = 76,        // status: the access point is busy, and wants its token back in our commit
+    SAE_OTHER_GROUP = 77,        // status: not this group
 };
 
 typedef struct {  // secret, wipe it in the end
@@ -43,3 +44,8 @@ void sae_confirm(sae_t *s, uint8_t to[SAE_CONFIRM]);
 bool sae_take_confirm(const sae_t *s, const uint8_t *in, uint32_t bytes);
 // The token in an answer with SAE_WANTS_TOKEN, NULL = it has none that we could send back
 const uint8_t *sae_token(bool by_hash, const uint8_t *in, uint32_t bytes, uint32_t *token_bytes);
+
+// For the access point: such an answer, at most 5 bytes more than the token. Returns its bytes
+uint32_t sae_want_token(bool by_hash, const uint8_t *token, uint32_t token_bytes, uint8_t *to);
+// Takes the token out of a commit of a station, so that the rest is good for sae_take_commit(). Returns the bytes that are left. token_bytes 0 = it has none
+uint32_t sae_cut_token(bool by_hash, uint8_t *in, uint32_t bytes, uint8_t token[SAE_TOKEN], uint32_t *token_bytes);

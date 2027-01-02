@@ -73,7 +73,10 @@ int cyw_net_ap_stop(void) {
     return e || is_open() ? net_fail(EIO) : 0;
 }
 
-int ap_start(const char *ssid, const char *key, int channel, const ap_net_t *net, const uint8_t station[6]) {
+int ap_start(const char *ssid, const char *password, const char *key, int security, int channel, const ap_net_t *net, const uint8_t station[6]) {
+    (void)password;
+    if (security != CYW_AP_WPA2)
+        return net_fail(EOPNOTSUPP);
     uint8_t mac[8] = {0};
     uint32_t on = channel ? channel : AP_CHANNEL;
     if (net_joined() && station_channel(&on))

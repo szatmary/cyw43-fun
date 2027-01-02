@@ -24,3 +24,6 @@ enum { RSNX_BY_HASH = 0x20 };  // in the first byte of the part RSNX: knows hash
 // AES or TKIP for everybody
 enum { OFFERS_WPA2 = 1, OFFERS_WPA3 = 2, OFFERS_PROTECTION = 4 };  // the last: of management frames, with the cipher that we have
 uint32_t rsn_offers(const uint8_t *p, uint32_t n);
+// It names keys of an earlier SAE, and not this one (PMKID)
+bool rsn_names_other(const uint8_t *p, uint32_t n, const uint8_t id[16]);
+const uint8_t *find_part(const uint8_t *p, const uint8_t *end, uint8_t number);  // with its first two bytes, NULL = it is not there

@@ -131,7 +131,7 @@ def build(out, options, tests_tls, sanitize):
         library.append(more_library)
     sources += [F / "sockets/ping.c"] if mqtt else []
     if "CYW_NET_AP" in known:
-        sources += [F / "wifi/ap.c", F / "wifi/wpa_ap.c", *(ROOT / f"addons/ap/{n}.c" for n in ("chip/ap_tight", "dhcp_server", "dns_server"))]
+        sources += [*(F / f"wifi/{n}.c" for n in ("ap", "sae_ap", "wpa_ap")), *(ROOT / f"addons/ap/{n}.c" for n in ("chip/ap_tight", "dhcp_server", "dns_server"))]
     flags = [*HALF, *more, *define_chip, *include, *("-I" + str(d) for d in (HERE / "chip", F / "base", F / "radio", F / "crypto")),
              "-include", HERE / "chip/cyw_chip.h", "-Wno-asm-operand-widths"]
     calls, shared = scan(flags, sources)

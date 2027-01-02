@@ -8,6 +8,7 @@ enum { LAST_CHANNEL = 11 };
 
 static uint32_t ip, mask;
 static bool portal;
+static int security;
 
 void cyw_net_ap_address(uint32_t new_ip, uint32_t new_mask) {
     ip = new_ip;
@@ -18,13 +19,19 @@ void cyw_net_ap_portal(bool on) {
     portal = on;
 }
 
+void cyw_net_ap_security(int new_security) {
+    security = new_security;
+}
+
 int cyw_net_ap(const char *ssid, const char *password, int channel) {
     char key[65];  // with the password the firmware would make the key again for everybody who joins, see wpa_key.h
     cyw_net_info_t info;
     ap_net_t net = {ip ? ip : htonl(0xc0a80401), ip ? mask : htonl(0xffffff00), portal};
-    if (channel < 0 || channel > LAST_CHANNEL)
+    if (channel < 0 || channel > LAST_CHANNEL || security < CYW_AP_WPA2 || security > CYW_AP_WPA3)
         return net_fail(EINVAL);
-    int r = cyw_net_info(&info) || net_key(ssid, password, key) || cyw_net_ap_stop() ? -1 : ap_start(ssid, key, channel, &net, info.mac);
+    if (security != CYW_AP_WPA2 && (!password || strlen(password) < 8 || strlen(password) > 63))  // SAE needs the password itself
+        return net_fail(EINVAL);
+    int r = cyw_net_info(&info) || net_key(ssid, password, key) || cyw_net_ap_stop() ? -1 : ap_start(ssid, password, key, security, channel, &net, info.mac);
     crypto_wipe(key, sizeof key);
     return r;
 }

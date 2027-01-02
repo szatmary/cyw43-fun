@@ -12,14 +12,18 @@ static void to_bytes(const char *key, uint8_t bytes[32]) {  // from 64 digits
         bytes[i / 2] = bytes[i / 2] << 4 | ((key[i] & 15) + (key[i] > '9' ? 9 : 0));
 }
 
-int ap_start(const char *ssid, const char *key, int channel, const ap_net_t *net, const uint8_t mac[6]) {
+int ap_start(const char *ssid, const char *password, const char *key, int security, int channel, const ap_net_t *net, const uint8_t mac[6]) {
+    static const ap_security_t ways[] = {[CYW_AP_WPA2] = AP_WPA2, [CYW_AP_WPA2_WPA3] = AP_WPA2_WPA3, [CYW_AP_WPA3] = AP_WPA3};
     link_open_t n = {0};
-    bool secret = *key;
     int r = 0;
     strncpy(n.name, ssid, sizeof n.name - 1);
-    if (secret)
+    if (*key) {
         to_bytes(key, n.key);
-    int e = cyw_net_chip_radio_open(&n, channel ? channel : AP_CHANNEL, secret, &r);
+        n.security = ways[security];
+    }
+    if (security != CYW_AP_WPA2)
+        strncpy(n.password, password, sizeof n.password - 1);
+    int e = cyw_net_chip_radio_open(&n, channel ? channel : AP_CHANNEL, &r);
     crypto_wipe(&n, sizeof n);
     if (!e && r == NET_E_STATE)
         return net_fail(EBUSY);

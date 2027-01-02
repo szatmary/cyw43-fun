@@ -20,6 +20,26 @@ static uint32_t list(const uint8_t **p, const uint8_t *end) {
     return bits;
 }
 
+bool rsn_names_other(const uint8_t *p, uint32_t n, const uint8_t id[16]) {
+    const uint8_t *end = p + n;
+    p += 6;
+    if (n < 8 || !list(&p, end) || !list(&p, end) || end - p < 4)
+        return false;
+    uint32_t names = p[2] | p[3] << 8;
+    p += 4;
+    for (uint32_t i = 0; i < names && end - p >= 16; i++, p += 16)
+        if (!memcmp(p, id, 16))
+            return false;
+    return names;
+}
+
+const uint8_t *find_part(const uint8_t *p, const uint8_t *end, uint8_t number) {
+    for (; p + 2 <= end && p + 2 + p[1] <= end; p += 2 + p[1])
+        if (p[0] == number)
+            return p;
+    return NULL;
+}
+
 uint32_t rsn_offers(const uint8_t *p, uint32_t n) {
     enum { PASSWORD = 2, SAE = 8, PROVED_BY_CMAC = 6 };
     const uint8_t *end = p + n;

@@ -275,9 +275,6 @@ On chip-sockets-11n; only the relation to the rest here.
 - **We**: **done** on the PC, not yet on a board: see "Another access point" in [own-firmware.md](own-firmware.md). 0.3 to 0.5 s without
   network when the access point vanishes, 6.8 s before, and 33 ms for a move to a better one.
 - **Left, with what it costs**:
-  - *The key of the network per access point (PMKSA caching)*: nothing to gain with WPA2 and a password, where the key is the same
-    everywhere and the four messages are all there is. With WPA3 it saves the SAE exchange, about 0.2 s of CPU and 4 frames, when we
-    come back to an access point. A table of 4 entries of 54 bytes inside `approach()`. Worth it once WPA3 is there.
   - *802.11r*: saves the four messages, 2 frames each way; how much of our 33 ms that is was not measured. It needs the key hierarchy of 802.11r
     (three more derivations), two more elements in four frames, and access points that are set up for it, which home networks
     rarely are. Not worth it for what we measured.
@@ -300,7 +297,7 @@ On chip-sockets-11n; only the relation to the rest here.
 ## 11. Access point
 
 - **Stock**: beacons from the microcode at their time, a key for each station, packets kept for those that sleep (code, partly names).
-- **We**: there for 4 stations, see [own-firmware.md](own-firmware.md#access-point): beacons by the interrupt, a key for each station, frames for those that sleep in the memory of the transmitter. Left: WPA3, the board in a network at the same time, new keys while the network is open, 802.11n.
+- **We**: there for 4 stations, see [own-firmware.md](own-firmware.md#access-point): beacons by the interrupt, a key for each station, frames for those that sleep in the memory of the transmitter. WPA2 and WPA3. Left: the board in a network at the same time, new keys while the network is open, 802.11n.
 - **Takes**: beacons by a timer are possible on the CPU. But each of several stations may send at any time, so there is no sleep, and the steps of point 4 pay off.
 - **Recommendation**: later, as wanted. Nothing above makes it harder.
 - **Experiment**: a beacon each 102.4 ms from `mac_send()` for a minute, and a second board notes how late they are.

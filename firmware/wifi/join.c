@@ -43,6 +43,7 @@ static bool key_made;
 static bool finished;       // the user gave the key of WPA2 and not the password, so it can not be WPA3
 static wpa_key_t work;
 static char strong[33];     // a network that we have joined with WPA3: never again with WPA2, until the board starts again
+static query_t query;       // whether our access point still has our keys
 static const kept_t *kept;  // the way to `home` goes with this key of an earlier SAE. NULL = it does not
 static uint32_t come_back;  // the access point wants the request to join once more after so long, us. 0 = no
 static uint8_t me[6];
@@ -108,10 +109,6 @@ static bool send_managed(uint8_t type, const uint8_t *content, uint32_t n) {
     return radio_send(f, ccmp_seal(f, n), false);
 }
 
-bool query_send(const uint8_t content[4]) {
-    return send_managed(ACTION, content, 4);
-}
-
 static bool send_data(const uint8_t to[6], const uint8_t *content, uint32_t n, bool encrypt,
                       bool fast) {
     uint8_t *f = buffer;
@@ -143,7 +140,7 @@ static void search(void) {
     radio_join(none, 0);
     join_channel = 0, join_dbm = -128, join_unfit = false;
     answer.bytes = 0, come_back = 0;
-    query_forget();
+    query = (query_t){0};
     sae_work_end();
     go(SEARCH);
 }
@@ -232,7 +229,7 @@ static void approach(const point_t *p) {
     home = *p;
     place = HOME, forced = false;
     answer.bytes = 0;
-    query_forget();
+    query = (query_t){0};
     sae_work_end();
     join_channel = home.channel, join_dbm = home.dbm;
     radio_tune(home.channel);
@@ -391,7 +388,7 @@ static bool way_to(const uint8_t *security, wpa_way_t *way) {
 static void lost(const char *why) {
     printf("%s\n", why);
     if (home.way == WPA3)
-        query_begin();
+        query_begin(&query);
     else
         again();
 }
@@ -577,11 +574,18 @@ void join_step(void) {
         printf("the network is gone: last beacon %u ms ago, last packet %u ms ago\n", (unsigned)(radio_us() - last_beacon) / 1000,
                (unsigned)(radio_us() - last_packet) / 1000);
         search();
-    } else if (state == UP && !query_step()) {
-        printf("the access point has lost our keys\n");
-        search();
-    } else if (state == UP)
+    } else if (state == UP) {
+        uint8_t question[QUERY_BYTES];
+        query_step_t q = query_step(&query, question);
+        if (q == QUERY_SILENT) {
+            printf("the access point has lost our keys\n");
+            search();
+            return;
+        }
+        if (q == QUERY_ASK)
+            send_managed(ACTION, question, sizeof question);
         stay();
+    }
 }
 
 // ---- receiving ---------------------------------------------------------------------------------
@@ -637,7 +641,7 @@ static void thrown_out(const uint8_t *reason) {
 
 // With protection, once the keys are there. Without it anybody can send the same, and then we ask the access point
 static void got_managed(wmac_frame_t *m) {
-    uint8_t *f = m->data, *p = f + HEAD, reply[4];
+    uint8_t *f = m->data, *p = f + HEAD, reply[QUERY_BYTES];
     bool bye = f[0] == OUT || f[0] == BYE;
     if (f[4] & 1) {
         if (protect_proved(f, m->bytes) && bye)  // others count, too: then none before them is good any more
@@ -646,7 +650,7 @@ static void got_managed(wmac_frame_t *m) {
     }
     if (!(f[1] & HIDDEN)) {
         if (bye)
-            query_begin();
+            query_begin(&query);
         return;
     }
     int n = ccmp_open(f, m->bytes, 0);
@@ -656,8 +660,8 @@ static void got_managed(wmac_frame_t *m) {
     last_packet = radio_us();
     if (bye && n >= 2)
         thrown_out(p);
-    else if (f[0] == ACTION && query_frame(p, n, reply))
-        query_send(reply);
+    else if (f[0] == ACTION && query_frame(&query, p, n, reply))
+        send_managed(ACTION, reply, sizeof reply);
 }
 
 // The answer to our request to join. An access point that protects management frames believes that we are still there when we have

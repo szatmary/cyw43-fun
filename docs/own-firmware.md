@@ -79,7 +79,7 @@ It is one program for one chip, not a set of layers for reuse: what makes it sma
 | DMA for received frames, AES of the MAC | chip | `firmware/radio/cyw_rx.c`, `firmware/radio/cyw_ccmp.c` |
 | search, join, come back, keys | chip, main loop | `firmware/wifi/join.c`, `wpa.c`, `ccmp.c`, `tkip.c` |
 | WPA3: proof of the password, its key for the next join, protected management frames | chip, main loop, the curve beside it | `firmware/wifi/sae_join.c`, `sae.c`, `kept.c`, `protect.c`, `query.c` |
-| our own access point, with `CYW_NET_AP` | chip, main loop | `firmware/wifi/ap.c`, `wpa_ap.c`; `firmware/radio/queue.c` for stations that sleep; its DHCP and DNS servers in `addons/ap` |
+| our own access point, with `CYW_NET_AP` | chip, main loop | `firmware/wifi/ap.c`, `wpa_ap.c`, `sae_ap.c`; `firmware/radio/queue.c` for stations that sleep; its DHCP and DNS servers in `addons/ap` |
 | between frames and TCP/IP | chip | `firmware/wifi/link.c` |
 | ARP, IP, ping, UDP, TCP, DHCP, DNS, the pool | chip, main loop | `firmware/ip` |
 | sockets, TLS, what the Pico sees | chip, main loop | `firmware/sockets/tight.c`, `tls_tight.c`, `tls_work.c` |
@@ -277,8 +277,7 @@ real one only if the forger does not listen, and the signs above do not need it.
 | receiver off with nothing to do, 30 s, good access point | 98 % | 97 to 98 %, and no frame more |
 | the same next to two weak ones | 97 % | 96 %: two searches in that time, one of all channels, and no frame to the access point, as it knows that we sleep. Later one search each 320 s |
 
-Not tested on boards yet. Not built: keeping the key of the network per access point (nothing to gain with WPA2, where it is the
-same everywhere; worth it with WPA3), 802.11r, and 802.11k and v, see [stock-gaps.md](stock-gaps.md).
+Not tested on boards yet. Not built: 802.11r, and 802.11k and v, see [stock-gaps.md](stock-gaps.md).
 
 ## Sleep between beacons
 
@@ -310,7 +309,7 @@ the CPU looks each 10 us as before.
 
 ## Access point
 
-With `CYW_NET_AP` the board can open a network of its own, WPA2 with AES or open, for 4 stations. The calls are those of
+With `CYW_NET_AP` the board can open a network of its own for 4 stations: WPA2, WPA3, both together, or open, and AES for everything. The calls are those of
 [cyw_ap.h](../addons/ap/cyw_ap.h), the same as with the vendor firmware. The board is an access point or in a network, not both: the other
 call fails with `EBUSY`.
 
@@ -322,7 +321,8 @@ the main loop all else:
 | beacon | interrupt | each 102.4 ms, before everything that waits. Its time, and who has to fetch something, are filled in just before. A frame between two tries goes on after it. It waits for a free channel like everything else: 0.6 ms on average, 33 ms at worst (measured, 423 beacons in 45 s beside other networks) |
 | answer, AES of the frames | MAC | as in a network. The interrupt chooses the key by the sender, which it knows before the AES must begin |
 | what a station's frame says besides its content | interrupt | that it sleeps or wakes up, that it asks for a frame, and that it is still there |
-| which networks there are, login, joining, goodbye | main loop, `ap.c` | the login lets everybody in, and the password comes after it |
+| which networks there are, login, joining, goodbye | main loop, `ap.c` | with WPA2 the login lets everybody in, and the password comes after it |
+| the handshake of WPA3 | main loop, `sae_ap.c` | see [Our access point with WPA3](#our-access-point-with-wpa3) |
 | the four messages for the keys | main loop, `wpa_ap.c` | each is sent up to 4 times, 1 s apart. Without the right password there is no second answer, and after 4 s the station is sent away |
 | frames from one station to another, and to everybody | main loop, `ap.c` | opened and encrypted again. The program sees only what is for the board, and broadcasts |
 | addresses, names | main loop, `addons/ap` | the same servers as with the vendor firmware, `chip/ap_tight.c` connects them with our TCP/IP |
@@ -347,7 +347,7 @@ made of both numbers are the same code as for joining (`wpa_parts.c`).
 **Cost.** 9.3 KB of code and 2.8 KB of variables with the DHCP and DNS servers; nothing of it is in the program without `CYW_NET_AP`. The receiver
 is always on, as a station may send at any time.
 
-**Not there:** WPA3, the board in a network at the same time, 802.11n, more than one channel, new keys while a station stays, and a list of
+**Not there:** the board in a network at the same time, 802.11n, more than one channel, new keys while a station stays, and a list of
 countries: the channels are 1 to 11.
 
 ## Bluetooth next to Wi-Fi
@@ -598,6 +598,40 @@ early WPA3 devices the time showed it ("Dragonblood", 2019). Here:
 **What is refused:** numbers outside of 2 to the order, points that are not on the curve, a sum without a point, another group, a list of
 refused groups with ours in it (somebody has changed our commit), and a confirm that does not fit. A commit that is not allowed is ignored like our
 own one sent back to us: anybody can send it, and the right one may still come.
+
+### Our access point with WPA3
+
+`cyw_net_ap_security()` chooses between WPA2 alone, WPA3 alone, and both together, where each station takes the better one that it knows. WPA2 alone stays the
+default, because every device knows it. The calculation, the messages about keys and the protection of management frames are the same code as for joining.
+
+| step | what happens |
+|---|---|
+| a station sends its commit | `sae_ap.c` calculates our half and the key at once, 0.23 to 0.25 s of the CPU in slices (measured when joining, which is the same work), and answers with our commit. Hash-to-element or hunting-and-pecking, as the station has begun |
+| it sends its confirm | if that fits, ours goes back and the key is kept (`kept.c`, for the last 4 stations). If not, status 15: another password |
+| it asks to join | it must name SAE and protected management frames, and have a kept key. So the first join and a later one with a key that it has kept are the same here. Without one: status 53, and it begins with SAE |
+| the four messages | message 1 names the key that we mean. Message 2 must repeat what the request said about security, message 3 what our beacon says, so neither side can be talked into less. Message 3 also has the key for management frames to everybody |
+
+**One handshake at a time,** as the calculation has one stack. While one is under way the next station gets a token, and sends its commit again with it. That
+one commit waits and comes next; more are not answered, and those stations ask again by themselves. The token is a proof (HMAC) of the station's address
+with a random number of ours, so somebody who invents addresses does not get to the calculation while a real station is at it. Somebody who uses addresses at which they can receive does, and can keep the CPU
+busy for most of the time, in slices of 5 ms. They could as well disturb the channel.
+
+**Stations that are already there:**
+
+| what comes | what we do |
+|---|---|
+| a goodbye without protection in the name of a station with protected frames | nothing |
+| a request to join in its name | status 30, "ask again in 1 s", and we ask the station, encrypted, if it still has its keys (SA Query). If it answers, all stays. If not for 1 s, the next request is taken: a board that has started without a goodbye is back after 1 s more |
+| a whole SAE in its name | its keys stay until the request to join, see above |
+| a station with WPA2 that can protect management frames | gets the same protection, if our network has WPA3, too |
+
+Our goodbyes are encrypted for one station, and have a proof for everybody (BIP).
+
+**Refused:** SAE without protected management frames (status 31), WPA2 in a network with WPA3 alone (43), another group than 19 (77), and a station that
+can do hash-to-element but came by hunting, as somebody has changed our beacon on the way to it (1).
+
+**Where the password is:** in `sae_ap.c` and the copy in `sae_work.c`, in the RAM of the chip, until the network closes. All of it, the kept keys and the keys for everybody are
+erased then. Kept keys have no end before that: a station can come back with one as long as the network is open and fewer than 4 others came after it.
 
 ## Memory
 

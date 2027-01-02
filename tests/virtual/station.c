@@ -1,15 +1,13 @@
 // A station for tests/virtual_native.py: firmware/wifi as in the chip, with the radio, AES and SHA-1 of Python, and the TCP/IP
 // endpoint of tests/tcpip above it.
 #include <stdio.h>
-#include <setjmp.h>
+#include <string.h>
 #include "ccmp.h"
 #include "join.h"
 #include "mac.h"
-#include "mac_ccm.h"
+#include "off_chip.h"
 #include "radio.h"
-#include "../../firmware/base/side.h"
 #include "wpa.h"
-#include "wpa_crypto.h"
 #include "wpa_parts.h"
 
 typedef struct {
@@ -20,8 +18,7 @@ typedef struct {
     void (*key_to_send)(uint32_t which);
     void (*link)(bool up);
     void (*packet)(const uint8_t *ethernet, uint32_t bytes);
-    void (*hmac)(const uint8_t *key, uint32_t n, const uint8_t *p, uint32_t bytes, uint8_t *out);
-    void (*aes)(const uint8_t *key, uint8_t *block, bool back);
+    off_chip_t off_chip;
 } python_t;
 
 static python_t python;
@@ -91,48 +88,8 @@ void key_to_send(uint32_t which) {
     python.key_to_send(which);
 }
 
-void hmac(const uint8_t *k, uint32_t n, const uint8_t *p, uint32_t bytes, uint8_t out[20]) {
-    python.hmac(k, n, p, bytes, out);
-}
-
-void back_begin(back_t *b, const uint8_t k[16]) {
-    memcpy(b->key, k, 16);
-}
-
-void back(back_t *b, uint8_t block[16]) {
-    python.aes(b->key, block, true);
-}
-
-void mac_aes_key(mac_aes_t *k, const uint8_t key[16]) {
-    memcpy(k->schedule, key, 16);
-}
-
-void mac_aes(const mac_aes_t *k, uint8_t *block) {
-    python.aes((const uint8_t *)k->schedule, block, false);
-}
-
 void join_moved(void) {
 }
-
-// A calculation runs to its end here, on the same stack, and then jumps back
-static void (*calculation)(void);
-static jmp_buf back_to_main;
-
-void side_begin(side_work_t *s, uint32_t *memory, uint32_t bytes, void (*work)(void)) {
-    calculation = work;
-}
-
-void side_go(side_work_t *s) {
-    if (!setjmp(back_to_main))
-        calculation();
-}
-
-void side_wait(void) {
-    longjmp(back_to_main, 1);
-}
-
-void side_end(side_work_t *s) {}
-void side_pause(void) {}
 
 void join_link(bool up) {
     python.link(up);
@@ -153,6 +110,7 @@ void station_join(const char *name, const char *password) {
 
 void station_start(const python_t *p, const uint8_t address[6], const uint8_t seed[32], const char *name, const char *password) {
     python = *p;
+    off_chip_begin(&p->off_chip);
     join_begin(address);
     wpa_seed(seed);
     station_join(name, password);

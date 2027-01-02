@@ -4,7 +4,7 @@ Two boards with the program tests/net, built with CYW_NET_AP and CYW_NET_HTTP. A
 password, B joins it. Both stop at the end. The PC only sends commands over USB, except in the case `both`: there A also
 joins the network of ~/.cyw43-test-wifi (name and password in two lines), and the PC has to be in it.
 With our own firmware in A, in B, or in both (CYW_NET_BARE, CYW_NET_TIGHT), what it cannot do is left out: `both` and `moves` for A,
-`without_password` for B. --third PORT_C: another board that joins, for the case `between`.
+`without_password` for B. With the vendor's in A `wpa3` and `no_step_down` are left out. --third PORT_C: another board that joins, for the case `between`.
 The case `leases` needs a build with a short CYW_NET_AP_LEASE_S, see --lease, and only runs when asked for."""
 
 import argparse, hashlib, secrets, signal, socket, sys, time
@@ -214,6 +214,74 @@ def without_password(p):
     p.open()
 
 
+WPA2, MIXED, WPA3 = range(3)  # of cyw_ap.h
+
+
+def secure(p, security, anew=True):
+    "A opens its network with this, under a new name if it is not to be the one that B knows"
+    if anew:
+        p.b.do("leave")
+        p.name = "cyw-test-" + secrets.token_hex(3)
+    p.a.do("ap_security %d" % security)
+    p.open()
+
+
+@case
+def wpa3(p):
+    "B joins a network with only WPA3, and one that also has WPA2"
+    key = lambda: hashlib.pbkdf2_hmac("sha1", p.password.encode(), p.name.encode(), 4096, 32).hex()
+    for security, name in (WPA3, "only WPA3"), (MIXED, "WPA2 and WPA3"):
+        secure(p, security)
+        r = p.join()
+        ok(name, r.ok and answers(p), "%.1f s" % (r.us / 1e6), *r.words)
+        ok("A has it in its list", list(p.a.stations().values()) == [p.b.values("info")["ip"]])
+        r = p.join("not " + p.password, 15000)
+        ok("wrong password", not r.ok and r.words[0] == "EACCES", *r.words, "%.1f s" % (r.us / 1e6))
+        ok("B is not in the list", p.a.stations() == {})
+        r = p.join(key(), 15000)  # only good for WPA2
+        ok("finished key", r.ok and answers(p) if security == MIXED else not r.ok and r.words[0] == "EOPNOTSUPP", *r.words)
+        r = p.join()
+        ok("right password", r.ok and answers(p), "%.1f s" % (r.us / 1e6), *r.words)
+        ok("asleep", hears(p) >= 9)
+        if p.c:
+            r = p.join(who=p.c)
+            ok("C too", r.ok and len(p.wait_stations(2)) == 2, "%.1f s" % (r.us / 1e6), *r.words)
+            p.c.do("leave")
+            ok("C is gone", len(p.wait_stations(1)) == 1)
+        p.a.clean()
+        p.b.clean()
+        p.b.restart()
+        r = p.join()
+        ok("B is back after a restart without a goodbye", r.ok and answers(p), "%.1f s" % (r.us / 1e6), *r.words)
+        p.a.do("ap_stop")
+        time.sleep(5)
+        p.open()
+        start = time.time()
+        while p.b.values("info")["up"] == "0" and time.time() < start + 60:
+            time.sleep(0.5)
+        ok("B is back after A was away", p.b.values("info")["up"] == "1" and answers(p), "%.0f s" % (time.time() - start))
+        p.a.clean()
+        p.b.clean()
+    for password in "", secrets.token_hex(32):
+        r = p.a.with_secret("ap 0 0", p.name, password)
+        ok("no network with WPA3 without the password itself", not r.ok and r.words[0] == "EINVAL", *r.words)
+    secure(p, WPA2)
+
+
+@case
+def no_step_down(p):
+    "B does not take WPA2 from a name that it has joined with WPA3"
+    secure(p, MIXED)
+    p.together()
+    secure(p, WPA2, anew=False)
+    time.sleep(30)
+    ok("B stays out", p.b.values("info")["up"] == "0" and p.a.stations() == {})
+    secure(p, WPA3, anew=False)
+    r = p.join()
+    ok("with WPA3 it comes", r.ok and answers(p), *r.words)
+    secure(p, WPA2)
+
+
 @case
 def new_password(p):
     "A opens the same network with another password. The old one no longer lets anybody in"
@@ -377,7 +445,8 @@ def between(p):
 def left_out(p):
     """Names of cases that these boards cannot run"""
     out = {"both", "moves"} if p.a.bare else set()
-    out |= {"without_password"} if p.b.bare else set()
+    out |= {"without_password"} if p.b.bare else {"no_step_down"}
+    out |= set() if p.a.bare else {"wpa3", "no_step_down"}
     return out | (set() if p.c else {"between"})
 
 

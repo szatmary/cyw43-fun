@@ -160,6 +160,11 @@ static void do_ap(char **a, int n) {  // channel portal
         ops_fail("USAGE", " name or password too long");
 }
 
+static void do_ap_security(char **a, int n) {  // a number of cyw_ap.h
+    cyw_net_ap_security(atoi(a[0]));
+    ops_result(0);
+}
+
 static void do_ap_stop(char **a, int n) {
     ops_result(cyw_net_ap_stop());
 }
@@ -393,6 +398,7 @@ const command_t platform_commands[] = {
     {"static", 4, do_static},
 #if CYW_NET_AP
     {"ap", 2, do_ap},
+    {"ap_security", 1, do_ap_security},
     {"ap_stop", 0, do_ap_stop},
     {"ap_address", 2, do_ap_address},
     {"stations", 0, do_stations},

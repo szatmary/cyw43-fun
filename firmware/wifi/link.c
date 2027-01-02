@@ -283,6 +283,10 @@ void link_round(void) {
 }
 
 bool link_idle(void) {
+#if CYW_NET_AP
+    if (ap_busy())
+        return false;
+#endif
     return queue_in == queue_out && !join_busy();
 }
 
@@ -334,10 +338,10 @@ CYW_CALL(int, radio_enter, const link_network_t *n) {
 }
 
 #if CYW_NET_AP
-// NET_E_STATE = we are in a network, or search one, or are an access point already. secret: with the key in n, else open to all
-CYW_CALL(int, radio_open, const link_open_t *n, uint32_t channel, bool secret) {
+// NET_E_STATE = we are in a network, or search one, or are an access point already
+CYW_CALL(int, radio_open, const link_open_t *n, uint32_t channel) {
     bool can = !join_wanted() && !ap_on();
-    int e = !can ? NET_E_STATE : ap_open(me, n->name, secret ? n->key : NULL, channel) ? NET_OK : NET_E_ARGUMENT;
+    int e = !can ? NET_E_STATE : ap_open(me, n, channel) ? NET_OK : NET_E_ARGUMENT;
     wipe((void *)n, sizeof *n);
     return e;
 }

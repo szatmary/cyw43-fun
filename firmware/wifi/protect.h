@@ -12,3 +12,7 @@ void protect_forget(void);
 bool protect_key(uint32_t number, const uint8_t key[16], uint64_t last);
 // A whole frame to everybody, with its header of 24 bytes. false = not from our access point, or an old one
 bool protect_proved(uint8_t *f, uint32_t bytes);
+// For our own access point: puts a proof with the key 4 behind such a frame, and returns its new length, at most PROTECT_BYTES more.
+// number: another one each time, always higher
+enum { PROTECT_BYTES = 18 };
+uint32_t protect_prove(uint8_t *f, uint32_t bytes, const uint8_t key[16], uint64_t number);

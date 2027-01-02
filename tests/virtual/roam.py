@@ -106,7 +106,7 @@ CASES = {
     "forged_goodbye": (forged_goodbye, 0, 1.0, 0),
     "both_weak": (both_weak, 0, 0.5, 30),
     "there_and_back": (there_and_back, 1, 1.0, 30),
-    "fake": (fake, 0, 1.0, 30),
+    "fake": (fake, 0, 1.5, 30),  # with WPA3 it has 600 ms to answer, and then TCP waits for its next try
 }
 
 

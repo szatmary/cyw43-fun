@@ -13,9 +13,11 @@ typedef struct {
     char password[65];  // or the key of WPA2 as 64 digits, see join_network()
 } link_network_t;
 
+typedef enum { AP_OPEN, AP_WPA2, AP_WPA2_WPA3, AP_WPA3 } ap_security_t;  // the third: each station takes the better one that it knows
 typedef struct {
-    char name[33];
-    uint8_t key[32];  // of WPA2, made by wpa_key.c
+    char name[33], password[64];  // the second for WPA3
+    uint8_t key[32];              // for WPA2, made of the two by wpa_key.c
+    uint8_t security;             // ap_security_t
 } link_open_t;  // our own network
 
 typedef struct {
