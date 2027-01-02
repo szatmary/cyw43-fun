@@ -223,6 +223,7 @@ enum { STAY = 20, LONGEST_US = 25000, MHZ = 96 };
 // So many bytes MAC_RX_BYTES is behind. Measured with OFDM: up to 27 at 6 to 24 Mb/s. With 6 of them the end was expected 28 us
 // too late at 6 Mb/s, so no look was there for it, and nearly no frame was answered
 enum { LAG = 6, LAG_OFDM = 24 };
+enum { HEADER_US = 250 };  // it is there at most 192 us after the beginning on air, at 1 Mb/s
 enum { REST_US = 20 };  // after the signal the last bytes still come, with OFDM for about 10 us
 static struct {
     enum { QUIET, SKIPPED, COMES } is;
@@ -262,10 +263,15 @@ static int hear(void) {  // one look
         if (!(s & SIGNAL))
             return NOTHING;
         in = (typeof(in)){.since = cyw_time_us(), .way = READ, .c = ~0u};
-        while ((s & (SIGNAL | HEADER)) == SIGNAL)
+        while ((s & (SIGNAL | HEADER)) == SIGNAL && cyw_time_us() - in.since < HEADER_US)
             s = REG16(MAC_RX_STATUS);
         if (!(s & SIGNAL))
             return HEARD;
+        if (!(s & HEADER)) {
+            in.is = SKIPPED;
+            count.broken++;
+            return HEARD;
+        }
         REG16(MAC_RX_TO) = BUFFER;
         REG16(MAC_RX_MOST) = ROOM;
         REG16(MAC_RX_QUEUE) = 0x40;
@@ -292,8 +298,10 @@ static int hear(void) {  // one look
             end = end > ROOM / 4 ? ROOM / 4 : end;
             if (!in.asked && end > ASK)
                 end = ASK;
-            if (words == end && all && in.asked)
+            if (words >= end && all && in.asked) {
+                count.broken += words > end;  // and its checksum is wrong
                 break;
+            }
             for (; words < end; words++) {
                 uint32_t k = bytes - 4 * words;
                 w[words] = REG32(MAC_MEM_DATA);

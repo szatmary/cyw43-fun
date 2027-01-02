@@ -212,7 +212,8 @@ enum { WORD = 4 };
 
 static uint32_t rx_bytes(uint64_t now) {  // as MAC_RX_BYTES says
     uint32_t n = received(now), most = *reg16(MAC_RX_MOST) - 2;
-    return !rx.stored ? n < 2 ? n : 2 : rx.streams || n + WORD <= most ? n : most;
+    n = !rx.stored ? n < 2 ? n : 2 : rx.streams || n + WORD <= most ? n : most;
+    return rx.fault == AIR_SHRINKS && now > rx.full && n > 8 ? n - 8 : n;
 }
 
 static void store(uint64_t now) {  // what has come until now, in the shared memory
@@ -446,7 +447,7 @@ void vb_mac_read(uint32_t at) {
     uint64_t now = vb_now();
     bool signal = now >= rx.shows && now < rx.hides;
     if (address == MAC_RX_STATUS)
-        *reg16(address) = (signal ? MAC_RX_STATUS_SIGNAL_M : 0) | (now >= rx.shows + 1 US ? MAC_RX_STATUS_HEADER_M : 0);
+        *reg16(address) = (signal ? MAC_RX_STATUS_SIGNAL_M : 0) | (now >= rx.shows + 1 US && rx.fault != AIR_HEADLESS ? MAC_RX_STATUS_HEADER_M : 0);
     else if (address == MAC_RX_BYTES)
         *reg16(address) = rx_bytes(now);
     else if (address == MAC_RX_RSSI)
