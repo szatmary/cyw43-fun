@@ -23,13 +23,18 @@ def case(f):
 class Board(Device):
     any = "0.0.0.0"
 
-    def __init__(d, name, port):
+    def __init__(d, name, port, start=True):
+        """start=False: the caller starts the chip, see begin()"""
         super().__init__()
         d.name, d.wifi = name, "~/.cyw43-test-wifi"
         d.open_port(port)
-        state = d.values("hello")
-        note("%s: board %s" % (name, state["board"]))
-        if state["started"] == "0":
+        d.state = d.values("hello")
+        if start:
+            d.begin()
+
+    def begin(d):
+        note("%s: board %s" % (d.name, d.state["board"]))
+        if d.state["started"] == "0":
             d.do("start")
         d.bare = d.call("radio").ok  # our own firmware
 
