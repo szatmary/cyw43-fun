@@ -68,7 +68,7 @@ void tls_close(net_tls_t *l) {
     if (work.owner == l)
         work_end();
     memset(l, 0, sizeof *l);
-    tls_record_forget();
+    aead_forget();
 }
 
 void tls_again(net_tls_t *l) {

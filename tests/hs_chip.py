@@ -56,7 +56,7 @@ def compile_all(folder):
         "Monocypher": [crypto / "monocypher.c"],
         "both use": [*(tls / f for f in ("certificates.c", "ec.c", "rsa.c", "rom_crypto.c")), crypto / "sha256_rom.c"],
         "tls_client.c": [tls / "tls_client.c"],
-        "tls_record.c": [tls / "tls_record.c"],
+        "tls_record.c": [tls / "tls_record.c", tls / "aead.c"],
         "hs": sorted((tls / "hs").glob("*.c")),
         "test": [ROOT / "tests/hs_chip.c"],
     }
