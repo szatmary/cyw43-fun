@@ -1,0 +1,27 @@
+// What our own radio has counted, as one line for tests/net and tests/tls
+#pragma once
+#include <stdio.h>
+#include "pico/time.h"
+#include "cyw_net_chip.h"
+
+// The frames since the start, the rest since the last time. False = the chip did not answer
+static inline bool radio_line(char *text, size_t size) {
+    static uint32_t before;
+    static const link_count_t none;
+    link_count_t c;
+    link_frames_t f;
+    link_joined_t j;
+    net_health_t h;
+    uint32_t now = time_us_32(), us = now - before;
+    if (cyw_net_chip_read_radio(&c) || cyw_net_chip_write_radio(&none) || cyw_net_chip_radio_count(&f) ||
+        cyw_net_chip_read_joined(&j) || cyw_net_chip_read_health(&h))
+        return false;
+    before = now;
+    const wmac_count_t *w = &f.mac;
+    snprintf(text, size, "ms=%lu irq_percent=%lu deaf_us=%lu full=%lu up=%d dbm=%d good=%lu bad=%lu answered=%lu again=%lu "
+             "missing=%lu sent=%lu lost=%lu old=%lu wrong=%lu "
+             "no_send=%lu waiting=%lu beacon_ms=%lu ours_ms=%lu", us / 1000, (uint32_t)(c.cycles / 96ull * 100 / us),
+             c.deaf / 96, c.full, j.up, j.dbm, w->good, w->bad, w->acknowledged, w->again, w->missing, w->sent, w->lost,
+             f.old, f.wrong, h.no_send, f.waiting, f.beacon_ms, f.ours_ms);
+    return true;
+}

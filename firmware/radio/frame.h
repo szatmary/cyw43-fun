@@ -22,4 +22,6 @@ typedef struct {
     uint32_t missing;       // the DMA did not bring it
     uint32_t sent;          // times on air, without our acknowledgements
     uint32_t lost;          // not sent, or nobody acknowledged it
+    uint32_t beacon_at;     // us, the last one of our access point
+    uint32_t ours_at;       // us, the last good frame for us, not counting acknowledgements
 } wmac_count_t;

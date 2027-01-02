@@ -109,8 +109,14 @@ class Device:
         ok("%s: %s" % (command, " or ".join(reasons)), not r.ok and r.words[0] in reasons, *r.words, "%.1f ms" % (r.us / 1000))
         return r
 
-    def values(d, command):
-        return dict(w.split("=", 1) for w in d.do(command).words)
+    def values(d, command, limit=30):
+        return dict(w.split("=", 1) for w in d.do(command, limit).words)
+
+    def show_radio(d):
+        """What our own radio has counted. The vendor firmware and the PC have nothing to show"""
+        r = d.call("radio")
+        if r.ok:
+            note("radio", *r.words)
 
     # Sockets of the device
     def open(d, kind="tcp"):
@@ -476,10 +482,17 @@ def latency(d):
         while r := s.recv(65536):
             s.sendall(r)
 
-    def echo_udp(s, rounds):
-        for _ in range(rounds):
-            data, address = s.recvfrom(2000)
+    def echo_udp(s):  # until the device is ready, as some may not come
+        came = 0
+        s.settimeout(0.1)
+        while not ready.is_set():
+            try:
+                data, address = s.recvfrom(2000)
+            except TimeoutError:
+                continue
+            came += 1
             s.sendto(data, address)
+        return came
     for size in (1, 64, 1460):
         fd, s = d.incoming()
         s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -509,11 +522,16 @@ def latency(d):
         ok("TCP %d bytes, from the device, us" % size, True, *r.words)
     udp, fd = d.udp_peer(), d.open("udp")
     d.do("connect %d %s %d" % (fd, *udp.getsockname()))
-    d.do("timeout %d r 2000" % fd)
-    done = go(echo_udp, udp, 50)
-    r = d.do("ping %d 50 64" % fd)
-    done.result()
-    ok("UDP 64 bytes, from the device, us", True, *r.words)
+    ready = threading.Event()
+    done = go(echo_udp, udp)
+    try:
+        v = d.values("udp_ping %d 50 64 2000" % fd, 110)
+    finally:
+        ready.set()
+    ok("UDP 64 bytes, from the device, us", v["lost"] == "0", *("%s=%s" % x for x in v.items()),
+       "%d of 50 came to the PC" % done.result())
+    if v["lost"] != "0":
+        d.show_radio()
 
 
 @case
@@ -1445,6 +1463,7 @@ def run(d, name, f):
                 for s in d.peers:
                     s.close()
                 d.finish()
+            d.show_radio()
             d.clean()
         except Lost as e:
             note("it is back, reset: " + d.recover())
