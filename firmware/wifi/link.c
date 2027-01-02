@@ -240,7 +240,8 @@ CYW_CALL(void, radio_enter, const link_network_t *n) {
 }
 
 CYW_CALL(void, radio_count, link_frames_t *f) {  // since the start
-    *f = (link_frames_t){.mac = count, .old = ccmp_old, .wrong = ccmp_wrong, .waiting = mac_waiting()};
+    *f = (link_frames_t){.mac = count, .old = ccmp_old, .wrong = ccmp_wrong, .waiting = mac_waiting(),
+                         .joins = join_times, .keys = ccmp_new};
     uint32_t now = radio_us();
     f->beacon_ms = (now - f->mac.beacon_at) / 1000, f->ours_ms = (now - f->mac.ours_at) / 1000;
 }

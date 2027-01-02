@@ -6,6 +6,7 @@
 #include "../radio/frame.h"
 
 extern int join_channel, join_dbm;  // of the access point; 0 = not found yet
+extern uint32_t join_times;         // how often it was there
 
 void join_begin(const uint8_t address[6]);  // ours. Once, when the radio runs, with wpa_seed()
 void join_network(const char *name);   // after wpa_pmk()

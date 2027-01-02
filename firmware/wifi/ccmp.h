@@ -7,6 +7,7 @@
 enum { CCMP_HEAD = 8, CCMP_PROOF = 8 };      // bytes a frame gets before and after its content
 enum { CCMP_PAIR, CCMP_GROUP, CCMP_KEYS = CCMP_GROUP + 4 };  // the keys: with the access point, and four to everybody
 extern uint32_t ccmp_wrong, ccmp_old;        // frames thrown away: wrong proof, a number that was there
+extern uint32_t ccmp_new;                    // keys that were not there before
 
 void ccmp_forget(void);  // all keys
 // bytes: 16 = AES, 32 = TKIP, not for CCMP_PAIR. last: number of the last frame that used the key. The one of CCMP_PAIR

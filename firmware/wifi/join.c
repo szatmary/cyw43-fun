@@ -19,6 +19,7 @@ static uint8_t offer[2 + 255];  // the same of the access point
 static uint32_t basic;          // and the rates that everybody must know, for radio_join()
 
 int join_channel, join_dbm;
+uint32_t join_times;
 static enum { OFF, SEARCH, WAIT_AUTH, WAIT_JOIN, WAIT_KEYS, UP } state;
 static uint32_t since, last_beacon, last_packet;  // us. The packet was from the access point, with a good proof
 enum { GONE_US = 5000000 };          // without one of them for so long
@@ -100,6 +101,7 @@ static void about_keys(const uint8_t *in, uint32_t bytes, bool hidden) {
     if (new_keys && state == WAIT_KEYS) {
         go(UP);
         last_packet = radio_us();
+        join_times++;
         printf("joined on channel %d, %d dBm\n", join_channel, join_dbm);
         join_link(true);
     }

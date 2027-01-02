@@ -37,7 +37,7 @@ static struct {
 } keys[PLACES];
 static uint8_t number;       // the last one
 static uint32_t used, seals;  // CCMP_PAIR or BEFORE: has opened the last frame for us, and ccmp_seal() takes it
-uint32_t ccmp_wrong, ccmp_old;
+uint32_t ccmp_wrong, ccmp_old, ccmp_new;
 
 static void tell_mac(uint32_t i) {
     key(i == BEFORE ? KEY_BEFORE : KEY, keys[i].key, keys[i].number);
@@ -64,6 +64,7 @@ void ccmp_key(uint32_t i, const uint8_t *k, uint32_t bytes, uint64_t last) {
         return;
     if (is_key(i, k, bytes) || (i == CCMP_PAIR && is_key(BEFORE, k, bytes)))  // the same once more must not start the numbers again
         return;
+    ccmp_new++;
     if (i == CCMP_PAIR && keys[i].on && !keys[BEFORE].on) {  // else the access point has not used the last one yet
         keys[BEFORE] = keys[i];
         used = BEFORE;
