@@ -50,6 +50,7 @@ to the build of `examples/`. Each Python file says at its top how to start it.
 | `tests/hs_chip.py` | size of that handshake on the chip, and its instructions in an emulator: it must end without an alert and within its stack. Needs `unicorn` too |
 | `tests/bt_pairing.py` | chip program of `addons/bluetooth` in an emulator, pairing with Bumble. Needs `unicorn` and `bumble` |
 | `tests/doze_native.py` | when our own Wi-Fi client switches its receiver off between beacons, on a PC: late and missing beacons, a wrong clock, waiting packets, broadcasts. Needs a C compiler with sanitizers |
+| `tests/queue_native.py` | which frame our own access point sends next, on a PC: stations that sleep, ask for a frame, wake up or go, and frames to everybody after a beacon. Needs a C compiler with sanitizers |
 | `tests/join_native.py` | joining a network with our own Wi-Fi client on a PC: frames that are short, in pieces, repeated, not encrypted or out of order, and random ones. Then an access point that repeats, throws out, starts again, gives new keys and stops its beacons, while frames get lost: both sides must find back to each other, and no number of a frame may be used twice with one key. Needs a C compiler with sanitizers |
 | `tests/ccmp_native.py`, `tests/wpa_native.py` | encryption and keys of our own Wi-Fi client on a PC. Need the Python package `cryptography` |
 | `tests/virtual_native.py` | the access point and the network for [virtual boards](#virtual-boards), with our own Wi-Fi client and TCP/IP as the station. Needs `PICO_SDK_PATH` and the Python package `cryptography` |
@@ -73,7 +74,7 @@ to the build of `examples/`. Each Python file says at its top how to start it.
 | `tests/tls.py` | TLS for the sockets, with `tests/tls` on the board; the PC makes certificates, good and bad ones, and is the server |
 | `tests/stream.py` | TCP next to Bluetooth LE in all its states, bytes both ways as fast as they go, with `tests/stream` on the board and for Bluetooth a second one with `tests/homekit/radio` |
 | `tests/net.py` | sockets, with `tests/net` on the board and the PC as the peer; `--native` checks the tests with the sockets of a Mac. `http_crowd` allows no lost request. `second_computer` needs another board with `tests/net`: `--second PORT` |
-| `tests/ap.py` | access point of `addons/ap` between two boards with `tests/net` |
+| `tests/ap.py` | access point of `addons/ap` between two boards with `tests/net`, built with `-DCYW_NET_AP=ON -DCYW_NET_HTTP=ON`: addresses, transfers, broadcasts, a wrong password, a station that sleeps, leaves or vanishes, 64 digits as the key. Each of the two may have our own firmware; what that one cannot do is left out. `--third PORT` for two stations that talk to each other |
 | `tests/rekey.py` | new WPA2 keys while connections are open, between two boards with `tests/net`, built with `-DCYW_NET_AP=ON -DCYW_NET_REKEY=ON`. The second may have our own firmware instead |
 | `tests/api`, `tests/host_log` | host–chip communication tests; `host_log` prints the result on USB |
 | `tests/bt_bus` | passive BLE reception interleaved with RAM transfers. Build with `-DCYW_GUARD=1` and open USB serial to run |
@@ -101,10 +102,16 @@ answers must wait for one, and what does not go out must be counted. `tests/virt
 came from the access point. `tests/virtual/new_keys.py` is the third: new pairwise keys while data goes
 both ways, also if frames or the last message about the keys get lost, or the access point goes on with its old numbers.
 
+A board can also be the access point for others. `air.py` passes frames between boards on the same channel, and the one that gets
+it gives the answer. Two that send to each other at the same moment do not hear each other, as on air:
+
+    python tests/virtual/build.py -DCYW_NET_AP=1 -DCYW_NET_HTTP=1
+    python tests/virtual/air.py --boards 3 -- tests/ap.py PORT PORT2 --third PORT3
+
 Without a command the boards run until Ctrl-C, and `tests/virtual/control.py` gives commands: trouble, new keys, the access point goes
 away and comes back. `air.py --help` and `control.py` list everything. `--capture FILE` keeps
 the packets of the network for `tcpdump -r` and Wireshark. On a Mac `tools/ci.sh` runs some cases
-of `tests/net.py`, `tests/virtual/full_queue.py`, `stranger.py` and `new_keys.py` this way.
+of `tests/net.py` and `tests/ap.py`, `tests/virtual/full_queue.py`, `stranger.py` and `new_keys.py` this way.
 
 Many runs can go on at the same moment. The port of a board is a `/dev/ttys...` of the system, and when it closes the next board of any run may
 get the same name. So a run ends when one of its boards ends, and the board and the command end with their `air.py`, even if that is killed. Our
@@ -163,7 +170,7 @@ and shows the longest gap and what the board's command `radio` has counted. To f
 HTTP, `-DCYW_NET_MQTT=1` MQTT for `tests/mqtt.py`, with `-DCYW_NET_TLS=1` also for its `--tls`. `--tls` makes a board with TLS and `tests/tls`. They go
 to `air.py --board`. Needs clang on a Mac. The broker of `tests/mqtt.py` is a real Mosquitto on the PC.
 
-- **Real code:** of the chip `wmac.c`, `doze.c`, `cyw_rx.c` and `cyw_ccmp.c` of `firmware/radio` and everything from `firmware/wifi` up (joining, keys,
+- **Real code:** of the chip `wmac.c`, `doze.c`, `queue.c`, `cyw_rx.c` and `cyw_ccmp.c` of `firmware/radio` and everything from `firmware/wifi` up (joining, keys,
   encryption, TCP/IP, sockets, TLS), of the Pico everything from `pico/bus/cyw_host.c` up. In place of the rest are `chip/main.c` (start, main
   loop, the functions of the ROM), `chip/radio.c` (tuning), `mac.c` (the hardware of the MAC), `bus.c` (bus, registers, mailbox) and
   `pico/sdk.c` (pico-sdk).

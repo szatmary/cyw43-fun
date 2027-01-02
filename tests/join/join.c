@@ -10,11 +10,11 @@
 #include "radio.h"
 #include "wpa.h"
 #include "wpa_crypto.h"
+#include "wpa_parts.h"
 
 #define MUST(x) ((x) ? (void)0 : (printf("FAIL line %d: %s\n", __LINE__, #x), exit(1)))
 
 enum { HEAD = 24, KEYS = 99, MESSAGE = 32 };  // the last: where a message about keys begins in a frame without encryption
-enum { ACK = 0x80, MIC = 0x100, SECURE = 0x200, ENCRYPTED = 0x1000, PAIR = 8, INSTALL = 0x40 };
 static const uint8_t me[6] = {2, 0, 0, 0, 0, 1}, ap[6] = {2, 0, 0, 0, 0, 2}, all[6] = {255, 255, 255, 255, 255, 255};
 static const uint8_t rsn[22] = {48, 20, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 2};
 static const uint8_t llc[8] = {0xaa, 0xaa, 3, 0, 0, 0, 8, 0}, llc_keys[8] = {0xaa, 0xaa, 3, 0, 0, 0, 0x88, 0x8e};

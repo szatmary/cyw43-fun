@@ -28,5 +28,7 @@ static inline bool radio_line(char *text, size_t size) {
     for (int i = 0; i < 12; i++)  // at so many Mb/s: if they are few, the access point loses frames
         if (w->rates[i])
             snprintf(text + strlen(text), size - strlen(text), " at_%s=%lu", rate[i], w->rates[i]);
+    if (w->served)
+        snprintf(text + strlen(text), size - strlen(text), " served=%lu late_us=%lu latest_us=%lu", w->served, w->late_us / w->served, w->latest_us);
     return true;
 }

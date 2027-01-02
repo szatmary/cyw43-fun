@@ -57,7 +57,7 @@ What the network stack uses of the radio side, and what there is without the fir
 | multicast | a filter that the driver sets | all of the access point arrive, `wanted_group()` chooses | there |
 | reasons why joining failed | events | too few, `EACCES` is a guess | missing |
 | power saving | `cyw43_wifi_pm()` | | missing |
-| access point, stations, signing off | ioctls in `addons/ap/ap.c` | | missing |
+| access point, stations, signing off | ioctls in `addons/ap/ap_vendor.c` | `firmware/wifi/ap.c` | there, with `CYW_NET_TIGHT` |
 | LED and the other two pins | `cyw43_arch_gpio_put()` | `cyw_pin_out()`, in the chip and on the Pico | there, with another name |
 | bus, locking, interrupts on the Pico | `pico_cyw43_arch_none`, `cyw_wifi` | `cyw_host`, no lock, one core | there. Programs that call `cyw43_arch_...()` themselves must change |
 | Bluetooth next to it | the combined firmware arbitrates the antenna | Bluetooth has it while the Wi-Fi receiver is off | there since 2027-01-02, see [own-firmware.md](own-firmware.md#bluetooth-next-to-wi-fi) |

@@ -279,7 +279,7 @@ chip together with Bluetooth, ESPHome or HomeKit; CMake refuses that.
   the board, and broadcasts.
 - The driver of pico-sdk takes events of the access point for its own connection, for example a device that leaves.
   `wifi_vendor.c` keeps them from it.
-- `addons/ap/ap.c` gives the access point a MAC of its own, that of the station with other bits in the first byte. The driver of
+- `addons/ap/ap_vendor.c` gives the access point a MAC of its own, that of the station with other bits in the first byte. The driver of
   pico-sdk leaves both the same one. That works until the board joins a network; from then on the chip reports no more
   when a device of the access point falls asleep or wakes up (the register with these reports, 0x18001140, does not
   change any more), and the firmware keeps what it knew last. A device that was asleep gets nothing: its packets wait in

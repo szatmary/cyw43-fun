@@ -267,7 +267,7 @@ static bool udp_in(tip_ends_t *e, const uint8_t *data, uint32_t bytes, tip_in_t 
     e->to_port = swap16(h->from);
     in->data = (uint8_t *)data + UDP_BYTES;
     in->bytes = n - UDP_BYTES;
-    if (tip_datagram(e, in->data, in->bytes))
+    if (tip_datagram(e, in))
         return false;
     tip_socket_t *s = NULL;
     for (tip_socket_t *k = tip.sockets; k < tip.sockets + TIP_SOCKETS; k++) {
@@ -291,17 +291,22 @@ static bool udp_in(tip_ends_t *e, const uint8_t *data, uint32_t bytes, tip_in_t 
     return in->kept;
 }
 
+uint8_t *tip_datagram_to(const uint8_t mac[6], uint32_t bytes) {
+    uint8_t *h = tip_ip_new(UDP_BYTES + bytes);
+    if (!h)
+        return NULL;
+    memcpy(out, mac, 6);
+    return h + UDP_BYTES;
+}
+
 uint8_t *tip_datagram_new(const tip_ends_t *e, uint32_t bytes, tip_sent_t *why) {
     const uint8_t *mac;
     if ((*why = tip_mac(e->net, e->to_ip, &mac)) != TIP_SENT)
         return NULL;
-    uint8_t *h = tip_ip_new(UDP_BYTES + bytes);
-    if (!h) {
+    uint8_t *data = tip_datagram_to(mac, bytes);
+    if (!data)
         *why = TIP_LATER;
-        return NULL;
-    }
-    memcpy(out, mac, 6);
-    return h + UDP_BYTES;
+    return data;
 }
 
 bool tip_datagram_go(const tip_ends_t *e, uint32_t bytes, uint32_t ttl) {

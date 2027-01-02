@@ -59,8 +59,8 @@ tip_socket_t *tip_accepts(tip_socket_t *listener) {
     return free_socket();
 }
 
-bool tip_datagram(const tip_ends_t *e, const uint8_t *data, uint32_t bytes) {
-    return tip_dhcp_in(e, data, bytes) || tip_dns_in(e, data, bytes) || tip_time_in(e, data, bytes) || e->port == 68;
+bool tip_datagram(const tip_ends_t *e, const tip_in_t *in) {
+    return tip_dhcp_in(e, in->data, in->bytes) || tip_dns_in(e, in->data, in->bytes) || tip_time_in(e, in->data, in->bytes) || e->port == 68;
 }
 
 static tip_lease_t leased;

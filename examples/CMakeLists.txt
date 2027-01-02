@@ -14,7 +14,7 @@ add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../tools/monitor monitor)
 if(CYW_NET_HTTP)
   include(${CYW_ROOT}/cmake/net.cmake)
   add_subdirectory(web_server)
-  if(CYW_NET_AP)
+  if(CYW_NET_AP AND NOT CYW_NET_BARE)  # it looks for networks while it has one of its own
     add_subdirectory(wifi_setup)
   endif()
 endif()

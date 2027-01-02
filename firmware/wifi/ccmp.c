@@ -98,15 +98,19 @@ bool ccmp_answer(bool before) {
     return true;
 }
 
-uint32_t ccmp_seal(uint8_t *f, uint32_t n) {
+static uint32_t seal(uint32_t i, uint32_t place, uint8_t *f, uint32_t n) {
     uint8_t *h = f + HEAD;
-    uint64_t sent = ++keys[seals].sent;
+    uint64_t sent = ++keys[i].sent;
     f[1] |= 0x40;
-    h[0] = sent, h[1] = sent >> 8, h[2] = 0, h[3] = 0x20;
+    h[0] = sent, h[1] = sent >> 8, h[2] = 0, h[3] = 0x20 | place << 6;
     for (int i = 0; i < 4; i++)
         h[4 + i] = sent >> (16 + 8 * i);
     memset(h + CCMP_HEAD + n, 0, CCMP_PROOF);
     return HEAD + CCMP_HEAD + n + CCMP_PROOF;
+}
+
+uint32_t ccmp_seal(uint8_t *f, uint32_t n) {
+    return seal(seals, 0, f, n);
 }
 
 // Each number only once, and no way back, with one exception: an access point that changes its key while it sends may use the new
@@ -180,3 +184,31 @@ int ccmp_open(uint8_t *f, uint32_t bytes, uint32_t opened) {
         return -1;
     return f[4] & 1 ? open_with(CCMP_GROUP + (h[3] >> 6), f, bytes, opened) : open_ours(f, bytes, opened);
 }
+
+#if CYW_NET_AP
+_Static_assert((int)RECEIVERS <= (int)PLACES, "a place for each of them");
+
+void ccmp_station_key(uint32_t who, const uint8_t k[16]) {
+    wipe(&keys[who], sizeof keys[who]);
+    prepare(&keys[who].cipher, k);
+    memcpy(keys[who].key, k, 16);
+    keys[who].bytes = 16, keys[who].on = true;
+    keys[who].number = number = number % 255 + 1;
+    key(who, k, number);
+}
+
+uint32_t ccmp_seal_for(uint32_t who, uint8_t *f, uint32_t n) {
+    return seal(who, who == EVERYBODY ? CCMP_GROUP_PLACE : 0, f, n);
+}
+
+int ccmp_open_from(uint32_t who, uint8_t *f, uint32_t bytes, uint32_t opened) {
+    const uint8_t *h = f + HEAD;
+    if (bytes < HEAD + CCMP_HEAD || !(h[3] & 0x20) || h[3] >> 6 || (opened && opened != keys[who].number))
+        return -1;
+    return open_with(who, f, bytes, opened);
+}
+
+uint64_t ccmp_sent(uint32_t who) {
+    return keys[who].sent;
+}
+#endif

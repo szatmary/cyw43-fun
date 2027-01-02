@@ -296,7 +296,7 @@ On chip-sockets-11n; only the relation to the rest here.
 ## 11. Access point
 
 - **Stock**: beacons from the microcode at their time, a key for each station, packets kept for those that sleep (code, partly names).
-- **We**: nothing. `addons/ap` needs the vendor firmware.
+- **We**: there for 4 stations, see [own-firmware.md](own-firmware.md#access-point): beacons by the interrupt, a key for each station, frames for those that sleep in the memory of the transmitter. Left: WPA3, the board in a network at the same time, new keys while the network is open, 802.11n.
 - **Takes**: beacons by a timer are possible on the CPU. But each of several stations may send at any time, so there is no sleep, and the steps of point 4 pay off.
 - **Recommendation**: later, as wanted. Nothing above makes it harder.
 - **Experiment**: a beacon each 102.4 ms from `mac_send()` for a minute, and a second board notes how late they are.

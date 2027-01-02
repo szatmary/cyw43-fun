@@ -38,17 +38,21 @@ int net_wifi_leave(void) {
     return cyw_net_chip_radio_leave() ? net_fail(EIO) : 0;
 }
 
+void net_key_bytes(const char *key, uint8_t bytes[32]) {
+    for (int i = 0; i < 64; i++)
+        bytes[i / 2] = bytes[i / 2] << 4 | (key[i] & 15) + (key[i] > '9' ? 9 : 0);
+}
+
 int net_wifi_join(const char *ssid, const char *key, absolute_time_t end) {
     link_network_t n = {0};
     if (!*key)
         return net_fail(EOPNOTSUPP);  // open networks
     strncpy(n.name, ssid, sizeof n.name - 1);
-    for (int i = 0; i < 64; i++)
-        n.key[i / 2] = n.key[i / 2] << 4 | (key[i] & 15) + (key[i] > '9' ? 9 : 0);
-    int e = cyw_net_chip_radio_enter(&n);
+    net_key_bytes(key, n.key);
+    int result = 0, e = cyw_net_chip_radio_enter(&n, &result);
     crypto_wipe(&n, sizeof n);
-    if (e)
-        return net_fail(EIO);
+    if (e || result)
+        return net_fail(e ? EIO : EBUSY);  // the board is an access point
     net_wait_t w = net_wait_until(to_us_since_boot(end));
     for (w.ask_us = JOIN_ASK_US;;) {
         cyw_net_info_t info;
