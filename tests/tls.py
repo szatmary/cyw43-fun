@@ -5,7 +5,7 @@ USB. The case "web" uses the internet. --list shows the cases; "notime" is only 
 built with -DCYW_NET_TIME_SERVER=none.test, "two" for one with -DCYW_NET_TLS_CONNECTIONS=2 -DCYW_NET_SOCKETS=2
 -DCYW_NET_RX_BYTES=2048 -DCYW_NET_TX_BYTES=2048 and without HTTP and MQTT. Needs pyserial and openssl."""
 
-import contextlib, http.server, os, pathlib, socket, ssl, struct, subprocess, sys, tempfile, threading, time, zlib
+import argparse, contextlib, http.server, os, pathlib, socket, ssl, struct, subprocess, sys, tempfile, threading, time, zlib
 import serial
 
 from tls_server import NAME, Authority, Listener, context, key_hash, openssl, showing
@@ -267,8 +267,8 @@ class Board:
 
 
 class Test:
-    def __init__(t, board):
-        t.b = board
+    def __init__(t, board, loss=0):
+        t.b, t.loss = board, loss
         u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         u.connect(("192.0.2.1", 9))  # sends nothing
         t.me = u.getsockname()[0]
@@ -475,6 +475,7 @@ class Test:
         t.b.do("close %d" % fd)
 
     def case_data(t):
+        size = int(MB / (1 + t.loss))  # with losses TCP waits most of the time, and a command on the board has 60 s
         for cipher in "CHACHA20", "AES128-GCM-SHA256", "AES256-GCM-SHA384":
             s = Listener(commands, context(t.files, "ECDHE+" + cipher if cipher == "CHACHA20" else "ECDHE-ECDSA-" + cipher))
             fd = t.open(s)
@@ -482,10 +483,10 @@ class Test:
                 ok("open, " + cipher, False, "errno %d" % t.b.errno, *t.b.tell())
                 continue
             for what in "give", "take", "echo":
-                r = t.b.do("%s %d %d" % (what, fd, MB))
-                name, ms = "1 MB %s, %s" % (what, s.cipher), t.b.us / 1000
+                r = t.b.do("%s %d %d" % (what, fd, size))
+                name, ms = "%d KB %s, %s" % (size / 1024, what, s.cipher), t.b.us / 1000
                 if r == 0:
-                    ok(name, True, "%d KB/s" % (1e3 * 1024 / ms))
+                    ok(name, True, "%d KB/s" % (size / 1.024 / ms))
                 else:
                     ok(name, False, "errno %d after %d ms" % (t.b.errno, ms), *t.b.text, *t.b.tell())
             t.b.do("close %d" % fd)
@@ -749,11 +750,20 @@ class Test:
 
 def main():
     cases = [n[5:] for n in dir(Test) if n.startswith("case_")]
-    if "--list" in sys.argv:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("port", nargs="?")
+    p.add_argument("cases", nargs="*", metavar="case", help="without: all")
+    p.add_argument("--list", action="store_true", help="show the cases")
+    p.add_argument("--loss", type=float, default=0, metavar="PERCENT", help="of the packets that the network loses on purpose, as "
+                   "tests/virtual/air.py can: the case data then sends less")
+    a = p.parse_args()
+    if a.list:
         print(*cases)
         return
-    t = Test(Board(sys.argv[1]))
-    for name in sys.argv[2:] or cases:
+    if not a.port:
+        p.error("the port is missing")
+    t = Test(Board(a.port), a.loss)
+    for name in a.cases or cases:
         getattr(t, ("special_" if name in ("notime", "two") else "case_") + name)()
     print("    ", t.b.state())
     ok("all", not bad)
