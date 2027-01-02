@@ -233,7 +233,7 @@ firmware.
 | sockets | as with the vendor firmware | board: 7 cases of `tests/net.py` with the pool, more before it. PC: all of `tests/net.py` with a [virtual board](tests.md#virtual-boards), which has the real `wmac.c` on a model of the MAC |
 | TLS | client 1.2, up to three connections | board: all of `tests/tls.py`, and the program that decides about a server (`verify`). 1 MB at 110 to 290 KB/s each way in two runs, a handshake in 0.33 s, 0.07 s with an old session. A long record is decrypted one packet at a time, and after 5 ms others get a turn |
 | | client 1.3 | PC: the handshake alone, [tls13.md](tls13.md) |
-| HTTP | client, also over TLS, and server | board. Clients for whom there is no socket wait in line: 20 that keep their connections with 8 requests each, all answered in 3 of 5 runs, 156 and 159 of 160 in the others. Open: those were reset, likely because the radio brought nothing for 1.5 s, see [tcpip.md](tcpip.md#more-clients-than-sockets) |
+| HTTP | client, also over TLS, and server | board. Clients for whom there is no socket wait in line: 20 that keep their connections with 8 requests each, all answered in 4 of 5 runs, 159 of 160 in the other. Open: that one was reset, likely because the radio brought nothing for 1.5 s, see [tcpip.md](tcpip.md#more-clients-than-sockets) |
 | | replies packed with gzip (`CYW_NET_HTTP_GZIP`) | PC: unpacker and client, compared with zlib. Not on a board yet |
 | MQTT | client, also over TLS; the pings come from the chip | board, with Mosquitto: all 13 cases of `tests/mqtt.py` with and without TLS, in one of them 3000 messages each way and none lost |
 | waiting | signal to the Pico | board: `on_ready`, 300 of 300 signals came |
