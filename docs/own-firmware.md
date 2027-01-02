@@ -420,6 +420,13 @@ Board, at home with `pool.ntp.org`, `time.cloudflare.com` and an address of `tim
 answers, with bounds of 12 to 63 ms (`clock` of `tests/net.py`).
 
 ## Encryption
+- **An answer that was 200 ms or longer on its way** gives a bound of 100 ms or more. It sets the clock, and
+  then counts as no answer: the question comes again after 2, 4, ... s. Each third time the name is asked for again, which gives
+  another server of a pool once the time that the name is valid for is over.
+- **The radio stays awake for the answer**, up to 500 ms. It would sleep 100 ms after the question, and an answer that comes later
+  would wait at the access point for the next beacon, up to 102 ms: the way back is longer than the way there then, so the bound
+  is worse and the time itself too. A board got a first answer after 218 ms this way, with a bound of 109 ms, while the next
+  three had 10, 13 and 51. That this one was asleep is not proved: the round trip fits, and nothing else was recorded.
 
 | | by | |
 |---|---|---|

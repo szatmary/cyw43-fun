@@ -195,6 +195,10 @@ uint32_t tip_time_is(uint32_t seconds, uint32_t ms, uint32_t way_ms) {
     return clock_set_exact(seconds, ms, (way_ms + 1) / 2);
 }
 
+void tip_time_waits(bool on) {
+    link_awake(on);
+}
+
 static void use_address(const tip_lease_t *l) {
     tip_address(0, l->ip, l->mask, l->gateway);
     tip_dns_servers(l->dns);

@@ -352,11 +352,14 @@ bool tip_time_in(const tip_ends_t *e, const uint8_t *data, uint32_t bytes);
 void tip_leased(const tip_lease_t *lease);  // by tip_dhcp_round() and tip_dhcp_in(). ip 0 = it is not ours any more
 
 // By tip_time_in(): the Unix time now, and the answer was `way_ms` on its way there and back, so that is wrong by half of it
-// at most. Returns the ms until the next question
+// at most. Returns the ms until the next question, 0 = this answer took too long to be good: another try, as if none had come
 uint32_t tip_time_is(uint32_t seconds, uint32_t ms, uint32_t way_ms);
 
 typedef struct {  // the packet in work
     uint8_t *frame;
+// An answer with the time is on its way, or no longer. A radio that sleeps meanwhile gets it only with the next beacon, up to
+// 100 ms later: then the way back is longer than the way there, and the time is wrong by half of that
+void tip_time_waits(bool on);
     void *packet;
     uint8_t *data;
     uint32_t bytes, room;

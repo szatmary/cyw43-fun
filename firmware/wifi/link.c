@@ -262,6 +262,10 @@ bool link_idle(void) {
     return queue_in == queue_out && !join_busy();
 }
 
+void link_awake(bool on) {
+    join_awake(on);
+}
+
 uint32_t link_told(void) {
     return joined.up | (uint8_t)joined.error << 8;
 }

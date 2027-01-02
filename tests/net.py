@@ -1631,7 +1631,10 @@ def clock(d):
 
     v, off = clock_of(d)
     ok("the time of day", abs(off) <= v["wrong_ms"] / 1000 + slack, "%+.0f ms from the PC, wrong by %d at most" % (off * 1000, v["wrong_ms"]))
-    ok("it is as good as promised", v["wrong_ms"] <= 100, v["wrong_ms"])
+    first, more = v["wrong_ms"], 0
+    while v["wrong_ms"] > 100 and more < 3:  # after an answer that was too long on its way the chip asks again after 2, 4 and 8 s
+        v, more = clock_of(d, v["answers"], 10)[0], more + 1
+    ok("it is as good as promised", v["wrong_ms"] <= 100, "%d ms, the first answer %d, %d more waited for" % (v["wrong_ms"], first, more))
     if virtual:  # its network has a server that is 1000 s ahead, and DHCP names that one
         asks("a server by its name", "ahead.test", 0, 1000)
         asks("the one of the build again", "-", 0)

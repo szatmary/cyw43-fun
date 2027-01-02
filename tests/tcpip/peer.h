@@ -81,6 +81,12 @@ uint32_t tip_time_is(uint32_t seconds, uint32_t ms, uint32_t way_ms) {
     return time_again;
 }
 
+static bool time_waited;
+
+void tip_time_waits(bool on) {
+    time_waited = on;
+}
+
 static void receive(const uint8_t *bytes, uint32_t n) {
     packet_in(bytes, n);
 }

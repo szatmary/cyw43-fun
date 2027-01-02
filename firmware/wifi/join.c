@@ -46,6 +46,7 @@ bool join_unfit;
 static uint32_t looked;         // when the last channel was set, us
 enum { QUIET_US = 100000 };     // without a packet for so long, then we sleep between the beacons
 static uint32_t traffic;        // the last packet to or from us, or when we told that we sleep or are awake, us
+static bool awake;              // join_awake(): somebody waits for an answer that must not wait for a beacon
 static uint32_t number;         // ours at the access point
 
 static struct {  // to a message about keys. It waits until the queue has a place for it
@@ -318,10 +319,14 @@ static void beacon(const wmac_frame_t *m) {
     }
 }
 
+void join_awake(bool on) {
+    awake = on;
+}
+
 // The access point keeps what comes for us while we sleep, and its beacons say so. Each other frame of ours tells it that we are awake
 static void doze(void) {
     doze_wish_t wish = radio_doze_wish();
-    if (wish == DOZE_NOTHING || (wish == DOZE_SLEEP && radio_us() - traffic < QUIET_US))
+    if (wish == DOZE_NOTHING || (wish == DOZE_SLEEP && (awake || radio_us() - traffic < QUIET_US)))
         return;
     uint8_t *f = frame(EMPTY);
     f[1] = TO_NET | (wish == DOZE_SLEEP ? SLEEPS : 0);

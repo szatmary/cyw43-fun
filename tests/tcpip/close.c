@@ -42,6 +42,7 @@ uint32_t cyw_stack_left(void) { return 0; }
 // ---- The link ------------------------------------------------------------------------------------
 
 static uint8_t out[1514];
+void link_awake(bool on) {}
 
 void link_round(void) {}
 bool link_idle(void) { return true; }

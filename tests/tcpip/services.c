@@ -368,6 +368,35 @@ static void time_exact(void) {
     SAME(time_way, 0);
 }
 
+// The radio is kept awake for an answer, for half a second at most. An answer that was too long on its way counts as none:
+// the question comes again 2 s after the first, then after 4 more, and after 8 more for the address that the name has then
+static void time_too_slow(void) {
+    begin_time();
+    time_again = 0;
+    step(400);
+    MUST(time_waited);
+    step(200);
+    MUST(!time_waited);
+    for (uint32_t wait = 2000; wait <= 4000; wait *= 2) {
+        time_answer(1800000000);
+        SAME(unix_time, 1800000000);
+        step(wait - 700);
+        MUST(!time_waited);
+        step(200);
+        MUST(time_waited);
+        step(500);
+    }
+    time_answer(1800000000);
+    MUST(!time_waited);
+    step(7300);
+    MUST(!time_waited);
+    step(200);  // the name was asked for again, and is still known
+    MUST(time_waited);
+    time_again = 3600000;
+    time_answer(1800000000);
+    MUST(!time_waited);
+}
+
 // The platform says when the next question is due
 static void time_again_when_told(void) {
     begin_time();
@@ -449,6 +478,7 @@ int main(void) {
     dns();
     time_of_day();
     time_exact();
+    time_too_slow();
     time_again_when_told();
     time_server_by_address();
     damaged();
