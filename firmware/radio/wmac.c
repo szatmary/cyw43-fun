@@ -154,7 +154,7 @@ static void load_answer(const uint8_t *in) {
 
 // What to do with a frame. Up to ROOM the CPU reads and checks it word by word. Longer ones come by the DMA: ours are opened by
 // the MAC, so it is known at their end if they are good, in time for the answer, and those for everybody are checked later.
-// The MAC could open short ones too, but with that a link went deaf: the number of a packet was taken for an old one each time
+// The MAC could open short ones too, see the state in docs/own-firmware.md
 enum { READ, OPEN, CHECK };
 static int way_of(const uint8_t *b, uint32_t bytes, bool ours) {
     const uint8_t *f = b + HEAD;
@@ -321,7 +321,7 @@ static int hear(void) {  // one look
         }
     } else {
         // If it is good but does not come, it was answered all the same. TCP asks for it again
-        good = in.way == OPEN ? cyw_ccmp_end(in.ours ? ANSWER : 0) : (cyw_rx_end(), true);
+        good = in.way == OPEN ? cyw_ccmp_end(in.bytes - HEAD, in.ours ? ANSWER : 0) : (cyw_rx_end(), true);
         answers = mac_sends();  // now, as it can be over before the frame is there
         for (uint32_t t = cyw_time_us(); !(there = cyw_rx_there()) && cyw_time_us() - t < 60;) {
         }

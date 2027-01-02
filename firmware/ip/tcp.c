@@ -16,6 +16,7 @@ enum {
     GIVE_UP_MS = 100000,     // no progress. RFC 9293 wants at least 100 s
     CONNECT_MS = 18000,
     ACK_MS = 40,             // an ACK waits so long for another reason to send something
+    READ_MS = 5,             // and that for two segments so long for the program: the larger window goes out with it
     CHALLENGE_MS = 500,      // between two answers to segments that may be forged
     KEEPALIVE_MS = 7200000,
     KEEPALIVE_AGAIN_MS = 75000,
@@ -419,11 +420,23 @@ static void fills_gap(tip_socket_t *s) {
     }
 }
 
+// Small ones share a packet. last: what comes right before it, or NULL
+static bool shares(tip_piece_t *last, const tip_in_t *in) {
+    if (!last || last->room < in->bytes)
+        return false;
+    memcpy(tip_piece_data(last) + last->bytes, in->data, in->bytes);
+    last->bytes += in->bytes;
+    last->room -= in->bytes;
+    return true;
+}
+
 static bool after_gap(tip_socket_t *s, uint32_t seq, tip_in_t *in) {
-    tip_piece_t **at = &s->later;
-    while (*at && after(seq, (*at)->seq) > 0)
-        at = &(*at)->next;
+    tip_piece_t **at = &s->later, *before = NULL;
+    for (; *at && after(seq, (*at)->seq) > 0; at = &(*at)->next)
+        before = *at;
     if (*at && (*at)->seq == seq && (*at)->bytes >= in->bytes)
+        return false;
+    if (before && before->seq + before->bytes == seq && shares(before, in))
         return false;
     if (!tip_may_hold(s, seq)) {
         tip.no_room++;
@@ -443,17 +456,13 @@ static bool data_in(tip_socket_t *s, uint32_t seq, tip_in_t *in) {
         s->ack_now = true;  // tells them what is missing
         return after_gap(s, seq, in);
     }
-    tip_piece_t *last = tip_last(s);
-    if (last && last->room >= in->bytes) {  // small ones share a packet
-        memcpy(tip_piece_data(last) + last->bytes, in->data, in->bytes);
-        last->bytes += in->bytes;
-        last->room -= in->bytes;
-    } else if (has_room(s, seq)) {
+    if (!shares(tip_last(s), in)) {
+        if (!has_room(s, seq)) {
+            tip.no_room++;
+            s->ack_now = true;
+            return false;
+        }
         tip_join(s, tip_keep(s, in));
-    } else {
-        tip.no_room++;
-        s->ack_now = true;
-        return false;
     }
     s->rcv_nxt += in->bytes;
 #if TIP_RECORD
@@ -465,9 +474,12 @@ static bool data_in(tip_socket_t *s, uint32_t seq, tip_in_t *in) {
     if (!s->unacked)
         s->ack_at = tip.now + ACK_MS;
     s->unacked = least(s->unacked + in->bytes, 65535);
-    // At once after two segments, or when a small window does not let them send two
-    if (s->unacked >= 2 * s->mss || s->rcv_adv - s->rcv_nxt < TIP_MSS)
+    uint32_t window = s->rcv_adv - s->rcv_nxt;
+    bool two = s->unacked >= 2 * s->mss;
+    if (window < TIP_MSS || (two && window < 2 * TIP_MSS))  // they cannot send two more
         s->ack_now = true;
+    else if (two && after(s->ack_at, tip.now) > READ_MS)
+        s->ack_at = tip.now + READ_MS;
     return in->kept;
 }
 
@@ -643,8 +655,16 @@ static void answer_half(tip_half_t *p) {
     segment_t g = {p->iss, p->irs + 1, SYN | ACK, listener ? window_of_request(listener, requests(listener, false) - 1) : 0};
     if (transmit(&p->ends, p->mac, &g)) {
         p->at = tip.now;
-        p->tries++;
+        p->tries += p->tries < HALF_TRIES;  // also when he asks again
     }
+}
+
+// It may believe that it is connected. Without a reset it would try again later and later
+static void refuse(tip_half_t *p) {
+    segment_t g = {p->iss + 1, p->irs + 1, RST | ACK};
+    transmit(&p->ends, p->mac, &g);
+    p->ends.to_port = 0;
+    tip.refused++;
 }
 
 // RFC 6528
@@ -691,8 +711,12 @@ static void request_in(const tip_ends_t *e, const tcp_t *h, uint32_t header_byte
         if (same_ends(&k->ends, e) || (!p && !k->ends.to_port))
             p = k;
     if (!p) {
-        if (tip_wants(listener) > tip_waiting(listener))  // else it asks again: we could not remember that it waits
+        if (tip_wants(listener) > tip_waiting(listener)) {
             answer_cookie(e, mac, irs, mss);
+        } else {  // we could not remember that it waits
+            answer_reset(e, mac, h, length);
+            tip.refused++;
+        }
         return;
     }
     if (!p->ends.to_port || p->irs != irs) {  // else our answer got lost
@@ -731,7 +755,7 @@ static tip_half_t *first_waiting(const tip_socket_t *listener) {
     return first;
 }
 
-// For a client that is real, as it has answered: a free place, or the oldest one of a client that has not
+// For a client that is real, as it has answered: a free place, or the oldest one of a client that has not. NULL = all are real
 static tip_half_t *place_to_wait(void) {
     tip_half_t *oldest = NULL;
     for (tip_half_t *p = tip.half; p < tip.half + TIP_HALF_OPEN; p++) {
@@ -740,6 +764,8 @@ static tip_half_t *place_to_wait(void) {
         if (!p->complete && (!oldest || after(oldest->at, p->at) > 0))
             oldest = p;
     }
+    if (oldest)
+        refuse(oldest);
     return oldest;
 }
 
@@ -783,8 +809,11 @@ static tip_socket_t *half_in(const tip_ends_t *e, const tcp_t *h, uint32_t lengt
         uint32_t age = h->flags & (RST | SYN) ? COOKIE_KNOWN : cookie_age(e, seq - 1, iss);
         if (age < 2) {
             tip_half_t *p = place_to_wait();
-            if (!p)
-                return NULL;  // it sends its data again
+            if (!p) {
+                answer_reset(e, mac, h, length);
+                tip.refused++;
+                return NULL;
+            }
             *p = (tip_half_t){.ends = *e, .mss = cookie_mss[iss & 3], .irs = seq - 1, .iss = iss};
             memcpy(p->mac, mac, 6);
             return completes(p, h, length);
@@ -965,11 +994,8 @@ void tcp_rounds(void) {
     if (after(tip.now, tip.cookie_at) > 2 * COOKIE_MS)
         tip.cookies = false;
     for (tip_half_t *p = tip.half; p < tip.half + TIP_HALF_OPEN; p++) {
-        if (p->ends.to_port && p->complete && (!listener_of(&p->ends) || after(tip.now, p->at) > PATIENCE_MS)) {
-            segment_t g = {p->iss + 1, p->irs + 1, RST | ACK};
-            transmit(&p->ends, p->mac, &g);
-            p->ends.to_port = 0;
-        }
+        if (p->ends.to_port && p->complete && (!listener_of(&p->ends) || after(tip.now, p->at) > PATIENCE_MS))
+            refuse(p);
         if (!p->ends.to_port || p->complete || after(tip.now, p->at) < RTO_FIRST_MS << p->tries >> 1)
             continue;
         if (p->tries == HALF_TRIES)

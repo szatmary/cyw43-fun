@@ -37,6 +37,7 @@ static struct {
     bool owned;                // the Pico has it: open, and accepted
     bool reuse;
     uint8_t listener;          // + 1, until accept()
+    uint32_t came;             // for the order of accept()
     uint8_t backlog;
     uint32_t closes_at;
     uint32_t spare_since;
@@ -270,7 +271,9 @@ tip_socket_t *tip_accepts(tip_socket_t *listener) {
         return NULL;
     int i = find_free(true);
     claim(i, NET_TCP);
+    static uint32_t came;
     sides[i].listener = index_of(listener) + 1;
+    sides[i].came = came++;
     return &tip.sockets[i];
 }
 
@@ -548,7 +551,7 @@ static void connected(int i) {
     status[i].local_port = e->port;
     status[i].remote_ip = e->to_ip;
     status[i].remote_port = e->to_port;
-    status[i].parent = sides[i].listener;
+    status[i].parent = sides[i].listener ? NET_PARENT(sides[i].listener - 1, sides[i].came) : 0;
     publish();
     status[i].state = NET_CONNECTED;
 }
@@ -942,15 +945,33 @@ void cyw_setup(void) {
 #if CYW_NET_BARE
 CYW_SHARED(volatile uint32_t, watch);  // the Pico writes a new number, and looks at the status after that
 
-// Signals once for each number, if the status has changed in a round that was not over when it came
+// True = it is not what was told, which is then brought up to date
+static bool news(void *told, const void *now, size_t bytes) {
+    if (!memcmp(told, now, bytes))
+        return false;
+    memcpy(told, now, bytes);
+    return true;
+}
+
+// Signals once for each number, if something that a call of the Pico can wait for has changed in a round that was not over
+// when the number came: the status of a socket, the answer for a name, our address, the link, a key made of a password, a
+// question of TLS
 static void tell_change(void) {
     static net_status_t told[CYW_NET_SOCKETS];
     static net_name_t told_name;
-    static uint32_t answered;
-    if (!memcmp(told, status, sizeof told) && !memcmp(&told_name, &name, sizeof name))
+    static net_address_t told_address;
+    static uint32_t told_rest[3], answered;
+#ifdef CYW_NET_TLS
+    uint32_t rest[3] = {link_told(), key_made(), work_question()};
+#else
+    uint32_t rest[3] = {link_told(), key_made()};
+#endif
+    bool any = news(told, status, sizeof told);  // each part has to be remembered, so no ||
+    any |= news(&told_name, &name, sizeof name);
+    any |= news(&told_address, &address, sizeof address);
+    any |= news(told_rest, rest, sizeof rest);
+    if (!any)
         return;
-    memcpy(told, status, sizeof told);
-    memcpy(&told_name, &name, sizeof name);
     publish();
     if (watch != answered) {
         answered = watch;
@@ -995,6 +1016,7 @@ static void do_round(void) {
     health.tcp_timeouts = tip.timeouts;
     health.tcp_fast = tip.fast;
     health.no_room = tip.no_room;
+    health.refused = tip.refused;
     health.no_send = no_send + tip.answers_lost;
 }
 

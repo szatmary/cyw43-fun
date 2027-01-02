@@ -13,7 +13,7 @@ prototype behind the CMake option `CYW_NET_BARE`. What was measured and what is 
 the sockets with the same API. In seven rounds in turns with the normal version it was about as fast:
 any difference is within the scatter.
 
-- **Gained:** about 285 KB of free memory in the chip instead of 20, and 195 KB of flash (93 KB if both are packed). No
+- **Gained:** about 285 KB of free memory in the chip instead of 17, and 195 KB of flash (93 KB if both are packed). No
   vendor code runs on the Wi-Fi CPU, and we decide when a frame is sent and where a received one is put.
 - **Lost:** much of what makes a normal Wi-Fi device: power saving, 802.11n with its aggregation, WPA3 and PMF,
   the access point, Bluetooth next to it, and somebody who keeps the radio within the law.
@@ -87,11 +87,11 @@ Built for a Pico W with `tests/net` and the default sizes of each option set, si
 
 | option set | chip, firmware | free for more | chip, without | free for more | flash, firmware | without | both packed |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| sockets: 8, rings of 8 + 4 KB | 172 KB | about 20 KB | 220 KB | 285 KB | 355 KB | 160 KB | 239, 145 KB |
-| HTTP, MQTT, TLS: 3 sockets, rings of 4 + 4 KB | 182 KB | about 10 KB | 231 KB | 274 KB | 421 KB | 226 KB | 284, 190 KB |
-| HomeKit over Wi-Fi: 9 sockets, rings of 2 + 2 KB | 183 KB | about 10 KB | 227 KB | 278 KB | 410 KB | 215 KB | |
+| sockets: 8, rings of 8 + 4 KB | 172 KB | 17 KB | 220 KB | 285 KB | 355 KB | 160 KB | 239, 145 KB |
+| HTTP, MQTT, TLS: 3 sockets, rings of 4 + 4 KB | 182 KB | 7 KB | 231 KB | 274 KB | 421 KB | 226 KB | 284, 190 KB |
+| HomeKit over Wi-Fi: 9 sockets, rings of 2 + 2 KB | 183 KB | 6 KB | 227 KB | 278 KB | 410 KB | 215 KB | |
 
-- "Free" is the rest of about 195 KB with the firmware and of 505 KB without, where the loader's limits are.
+- "Free" is the rest of 189 KB with the firmware and of 505 KB without, where the loader's limits are.
 - The program itself is 45 to 49 KB larger: 12 KB each for the code of the radio and of CCMP and for 8 received frames, 8 KB for
   the queue to the Pico, which is gone since joining is in the chip, 8 KB of tables that the ROM wants, 4 KB for checksums.
 - Flash: 195 KB less, 93 to 96 KB less if both are packed (`CYW_FIRMWARE_COMPRESSED`). Since joining
@@ -299,7 +299,7 @@ time of the CPU. What limits it:
 - It is not a unit for memory to memory, so TLS cannot use it.
 - Received frames must go to RAM by DMA. It has to begin after 54 bytes and before the end of the frame. That works for all packets
   of TCP/IP: of 1513 frames, most of about 100 bytes, 1511 were good, none was missing.
-  But with it links went deaf after some MB, so our firmware does not do it now: see the state in [own-firmware.md](own-firmware.md).
+  Our firmware leaves frames up to 512 bytes to the CPU for now: see the state in [own-firmware.md](own-firmware.md).
 - It checks neither repeated numbers nor makes new ones. `ccmp.c` does.
 - It knows a header of 24 bytes only. The two more of QoS, and so 802.11n, need another setting, which is not known.
 

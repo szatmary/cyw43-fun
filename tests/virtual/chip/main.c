@@ -5,7 +5,6 @@
 #include <CommonCrypto/CommonCryptor.h>
 #include <CommonCrypto/CommonDigest.h>
 #include "cyw_chip.h"
-#include <setjmp.h>
 #include "calls.h"
 #include "second_stack.h"
 
@@ -41,18 +40,17 @@ void cyw_stack_mark(void) {}
 
 // ---- Second stack --------------------------------------------------------------------------------
 
-static jmp_buf places[2];
+static void *places[2];
 static bool on_second, fresh;
 static void (*second_work)(void);
 
 void change_stack(uint32_t **from, uint32_t *to) {
-    if (_setjmp(places[on_second]))
-        return;
+    void **here = &places[on_second];
     on_second = !on_second;
-    if (!on_second || !fresh)
-        _longjmp(places[on_second], 1);
-    fresh = false;
-    vb_run_on(vb_chip_second_stack(), second_work);
+    bool begins = on_second && fresh;
+    if (begins)
+        fresh = false;
+    vb_switch_stack(here, begins ? vb_chip_second_stack() : places[on_second], begins ? second_work : NULL);
 }
 
 uint32_t *new_stack(uint32_t *top, void (*work)(void)) {

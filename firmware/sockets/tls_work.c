@@ -158,6 +158,10 @@ CYW_CALL(void, tls_seed, const uint8_t seed[NET_TLS_SEED_BYTES]) {
     work_seeded = true;
 }
 
+uint32_t work_question(void) {
+    return question.number;
+}
+
 // Answers question.number. 0 bytes = there is no such root
 CYW_CALL(void, tls_root, uint32_t number, uint32_t bytes, const uint8_t key[NET_KEY_BYTES]) {
     if (number != question.number || !work.waits || question.kind != NET_ASKS_ROOT)

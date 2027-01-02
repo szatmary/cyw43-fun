@@ -296,6 +296,7 @@ class Board(Device):
         """Starts the stack and joins the network, if not done yet"""
         state = d.values("hello")
         note("board %(board)s, last reset by %(reset)s" % state)
+        d.kind = state["board"]
         if state["started"] == "0":
             d.do("start")
         if d.values("info")["up"] == "0":
@@ -469,6 +470,7 @@ def tcp_server(d):
         ok("%d bytes echoed" % size, got == pattern(seed, size) and s.recv(1) == b"" and address == s.getsockname(), *address)
 
 
+LINE = 32  # clients that wait for a socket, TIP_HALF_OPEN in firmware/ip/tcpip.h
 CHUNKS = (1460, 8192, BLOCK)
 
 
@@ -756,6 +758,36 @@ def crowd(d):
         c.result()
     ok("%d clients get all their data, none is reset" % count, results == ["good"] * count,
        *("%d %s" % (n, r) for r, n in collections.Counter(results).items()), "%d asked again" % len(late))
+
+
+@case(board=True)
+def full_line(d):
+    """More clients than sockets and places to wait: the next ones are told at once, and all others get their turn"""
+    before = d.call("refused")
+    if before.words == ["EOPNOTSUPP"]:
+        return note("not in this build")
+    listener, port = d.listener(4)
+    s, refused, longest = [], 0, 0
+    for _ in range(4 + LINE + 10):
+        p, begin = d.peer(), time.time()
+        try:
+            p.connect((d.ip, port))
+            p.sendall(pattern(len(s), 500))
+            s.append(p)
+        except ConnectionRefusedError:
+            refused += 1
+            longest = max(longest, time.time() - begin)
+    counted = int(d.do("refused").words[0]) - int(before.words[0])
+    ok("4 are connected, %d wait, and 10 are refused at once" % LINE, len(s) == 4 + LINE and refused == counted == 10 and longest < 1,
+       len(s), refused, counted, "%.0f ms" % (longest * 1000))
+    names, turns = [p.getsockname() for p in s], []
+    for _ in s:
+        fd, address = d.accept(listener)
+        i = names.index(address)
+        if d.call("pull %d 500 %d 500" % (fd, i)).ok:
+            turns.append(i)
+        d.close(fd)
+    ok("all others get their turn and their data arrives, in order", turns == [*range(len(s))], turns)
 
 
 @case(board=True)
@@ -1063,6 +1095,66 @@ def on_ready(d):
         late += [i] * (d.good().words[0] != "1")
         d.do("recv %d 1" % fd)
     ok("a call for each of 300", not late, "missing:", late)
+
+
+@case
+def wake(d):
+    """A call that waits ends when something comes, at whatever moment. A wake-up that got lost would take a second"""
+    fd, s = d.outgoing()
+    slow = []
+    for i in range(200):
+        d.start("poll 5000 %d:1" % fd)
+        time.sleep(0.0015 * (i % 9))  # before, while and after the program begins to wait
+        s.sendall(b"x")
+        r = d.good()
+        if r.words[0] != "1" or r.us > 500e3:
+            slow.append((i, r.us))
+        d.do("recv %d 1" % fd)
+    ok("200 waits ended in time", not slow, "late, us:", slow)
+
+
+def activity(d, name, seconds, work):
+    """What the Pico did during work(): the share of time asleep, and wake-ups and bus transfers in a second. seconds: what it
+    has to take, 0 = any time"""
+    before = d.values("activity")
+    work()
+    after = d.values("activity")
+    us, asleep, wakes, transfers = ((int(after[k]) - int(before[k])) % (1 << 32) for k in ("us", "asleep", "wakes", "transfers"))
+    ok(name, not seconds or seconds * 1e6 <= us <= (seconds + 0.5) * 1e6, "%.1f %% asleep, %.0f wake-ups/s, %.0f transfers/s in %.2f s"
+       % (100 * asleep / us, wakes * 1e6 / us, transfers * 1e6 / us, us / 1e6))
+
+
+@case(board=True)
+def idle_clocks(d):
+    """Pico W only: the waits and a transfer work with cyw_idle_clocks(), which takes the clock from unused parts of the
+    RP2040 while it sleeps"""
+    if d.kind != "pico_w":
+        return note("not on the board " + d.kind)
+    d.do("idle_clocks 0 0")
+    try:
+        wake(d)
+        idle(d)
+        on_ready(d)
+        latency(d)
+    finally:
+        d.do("idle_clocks 0xffffffff 0xffffffff")
+
+
+@case(board=True)
+def idle(d):
+    """How much the Pico sleeps while it waits, and how often it wakes"""
+    d.do("leave")
+    activity(d, "joining", 0, d.join)
+    listener, _ = d.listener()
+    fd, s = d.outgoing()
+    d.do("timeout %d r 2000" % fd)
+    d.do("timeout %d r 2000" % listener)
+    activity(d, "between two commands", 2, lambda: time.sleep(2))
+    activity(d, "poll() of a listener and a connection", 2, lambda: d.do("poll 2000 %d:1 %d:1" % (listener, fd)))
+    activity(d, "recv() with a time limit", 2, lambda: d.fails("recv %d 10" % fd, "EAGAIN"))
+    activity(d, "accept() with a time limit", 2, lambda: d.fails("accept %d" % listener, "EAGAIN"))
+    d.close(fd)
+    activity(d, "1 MB from the device and 1 MB to it", 0, lambda: one_way(d, (8192,)))
 
 
 @case
@@ -1551,6 +1643,8 @@ def main():
     p.add_argument("--list", action="store_true", help="show the cases")
     p.add_argument("--wifi", metavar="FILE", help="in place of ~/.cyw43-test-wifi. With --native only tests the way of it")
     p.add_argument("--name", default="example.com", help="name for the case names, default %(default)s")
+    p.add_argument("--idle", nargs="?", const="plain", choices=("plain", "clocks"),
+                   help="only start and join. The board then waits for commands, to measure its power. clocks: with cyw_idle_clocks(0, 0)")
     p.add_argument("--udp-trouble", type=float, default=0, metavar="PERCENT", help="of the datagrams that the network loses or doubles in "
                    "each direction on purpose, as tests/virtual/air.py can")
     p.add_argument("--soak", type=int, metavar="SECONDS", help="random transfers after the cases; alone if none are given")
@@ -1566,13 +1660,15 @@ def main():
         p.error("unknown cases: " + " ".join(sorted(unknown)))
     d = Native(a.wifi) if a.native else Board(a.arguments[0], a.wifi or "~/.cyw43-test-wifi")
     d.name, d.udp_trouble = a.name, a.udp_trouble
-    for name in wanted or (() if a.soak else cases):
+    for name in wanted or (() if a.soak or a.idle else cases):
         if cases[name].board and d.native:
             print("--", name, "needs the board", flush=True)
         else:
             run(d, name, cases[name])
     if a.soak:
         run(d, "soak", lambda d: soak(d, a.soak))
+    if a.idle == "clocks":
+        d.do("idle_clocks 0 0")
     d.end()
     print("ALL OK" if not bad else "%d FAILED" % bad)
     sys.exit(bad > 0)

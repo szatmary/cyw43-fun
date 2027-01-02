@@ -36,7 +36,7 @@ int main(void) {
 `CMakeLists.txt`:
 
 ```cmake
-cmake_minimum_required(VERSION 3.13)
+cmake_minimum_required(VERSION 3.20)
 set(PICO_BOARD pico_w)
 include($ENV{PICO_SDK_PATH}/pico_sdk_init.cmake)
 project(hello C CXX ASM)
@@ -54,7 +54,7 @@ What differs from POSIX:
 - A socket ends with `cyw_closesocket()`.
 - `cyw_nonblock(fd, true)` stands for `fcntl()` with `O_NONBLOCK`, and `cyw_resolve()` for `getaddrinfo()`.
 - Every call also has a name with `cyw_`. With `CYW_NET_NO_POSIX_NAMES` defined, only these exist.
-- IPv4 only. All calls come from one core, and not from interrupts.
+- IPv4 only. All calls come from one core, with interrupts on, and not from interrupts.
 
 [cyw_net.h](../pico/sockets/cyw_net.h) describes every call and its errors.
 
@@ -97,9 +97,17 @@ Some sizes can be changed the same way, for example `cmake -DHTTP_HEAD_MAX=3072`
 | `CYW_NET_AP_LEASES` | 16 | addresses that the DHCP server has |
 | `CYW_NET_AP_LEASE_S` | 600 | seconds for which it gives an address |
 | `ESPHOME_ENTITIES` | 32 | entities of the ESPHome device |
+| `ESPHOME_TEXT_BYTES` | 2048 | names and units of all its entities together, and `ESPHOME_TEXT_MAX` + 1 for each text sensor |
+| `ESPHOME_TEXT_MAX` | 127 | state of a text sensor and a line of the log, at most 255 |
 | `HK_SERVICES`, `HK_CHARACTERISTICS` | 8, 32 | of the HomeKit accessory over Wi-Fi, HomeKit's own included. At most 64 characteristics |
+| `HK_TEXT_BYTES` | 384 | all texts of the HomeKit accessory, each with a zero byte |
 | `CYW_NET_BLOCKS` | 32, 56 or 10 | with `CYW_NET_TIGHT`: blocks of 1600 bytes for all data that waits, see [tcpip.md](tcpip.md#one-pool-for-everything-that-waits). 32 with `CYW_NET_BARE`, 56 with TLS too, 10 with the vendor firmware |
 | `CYW_NET_TIME_SERVER` | `pool.ntp.org` | with TLS: the server that the chip asks for the time, which certificates need |
+
+Limits and times that only the code on the Pico uses have their defaults in [http_config.h](../pico/http/http_config.h) and
+[mqtt_config.h](../pico/mqtt/mqtt_config.h) (and `HOMEKIT_PORT` in `cyw_homekit.h`). That code is compiled with the program, so the
+program changes them itself: `target_compile_definitions(my_project PRIVATE MQTT_INFLIGHT=16)`. The settings of the table are different:
+the chip and the Pico must agree on them, so they have to be given to CMake.
 
 The programs for the chip are built with `arm-none-eabi-gcc`, also for a Pico 2 W in RISC-V mode. If CMake does not find it, give its path
 with `-DCYW_GCC=...`.
@@ -117,7 +125,7 @@ Four CMake settings decide how much memory the sockets take in the chip, for exa
 | `CYW_NET_TX_BYTES` | 4096 (2048) | 2048 to 32768, a power of two | send buffer of each socket; also the longest head of an HTTP reply or MQTT message |
 | `CYW_NET_PACKETS` | 12 (8) | 4 to 15 | received packets that can wait, 1.5 KB each |
 
-The build prints what the program needs. About 195 KB are available, or 175 KB with Bluetooth; `cyw_run()` returns `CYW_E_TOO_BIG` if it does not fit. Examples:
+The build prints what the program needs. A program can have 189 KB, or 169 KB with Bluetooth; `cyw_run()` returns `CYW_E_TOO_BIG` if it does not fit. (The firmware leaves 245 KB free, and 225 KB with Bluetooth: 251076 and 231084 bytes, measured on a Pico W after the start with the program of `tests/net`, before joining. 56 KB of that stay with the firmware. KB are 1024 bytes, as the build prints them.) Examples:
 
 | | KB |
 |---|---:|
@@ -125,6 +133,37 @@ The build prints what the program needs. About 195 KB are available, or 175 KB w
 | 4 sockets | 118 |
 | 4 sockets, buffers of 2048 bytes, 6 packets | 77 |
 | the same with Bluetooth LE, HTTP, MQTT and ESP-NOW | 139 |
+
+## What stays without power
+
+[cyw_store.h](../pico/store/cyw_store.h) keeps records in the flash of the Pico, one for each kind: the Wi-Fi network (`examples/wifi_setup`), the keys
+and pairings of HomeKit, the keys of bonded Bluetooth devices, and kinds of the program's own from 128 on. Link `cyw_store` from
+`pico/store/store.cmake`; HomeKit and Bluetooth bring it along.
+
+    cyw_store_wifi_t home = {"name", "password"};
+    cyw_store_set(CYW_STORE_WIFI, 1, &home, sizeof home);                         // 1: the version of this record
+    if (cyw_store_get(CYW_STORE_WIFI, 1, &home, sizeof home) == sizeof home) ...  // 0: there is none
+    cyw_store_set(CYW_STORE_WIFI, 1, NULL, 0);                                    // forgets it, its old copy too
+
+- **One place.** All records are in one sector, 4080 bytes together, which is written to two sectors in turn: the fifth and the fourth
+  from the end of the flash (`CYW_STORE_AT`). The last three belong to pico-sdk (keys of BTstack, and one for a workaround on the RP2350).
+  HomeKit takes about 1.1 KB of it and the Bluetooth keys up to 1.5 KB.
+- **A power cut** at any moment of a write leaves the records as they were before or as they are after: each sector has a number and a
+  checksum, and the newer good one counts. The write copies the other records from the old sector, so it needs no memory for them.
+- **Versions.** A record has the version that its writer gave it. `cyw_store_get()` with another version finds nothing, and the record stays
+  until somebody sets that kind: an older program does not misread what a newer one wrote, and does not lose it by writing other kinds.
+- **Wear.** A sector lasts about 100000 erases, so the store lasts 200000 writes. A pairing or a bond is a few writes; HomeKit over
+  Bluetooth writes once in 64 changes of a value. Setting what is stored already writes nothing. Not for counters or logs.
+- **A write stops the Pico** for the time of an erase, typically 50 ms and at most 400 ms, with interrupts off (`flash_safe_execute()` of
+  pico-sdk). A program on the second core must have called `flash_safe_execute_core_init()`, or the write ends with `EPERM`.
+- **Nothing is encrypted.** RP2040 and RP2350 as used here have no place for a key that a reader of the flash does not find too. Whoever
+  holds the board reads the Wi-Fi password and all keys over USB. Removing a record erases the sector with its old copy.
+- **Not in it:** TLS sessions (they are secrets that change with every connection, and a new handshake replaces them) and the TLS roots
+  (they are part of the program; changing them in the field is a task in [own-firmware.md](own-firmware.md)). The name of the device and a
+  fixed address have a kind, and no example uses them yet.
+- **Earlier layouts are not read.** Before, the example for the setup, HomeKit and Bluetooth each wrote sectors of their own, and the
+  first two used the same one. A device with such data starts as new: join and pair again. Old Bluetooth keys stay in the last sectors of
+  the flash until those are erased, for example with `picotool erase`.
 
 ## Less flash
 
@@ -231,6 +270,59 @@ cyw43_wifi_pm(&cyw43_state, CYW43_NONE_PM);
 
 Nobody sends a lost broadcast again, so some can get lost in any case.
 
+## The Pico sleeps while it waits
+
+With our own firmware (`CYW_NET_BARE` and `CYW_NET_TIGHT`) a call that waits lets the processor of the Pico sleep: `cyw_poll()`,
+`recv()`, `accept()`, `connect()`, `send()` without room, joining, and the calls of HTTP and MQTT. It wakes when the chip signals
+that something has changed, when its time limit ends, and once a second to ask if the chip still runs. Measured on a Pico W: asleep for
+99.6 % of a wait and for 99.7 % of joining, with 15 wake-ups a second; before, 98 % with 305 wake-ups and as many transfers on
+the bus, and joining did not sleep at all ([tcpip.md](tcpip.md#sleeping)). With the vendor firmware calls still ask again and again.
+
+A program with a loop of its own can do the same:
+
+```c
+static volatile bool ready;
+static void on_ready(void *context) {  // in an interrupt
+    ready = true;
+}
+
+cyw_net_on_ready(on_ready, NULL);
+for (;;) {
+    ready = false;
+    while (cyw_poll(sockets, count, 0) > 0)
+        work();
+    uint64_t second = time_us_64() + 1000000;
+    while (!ready && !cyw_idle_until(second)) {
+    }
+}
+```
+
+`cyw_idle_until()` sleeps until an interrupt of this core has called `__sev()`, as the one behind `on_ready` does, or until the
+time. An interrupt of your own that sets a flag for the loop has to call `__sev()` too. `cyw_activity()` tells how long
+the Pico has slept this way, how often it woke, and how many transfers went over the bus ([host.h](../include/cyw/host.h)).
+
+With the vendor firmware or lwIP the chip cannot signal yet, and a call that waits asks over the bus again and again.
+
+What is not in our hands: `getchar_timeout_us()` of pico-sdk never sleeps. `tests/net/main.c` shows a loop that waits for
+input over USB and sleeps: 14 wake-ups a second in all.
+
+### More to save
+
+By the datasheet of the RP2040 (tables 656 to 658; it gives no number for a processor that runs against one that sleeps). Currents are
+those of the 1.1 V supply, which come from 3.3 V one to one. Only the first row is part of this library; nothing is on by itself.
+The RP2040 takes clocks away only while both processors sleep, so a second core that runs keeps them all on.
+On a Pico 2 W the calls sleep in the same way. `cyw_idle_clocks()` is not there: the RP2350 has other clocks, and a program that
+uses it does not link.
+
+| | saves | costs |
+|---|---|---|
+| **no clock for unused parts while asleep**: `cyw_idle_clocks(0, 0)`, Pico W only | 89.5 uA for each MHz, 11.2 mA at 125 MHz, about 37 mW (calculated from table 656: flash 37.6, both PIO 24.8, PWM 5.0, I2C 7.7, UART 7.2, SPI 3.5, DMA 2.6, RTC 1.1). Not measured | these parts stand still while both processors sleep: a PWM output, a UART that receives, a PIO program of yours. Give their bits to keep them. Memory, pins, timer, watchdog and USB always go on. On a board `wake`, `idle`, `on_ready` and `latency` pass with it (`idle_clocks` of `tests/net.py`), 99.6 % asleep as without. A trial that also stopped the busses, the memory and the clock sources ended in the watchdog |
+| a slower system clock for the whole program: `set_sys_clock_khz()` before `cyw_net_start()` | each peripheral takes current by the MHz, 117 uA for all of them: 7.6 mA less at 60 MHz than at 125, and the processor takes less too | the program is slower. The bus to the chip is 30 MHz at 60 MHz, 41.7 at 125. USB needs more than 52.8 MHz (erratum E16). Not tried on a board |
+| a slower clock only while asleep | as above, down to 12 MHz from the crystal with both PLLs off: 0.39 mA in all for the example `hello_sleep` | no USB. Not built: a UART and other parts of the program would change their speed in the middle |
+| no USB | 1.3 mA for the controller, 0.2 to 1.4 mA for its pins | no USB serial port. Nothing to build: a program that does not switch it on has none. pico-sdk keeps the PLL for USB on all the same |
+| the regulator of the board | nothing more: its pin is the chip's `CYW_SMPS_MODE`, and low, as after the start, is the mode that saves | |
+| dormant: all clocks off, the signal of the chip as the pin that wakes | 0.18 mA for the whole RP2040, 0.8 mA at 5 V for a Pico without its Wi-Fi chip | no timer runs, so no time limit and no look after the chip; USB ends; more than 1 ms to wake, for the crystal, and the PLLs after it. Not built |
+
 ## When something goes wrong
 
 - `cyw_net_join()` tells the reason with `errno`: `EACCES` is a wrong password, `ENOENT` means that there is no such network.
@@ -320,6 +412,14 @@ TLS, from [cyw_tls.h](../pico/tls/cyw_tls.h), with `CYW_NET_TLS`. A socket uses 
 | `cyw_tls_roots()` | trusts the roots of a table and no others, for connections from now on. No return value |
 | `cyw_tls_on_verify()` | the program decides about the server of one connection. After `TLS_HOSTNAME` and before `cyw_connect()`, else `EINVAL` |
 | `cyw_tls_time()` | tells the chip the Unix time, for networks without a time server. `EINVAL` = before 2026 |
+
+The store in the flash, from [cyw_store.h](../pico/store/cyw_store.h), see [What stays without power](#what-stays-without-power):
+
+| call | what it does |
+|---|---|
+| `cyw_store_get()` | the record of a kind with a version: its bytes, 0 = none. `EMSGSIZE` = longer than the buffer |
+| `cyw_store_set()` | replaces the record of a kind, 0 bytes = removes it. Returns when it is safe. `ENOSPC` = more than 4080 bytes in all, `EPERM` and `EBUSY` = the other core did not stop, `EIO` = the flash did not take it |
+| `cyw_store_erase()` | erases all records of all kinds |
 
 Random numbers, from [cyw_random.h](../pico/random/cyw_random.h):
 

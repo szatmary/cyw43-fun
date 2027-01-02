@@ -476,7 +476,7 @@ The host↔chip protocol is Broadcom's SDPCM over gSPI (strings, measured for th
 - **SDPCM** frames carry a sequence number and a channel (control, event, data); glomming packs several into one transfer
   (`rxglom`/`txglom`).
 - **CDC** carries ioctls and iovars — named commands and variables. The firmware exposes about **120** distinct iovar
-  names across 19 tables (from `iov.py`, code): the whole control surface (`wsec`, `bsscfg`, `ampdu_*`, `roam_*`, `btc_*`,
+  names across 19 tables (from a script that walks the tables of names in the image, not in the repository; code): the whole control surface (`wsec`, `bsscfg`, `ampdu_*`, `roam_*`, `btc_*`,
   `pm2_*`, `ccode`, and so on).
 - **BDC** is the small header in front of each data frame (priority, interface). "unsupported bdc protocol version" is
   logged on a mismatch (code).
@@ -523,7 +523,7 @@ rate-dependent power, and the HT (802.11n) PHY settings.
 | calibration over time | periodic, with temperature and TSSI (from names) | oscillator and DC offset, once at the start |
 | legality | country and power limits (CLM) | 10 dBm at most, no table of countries |
 
-**Worse (for our use):** it leaves about 195 KB of the chip's RAM for our program, without it there are about 505 KB
+**Worse (for our use):** it leaves 189 KB of the chip's RAM for our program, without it there are about 505 KB
 ([own-firmware.md](own-firmware.md)). It carries many features that we do not need (p2p, fbt, wowl, aoe). The host neither sees nor
 decides when a frame is sent or where a received one is stored, and it is a black box when something goes wrong.
 

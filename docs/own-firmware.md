@@ -156,10 +156,16 @@ the Pico.
 
 A transfer costs 53 us and 0.5 us for each byte (measured). So few large ones are better than many small ones.
 
-**To wait,** the Pico writes a number, looks at the status once more, and sleeps. At the end of a round in which the status has
-changed the chip answers that number with a signal over the data line. So no change gets lost, and nobody asks again and again. The Pico
-looks after at most 10 ms anyway. It sleeps 99.4 % of the time in a `recv()` that waits (measured), 39 % when it asked again and again.
-Programs that do not want to wait in a call get one with `cyw_net_on_ready()`.
+**To wait,** the Pico writes a number, looks once more, and sleeps. At the end of a round in which something has changed that
+a call can wait for (the status of a socket, the answer for a name, our address, the link, a key, a question of TLS) the chip answers
+that number with a signal over the data line. So no change gets lost, and nobody asks again and again; joining waits this way
+too. Nothing gets lost between the look and the sleep either: the sleep is WFE, and the interrupt of the signal sets the event
+that ends it (`pico/bus/cyw_idle.c`). What is left on a period: once a second a call that waits asks if the chip still runs,
+and ten times a second while HTTP or MQTT have connections, for their time limits. So the Pico is asleep for
+99.6 % of a wait, with 15 wake-ups and 6 transfers a second (before: 98 %, 305 and 296), and for 99.7 % of joining (before: not
+at all); [tcpip.md](tcpip.md#sleeping) has the table.
+Programs that do not want to wait in a call get one with `cyw_net_on_ready()`, and sleep in their own loop with
+`cyw_idle_until()`. [api.md](api.md#the-pico-sleeps-while-it-waits) has what more can be saved on the Pico.
 
 The other way there is no signal: the interrupt each 10 us wakes the chip, and it looks at the counters then.
 
@@ -213,7 +219,8 @@ firmware.
 | radio | start, channel, receive, send at 1, 6, 24 Mb/s | board |
 | | time that we reserve, and the rate of our answers | board: as the standard says, before it was 314 us for each frame instead of 44. Fewer repeats are not proved: 937 transmissions for 1 MB before, 917 now, which is within the scatter |
 | | answer to RTS | board: 400 of 400 datagrams on a full channel, 46 of 200 before |
-| | AES of the MAC for short frames | taken out again. With it 2, 0, 1 and 0 frames for each MB sent came twice, without it 22, 27, 77 and 41. But links went deaf after some MB: each packet for us was acknowledged and then dropped as an old one. Why is open |
+| | AES of the MAC for short frames | taken out again. With it 2, 0, 1 and 0 frames for each MB sent came twice, without it 22, 27, 77 and 41. But links went deaf after some MB. The cause is found (next line), so it can come back |
+| | the verdict of the AES of the MAC | `WRONG` is valid only when `AES_STATE` is 0. We read `WRONG` first, and the unit could finish between the two: a damaged frame was acknowledged and given on, and its number, which was garbage, made every later one an old one. Board, both orders in turn: of short frames with a wrong key 381 of 6505 were called good before, 0 of 6498 now; of whole ones 30 of 46366 were thrown away before, 0 of 44686 now. Long frames had the fault too, 2 of 2206. Nearly all at 24 Mb/s |
 | | queue for sending | board. No gain in speed proved |
 | | DMA straight into the block | board: 1 MB and UDP in both directions at home, no frame missing |
 | | choice of the rate | tried, no gain, not built in: 24 Mb/s stays, see [the numbers](net-without-firmware.md#a-choice-of-the-rate-that-was-not-worth-it) |
@@ -237,6 +244,7 @@ firmware.
 | | replies packed with gzip (`CYW_NET_HTTP_GZIP`) | PC: unpacker and client, compared with zlib. Not on a board yet |
 | MQTT | client, also over TLS; the pings come from the chip | board, with Mosquitto: all 13 cases of `tests/mqtt.py` with and without TLS, in one of them 3000 messages each way and none lost |
 | waiting | signal to the Pico | board: `on_ready`, 300 of 300 signals came |
+| | the Pico sleeps while it waits | board: `idle` 99.6 % asleep, 15 wake-ups/s; `wake` 200 of 200 in time |
 | | chip sleeps until the next timer | planned. Of no use before the radio has an interrupt for each frame: today one each 10 us wakes it |
 | others | access point, Bluetooth, ESP-NOW, mDNS, HomeKit, ESPHome | only with the vendor firmware or lwIP |
 

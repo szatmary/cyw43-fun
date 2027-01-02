@@ -43,9 +43,11 @@ extern net_fd_t net_fds[CYW_NET_SOCKETS];
 
 typedef struct {
     uint64_t start, checked, limit_us;  // limit 0 = none
+    uint32_t ask_us;  // where the chip cannot say that something has changed: the pause before the next look
 } net_wait_t;
 
-int net_pause(uint64_t until_us);  // before another look: until then, or until something has changed if the chip can say so
+// Before another look: until something has changed or until_us, if the chip can say so, and else for ask_us
+int net_pause(uint64_t until_us, uint32_t ask_us);
 #ifdef CYW_NET_SIGNALS  // signal.c: it can
 void net_signals_begin(void);
 int net_call_next(void);           // before the look of a cyw_poll() that does not wait, see cyw_net_on_ready()
@@ -92,7 +94,8 @@ static inline void net_places_begin(int fd) {}
 static inline void net_seen(int first, int count, const net_status_t *s) {}
 #endif
 int net_adopt(int fd, int kind, const net_status_t *s);
-net_wait_t net_wait_begin(uint32_t ms);
+net_wait_t net_wait_begin(uint32_t ms);  // 0 = no limit
+net_wait_t net_wait_until(uint64_t end_us);
 int net_wait_more(net_wait_t *w, int late);  // before the next look. -1 = no use in waiting, see errno
 int net_wait_received(net_wait_t *w, const net_status_t *s);  // the same for data
 
@@ -146,6 +149,7 @@ static inline void net_tls_forget(int fd) {}
 int net_round(int first, int count, const net_status_t *s);  // for the sockets in s
 int net_others(void);  // the same for all, but not each time
 uint32_t net_watched_ms(void);  // the clock for their time limits. Pauses without a call hardly count
+uint64_t net_protocols_due(uint64_t now_us);  // a call that waits has to look again then, for their time limits
 
 // HTTP, http/http.c. These stand for the calls of cyw_net.h
 #ifdef CYW_NET_HTTP

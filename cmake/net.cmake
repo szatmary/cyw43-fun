@@ -5,7 +5,8 @@
 # it, see cyw_net_types.h, and HTTP_HEAD_MAX that of HTTP headers, see pico/http/http_config.h. CYW_NET_TLS needs BEARSSL_PATH
 # and MICRO_ECC_PATH, see firmware/tls/tls.cmake.
 # CYW_NET_AP_LEASES and CYW_NET_AP_LEASE_S are in addons/ap/ap_config.h.
-# ESPHOME_ENTITIES is in addons/esphome/esphome_types.h, HK_SERVICES and HK_CHARACTERISTICS are in addons/homekit/hk_types.h.
+# ESPHOME_ENTITIES, ESPHOME_TEXT_BYTES and ESPHOME_TEXT_MAX are in addons/esphome/esphome_types.h, HK_SERVICES, HK_CHARACTERISTICS
+# and HK_TEXT_BYTES in addons/homekit/hk_types.h. The chip and the Pico must agree on all of these, so they are given here.
 # CYW_NET_BLOCKS: memory for waiting data with CYW_NET_TIGHT, in blocks of 1600 bytes, see docs/tcpip.md.
 include_guard(GLOBAL)
 option(CYW_NET_BLUETOOTH "Bluetooth LE in the chip too, see addons/bluetooth/cyw_bt.h" OFF)
@@ -124,14 +125,15 @@ if(CYW_NET_HOMEKIT)
   foreach(f homekit homekit_flash homekit_pico homekit_table)
     list(APPEND pico ${addons}/homekit/${f}.c)
   endforeach()
-  list(APPEND links pico_flash hardware_flash)
+  include(${CYW_ROOT}/pico/store/store.cmake)
+  list(APPEND links cyw_store)
   set(stack 8192)
 endif()
 if(CYW_NET_BLUETOOTH AND CYW_BT_HOMEKIT)  # the rest is in addons/bluetooth/bluetooth.cmake
   include(${firmware}/crypto/crypto.cmake)
   list(APPEND libraries cyw_crypto)
   set(stack 8192)
-  # The firmware for Bluetooth leaves 231 KB, and 57 KB of them have to stay free for it
+  # The firmware for Bluetooth leaves 225 KB, and 56 KB of them have to stay free for it
   set(small CYW_NET_SOCKETS=3 CYW_NET_RX_BYTES=2048 CYW_NET_TX_BYTES=2048 CYW_NET_PACKETS=4)
 endif()
 foreach(v ${small})  # defaults with protocols that leave little memory; an application with sockets of its own sets more
@@ -215,7 +217,8 @@ if(CYW_NET_ESPNOW)
 endif()
 
 foreach(v CYW_NET_SOCKETS CYW_NET_RX_BYTES CYW_NET_TX_BYTES CYW_NET_PACKETS CYW_NET_MDNS_SERVICES CYW_NET_TLS_CONNECTIONS CYW_NET_ESPHOME_CLIENTS
-    HTTP_HEAD_MAX CYW_NET_AP_LEASES CYW_NET_AP_LEASE_S ESPHOME_ENTITIES HK_SERVICES HK_CHARACTERISTICS)
+    HTTP_HEAD_MAX CYW_NET_AP_LEASES CYW_NET_AP_LEASE_S ESPHOME_ENTITIES ESPHOME_TEXT_BYTES ESPHOME_TEXT_MAX HK_SERVICES HK_CHARACTERISTICS
+    HK_TEXT_BYTES)
   if(${v})
     list(APPEND definitions ${v}=${${v}})
   endif()

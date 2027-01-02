@@ -59,7 +59,8 @@ while there is data in them. An idle one has none.
 - Where the memory of a **lent packet** ends is not known, and there can be more frames behind it. So a segment that is not full is
   copied into a block of ours, up to 6 for all sockets, and the next ones fill that.
 - Small datagrams share a packet too. Each has its own description in front of its data, as it has to keep its borders.
-- Segments after a gap are kept. They are within the window that the connection was promised, so they cost nothing extra.
+- Segments after a gap are kept, and small ones that follow each other share a packet. They are within the window that the
+  connection was promised, and take at most as many packets as its largest window, however small they are. So they cost nothing extra.
   When the missing segment comes and there is no packet left for it, the latest one of them goes.
 
 ### How the Pico reads it
@@ -208,7 +209,11 @@ without an answer while 101 that came after it got theirs (measured). So now
 - when its handshake is complete it stands in line (`tip_half_t.complete`, no socket, no packets), at most for 60 s;
 - a free socket goes to the **first in line**. The open window in the next ACK tells the client to begin. Nobody
   acknowledges that, so it is told again after 200 ms, 400 ms and so on, 7 times at most, until the client sends its data;
-- with 32 clients in line the next one gets no answer, and asks again later and later: that one can still be forgotten;
+- **32 clients** have a place. The next one gets a reset at once, so its `connect()` fails and the program over there can decide. The same
+  happens to one that has not answered yet when a client with a SYN cookie needs its place. `refused` in the status of the chip counts all
+  resets of this kind, also those after 60 s;
+- `accept()` takes connections in the order they got their sockets, not by the number of the socket. Else a client in a high one could wait while
+  others came and went in the low ones;
 - the Pico reads in the status of the listener how many wait (`lost`), and a server can let others go earlier, as HTTP does.
 
 A connection that the program marked with `spare` goes for the next client 200 ms after its last data, or after 1.5 s if it has not sent
@@ -252,9 +257,13 @@ again: 20 us of pause, then a read of more than 50 us. With it the chip tells th
   says 0, `f` is called once, from an interrupt, when that may have changed. It is not called again until the program has used
   `cyw_poll()` once more. In `f` only a flag is set or a task is woken: no call for sockets, as it needs the bus.
 - **No event gets lost.** The Pico first writes a new number, `watch`, and looks at the status after that. At the end of each
-  round the chip compares the status with that of the round before. If it has changed, and there is a `watch` that it has not
+  round the chip compares what a call can wait for with that of the round before: the status of the sockets, the answer for a
+  name, our address, the state of the link, a key made of a password, and a question of TLS. If it has changed, and there is a `watch` that it has not
   answered yet, it signals. So a change before the number is seen by the look of the Pico, and the chip signals one after
   it. If the number comes in the middle of a round both can happen: then the Pico looks once too often.
+- **Nor between the look and the sleep.** The sleep is WFE (`cyw_idle_until()` in `pico/bus/cyw_idle.c`). The interrupt of the
+  signal sets the event of the processor, which stays set until a WFE takes it. If the signal comes after the look, the WFE
+  returns at once, and the call looks again.
 - A number that is not answered yet stays valid. So only the first call that waits after a signal writes one.
 - **Writable** needs no rule of its own: the chip only lists room that the Pico has asked for with `tx_wanted`.
 - **The line.** The chip sets `SDIO_HOST_MAILBOX`, and that makes the data line of the bus high while CS is high. During a
@@ -264,13 +273,46 @@ again: 20 us of pause, then a read of more than 50 us. With it the chip tells th
   its interrupt and the bus, and it does not clear this signal: the line would stay high, and its interrupt come again and
   again. There the chip has to send a frame on the firmware's own way, which the driver already waits for. That
   is not built; until then calls ask again and again there, and `cyw_net_on_ready()` says EOPNOTSUPP.
-- **Time limits** on the Pico still end a wait: it sleeps until the signal or the earliest limit, and for at most 10 ms, as
-  that is how often a call that waits looks after the Wi-Fi and the chip (`CHECK_US`). The limits of HTTP and MQTT are
-  looked at then too. Once the chip alone keeps the connection to the access point this can be much longer.
+- **Time limits** on the Pico still end a wait: it sleeps until the signal or the earliest limit. Two things are periodic.
+  Once a second a call that waits asks if the chip still runs (`CHECK_US`), as a chip that has stopped signals nothing. And
+  while HTTP or MQTT have connections it looks ten times a second, for their time limits, which end without a change in the
+  chip (`net_protocols_due()`). Before, both were a look each 10 ms. A signal that got lost would now show as a wait of a
+  second; `wake` of `tests/net.py` looks for that.
+- **Joining** waits in the same way, as the chip tells of the link and the address. Before, the Pico asked each 0.5 ms.
+- **Making the key** of a password, about a second in the chip, ends with a signal too. Before, the Pico asked each 5 ms.
+- **Still not asleep:** the Pico spins while a transfer runs on the bus, and asks one read after the other for the end of a
+  call into the chip, which takes the chip one round. A trial that slept during transfers of 256 bytes and more, until the
+  interrupt of the DMA, was asleep for 91.5 % of 2 MB against 91.2 %, with four times the wake-ups: not kept.
+- **With the vendor firmware** nothing has changed: calls ask again and again, see "Who has the line".
 
-**Measured** with `CYW_NET_BARE`, while `recv()` waits for 10 s: 3,001 transfers on the bus in place of 393,295, and the Pico sleeps
-99.4 % of the time in place of 39 %. What is left are the looks each 10 ms. An echo of 20
-bytes is not slower: medians of 7.1 and 7.0 ms, and 7.7 and 7.3 ms without signals, in turns with 600 each.
+**Measured** on a Pico W with `CYW_NET_BARE` and `CYW_NET_TIGHT`, `tests/net` over USB, before and after on one board:
+
+| | asleep before | wake-ups/s | transfers/s | asleep now | wake-ups/s | transfers/s |
+|---|---:|---:|---:|---:|---:|---:|
+| joining, 3 to 4 s | 0.0 % | 0 | 5165 | 99.7 % | 13 | 24 |
+| `cyw_poll()` of two sockets, 2 s | 97.9 % | 305 | 296 | 99.6 % | 16 | 6 |
+| `recv()` with a time limit, 2 s | 98.8 % | 308 | 299 | 99.6 % | 15 | 6 |
+| `accept()` with a time limit, 2 s | 97.8 % | 305 | 296 | 99.6 % | 15 | 6 |
+| the loop of `tests/net` between two commands | 0.0 % | 0 | 298 | 99.7 % | 14 | 4 |
+| 1 MB from the device and 1 MB to it | 89.1 % | 421 | 2828 | 93.7 % | 95 | 1835 |
+
+- The last row changes with the speed that the air allows, 12 s before and 16 s now; see bulk below.
+- Of the 14 wake-ups a second that stay, one is the look after the chip. Where the others come from is not looked into:
+  pico-sdk's USB and its timer are in the program.
+- In 200 waits with a byte sent at a different moment each, none took the second that a lost wake-up would (`wake`), and
+  300 of 300 calls of `cyw_net_on_ready()` came to a loop that sleeps.
+- Nothing got slower. `latency` twice each on one board, median of a round trip from the PC, before and now: 1 byte 15.2 and
+  19.2 ms against 7.8 and 9.8; 64 bytes 17.9 and 18.1 against 17.9 and 7.1; 1460 bytes 28.3 and 22.1 against 26.1 and 12.3.
+  The shortest from the device: 4.9 to 7.8 ms before, 4.8 to 8.7 now. `bulk`, seven rows: 158 to 245 KB/s before, 141 to
+  350 now, on a channel where two runs of one build differ as much.
+- What that saves in mW is not measured: it needs a meter. The datasheet of the RP2040 has no number for a processor that
+  sleeps against one that runs.
+- For the meter: `python tests/net.py PORT --idle` joins and ends, and the board stays idle in the loop of `tests/net`, asleep
+  for 99.7 %. `--idle clocks` also calls `cyw_idle_clocks(0, 0)`. The same with a build from before (04fb115), whose loop
+  never sleeps, is the comparison.
+
+The numbers come from `cyw_activity()`, which counts the time in `cyw_idle_until()`, its ends and the transfers; `idle` of
+`tests/net.py` prints them.
 
 ## What lwIP does today
 
@@ -307,6 +349,7 @@ It follows RFC 9293 with 5681 and 6582 (congestion), 3042 and 5827 (few segments
 | A connection ends after 100 s without progress. Window probes are at most 10 s apart | 100 s is the least that is allowed |
 | With TLS the handshake goes out without Nagle's wait. After it the program decides, with `TCP_NODELAY` | the server would wait for the end of our answer until its delayed ACK |
 | ACKs wait for at most 40 ms | 500 ms are allowed; small windows need them soon |
+| After two full segments the ACK still waits for the program to read, at most 5 ms, if the window has room for two more | so the larger window goes out with it, not in a frame of its own. RFC 9293 asks for an ACK at least for every second full segment, but not at once |
 | Data in a SYN is ignored, and comes again | nobody sends it without TCP Fast Open |
 | The ACK in a segment that is completely old is still used, if it is at most 64 KB old and the ACK is valid | RFC 9293 drops it. See the last error below |
 | A segment without data right behind the window is taken | its ACK counts; it comes from a peer that has filled the window |
@@ -315,7 +358,7 @@ It follows RFC 9293 with 5681 and 6582 (congestion), 3042 and 5827 (few segments
 | One answer in 500 ms to segments that could be forged | RFC 5961 leaves the number open |
 | TIME-WAIT is 60 s, in a table of 12 places with 32 bytes. When it is full, the oldest goes | it holds no socket and no buffer. An old segment for such a connection is then answered with a reset |
 | The same table has connections after `close()` whose other side has not ended. Data for them gets a reset | nobody would read it |
-| 32 requests for connections are remembered, 40 bytes each. The next ones get SYN cookies (RFC 4987), valid for 16 to 32 s, if there is a socket for them, else no answer | a flood takes no memory. If our answer or the last ACK gets lost there is no second answer: a client that waits for the server to speak first can then believe that it is connected |
+| 32 requests for connections are remembered, 40 bytes each. The next ones get SYN cookies (RFC 4987), valid for 16 to 32 s, if there is a socket for them, else a reset | a flood takes no memory. If our answer or the last ACK gets lost there is no second answer: a client that waits for the server to speak first can then believe that it is connected |
 | For 32 s after the last cookie, unknown ACKs to a listening port get no reset, only those with a cookie that is too old | the first data segment can be lost, and the next one must not end the connection |
 | No path MTU discovery | segments have at most 1460 bytes, and routers may cut them: DF is not set |
 | The connections stay when the address goes away for a while, and end when another one comes | a short loss of Wi-Fi or DHCP should not end them |
@@ -396,7 +439,7 @@ These numbers compare the two; they do not tell what the radio and the bus allow
 
 ## Next
 
-1. `KEEP_FREE` in `pico/bus/cyw_wifi.c` leaves 56 KB of the heap to the firmware. Measured by others: 251 KB are free without
+1. `KEEP_FREE` in `pico/bus/cyw_wifi.c` leaves 56 KB of the heap to the firmware. Measured: 245 KB are free without
    a program, transfers take at most 7 to 9 KB, an open access point 6 to 9 KB. So perhaps 30 KB more could be used. That
    needs measurements with access point and stations, TLS, Bluetooth and long runs first.
 2. TLS records of 16 KB with the vendor firmware.

@@ -1,0 +1,7 @@
+include(${CYW_ROOT}/cmake/net.cmake)
+include(${CYW_ROOT}/pico/store/store.cmake)
+add_executable(store_board board.c ${CYW_GUARD_SRC})
+target_link_libraries(store_board cyw_net cyw_store hardware_watchdog hardware_exception)
+pico_enable_stdio_usb(store_board 1)
+pico_enable_stdio_uart(store_board 0)
+pico_add_extra_outputs(store_board)

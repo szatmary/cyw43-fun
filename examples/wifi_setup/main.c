@@ -6,10 +6,10 @@
 #include "cyw/program.h"
 #include "cyw_ap.h"
 #include "cyw_http.h"
+#include "cyw_store.h"
 #include "pico/cyw43_arch.h"
 #include "pico/stdlib.h"
 #include "pico/unique_id.h"
-#include "settings.h"
 
 // Of the setup network. It protects the home password on the air, so change it, best for each device
 #define SETUP_PASSWORD "pico-setup"
@@ -18,7 +18,7 @@
 enum { JOIN_MS = 30000, STAY_MS = 60000 };  // the setup network stays open so long after joining
 enum { MAX_NETWORKS = 20 };
 
-static settings_t home;
+static cyw_store_wifi_t home;  // in the flash, not encrypted: whoever has the board can read it
 static char state[200] = "{\"state\":\"new\"}";  // for the page
 static bool setup, wanted, joined;
 static absolute_time_t setup_ends;
@@ -126,7 +126,7 @@ static void get_networks(int fd, const http_head_t *request) {
 
 static void post_join(int fd, const http_head_t *request) {
     static char form[400];
-    settings_t s = {0};
+    cyw_store_wifi_t s = {0};
     bool good = setup && http_recv_all(fd, form, sizeof form) >= 0 &&
                 http_form_value(form, "name", s.name, sizeof s.name) > 0 &&
                 http_form_value(form, "password", s.password, sizeof s.password) >= 0;
@@ -152,6 +152,11 @@ static const http_route_t routes[] = {
 };
 
 // ---- Networks -----------------------------------------------------------------------------------
+
+static bool stored(void) {
+    return cyw_store_get(CYW_STORE_WIFI, 1, &home, sizeof home) == sizeof home && !home.name[sizeof home.name - 1] &&
+           !home.password[sizeof home.password - 1];
+}
 
 static bool join_home(void) {
     cyw_net_info_t info;
@@ -198,7 +203,7 @@ static void command(int c) {
         printf("%s\n", state);
     if (c != 'f')
         return;
-    printf(settings_forget() ? "forgotten\n" : "flash error\n");
+    printf(cyw_store_set(CYW_STORE_WIFI, 1, NULL, 0) ? "flash error\n" : "forgotten\n");
     memset(&home, 0, sizeof home);
     strcpy(state, "{\"state\":\"new\"}");
     cyw_net_leave();
@@ -214,7 +219,7 @@ int main(void) {
     int server = http_listen(80);
     if (server < 0 || cyw_nonblock(server, true))
         panic("http_listen: %s", strerror(errno));
-    if (!settings_load(&home) || !join_home())
+    if (!stored() || !join_home())
         open_setup();
     for (;;) {
         command(getchar_timeout_us(0));
@@ -223,7 +228,7 @@ int main(void) {
         if (wanted) {
             wanted = false;
             if (join_home()) {
-                if (!settings_save(&home))
+                if (cyw_store_set(CYW_STORE_WIFI, 1, &home, sizeof home))
                     printf("flash error\n");
                 setup_ends = make_timeout_time_ms(STAY_MS);
             }

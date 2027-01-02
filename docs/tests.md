@@ -11,7 +11,7 @@
 | Python package `cryptography` | HomeKit, TLS, CCMP, WPA and the virtual boards |
 | Python package `pyserial` | `tests/net.py` with a virtual board, on a Mac |
 | Python package `aioesphomeapi` | 30 cases of `tests/esphome_native.py` |
-| Python packages `unicorn` and `bumble` | `tests/emulate.py` (`unicorn` alone), `tests/bt_pairing.py`, `tests/homekit_ble.py` |
+| Python packages `unicorn` and `bumble` | `tests/emulate.py` and `tests/hs_chip.py` (`unicorn` alone), `tests/bt_pairing.py`, `tests/homekit_ble.py` |
 | Mosquitto in `PATH` | the cases of `tests/mqtt_native.py` against it (`mosquitto`) |
 
     python3 -m venv venv && venv/bin/pip install cryptography pyserial aioesphomeapi unicorn bumble
@@ -28,7 +28,7 @@ to the build of `examples/`. Each Python file says at its top how to start it.
 
 | | |
 |---|---|
-| `tests/offline.py` | generator, Python API and host tests with a simulated bus, and the division of `firmware/base/div64.c`, using GCC and arm-none-eabi-gcc |
+| `tests/offline.py` | generator, Python API and host tests with a simulated bus, the division of `firmware/base/div64.c`, and the store of `pico/store` on memory that behaves like flash, with a power cut at every byte of a write. Uses GCC, arm-none-eabi-gcc and a C compiler with sanitizers |
 | `tests/random_native.py` | the random numbers of `pico/random`, with oscillators that work and that do not. Needs a C compiler with sanitizers |
 | `tests/http_native.py` | HTTP of `pico/http` on a PC, with its sockets and with random input, also replies packed with gzip. Needs a C compiler with sanitizers |
 | `tests/deflate_native.py` | the unpacker of `pico/inflate` on a PC, compared with zlib: all levels and strategies, every size of pieces, streams cut off, damaged and malformed, windows that are too small. `--fuzz MINUTES` runs libFuzzer, with the clang in `$CLANG` or of Homebrew. Needs a C compiler with sanitizers |
@@ -46,7 +46,7 @@ to the build of `examples/`. Each Python file says at its top how to start it.
 | `tests/hs_native.py` | on the PC: the handshake of TLS 1.3 ([tls13.md](tls13.md)) against RFC 8448, OpenSSL and a server that breaks rules. Needs `openssl`, `BEARSSL_PATH`, `MICRO_ECC_PATH` and the Python package cryptography |
 | `tests/wycheproof.py` | on the PC: X25519, P-256, ECDSA and RSA of the chip against the vectors of [Wycheproof](https://github.com/C2SP/wycheproof), a copy of which is at `WYCHEPROOF_PATH`. Needs `BEARSSL_PATH` and `MICRO_ECC_PATH` too |
 | `tests/hs_fuzz.py` | on the PC: random messages for the handshake of TLS 1.3, led by the coverage (libFuzzer). `FUZZ_CLANG` is a clang that has it, which that of Apple is not. Needs what `hs_native.py` needs |
-| `tests/hs_chip.py` | size of that handshake on the chip, and its instructions in an emulator. Needs `unicorn` too |
+| `tests/hs_chip.py` | size of that handshake on the chip, and its instructions in an emulator: it must end without an alert and within its stack. Needs `unicorn` too |
 | `tests/bt_pairing.py` | chip program of `addons/bluetooth` in an emulator, pairing with Bumble. Needs `unicorn` and `bumble` |
 | `tests/join_native.py` | joining a network with our own Wi-Fi client on a PC: frames that are short, in pieces, repeated, not encrypted or out of order, and random ones. Then an access point that repeats, throws out, starts again, gives new keys and stops its beacons, while frames get lost: both sides must find back to each other, and no number of a frame may be used twice with one key. Needs a C compiler with sanitizers |
 | `tests/ccmp_native.py`, `tests/wpa_native.py` | encryption and keys of our own Wi-Fi client on a PC. Need the Python package `cryptography` |
@@ -58,7 +58,8 @@ to the build of `examples/`. Each Python file says at its top how to start it.
 |---|---|
 | `tests/mqtt.py` | MQTT of `pico/mqtt` with Mosquitto on the PC and `tests/net` on the board, `--tls` with TLS. Needs the programs of Mosquitto in `PATH`; without them it fails |
 | `tests/homekit_ble_board.py` | HomeKit over Bluetooth LE on a board, with a second one as the radio of the controller |
-| `tests/homekit_board.py` | HomeKit on a board, with `tests/homekit/board.c` on it and the PC as the controller |
+| `tests/homekit_board.py` | HomeKit on a board, with `tests/homekit/board.c` on it and the PC as the controller. At its end, also after a failure, the store in the flash is erased |
+| `tests/store_board.py` | the store in the flash on a board, with `tests/store/board.c` on it: the Wi-Fi record is kept, the board restarts and joins with it, forgets it and restarts again. The only test that puts the name and the password of the network into the flash of a board: it forgets the record first and last, also when it fails or is stopped, and then the board searches its whole flash for the password and the store for the name. It prints neither |
 | `tests/board.py` | board test through the monitor, about a minute |
 | `tests/air.py` | radio test with two boards running the monitor |
 | `tests/psm.py` | tests of the assembler and, with a board running the monitor, the PSM |
@@ -106,10 +107,19 @@ of `tests/net.py` and `tests/virtual/full_queue.py` this way.
 - **The sockets** (`sockets.py`, `gateway.c`): TCP of the board ends at lwIP, and goes on through a socket of 127.0.0.1. The PC's Python programs
   get sockets that know 192.0.2.0/24, so the board sees the right addresses and ports, and so do they. Other programs (`curl`) get a SOCKS proxy.
   Each test has a home folder of its own, with a made-up name and password, so the real ones cannot be used.
-- **Trouble** (`radio.py`): on the air (lost, not acknowledged, forged, out of order, no beacons), in the receiver of a board (cut off, a wrong bit, not brought by the
+- **Trouble** (`radio.py`): on the air (lost, not acknowledged, forged, `ahead`: forged with a number far ahead, out of order, no beacons), in the receiver of a board (cut off, a wrong bit, not brought by the
   DMA), and behind the access point (lost, double, swapped, late). The same
   `--seed` makes the same decisions. `tests/net.py --udp-trouble PERCENT` says how many datagrams are lost or doubled on purpose, for the
   cases `latency`, `udp_echo`, `udp_ring` and `udp_sizes`; the other cases with datagrams need each one.
+- **`tests/tls.py --loss PERCENT`** says the same for its case `data`, which then sends 1 MB / (1 + PERCENT): a command has 60 s, and with losses TCP
+  waits most of the time. Everything must arrive, only the speed is open. With `--trouble drop=PERCENT`, 10 runs each, KB/s: lowest, median, highest
+
+  | | the PC sends | the board sends | echo |
+  |---|---|---|---|
+  | 5 % | 33, 131, 293 | 198, 444, 1267 | 22, 62, 882 |
+  | 10 % | 6, 36, 768 | 10, 149, 1068 | 9, 24, 67 |
+
+  The PC is slower because its TCP (lwIP) has no more than 6 packets on their way, and waits 0.6 s or longer if that does not show a loss.
 
 ### What stops the traffic
 
@@ -157,6 +167,11 @@ to `air.py --board`. Needs clang on a Mac. The broker of `tests/mqtt.py` is a re
   same run, as the PC is never equally fast.
 - **Mistakes end the board** with a list of functions: undefined behaviour in C, a transaction that the real bus would not take, an address outside
   the chip's memory. A hang ends in a restart by the watchdog, as on a board.
+- **Memory that nobody has:** a block of the pool that is given back, and a part of one that is not in use, are filled with `a8 54` here, so
+  whoever reads them afterwards gets nonsense. With `build.py --sanitize` (AddressSanitizer, also in BearSSL) the board ends at the first
+  access to such memory, and at one between two variables or behind a variable on the stack, by the chip, the Pico over the bus or the
+  DMA. `air.py --verbose` shows what it says. It does not see a write that lands inside another variable, nor one from a field of a
+  structure into the next field. The time of the board is the same with and without it.
 
 **64 bits:** the chip's code keeps pointers in variables of its own only, so they may be larger. Where the Pico reads an address from the chip's
 memory, or gives one, it has 32 bits and is the place in the chip's memory: `CYW_WIFI_ADDRESS()` makes it, and here it is the distance from the
