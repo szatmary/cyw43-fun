@@ -177,6 +177,30 @@ The power saving of the radio is not the cause. TCP with the PC, switched on and
 pauses of 100 ms or more per minute with it, 38 without, and single runs from 12 to 77. The difference changed its sign
 between the pairs; a small effect would not show in this. The longest pause was 1.1 s with it and 1.2 s without.
 
+### Silent spells with the vendor firmware: not explained
+
+Seen on one of three boards, always on the access point on channel 11: for a while the chip hears nothing, then all goes on.
+Three were long, with transfers that stood still until a time limit: 5 minutes, and two of more than 20 s. One of them was with
+lwIP, so it is not our TCP/IP. All three were with the version that also joins WPA3 networks (4d88570). In a second series, old
+and new version in turns on that board with a ping every 0.2 s, no long one came again:
+
+| | time | spells of 1.5 s or more |
+|---|---|---|
+| before WPA3 (43bed84) | 51 min | 1.6, 1.6, 1.7, 1.7, 3.8 s |
+| with WPA3 (4d88570) | 51 min | 1.5, 1.6, 1.6, 1.8 s |
+
+So short ones are not from that change. Whether the long ones are is open.
+
+- The board is slow on channel 11: 100 to 280 KB/s there in most runs, up to 480 in a few, with both versions, where the other two
+  have 380 to 470. On channel 6 it had 650 and 680 KB/s. It hears the access point on channel 11 best of the three, with -41 dBm.
+- No event of the firmware came during the short spells: no lost link, no deauthentication, no attempt to roam, and no beacon clock
+  that went back. Nobody recorded the events of the long ones.
+- It is not that we name the access point in the request to join. The firmware still roams then: when the access point in use
+  vanished, both versions moved to another one with the same name (one run each). A request of the access point to move, and a
+  change of its channel, were not tried.
+- Without naming it for WPA2, 2 of 4 joins of that board failed with `EIO`: our next search did not end. Probably the firmware was
+  still trying another access point by itself. So that is no way out.
+
 ### Size of the send ring
 
 The send ring limits how much is on its way. 4096 bytes are less than three full segments, too few for the three
