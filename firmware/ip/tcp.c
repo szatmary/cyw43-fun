@@ -21,6 +21,7 @@ enum {
     KEEPALIVE_AGAIN_MS = 75000,
     KEEPALIVE_TRIES = 9,
     HALF_TRIES = 5,
+    PATIENCE_MS = 60000,     // a client does not wait longer than that for a socket
     COOKIE_MS = 16000,       // they are valid for one to two times as long
     WAIT_MS = 60000,         // TIME-WAIT, and how long their FIN may take after tip_close()
     FIRST_WINDOW = 2 * TIP_MSS,  // with less the other side cuts its segments in half, and that for as long as it lasts
@@ -614,8 +615,26 @@ static tip_socket_t *listener_of(const tip_ends_t *e) {
     return NULL;
 }
 
+static uint32_t requests(const tip_socket_t *listener, bool complete) {
+    uint32_t n = 0;
+    for (const tip_half_t *p = tip.half; p < tip.half + TIP_HALF_OPEN; p++)
+        n += p->ends.to_port && p->complete == complete && listener_of(&p->ends) == listener;
+    return n;
+}
+
+uint32_t tip_waiting(const tip_socket_t *listener) {
+    return requests(listener, true);
+}
+
+// A client that will have to wait for a socket is told a closed window, so it keeps its request until there is one. If it
+// sent it at once, that would be lost, and come again later and later
+static uint32_t window_of_request(const tip_socket_t *listener, uint32_t before) {
+    return tip_wants(listener) > before + tip_waiting(listener) ? FIRST_WINDOW : 0;
+}
+
 static void answer_half(tip_half_t *p) {
-    segment_t g = {p->iss, p->irs + 1, SYN | ACK, FIRST_WINDOW};
+    const tip_socket_t *listener = listener_of(&p->ends);
+    segment_t g = {p->iss, p->irs + 1, SYN | ACK, listener ? window_of_request(listener, requests(listener, false) - 1) : 0};
     if (transmit(&p->ends, p->mac, &g)) {
         p->at = tip.now;
         p->tries++;
@@ -658,15 +677,14 @@ static void request_in(const tip_ends_t *e, const tcp_t *h, uint32_t header_byte
         answer_reset(e, mac, h, length);
         return;
     }
-    if (!tip_wants(listener))
-        return;  // it asks again by itself
     uint32_t irs = swap32(h->seq), mss = mss_of(h, header_bytes);
     tip_half_t *p = NULL;
     for (tip_half_t *k = tip.half; k < tip.half + TIP_HALF_OPEN; k++)
         if (same_ends(&k->ends, e) || (!p && !k->ends.to_port))
             p = k;
     if (!p) {
-        answer_cookie(e, mac, irs, mss);
+        if (tip_wants(listener) > tip_waiting(listener))  // else it asks again: we could not remember that it waits
+            answer_cookie(e, mac, irs, mss);
         return;
     }
     if (!p->ends.to_port || p->irs != irs) {  // else our answer got lost
@@ -676,23 +694,61 @@ static void request_in(const tip_ends_t *e, const tcp_t *h, uint32_t header_byte
     answer_half(p);
 }
 
-// The last step of the handshake. Gives the socket of the new connection
-static tip_socket_t *completes(tip_half_t *p, const tcp_t *h) {
-    tip_socket_t *listener = listener_of(&p->ends), *s = listener ? tip_accepts(listener) : NULL;
+// Gives the socket of the new connection
+static tip_socket_t *gets_socket(tip_half_t *p, tip_socket_t *listener) {
+    tip_socket_t *s = tip_accepts(listener);
     if (!s)
-        return NULL;  // the other side believes that it is connected, and sends its data again
+        return NULL;
     s->ends = p->ends;
     s->mss = p->mss;
     begin(s, p->iss + 1);
     s->ready = s->una;
     first_window(s, p->irs + 1);
     opened(s);
-    their_window(s, h);
+    s->wnd = s->wnd_max = p->window;
+    s->wl1 = p->irs + 1;
+    s->wl2 = p->iss + 1;
     tip_mac_learn(p->ends.net, p->ends.to_ip, p->mac);
-    if (p->tries == 1)
+    if (p->tries == 1 && !p->complete)
         measured(s, after(tip.now, p->at));
     p->ends.to_port = 0;
     return s;
+}
+
+static tip_half_t *first_waiting(const tip_socket_t *listener) {
+    tip_half_t *first = NULL;
+    for (tip_half_t *p = tip.half; p < tip.half + TIP_HALF_OPEN; p++)
+        if (p->ends.to_port && p->complete && listener_of(&p->ends) == listener && (!first || after(first->at, p->at) > 0))
+            first = p;
+    return first;
+}
+
+// For a client that is real, as it has answered: a free place, or the oldest one of a client that has not
+static tip_half_t *place_to_wait(void) {
+    tip_half_t *oldest = NULL;
+    for (tip_half_t *p = tip.half; p < tip.half + TIP_HALF_OPEN; p++) {
+        if (!p->ends.to_port)
+            return p;
+        if (!p->complete && (!oldest || after(oldest->at, p->at) > 0))
+            oldest = p;
+    }
+    return oldest;
+}
+
+// The last step of the handshake, or a later segment of a client that waits for a socket
+static tip_socket_t *completes(tip_half_t *p, const tcp_t *h, uint32_t length) {
+    tip_socket_t *listener = listener_of(&p->ends);
+    p->window = swap16(h->window);
+    tip_socket_t *s = first_waiting(listener) ? NULL : gets_socket(p, listener);
+    if (s)
+        return s;
+    segment_t g = {p->iss + 1, p->irs + 1, ACK, 0};
+    if (length || !p->complete)  // it asks if the window is open, or does not know yet that it is closed
+        transmit(&p->ends, p->mac, &g);
+    if (!p->complete)
+        p->at = tip.now;
+    p->complete = true;
+    return NULL;
 }
 
 static tip_socket_t *half_in(const tip_ends_t *e, const tcp_t *h, uint32_t length, const uint8_t *mac) {
@@ -711,15 +767,18 @@ static tip_socket_t *half_in(const tip_ends_t *e, const tcp_t *h, uint32_t lengt
             break;  // it can be for a cookie from before
         else if (h->flags & ACK && after(seq, p->irs) > 0 &&
                  after(seq, p->irs + 1 + FIRST_WINDOW) <= 0)
-            return completes(p, h);
+            return completes(p, h, length);
         return NULL;
     }
     if (tip.cookies && h->flags & ACK && listener_of(e)) {
         // Only the first segment fits to it. It can get lost, so there is no reset for a later one, and it comes again
         if (is_cookie(e, seq - 1, iss) && !(h->flags & (RST | SYN))) {
-            tip_half_t p = {.ends = *e, .mss = cookie_mss[iss & 3], .irs = seq - 1, .iss = iss};
-            memcpy(p.mac, mac, 6);
-            return completes(&p, h);
+            tip_half_t *p = place_to_wait();
+            if (!p)
+                return NULL;  // it sends its data again
+            *p = (tip_half_t){.ends = *e, .mss = cookie_mss[iss & 3], .irs = seq - 1, .iss = iss};
+            memcpy(p->mac, mac, 6);
+            return completes(p, h, length);
         }
         return NULL;
     }
@@ -890,13 +949,21 @@ void tcp_rounds(void) {
     if (after(tip.now, tip.cookie_at) > 2 * COOKIE_MS)
         tip.cookies = false;
     for (tip_half_t *p = tip.half; p < tip.half + TIP_HALF_OPEN; p++) {
-        if (!p->ends.to_port || after(tip.now, p->at) < RTO_FIRST_MS << p->tries >> 1)
+        if (p->ends.to_port && p->complete && (!listener_of(&p->ends) || after(tip.now, p->at) > PATIENCE_MS)) {
+            segment_t g = {p->iss + 1, p->irs + 1, RST | ACK};
+            transmit(&p->ends, p->mac, &g);
+            p->ends.to_port = 0;
+        }
+        if (!p->ends.to_port || p->complete || after(tip.now, p->at) < RTO_FIRST_MS << p->tries >> 1)
             continue;
         if (p->tries == HALF_TRIES)
             p->ends.to_port = 0;
         else
             answer_half(p);
     }
+    for (tip_socket_t *l = tip.sockets, *s; l < tip.sockets + TIP_SOCKETS; l++)
+        for (tip_half_t *p; l->state == TIP_LISTENS && (p = first_waiting(l)) && (s = gets_socket(p, l));)
+            s->ack_now = true;  // tells it that the window is open
     for (tip_wait_t *w = tip.waits; w < tip.waits + TIP_WAITS; w++)
         if (after(tip.now, w->at) > WAIT_MS)
             w->ends.to_port = 0;

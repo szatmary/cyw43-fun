@@ -1,4 +1,5 @@
-// How firmware/sockets/tight.c ends connections, also when the Pico writes nonsense. TLS itself is only imagined here: one connection at a time may
+// How firmware/sockets/tight.c ends connections, also when the Pico writes nonsense, and gives their sockets to
+// others. TLS itself is only imagined here: one connection at a time may
 // have it, and its goodbye is 31 bytes.
 #include "../../firmware/sockets/tight.c"
 #include "frames.h"
@@ -205,6 +206,66 @@ static void wrong_counts(void) {
     wrong(udp_says(0, 7));
 }
 
+static void client(uint32_t k, uint32_t flags, uint32_t seq, uint32_t ack, uint32_t bytes) {
+    send_segment((seg_t){.from_port = 6000 + k, .to_port = 80, .seq = seq, .ack = ack, .flags = flags, .window = 60000,
+                         .bytes = bytes});
+}
+
+static uint32_t connects(uint32_t k) {  // gives the next number of ours
+    client(k, S, 100, 0, 0);
+    uint32_t next = segment(-1).seq + 1;
+    client(k, A, 101, next, 0);
+    return next;
+}
+
+static int socket_of(uint32_t k) {
+    for (int i = 0; i < CYW_NET_SOCKETS; i++)
+        if (status[i].state == NET_CONNECTED && status[i].remote_port == 6000 + k)
+            return i;
+    return -1;
+}
+
+static void adopt(int i) {  // as http.c does for a connection that waits for a request
+    control[i].rx_out = status[i].rx_start;
+    SAME(chip_take(i), NET_OK);
+    control[i].spare = 1;
+}
+
+// More clients than sockets, and each stays connected after its answer
+static void more_clients(void) {
+    enum { ROOM = CYW_NET_SOCKETS - 1 };
+    uint32_t next[ROOM + 2];
+    int l = chip_open(NET_TCP);
+    SAME(chip_bind(l, 0, 80), NET_OK);
+    SAME(chip_listen(l, ROOM), NET_OK);
+    for (uint32_t k = 0; k < ROOM; k++) {
+        next[k] = connects(k);
+        adopt(socket_of(k));
+    }
+    pass(SERVED_MS + 100);
+    next[ROOM] = connects(ROOM);  // nobody has asked for anything yet, so nobody goes
+    SAME(segment(-1).window, 0);
+    SAME(socket_of(ROOM), -1);
+    SAME(status[l].lost, 1);
+    client(3, A, 101, next[3], 50);  // one asks, and its answer is read
+    int i = socket_of(3);
+    control[i].rx_out = status[i].rx_in;
+    pass(SERVED_MS + 100);
+    SAME(socket_of(3), -1);  // it had its turn
+    SAME(socket_of(ROOM), i);
+    SAME(status[l].lost, 0);
+    adopt(i);  // the chip has not seen that `spare` was 0 meanwhile
+    connects(ROOM + 1);
+    pass(SERVED_MS);
+    SAME(socket_of(ROOM), i);  // it got the socket just now
+    for (i = 0; i < CYW_NET_SOCKETS; i++) {
+        control[i].spare = 0;
+        chip_close(i);
+    }
+    pass(LINGER_MS + 100);
+    SAME(tip.held, 0);
+}
+
 int main(void) {
     net_setup_t setup = {0};
     memcpy(setup.mac, our_mac, 6);
@@ -215,5 +276,6 @@ int main(void) {
     silent_peer();
     unread();
     wrong_counts();
+    more_clients();
     puts("ok");
 }

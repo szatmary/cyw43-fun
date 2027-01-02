@@ -60,6 +60,7 @@ static net_control_t seen[CYW_NET_SOCKETS];  // what the last round of the main 
 enum {
     LINGER_MS = 20000,
     YOUNG_MS = 1500,  // the first request of a new connection should be here by then
+    SERVED_MS = 200,  // and the next one of a client that goes on at once
     WAKE_US = 10000,
     NO_DATAGRAM = 0xffff,
 };
@@ -184,12 +185,17 @@ static uint32_t spare_ms(int i) {
     return spare ? tip.now - sides[i].spare_since + 1 : 0;
 }
 
-// For one more client? A new connection is not given up for the next one before its first request can arrive
-static bool has_room(void) {
+// A connection is not given up before its next request can arrive
+static bool may_go(int i) {
+    return spare_ms(i) > (status[i].rx_in == status[i].rx_start ? YOUNG_MS : SERVED_MS);
+}
+
+// For so many more clients
+static uint32_t rooms(void) {
+    uint32_t n = 0;
     for (int i = 0; i < CYW_NET_SOCKETS; i++)
-        if (is_free(i) || spare_ms(i) > YOUNG_MS)
-            return true;
-    return false;
+        n += is_free(i) || may_go(i);
+    return n;
 }
 
 static void release(int i) {
@@ -204,14 +210,14 @@ static void release(int i) {
     status[i].state = NET_FREE;
 }
 
-static int find_free(void) {
+static int find_free(bool for_client) {
     int spare = NET_E_SOCKETS;
     uint32_t longest = 0;
     for (int i = 0; i < CYW_NET_SOCKETS; i++) {
         if (is_free(i))
             return i;
         uint32_t ms = spare_ms(i);
-        if (ms > longest) {
+        if (ms > longest && (!for_client || may_go(i))) {
             longest = ms;
             spare = i;
         }
@@ -229,6 +235,7 @@ static void claim(int i, int kind) {
     status[i] = (net_status_t){.rx_start = rx, .rx_in = rx, .tx_out = tx};
     memset(&sides[i], 0, sizeof sides[i]);
     sides[i].kind = kind;
+    sides[i].spare_since = tip.now;  // `spare` may still be that of its last user
     sides[i].rx_start = sides[i].rx_read = rx;
     sides[i].tx_in = sides[i].tx_sent = tx;
     sides[i].not_wanted = pico[i].tx_wanted;
@@ -240,18 +247,18 @@ static int index_of(const tip_socket_t *s) {
     return s - tip.sockets;
 }
 
-bool tip_wants(tip_socket_t *listener) {
+uint32_t tip_wants(const tip_socket_t *listener) {
     int l = index_of(listener);
     uint32_t waiting = 0;
     for (int i = 0; i < CYW_NET_SOCKETS; i++)
         waiting += sides[i].listener == l + 1;
-    return waiting < sides[l].backlog && has_room();
+    return waiting < sides[l].backlog ? least(sides[l].backlog - waiting, rooms()) : 0;
 }
 
 tip_socket_t *tip_accepts(tip_socket_t *listener) {
     if (!tip_wants(listener))
         return NULL;
-    int i = find_free();
+    int i = find_free(true);
     claim(i, NET_TCP);
     sides[i].listener = index_of(listener) + 1;
     return &tip.sockets[i];
@@ -499,6 +506,10 @@ static void connected(int i) {
 static void step_tcp(int i) {
     tip_socket_t *s = &tip.sockets[i];
     uint32_t state = status[i].state;
+    if (state == NET_LISTENS) {
+        status[i].lost = tip_waiting(s);
+        return;
+    }
     if (state == NET_CLOSING) {
         if (s->state != TIP_FREE && cyw_time_ms() - sides[i].closes_at > LINGER_MS)
             tip_abort(s);
@@ -604,7 +615,7 @@ CYW_CALL(int, link, bool up, const net_address_t *address) {
 }
 
 CYW_CALL(int, open, uint32_t kind) {
-    int i = find_free();
+    int i = find_free(false);
     if (i < 0)
         return i;
     claim(i, kind);

@@ -181,7 +181,11 @@ static flow_t *flows;
 static uint32_t running, finished, next_flow;
 static uint64_t longest_pause, last_at, total;
 static int listener;
-static int unknown[64];  // accepted, but the number of the flow has not come yet
+static struct {  // accepted, but the number of the flow has not come yet, or only a part of it
+    int socket;
+    uint32_t got;
+    uint8_t id[ID_BYTES];
+} unknown[64];
 static uint32_t unknowns;
 
 static uint8_t pattern(uint32_t flow, int by, uint32_t at) {
@@ -279,16 +283,16 @@ static void step(int me) {
     from = me;
     if (me == 1 && !o.together) {
         for (int s; (s = side[1]->accept(listener)) >= 0;)
-            unknown[unknowns++] = s;
+            unknown[unknowns].got = 0, unknown[unknowns++].socket = s;
         for (uint32_t k = 0; k < unknowns; k++) {
-            uint8_t b[ID_BYTES];
-            // The first segment has all of it: the number goes out with the first data
-            if (side[1]->recv(unknown[k], b, ID_BYTES) < ID_BYTES)
+            uint8_t *b = unknown[k].id;
+            unknown[k].got += side[1]->recv(unknown[k].socket, b + unknown[k].got, ID_BYTES - unknown[k].got);
+            if (unknown[k].got < ID_BYTES)
                 continue;
             uint32_t i = b[0] | b[1] << 8 | b[2] << 16 | (uint32_t)b[3] << 24;
             if (i >= next_flow || flows[i].socket[1] >= 0)
                 fail("the first bytes are wrong");
-            flows[i].socket[1] = unknown[k];
+            flows[i].socket[1] = unknown[k].socket;
             flows[i].got[1] = ID_BYTES;
             unknown[k--] = unknown[--unknowns];
         }

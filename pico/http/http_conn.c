@@ -384,7 +384,7 @@ int http_conn_reply(http_conn_t *c, int status, int32_t length, uint16_t type, u
     c->discards = c->in.head;
     // What is left of the body could be long or never come, so nothing can follow it
     bool to_end = length < 0 && !c->in.http11;
-    c->keep = c->in.http11 && !c->in.close && !to_end && http_conn_received(c);
+    c->keep = c->in.http11 && !c->in.close && !to_end && !c->crowded && http_conn_received(c);
     c->typed = type;
     c->texts[0] = type;
     c->texts[1] = headers;

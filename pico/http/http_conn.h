@@ -52,6 +52,7 @@ typedef struct {
     bool ended;         // it gives no more bytes
     bool answered;      // the head of the reply is fixed
     bool keep;          // another request may follow
+    bool crowded;       // set from outside: others wait for a socket, so none follows after the next reply
     bool typed;         // the reply has a Content-Type
     bool discards;      // the body is not to be sent: the request was HEAD
     bool chunks;        // one has been sent

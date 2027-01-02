@@ -68,6 +68,9 @@ bytes for the choice of the interface. On the Pico, `socket.h` is the inside of 
 - **Idle connections** must not keep new clients away while the program is busy. The library marks those without a
   request with `spare`, and the chip gives up the oldest one when it needs its socket, if the Pico has read all that came
   on it. The library sees that the socket is free or has a new parent.
+- **More clients than sockets**, with `CYW_NET_TIGHT`: they wait in the chip in the order they came, see "More clients than sockets"
+  in [tcpip.md](tcpip.md). While somebody waits, replies say `Connection: close`, and a connection goes when 200 ms have passed
+  since its last answer.
 
 `tests/http_native.py` runs all of this on the PC with real connections.
 
