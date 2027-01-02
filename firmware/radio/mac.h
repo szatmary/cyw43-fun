@@ -12,6 +12,7 @@ void slot(bool is_short);
 void join(const uint8_t address[6], uint32_t rates);
 void key(const uint8_t k[16], uint32_t number);
 bool mac_full(void);                     // no place for one more frame to send
+uint32_t mac_waiting(void);              // frames that are not sent yet
 bool mac_send(const uint8_t *f, uint32_t bytes, bool fast);  // puts it into the queue, see wmac.c
 void mac_poll(void);
 
