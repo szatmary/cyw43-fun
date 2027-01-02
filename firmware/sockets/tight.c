@@ -864,7 +864,9 @@ CYW_CALL(int, tls_verify, uint32_t i, bool on) {
 #endif
 
 // A server does not answer a name with an empty part or one longer than 63, and the Pico would wait
-static bool valid_name(const char *text) {
+static bool valid_name(const char text[CYW_NET_NAME]) {
+    if (!memchr(text, 0, CYW_NET_NAME))
+        return false;
     for (uint32_t part = 0;; text++) {
         if (*text && *text != '.') {
             part++;

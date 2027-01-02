@@ -282,6 +282,13 @@ static void wrong_counts(void) {
     wrong(udp_says(1473, 64));
     wrong(udp_says(57, 64));
     wrong(udp_says(0, 7));
+    static char longest[CYW_NET_NAME];  // and a name without an end
+    for (uint32_t i = 0; i < sizeof longest; i++)
+        longest[i] = i % 9 ? 'a' : 'b' + i % 2;
+    for (uint32_t i = 5; i < sizeof longest - 1; i += 9)
+        longest[i] = '.';
+    SAME(chip_resolve(longest), NET_OK);
+    SAME(name.state, NAME_UNKNOWN);
 }
 
 static void client(uint32_t k, uint32_t flags, uint32_t seq, uint32_t ack, uint32_t bytes) {
