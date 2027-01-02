@@ -457,6 +457,19 @@ ask the client for a certificate, and AWS IoT and many MQTT brokers accept nothi
 
 A TLS server on the board, which does not exist yet either, needs the same storage and the same signature.
 
+### To do: an NTP server
+
+The chip asks a time server already, as certificates need the time. The other side is missing: answering others who ask us, for a
+network of our own behind the access point, where nobody else has the time.
+
+- **Where.** All of it can be in the chip, like ping: a request is one UDP packet of 48 bytes on port 123, and the answer is the
+  same packet with our clock in it, so the Pico need not wake. Or split: the chip answers, and the Pico sets the clock and says how
+  good it is (from its own real-time clock, GPS, or the time the chip fetched).
+- **The clock.** The chip's own, kept going while the radio sleeps. The answer has to say honestly how far from the source it is
+  (stratum) and that it does not know the time while it has none.
+- **Not to be misused.** Answers are never larger than requests, and only the plain client request is answered, so nobody can use the
+  board to flood somebody else.
+
 ### Goals for later: TLS 1.3 and what builds on it
 
 Only after the steps above. Of TLS 1.3 there is a study and a handshake on the PC, [tls13.md](tls13.md), in no program for the chip yet. In the
