@@ -394,6 +394,31 @@ Programs that do not want to wait in a call get one with `cyw_net_on_ready()`, a
 
 The other way there is no signal: the interrupt each 10 us wakes the chip, and it looks at the counters then.
 
+## The time of day
+
+The chip asks a time server (SNTP, `firmware/ip/time.c`) and keeps the clock (`firmware/sockets/clock.c`); the Pico reads it with one call,
+`cyw_net_time()`, and need not wake for the rest. A question and its answer are one UDP packet of 48 bytes each. In every build with our
+TCP/IP: with TLS from the first address on, as certificates need the time, else from the first call that asks for the time or names a server.
+
+- **Which server.** `pool.ntp.org`, or the CMake option `CYW_NET_TIME_SERVER`, until the program names one with `cyw_net_time_server()`:
+  a name or an address, at any time, asked at once. If the program wants it, the server that DHCP names (option 42) is asked first. A
+  server that was given by its address, or by DHCP, and does not answer three times gives way to the one with the name. The choice is not
+  kept over a restart: a program that wants that has the store (`pico/store`) for it.
+- **How good.** The answer has the server's clock when the question came and when the answer left, and we know when we asked and when the
+  answer came. So the time on the way is known, and the result is wrong by half of it at most, if the server is right. The Pico gets
+  that bound with the time, and what the chip's clock may have drifted since.
+- **How often.** Again before the bound reaches 100 ms (`CYW_NET_TIME_GOOD_MS`), and not earlier: the wait is what is left of the 100 ms
+  after the last answer, at a drift of 40 ppm, and 64 s at least. That is 36 minutes after an answer that was on its way for 25 ms, and 15
+  after one of 125 ms. Without an answer: after 2, 4, ... 128 s, as before.
+- **The clock between answers** is the chip's own, which goes on while the radio sleeps. Measured on one board against the clock of
+  the PC, with no server to correct it: -9.1 ppm in 7 minutes without traffic, the receiver off for 53 % of the time, and -2.6 ppm in
+  4 minutes with a packet each 20 ms. 40 ppm is four times that, for other boards and temperatures, which are not measured.
+- Not there: more than one server at a time, and any check of who answers. Whoever can forge an answer sets the clock; a certificate
+  with another name or root stays wrong all the same.
+
+Board, at home with `pool.ntp.org`, `time.cloudflare.com` and an address of `time.apple.com`: 2 to 11 ms from the clock of the PC in 7
+answers, with bounds of 12 to 63 ms (`clock` of `tests/net.py`).
+
 ## Encryption
 
 | | by | |
@@ -567,6 +592,7 @@ firmware.
 | HTTP | client, also over TLS, and server | board. Clients for whom there is no socket wait in line: 20 that keep their connections with 8 requests each, all answered in 18 of 18 runs, see [tcpip.md](tcpip.md#more-clients-than-sockets) |
 | | replies packed with gzip (`CYW_NET_HTTP_GZIP`) | PC: unpacker and client, compared with zlib. Not on a board yet |
 | MQTT | client, also over TLS; the pings come from the chip | board, with Mosquitto: all 13 cases of `tests/mqtt.py` with and without TLS, in one of them 3000 messages each way and none lost |
+| time of day | SNTP in the chip for programs, the server at run time | board: 2 to 11 ms from the PC's clock, see [The time of day](#the-time-of-day). PC: `tests/tcpip/services.c`, and a virtual board with a second server that is 1000 s ahead |
 | waiting | signal to the Pico | board: `on_ready`, 300 of 300 signals came |
 | | the Pico sleeps while it waits | board: `idle` 99.6 % asleep, 15 wake-ups/s; `wake` 200 of 200 in time |
 | | chip sleeps until the next timer | planned. Of no use before the radio has an interrupt for each frame: today one each 10 us wakes it |
@@ -636,20 +662,6 @@ ask the client for a certificate, and AWS IoT and many MQTT brokers accept nothi
 - **Load.** A call that takes them in PEM or DER at run time, and a tool that puts them on a board.
 
 A TLS server on the board, which does not exist yet either, needs the same storage and the same signature.
-
-### To do: an NTP client for programs
-
-The chip asks a time server already (`firmware/sockets/clock.c`, `pool.ntp.org` or `CYW_NET_TIME_SERVER`), but only in builds with
-TLS and only for itself, as certificates need the time. A program can tell the chip the time (`cyw_tls_time()`), and cannot ask for
-it. Wanted:
-
-- **The time for programs.** A call that gives the Unix time with its fraction, and says when the chip does not know it yet. Also
-  in builds without TLS.
-- **Where.** All in the chip, as today: the request and the answer are one UDP packet of 48 bytes each, so the Pico need not wake,
-  and reads the clock when it wants it. Or split: the chip asks and keeps the offset, the Pico keeps the clock between answers.
-- **Which server and how often.** The server at run time and not only at build time, also the one that DHCP names. Asked again at
-  an interval that keeps the chip's clock within a stated error, and not more often: each question wakes the radio.
-- **The clock between answers.** The chip's own, which goes on while the radio sleeps. Measure its drift, and say how good the time is.
 
 ### To do: sending a ping
 

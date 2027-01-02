@@ -239,7 +239,7 @@ with the ring of 4096, did not help enough to be an option.
   - A session keeps the hash and the fault. The program is asked before the chip offers it to the server; if it refuses, there is a
     full handshake and it is asked again. A session that was allowed against our check is never used for a connection without
     the program's decision.
-- **Time** comes from SNTP in the chip (`firmware/sockets/clock.c`) or from `cyw_tls_time()`. SNTP is not authenticated: who can forge
+- **Time** comes from SNTP in the chip (`firmware/sockets/clock.c`, with `CYW_NET_TIGHT` see [the time of day](own-firmware.md#the-time-of-day)) or from `cyw_tls_time()`. SNTP is not authenticated: who can forge
   its answers can make an old certificate look valid, but not one of another name or root.
 - **Sessions** of the last two servers stay in the chip, to go on with them. The certificate is not checked again then, so
   a session is used for 24 hours at most, the limit that RFC 5246 suggests, and not after the first end of a certificate
