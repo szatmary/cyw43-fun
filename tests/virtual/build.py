@@ -112,7 +112,7 @@ def build(out, options, tests_tls, sanitize):
 
     # The chip
     sources = [F / "sockets/tight.c", *(F / f"ip/{n}.c" for n in ("dhcp", "dns", "ip", "pool", "tcp")),
-               *(F / f"wifi/{n}.c" for n in ("key", "wpa_key", "link", "join", "wpa", "ccmp", "tkip"))]
+               *(F / f"wifi/{n}.c" for n in ("key", "wpa_key", "link", "join", "parts", "wpa", "wpa_parts", "ccmp", "tkip"))]
     headers = [P / "sockets/cyw_net_types.h", F / "wifi/link.h"]
     if tls:
         bear, library = bearssl(made / "bearssl", more)

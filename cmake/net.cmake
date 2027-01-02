@@ -45,7 +45,7 @@ if(CYW_NET_BARE)
     OPTIONS -O3 -DCYW_NET_BARE=1)  # it has to answer a frame within 10 us
   set(mode RADIO)
   list(APPEND chip ${firmware}/wifi/link.c ${firmware}/wifi/join.c ${firmware}/wifi/wpa.c ${firmware}/wifi/ccmp.c
-    ${firmware}/wifi/tkip.c)
+    ${firmware}/wifi/tkip.c ${firmware}/wifi/parts.c ${firmware}/wifi/wpa_parts.c)
   list(APPEND headers ${firmware}/wifi/link.h)
   list(APPEND libraries cyw_net_wmac)
   list(APPEND pico ${side}/sockets/wifi.c)
