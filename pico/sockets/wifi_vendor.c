@@ -73,6 +73,18 @@ void espnow_on_event(const cyw43_async_event_t *event);
 
 void (*net_wifi_watch)(const cyw43_async_event_t *event);
 
+static volatile bool search_cut;
+
+// The firmware ends a search early when it joins by itself at that moment. The driver would wait for ever
+static void on_search_event(const cyw43_async_event_t *event) {
+    enum { SEARCHES = 1, SEARCH_ENDED = 2, DONE = 0, FOUND_ONE = 8 };  // wifi_scan_state of the driver, status of the event
+    if (event->event_type != CYW43_EV_ESCAN_RESULT || event->status == DONE || event->status == FOUND_ONE ||
+        cyw43_state.wifi_scan_state != SEARCHES)
+        return;
+    search_cut = true;
+    cyw43_state.wifi_scan_state = SEARCH_ENDED;
+}
+
 void __wrap_cyw43_cb_process_async_event(void *self, const cyw43_async_event_t *event) {
     if (net_wifi_watch)
         net_wifi_watch(event);
@@ -81,6 +93,7 @@ void __wrap_cyw43_cb_process_async_event(void *self, const cyw43_async_event_t *
 #endif
     if (event->interface == CYW43_ITF_AP)
         return;  // the driver would take a device that leaves our access point for the end of our own connection
+    on_search_event(event);
     __real_cyw43_cb_process_async_event(self, event);
     if (wpa3)  // the driver goes down to the first WPA when an access point with this name does not have WPA3
         cyw43_state.pend_rejoin_wpa = false;
@@ -197,6 +210,7 @@ static int search_for(const char *name) {
 
 // Networks that have proven with WPA3 that they know the password. From then on nothing less is taken from this name
 static char proven[PROVEN][33];
+    search_cut = false;
 
 static bool has_proven(const char *name) {
     for (int i = 0; i < PROVEN; i++)
@@ -269,6 +283,9 @@ static int join(const char *ssid, const char *password, char key[65], absolute_t
             return 0;
         if (associated || s == CYW43_LINK_BADAUTH || s == CYW43_LINK_FAIL)
             unseen = false;
+        }
+        if (ask && !(search_cut && cyw43_wifi_link_status(&cyw43_state, CYW43_ITF_STA) == CYW43_LINK_JOIN)) {
+            // otherwise the firmware has ended the search to join by itself, and another request would only disturb that
         if (time_reached(end))
             return net_fail(key_failed ? EACCES : unseen && search.other.there ? EOPNOTSUPP : unseen ? ENOENT : ETIMEDOUT);
         ask = unseen || s == CYW43_LINK_BADAUTH || s == CYW43_LINK_FAIL || s == CYW43_LINK_NONET;
