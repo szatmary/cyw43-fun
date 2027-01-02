@@ -21,11 +21,11 @@ void mac_aes(const mac_aes_t *k, uint8_t *block);
 #include "rom.h"
 
 static inline void mac_aes_key(mac_aes_t *k, const uint8_t key[16]) {
-    k->rounds = CYW_ROM(ROM_AES_KEY_ENCRYPT, (uint32_t)k->schedule, (uint32_t)key, 128);
+    k->rounds = CYW_ROM(ROM_AES_KEY_ENCRYPT, (uintptr_t)k->schedule, key, 128);
 }
 
 static inline void mac_aes(const mac_aes_t *k, uint8_t *block) {
-    CYW_ROM(ROM_AES_ENCRYPT, (uint32_t)k->schedule, k->rounds, (uint32_t)block, (uint32_t)block);
+    CYW_ROM(ROM_AES_ENCRYPT, (uintptr_t)k->schedule, k->rounds, block, block);
 }
 #endif
 

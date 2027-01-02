@@ -65,7 +65,6 @@ bool net_frame(const uint8_t *frame, uint32_t bytes, uint32_t interface);  // on
 #if CYW_NET_BARE
 void link_round(void);                    // work of the main loop, before that for the packets
 bool link_idle(void);
-uint32_t cyw_stack_left(void);            // of the 4 KB that are sure; more is free below them
 #else
 static inline void link_round(void) {}
 static inline bool link_idle(void) { return true; }

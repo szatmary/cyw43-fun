@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: MIT
+// What the two halves of a virtual board, the program of the chip and that of the Pico, get from it. Each half is a file of its own
+// with its own variables, loaded by board.c, and neither sees the other's. See docs/tests.md.
+//
+// Both run in one thread. The compiler puts a call before every access to memory and into every loop, and there the board changes
+// from one half to the other after a random number of them, and lets interrupts in.
+#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include "air.h"
+
+uint64_t vb_us(void);  // since the board was started. Time in which the PC did not let it run does not count
+void vb_random(void *to, size_t bytes);
+_Noreturn void vb_fail(const char *format, ...) __attribute__((format(printf, 1, 2)));  // the board ends: a bug
+
+// ---- For the chip --------------------------------------------------------------------------------
+
+extern uint8_t vb_ram[];  // all of the chip's RAM but the variables of its program, by address: mailbox, log
+uint32_t vb_chip_lock(void);  // as primask
+void vb_chip_unlock(uint32_t was);
+void vb_chip_timer(uint32_t us, void (*handler)(void));
+void vb_chip_sleep(void);
+void vb_chip_signal(void);
+uint8_t *vb_chip_second_stack(void);  // its end
+_Noreturn void vb_run_on(uint8_t *stack_end, void (*f)(void));
+bool vb_air_get(air_t *m);  // the next message, if there is one
+bool vb_air_put(air_t *m);  // fills in the magic number and the time. False = nobody is there
+enum { VB_PROGRAM = 0x400 };  // where the variables of the program begin for the Pico. Its functions have numbers from here on
+
+// ---- For the Pico --------------------------------------------------------------------------------
+
+typedef struct {
+    uint64_t next_us, every_us;
+    bool (*call)(void *);
+    void *argument;
+} vb_timer_t;
+void vb_pico_timer(vb_timer_t *t);  // starts it
+void vb_pico_sleep(uint64_t until_us);
+bool vb_pico_event(uint64_t until_us);  // WFE. False = it is that late
+void vb_pico_set_event(void);
+void vb_watchdog(uint32_t ms);  // resets the Pico then, unless it is called again
+bool vb_was_reset(void);        // by it
+int vb_serial_get(void);        // -1 = nothing there
+void vb_serial_put(const char *text, size_t bytes);
+void vb_bus(const uint32_t *job, uint32_t words, uint32_t *to);  // as the PIO program cyw_gspi.pio gets it
+void vb_bus_power(bool on);  // of the chip
+void vb_bus_pin(void (*f)(void));  // an interrupt while the data pin is high
+void vb_bus_pin_on(bool on);
+bool vb_bus_pin_high(void);
+uint32_t vb_number(void);  // of the board
+
+// ---- Between the files of the board ---------------------------------------------------------------
+
+typedef struct {  // one half, from its file
+    uint8_t *data;  // its variables
+    size_t bytes;
+    void *fresh;    // and how they were at the start
+    void (*main)(void);
+} vb_image_t;
+void vb_image_reset(const vb_image_t *i);
+extern vb_image_t vb_chip, vb_pico;
+void vb_chip_start(void);
+void vb_chip_halt(void);
+void vb_active(void);  // something has happened: the chip looks again soon
+void vb_step(void);
+
+// outside.c: all that comes from outside goes through here, so that it can be recorded and given once more
+void vb_outside_begin(const char *air, const char *folder, const char *record, const char *replay,
+                      uint64_t *seed);  // replay also gives the seed
+void vb_outside_end(void);
+uint32_t vb_outside_us(void);           // since the last call
+void vb_outside_wait(uint32_t us);      // or until something comes
+void vb_serial_open(void);              // a new one, the old one vanishes
