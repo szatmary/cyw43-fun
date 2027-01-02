@@ -668,6 +668,24 @@ The chip answers pings by itself. A program cannot send one. Wanted: a call that
 or says that none came. The chip has the parts: it builds and reads these packets already. All in the chip, with the time measured
 there, so that the bus and the Pico's wake-up are not in the number.
 
+### To do: more of roaming
+
+Moving to a better access point of the same network by our own decision is being built. Wanted beyond that, whether the vendor
+firmware has it or not; the aim is to do better than it:
+
+- **The access point asks us to move** (802.11v, BSS transition management). It knows which of its fellows is less busy, and it
+  announces when it will throw us out. Answer the request, weigh its candidates with what we measure ourselves, and move before the
+  link is cut. Only from the access point that we are joined to, and only in protected frames where the network protects them.
+- **The channel changes** (channel switch announcement, in beacons and in action frames). Follow the access point to its new channel at
+  the announced beacon without joining again, and send nothing on the old one from then on.
+- **A list of neighbours** (802.11k, neighbour report). Ask the access point which others of the network there are and on which
+  channels, so that a search listens on two or three channels and not on all. Also its measurement requests, as far as they are cheap.
+- **A fast move** (802.11r, fast transition). The keys for the next access point are made before the move, over the air or through
+  the old access point, so that a move takes two exchanges and not the whole join. With WPA3 also the kept key of an access point
+  that we have been with (PMK caching), which is being built.
+- **Measure.** For each: the time without traffic at a move, frames on air, and receiver-on time, against a move without it and
+  against the vendor firmware.
+
 ### Goals for later: TLS 1.3 and what builds on it
 
 Only after the steps above. Of TLS 1.3 there is a study and a handshake on the PC, [tls13.md](tls13.md), in no program for the chip yet. In the
