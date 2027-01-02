@@ -92,7 +92,8 @@ and shows the longest gap and what the board's command `radio` has counted. To f
 | new keys, 20 in 1 s, for ours or for everybody | no gap | no gap | nothing |
 | the access point believes that we sleep (`asleep`) | until we send something, whatever it is | the same | nothing grows, `ours_ms` is large and `beacon_ms` small |
 | no beacons for 1 or 3 s | no gap | no gap | nothing, only `beacon_ms` during it |
-| no beacons for 7 s | 3.8 s: we leave after 5 s and join again | 4 to 10 s | `beacon_ms` up to 5000, and the board says "the network is gone" |
+| no beacons for 7 s | no gap. Before packets counted, too: 3.8 s, as we left after 5 s and joined again | no gap, before 4 to 10 s | `beacon_ms` |
+| nothing at all for more than 5 s | until about 3 s after it: we leave and join again. New connections fail, too | longer, the PC repeats later and later | nothing afterwards. Only the log of the chip has "the network is gone", with the times of the last beacon and packet |
 
 `no_send` counts each new try of a frame for which the queue has no room, not frames. The times of TCP are those of lwIP on the PC's side.
 

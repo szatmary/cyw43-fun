@@ -208,9 +208,8 @@ class Faults(Tests):
             await w.stations[0].until(lambda: w.point.count["pair keys"] == 2, 20)
             t.assertEqual(w.stations[0].joins, 1)
 
-    @unittest.expectedFailure
     async def test_no_beacons_but_data(t):
-        """Without a beacon for 5 s the station leaves, though packets come all the time"""
+        """Who gets packets does not need beacons"""
         async with world() as w:
             w.trouble.set("no_beacon", 100)
             for _ in range(60):

@@ -356,6 +356,26 @@ static void new_start(void) {  // of the access point, seen from its clock: also
     }
 }
 
+static void silence(void) {  // beacons or good packets show that the access point is there, and nothing else
+    uint8_t f[WMAC_MOST];
+    for (int kind = 0; kind < 5; kind++) {
+        go_to(UP);
+        for (int i = 0; i < 3; i++) {
+            now_us += 3000000;
+            head(f, 8, kind == 2 ? all : me);
+            uint32_t n = make_data(f, llc, "hello", 5);
+            f[n - 1] ^= kind == 3;  // a wrong proof
+            f[1] &= kind == 4 ? ~0x40 : ~0;  // without encryption
+            if (!kind)
+                n = make_beacon(f, 2000 + i);
+            give(f, n);
+            join_step();
+            MUST(join_up() || (kind > 2 && i));
+        }
+        MUST(join_up() == (kind < 3));
+    }
+}
+
 static void out_of_order(void) {
     uint8_t m[512];
     for (int state = SEARCH; state <= KEYS_1; state++) {  // without the message 1 of this try
@@ -437,6 +457,7 @@ int main(int n, char **a) {
     same_key_again();
     answer_lost();
     new_start();
+    silence();
     out_of_order();
     short_frames();
     random_frames(n > 1 ? atoi(a[1]) : 100000);

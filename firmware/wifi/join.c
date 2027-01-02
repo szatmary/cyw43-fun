@@ -20,7 +20,8 @@ static uint32_t basic;          // and the rates that everybody must know, for r
 
 int join_channel, join_dbm;
 static enum { OFF, SEARCH, WAIT_AUTH, WAIT_JOIN, WAIT_KEYS, UP } state;
-static uint32_t since, last_beacon;  // us
+static uint32_t since, last_beacon, last_packet;  // us. The packet was from the access point, with a good proof
+enum { GONE_US = 5000000 };          // without one of them for so long
 static uint64_t last_clock;          // of the access point, in its beacons
 static char name[33];
 static uint8_t me[6], home[6];  // home: the address of the access point
@@ -96,6 +97,7 @@ static void about_keys(const uint8_t *in, uint32_t bytes, bool hidden) {
         wpa_install();
     if (new_keys && state == WAIT_KEYS) {
         go(UP);
+        last_packet = radio_us();
         printf("joined on channel %d, %d dBm\n", join_channel, join_dbm);
         join_link(true);
     }
@@ -192,8 +194,9 @@ void join_step(void) {
     } else if (state == WAIT_KEYS && us > 3000000) {
         printf("no keys, is the password right?\n");
         search();
-    } else if (state == UP && radio_us() - last_beacon > 5000000) {
-        printf("the network is gone\n");
+    } else if (state == UP && radio_us() - last_beacon > GONE_US && radio_us() - last_packet > GONE_US) {
+        printf("the network is gone: last beacon %u ms ago, last packet %u ms ago\n", (unsigned)(radio_us() - last_beacon) / 1000,
+               (unsigned)(radio_us() - last_packet) / 1000);
         search();
     }
 }
@@ -208,6 +211,8 @@ static bool got_data(wmac_frame_t *m) {
         return false;
     if (hidden)
         n = ccmp_open(f, m->bytes, m->opened), p += CCMP_HEAD;
+    if (hidden && n >= 0)
+        last_packet = radio_us();
     if (n < SNAP + 2 || memcmp(p, snap, SNAP))
         return false;
     if (p[6] == 0x88 && p[7] == 0x8e) {
