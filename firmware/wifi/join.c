@@ -1,15 +1,27 @@
 #include "join.h"
 #include <string.h>
+#include "block.h"
 #include "ccmp.h"
 #include "parts.h"
 #include "../radio/radio.h"
 #include "wpa.h"
 
 enum { CHANNELS = 13 };
+enum { ACTION = 0xd0 };         // the first byte of a frame, with those of parts.h
+enum { HT = 45, VENDOR = 221 };  // parts of a beacon, too
+enum { LONGER = 0x80 };  // in the second byte of a frame: 4 more bytes of header (HT control)
+enum { PACKED = 0x80 };  // in the byte with the traffic class: several packets in one frame (A-MSDU)
 static const uint8_t none[6];
 // What we want, our_rsn. The frames to everybody have what the access point uses, AES or TKIP
 static uint8_t rsn[RSN_BYTES];
 static uint8_t offer[2 + 255];  // the same of the access point
+// 802.11n, as far as the chip does it by itself: 20 MHz, one antenna, MCS 0 to 7, the short guard interval. Aggregates of up to
+// 8191 bytes, and 16 us from the start of one frame in them to the next: so long ../radio/wmac.c needs for the shortest ones.
+// Only together with traffic classes (WMM), which the second part asks for
+static const uint8_t ht_ask[] = {HT, 26, 0x2c, 0, 0x1c, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                                 VENDOR, 7, 0, 0x50, 0xf2, 2, 0, 1, 0};
+static const uint8_t wmm[] = {0, 0x50, 0xf2, 2};
+static bool ht_wanted = WMAC_HT, ht;  // ht: and the access point has both
 static uint32_t basic;          // and the rates that everybody must know, for radio_join()
 
 int join_channel, join_dbm;
@@ -76,6 +88,7 @@ static void search(void) {
         join_link(false);
     memset(home, 0, 6);
     radio_join(none, 0);
+    block_forget();
     join_channel = 0, join_dbm = -128, told = false;
     answer.bytes = 0;
     go(SEARCH);
@@ -91,6 +104,8 @@ static void ask_to_join(void) {
     memcpy(rsn, our_rsn, sizeof rsn);
     rsn[GROUP_CIPHER] = offer[GROUP_CIPHER];
     memcpy(p, rsn, sizeof rsn), p += sizeof rsn;
+    if (ht)
+        memcpy(p, ht_ask, sizeof ht_ask), p += sizeof ht_ask;
     wpa_begin(home, me, rsn, offer);
     go(WAIT_JOIN);
     radio_send(f, p - f, false);
@@ -133,18 +148,18 @@ static void about_keys(const uint8_t *in, uint32_t bytes, bool hidden) {
     send_answer();
 }
 
-static void beacon(const wmac_frame_t *m) {
-    const uint8_t *p = m->data + HEAD + 12, *end = m->data + m->bytes, *security = NULL;
-    bool ours = false;
+static void beacon(wmac_frame_t *m) {
+    const uint8_t *f = wmac_frame(m), *p = f + HEAD + 12, *end = f + m->bytes, *security = NULL;
+    bool ours = false, has_ht = false, has_wmm = false;
     int channel = 0;
     uint32_t rates = 0;
     uint64_t clock;
     if (p > end)
         return;
-    memcpy(&clock, m->data + HEAD, 8);
-    if (state != SEARCH && memcmp(m->data + 10, home, 6))  // still from the search
+    memcpy(&clock, f + HEAD, 8);
+    if (state != SEARCH && memcmp(f + 10, home, 6))  // still from the search
         return;
-    bool now = m->data[HEAD + 11] & 4, anew = state == UP && clock < last_clock;
+    bool now = f[HEAD + 11] & 4, anew = state == UP && clock < last_clock;
     last_beacon = radio_us();
     if (state != SEARCH)
         last_clock = clock;
@@ -169,6 +184,10 @@ static void beacon(const wmac_frame_t *m) {
                 rates |= p[i] == (0x80 | 12) ? 1 : p[i] == (0x80 | 24) ? 2 : p[i] == (0x80 | 48) ? 4 : 0;
         else if (p[0] == RSN)
             security = p;
+        else if (p[0] == HT)
+            has_ht = true;
+        else if (p[0] == VENDOR && p[1] >= sizeof wmm && !memcmp(p + 2, wmm, sizeof wmm))
+            has_wmm = true;
     if (!ours || channel < 1 || channel > CHANNELS)
         return;
     if (!security || !rsn_fits(security + 2, security[1])) {
@@ -177,8 +196,9 @@ static void beacon(const wmac_frame_t *m) {
         told = true;
     } else if (m->dbm > join_dbm) {
         join_dbm = m->dbm, join_channel = channel, basic = rates, last_clock = clock;
-        interval = m->data[HEAD + 8] | m->data[HEAD + 9] << 8;
-        memcpy(home, m->data + 10, 6), memcpy(offer, security, 2 + security[1]);
+        ht = ht_wanted && has_ht && has_wmm;
+        interval = f[HEAD + 8] | f[HEAD + 9] << 8;
+        memcpy(home, f + 10, 6), memcpy(offer, security, 2 + security[1]);
     }
 }
 
@@ -197,6 +217,7 @@ void join_step(void) {
     static int channel;
     uint32_t us = radio_us() - since;
     send_answer();
+    block_step();
     if (state == SEARCH && radio_us() - looked > 150000) {
         looked = radio_us();
         bool all = channel == CHANNELS;
@@ -239,12 +260,11 @@ static void look_at_keys(bool fits_now) {
     }
 }
 
-static bool got_data(wmac_frame_t *m) {
-    uint8_t *f = m->data, *p = f + HEAD;
+// A data frame, and within a traffic class in the order of their numbers
+bool block_give(wmac_frame_t *m) {
+    uint8_t *f = wmac_frame(m), *p = f + wmac_head(f);
     bool hidden = f[1] & HIDDEN, to_all = f[4] & 1;
-    int n = m->bytes - HEAD;
-    if ((f[1] & 3) != FROM_NET || f[1] & MORE || f[22] & 15)  // pieces of a frame are not put together
-        return false;
+    int n = m->bytes - wmac_head(f);
     if (hidden)
         n = ccmp_open(f, m->bytes, m->opened), p += CCMP_HEAD;
     if (hidden && n >= 0) {  // only now it is known who sent it
@@ -267,8 +287,32 @@ static bool got_data(wmac_frame_t *m) {
     return state == UP && hidden && join_packet(m, p, n);
 }
 
+void block_free(wmac_frame_t *m) {
+    radio_free(m);
+}
+
+static bool got_data(wmac_frame_t *m) {
+    const uint8_t *f = wmac_frame(m);
+    if ((f[1] & 3) != FROM_NET || f[1] & MORE || f[22] & 15 || m->bytes < wmac_head(f))  // pieces of a frame are not put together
+        return false;
+    if (!(f[0] & WMAC_QOS) || f[4] & 1)
+        return block_give(m);
+    // Not taken: 4 more bytes of header (HT control), classes that nobody uses, and several packets in one frame. No key
+    // protects that bit, and who sets it in a frame of somebody else makes us believe in packets of his choice (CVE-2020-24588)
+    if (f[1] & LONGER || f[HEAD] & 8)
+        return false;
+    if (f[HEAD] & PACKED) {
+        static bool said;
+        if (!said)
+            printf("the access point sends several packets in one frame, which are not taken\n");
+        said = true;
+        return false;
+    }
+    return block_frame(m, f[HEAD] & 7, (f[22] | f[23] << 8) >> 4);
+}
+
 bool join_frame(wmac_frame_t *m) {
-    const uint8_t *f = m->data, *p = f + HEAD;
+    const uint8_t *f = wmac_frame(m), *p = f + HEAD;
     if (state == OFF)
         return false;
     if (f[0] == BEACON)
@@ -284,7 +328,12 @@ bool join_frame(wmac_frame_t *m) {
     } else if ((f[0] == OUT || f[0] == BYE) && state > SEARCH && m->bytes >= HEAD + 2) {
         printf("thrown out, reason %d\n", p[0] | p[1] << 8);
         search();
-    } else if ((f[0] & 0xcf) == DATA && state >= WAIT_KEYS)
+    } else if (f[0] == ACTION && state >= WAIT_KEYS && !(f[1] & HIDDEN) && m->bytes >= HEAD) {
+        uint8_t *answer = frame(ACTION);
+        uint32_t n = block_action(p, m->bytes - HEAD, answer + HEAD);
+        if (n)
+            radio_send(answer, HEAD + n, true);
+    } else if ((f[0] & 0x4f) == DATA && state >= WAIT_KEYS)
         return got_data(m);
     return false;
 }
@@ -293,6 +342,10 @@ bool join_frame(wmac_frame_t *m) {
 
 void join_begin(const uint8_t address[6]) {
     memcpy(me, address, 6);
+}
+
+void join_ht(bool on) {
+    ht_wanted = on;
 }
 
 bool join_ready(void) {

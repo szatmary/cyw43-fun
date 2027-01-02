@@ -218,7 +218,7 @@ static void hear(void) {
     while (dma && REG16(MAC_RX_BYTES) < 48 && REG16(MAC_RX_STATUS) & SIGNAL) {
     }
     if (dma)
-        cyw_rx_go_on(room, sizeof room);
+        cyw_rx_go_on(room, sizeof room, false);
     while (REG16(MAC_RX_STATUS) & SIGNAL && cyw_time_us() - t < 25000) {
     }
     got = cyw_cycles();
@@ -232,7 +232,7 @@ static void hear(void) {
     const uint8_t *f = (const uint8_t *)w + HEAD;
     h.good = false;
     if (dma) {
-        cyw_rx_end();
+        cyw_rx_end(false);
         for (got = cyw_time_us(); !cyw_rx_there() && cyw_time_us() - got < 80;) {
         }
         if (cyw_time_us() - got < 80)
@@ -280,8 +280,6 @@ CYW_CALL(int, start, uint32_t channel, int dbm) {
     cyw_rx_start();
     mac_setup();
     mac_timing();
-    REG16(MAC_DELIMITER) = 0x4e01;  // for aggregates, in both directions
-    REG16(MAC_DELIMITER_MORE) = 0x15b;
     cyw_radio_power(dbm > 10 ? 10 : dbm);
     e = to(channel);
     listens = e >= 0;
@@ -311,7 +309,7 @@ static void watch_air(void) {  // lines of `steps`: cycles, TX_STATUS and TX_MOV
 
 static void wait_answer(void) {  // a frame of ours has just ended
     uint32_t c = cyw_cycles();
-    while (!(REG16(MAC_RX_STATUS) & SIGNAL) && cyw_cycles() - c < 96 * 60) {
+    while (!(REG16(MAC_RX_STATUS) & SIGNAL) && cyw_cycles() - c < 96 * 100) {
     }
     if (REG16(MAC_RX_STATUS) & SIGNAL) {
         least_most(gaps, cyw_cycles() - c);

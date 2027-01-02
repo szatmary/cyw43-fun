@@ -97,13 +97,14 @@ MAC,0x3fc,PHY_ADDR,,,PHY register number,measured,PicoPad; rom 0x86bf78
 MAC,0x3fe,PHY_DATA,,,PHY register value,measured,PicoPad; rom 0x86bf78
 MAC,0x402,RX_TO,,,"shared memory address for the next Wi-Fi frame, in 16-bit words. The data starts with 2 unused bytes and the 6-byte PLCP header, followed by the frame. It stays there after RX_QUEUE = 0x14 until 0x40 is written for the next one: bytes 20 to 31 were the same 300 us later in 573 of 573 frames, in 434 of them while others were on air",measured,PicoPad; Pico 2 W
 MAC,0x404,RX_MOST,,,"maximum number of bytes to store, at most 512. If a frame ends within the last 4 of them, those are not written, and `MAC_RX_BYTES` says the maximum. For longer frames see firmware/radio/cyw_rx.h",measured,PicoPad; Pico 2 W
-MAC,0x408,RX_QUEUE,,,"0x40 = store the incoming frame. Write it when HEADER is set or later, otherwise reception stops after 2 bytes. 0x14 = discard the frame; done when bit 2 reads 0. 0x20c0 = go on storing, after RX_EXPECT was reached and changed (HT frames). 2 = also pass the frame to the DMA; written during reception or, if all of a short frame is there, soon after it. Never for a frame that broke off before byte 54 and is to be decrypted: after that the DMA brings nothing, also after a start of the DMA. 1 = prepend the words of RX_HEADER and start the transfer; data not yet received is cut off",measured,PicoPad; Pico 2 W
+MAC,0x408,RX_QUEUE,,,"0x40 = store the incoming frame. Write it when HEADER is set or later, otherwise reception stops after 2 bytes. 0x14 = discard the frame; done when bit 2 reads 0. 0x20c0 = go on storing, after RX_EXPECT was reached and changed (HT frames, and the first part of an aggregate); 0x30c0 = the same for each later part. The microcode writes both into bits 13:6 and leaves the others, and changes only bits 1:0 for the DMA. A plain write of 2 or 1 clears bit 12, and then a later part lies 6 bytes earlier in the room of the DMA, without its PLCP header. 2 = also pass the frame to the DMA; written during reception or, if all of a short frame is there, soon after it. Never for a frame that broke off before byte 54 and is to be decrypted: after that the DMA brings nothing, also after a start of the DMA. 1 = prepend the words of RX_HEADER and start the transfer; data not yet received is cut off",measured,PicoPad; Pico 2 W
 MAC,0x40e,RX_HEADER,,,"shared memory address of the words prepended to a frame for the DMA, in 16-bit words",measured,PicoPad
 MAC,0x410,RX_HEADER_WORDS,,,number of 16-bit words to prepend; tested with 12,measured,PicoPad
 MAC,0x414,RX_RSSI,7:0,DBM,"signal strength of the last received frame, signed. The Wi-Fi firmware reports the same value",measured,Pico 2 W; PicoPad
 MAC,0x418,RX_BYTES,,,"number of bytes received so far, including the 6-byte PLCP header. Stops at 510 until data is removed",measured,PicoPad; Pico 2 W
 MAC,0x41a,RX_STATUS,11,HEADER,the PLCP header has been received,measured,PicoPad; Pico 2 W
 MAC,0x41a,RX_STATUS,12,SIGNAL,a frame is being received,measured,PicoPad; Pico 2 W
+MAC,0x41a,RX_STATUS,14,LAST,"in an aggregate: its last part has ended. Seen with each last part and with none before it, SIGNAL was 0 then",measured,Pico W
 MAC,0x41c,RX_KIND,12:10,KIND,"modulation of the frame that is being received: 0 = 1 to 11 Mb/s, 1 = 6 to 54 Mb/s, 2 = 802.11n (HT). The PLCP header in the shared memory is then the HT-SIG: MCS, two bytes length, flags",measured,Pico W; microcode 7.95.49
 MAC,0x41c,RX_KIND,9,PARTS,"the frame is an aggregate (A-MPDU), see RX_PART",measured,Pico W; microcode 7.95.49
 MAC,0x448,RX_LONG,,,2 = allows RX_QUEUE = 2 and 1 to pass frames to the DMA; other effects are unknown,measured,PicoPad
@@ -112,8 +113,8 @@ MAC,0x450,DELIMITER,15:8,SIGN,"aggregates in both directions: last byte of the d
 MAC,0x450,DELIMITER,0,ONE,"1 in the vendor's setup, meaning unknown",code,list in firmware 7.95.49
 MAC,0x452,DELIMITER_MORE,,,"0x15b in the vendor's setup, meaning unknown. A receiver also works with 0",measured,Pico W; list in firmware 7.95.49
 MAC,0x454,RX_EXPECT,,,0 = use the length from the PLCP header. Otherwise the expected length including these 6 bytes; a smaller value truncates the frame,measured,Pico 2 W
-MAC,0x456,RX_PART,15,WAIT,in an aggregate: the next part has not begun,measured,Pico W; microcode 7.95.49
-MAC,0x456,RX_PART,11:0,LENGTH,length of the part from its delimiter. Write it to RX_EXPECT for each part,measured,Pico W; microcode 7.95.49
+MAC,0x456,RX_PART,15,WAIT,"in an aggregate: the delimiter of the next part has not come. Also set while a part is taken; 0 again when the delimiter after it is there",measured,Pico W; microcode 7.95.49
+MAC,0x456,RX_PART,11:0,LENGTH,"length of the part from its delimiter, with its checksum. Write it to RX_EXPECT for each part, then RX_QUEUE; RX_BYTES counts each part from 0 and ends at this length + 6",measured,Pico W; microcode 7.95.49
 MAC,0x492,CAPTURE,1,ON_A,capture into the sample memory; set together with ON_B,measured,PicoPad
 MAC,0x492,CAPTURE,4,ON_B,capture into the sample memory; set together with ON_A,measured,PicoPad
 MAC,0x492,CAPTURE,5,ONCE,1 = stop at the end; 0 = wrap around,measured,PicoPad
@@ -169,11 +170,12 @@ MAC,0x7c2,AES_NUMBER_AT,,,"byte offset of the packet number in the frame, includ
 MAC,0x7c4,KEY,,,"key, written as 8 consecutive 16-bit words",measured,PicoPad
 MAC,0x7c6,AES_MODE,,,0x110 for CCMP; the individual bits are unknown,measured,PicoPad
 MAC,0x7c8,KEY_AT,,,probably the index of the next write to KEY; set to 0 before writing a key,code,PicoPad
-MAC,0x7d0,AES_CONTROL,,,"0x305 starts AES, 0x309 followed by 0x300 stops it. With 182 or more bytes of a received frame already there it misses the frame, and AES_STATE becomes 3",measured,PicoPad
+MAC,0x7d0,AES_CONTROL,,,"0x305 starts AES, 0x309 followed by 0x300 stops it. 0x307 instead of 0x305 for each part of an aggregate after the first, written before the part is let in with RX_QUEUE: told 54 bytes into the part, the unit did not open it (AES_STATE 0x8000). With 182 or more bytes of a received frame already there it misses the frame, and AES_STATE becomes 3",measured,PicoPad
 MAC,0x7d0,AES_CONTROL,5,OFDM,set for frames at 6 to 54 Mb/s; with the wrong value AES does not run,measured,PicoPad
-MAC,0x7d0,AES_CONTROL,7:5,KIND,"modulation as in RX_KIND, 2 = HT",code,microcode 7.95.49
+MAC,0x7d0,AES_CONTROL,7:5,KIND,"modulation as in RX_KIND, 2 = HT",measured,Pico W; microcode 7.95.49
 MAC,0x7d2,AES_STATE,,,"not 0 while a frame is processed (0xa0e, 0x70f), 0 after it: up to 0.9 us before or after SIGNAL falls at 24 Mb/s. 3 and 0x8000 were observed when AES did not run or the signal broke off. Already not 0 when read at once after AES_CONTROL, within 0.4 us (4959 received frames)",measured,PicoPad
-MAC,0x7d6,AES_LENGTH,,,HT frames: length of the frame or part. 0x7d4 is set to 0 before,code,microcode 7.95.49
+MAC,0x7d4,AES_CLEAR,,,"HT frames: written 0 before AES_LENGTH, meaning unknown. Done so for each frame and part that was opened",measured,Pico W; microcode 7.95.49
+MAC,0x7d6,AES_LENGTH,,,"HT frames: length of the frame, or of the part of an aggregate, with its checksum. Set before AES_CONTROL",measured,Pico W; microcode 7.95.49
 PHY,0x440,RX_ENABLE,0,ON,receiver on,code,rom 0x86e95c
 PHY,0x440,RX_ENABLE,2,HOLD,held during calibration,code,rom 0x86fdd4
 PHY,0x44a,DC_CAL,0,START,start of the DC offset calibration,code,rom 0x86fdd4

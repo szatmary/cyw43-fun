@@ -112,6 +112,7 @@
 #define MAC_RX_STATUS            0x1800141au
 #define   MAC_RX_STATUS_HEADER_M       0x800u
 #define   MAC_RX_STATUS_SIGNAL_M       0x1000u
+#define   MAC_RX_STATUS_LAST_M         0x4000u
 #define MAC_RX_KIND              0x1800141cu
 #define   MAC_RX_KIND_KIND_M           0x1c00u
 #define   MAC_RX_KIND_KIND_S           10
@@ -208,6 +209,7 @@
 #define   MAC_AES_CONTROL_KIND_M       0xe0u
 #define   MAC_AES_CONTROL_KIND_S       5
 #define MAC_AES_STATE            0x180017d2u
+#define MAC_AES_CLEAR            0x180017d4u
 #define MAC_AES_LENGTH           0x180017d6u
 #define PHY_RX_ENABLE            0x440u
 #define   PHY_RX_ENABLE_ON_M           0x1u

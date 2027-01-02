@@ -9,6 +9,8 @@
 static inline void mac_setup(void) {
     REG32(MAC_CONTROL) = 0x04000400 | MAC_CONTROL_SHARED_M;
     REG16(MAC_RX_EXPECT) = 0;
+    REG16(MAC_DELIMITER) = 0x4e << MAC_DELIMITER_SIGN_S | MAC_DELIMITER_ONE_M;  // without it the MAC does not find the parts of an aggregate
+    REG16(MAC_DELIMITER_MORE) = 0x15b;  // as the vendor
 }
 
 static inline void mac_timing(void) {

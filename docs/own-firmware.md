@@ -109,6 +109,13 @@ They exchange only addresses of blocks in a queue, and counters with one writer 
    its block is free at once. Headers that are not needed any more make room for its description.
 7. The Pico reads the list and then the data straight from the blocks. It moves a counter, and the blocks are free.
 
+**With 802.11n** (`-DCYW_NET_HT=ON`, [80211n.md](80211n.md#as-a-station)) the access point sends several frames in one, an aggregate. The
+interrupt stays with it from part to part: each part gets a block of its own and goes through AES and the DMA like a frame, and after the
+last one a single answer lists which parts came (`score.h`). Step 4 then happens for each good part. What was missing comes again later,
+so between steps 4 and 5 `block.c` holds back frames that are ahead of a gap, at most 8, until the gap is filled or 100 ms are over.
+Frames with a traffic class have 2 bytes more of header and lie 2 bytes later in the block (`wmac_frame()`), so that the Ethernet header
+of step 5 is where `tip_input()` wants it either way.
+
 So the data of a long frame is written once by the DMA and read once over the bus. A frame that comes again because our
 acknowledgement got lost is noticed by its number and dropped.
 

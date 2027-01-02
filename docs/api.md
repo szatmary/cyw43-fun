@@ -76,6 +76,7 @@ All are off at first. `cmake -DCYW_NET_HTTP=ON`, for example, switches one on.
 | `CYW_NET_BLUETOOTH` | Bluetooth LE with pairing next to the sockets | [bluetooth](../addons/bluetooth) |
 | `CYW_FIRMWARE_COMPRESSED` | packs the firmware: less flash, a slower start | [Less flash](#less-flash) |
 | `CYW_NET_TIGHT` | our own TCP/IP in place of lwIP. Sockets, HTTP and TLS; not with MQTT, mDNS, HomeKit or ESPHome, and with Bluetooth only together with `CYW_NET_BARE` | [tcpip.md](tcpip.md) |
+| `CYW_NET_HT` | new, with `CYW_NET_BARE`: 802.11n where the access point has it. For now only what comes to the board: frames at MCS 0 to 7 and several in one (aggregates). Not yet compared with 802.11g at home, so it is off | [80211n.md](80211n.md#as-a-station) |
 | `CYW_NET_BARE` | an experiment: our own firmware in place of the vendor's, WPA2 only. Not with ESP-NOW, and the access point only together with `CYW_NET_TIGHT`. With `CYW_NET_TIGHT` and `CYW_NET_BLUETOOTH`: [Bluetooth LE next to it](own-firmware.md#bluetooth-next-to-wi-fi), the same calls of [cyw_bt.h](../addons/bluetooth/cyw_bt.h) | [own-firmware.md](own-firmware.md) |
 
 Bluetooth has its own options, described in [bluetooth.cmake](../addons/bluetooth/bluetooth.cmake):

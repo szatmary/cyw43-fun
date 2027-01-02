@@ -51,7 +51,7 @@ to the build of `examples/`. Each Python file says at its top how to start it.
 | `tests/bt_pairing.py` | chip program of `addons/bluetooth` in an emulator, pairing with Bumble. Needs `unicorn` and `bumble` |
 | `tests/doze_native.py` | when our own Wi-Fi client switches its receiver off between beacons, on a PC: late and missing beacons, a wrong clock, waiting packets, broadcasts. Needs a C compiler with sanitizers |
 | `tests/queue_native.py` | which frame our own access point sends next, on a PC: stations that sleep, ask for a frame, wake up or go, and frames to everybody after a beacon. Needs a C compiler with sanitizers |
-| `tests/join_native.py` | joining a network with our own Wi-Fi client on a PC: frames that are short, in pieces, repeated, not encrypted or out of order, and random ones. Then an access point that repeats, throws out, starts again, gives new keys and stops its beacons, while frames get lost: both sides must find back to each other, and no number of a frame may be used twice with one key. Needs a C compiler with sanitizers |
+| `tests/join_native.py` | joining a network with our own Wi-Fi client on a PC: frames that are short, in pieces, repeated, not encrypted or out of order, and random ones. With 802.11n: what it asks for, the agreement for aggregates, frames with a traffic class in and out of order, and random aggregates with gaps that must come out in order and never twice. Then an access point that repeats, throws out, starts again, gives new keys and stops its beacons, while frames get lost: both sides must find back to each other, and no number of a frame may be used twice with one key. Needs a C compiler with sanitizers |
 | `tests/ccmp_native.py`, `tests/wpa_native.py` | encryption and keys of our own Wi-Fi client on a PC. Need the Python package `cryptography` |
 | `tests/virtual_native.py` | the access point and the network for [virtual boards](#virtual-boards), with our own Wi-Fi client and TCP/IP as the station. Needs `PICO_SDK_PATH` and the Python package `cryptography` |
 
@@ -68,6 +68,8 @@ to the build of `examples/`. Each Python file says at its top how to start it.
 | `tests/psm.py` | tests of the assembler and, with a board running the monitor, the PSM |
 | `tests/rates.py` | frames at each rate from 1 to 54 Mb/s, good, with a wrong key and with a wrong checksum, from one board with the monitor to the receiver of our own firmware (`wmac.c`) on a second one |
 | `tests/ht.py` | 802.11n frames between two boards running the monitor, on the channel of our own access point |
+| `tests/aggregates.py` | 802.11n as our own firmware receives it (`wmac.c`), from one board with the monitor to a second one: encrypted frames with a traffic class at the old rates and at MCS 0 to 7, aggregates whole, with gaps, with damaged parts and broken off, and the Block Ack request. Each Block Ack that the sender hears must list exactly the frames that were given on |
+| `tests/ht_compare.py` | 802.11n against 802.11g on one board with `tests/net`, in turns: for 1 MB each way the speed, the time the receiver was on, frames, repeats and RTS |
 | `tests/rx.c` | receiving long Wi-Fi frames by DMA |
 | `tests/firmware.py` | starts of the Wi-Fi firmware and of two large programs, which the chip or the Pico unpacks: packed, damaged and with too little heap; with `tests/firmware` on the board |
 | `tests/beside.py` | test of the `WIFI` mode, with `tests/beside` on the board |

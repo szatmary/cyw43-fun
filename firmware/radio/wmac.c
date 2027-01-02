@@ -6,6 +6,7 @@
 #include "doze.h"
 #include "frame.h"
 #include "queue.h"
+#include "score.h"
 #include "wifi_mac.h"
 
 enum {
@@ -14,6 +15,7 @@ enum {
     WHOLE = ROOM - 4,  // measured: of a frame that ends within the last word the MAC does not write that word. It is never there
     ASK = 6,         // words, then it is known who gets it
     HEAD = 8,        // 2 bytes nobody needs and the PLCP header
+    PLCP = 6,        // bytes of that header
     ACK_AT = 0,      // in the sample memory, in bytes
     QUEUE_AT = 64,   // there, too: the frames that wait to be sent
     PLACE = 1600,    // bytes for each of them
@@ -24,6 +26,8 @@ enum {
     AGAIN = 8,       // there, too: not the first try
     RTS = 0xb4, RTS_BYTES = 20,  // with the checksum
     POLL = 0xa4,     // a station that sleeps asks for a frame, as long as an RTS
+    CLASSES = 8,     // traffic classes of frames with WMAC_QOS that we take
+    PARTS = 8,       // frames of one aggregate (A-MPDU) that we take, as many as ../wifi/block.h lets the access point be ahead
     ANSWER = MAC_TX_CONTROL_START_M | MAC_TX_CONTROL_CHECKSUM_M,
     SIGNAL = MAC_RX_STATUS_SIGNAL_M,
     HEADER = MAC_RX_STATUS_HEADER_M,
@@ -49,10 +53,18 @@ static uint8_t opens, seals;  // with which of them, not as the access point
 static bool runs;
 static bool rests;  // nobody wants a network now
 static wmac_frame_t *next;  // for the next frame, NULL = there was no room
+static score_t score[CLASSES];  // which frames came, for the Block Ack
 _Static_assert(offsetof(wmac_frame_t, data) == CYW_RX_FRAME, "where the DMA puts a frame");
 
 static bool have_place(void) {
     return next || (next = mac_place());
+}
+
+static void unused(wmac_frame_t *m) {  // a room that got no frame
+    if (next)
+        mac_unused(m);
+    else
+        next = m;
 }
 
 // ---- checksum ----------------------------------------------------------------------------------
@@ -115,9 +127,12 @@ static rate_t answer_rate(bool ofdm, uint32_t mbit) {
     return !ofdm ? rate_1 : mbit >= 24 && known & 4 ? rate_24 : mbit >= 12 && known & 2 ? rate_12 : rate_6;
 }
 
+// How a frame is on air, as MAC_RX_KIND and cyw_ccmp.h say it. HT: 802.11n, and its PLCP header is the HT-SIG then
+enum { DSSS = CYW_CCMP_DSSS, OFDM = CYW_CCMP_OFDM, HT = CYW_CCMP_HT };
+
 // In the order of wmac_count_t
-static uint32_t rate_number(const uint8_t *p) {  // p: the PLCP header
-    return mac_is_ofdm(p) ? p[0] & 7 : p[0] == 10 ? 8 : p[0] == 20 ? 9 : p[0] == 55 ? 10 : 11;
+static uint32_t rate_number(const uint8_t *p, uint32_t kind) {  // p: the PLCP header
+    return kind == HT ? 12 + (p[0] & 7) : kind == OFDM ? p[0] & 7 : p[0] == 10 ? 8 : p[0] == 20 ? 9 : p[0] == 55 ? 10 : 11;
 }
 
 // For how long a frame keeps the channel for its answer, with the pause. After OFDM it is 6 us longer
@@ -127,15 +142,20 @@ static uint32_t answer_us(rate_t r) {
 
 // ---- receiver ----------------------------------------------------------------------------------
 
-static uint32_t length(const uint8_t *p) {  // of the frame with its checksum, from the PLCP header
-    if (mac_is_ofdm(p))
+static uint32_t length(const uint8_t *p, uint32_t kind) {  // of the frame with its checksum, from the PLCP header
+    if (kind == HT)
+        return p[1] | p[2] << 8;
+    if (kind == OFDM)
         return (p[0] | p[1] << 8 | p[2] << 16) >> 5 & 0xfff;
     return (p[2] | p[3] << 8) * p[0] / 80 - (p[0] == 110 && p[1] & 0x80);
 }
 
-static uint32_t bits_per_10us(const uint8_t *p) {  // of the frame, from the PLCP header
+static uint32_t bits_per_10us(const uint8_t *p, uint32_t kind) {  // of the frame, from the PLCP header
     static const uint8_t mbit[8] = {48, 24, 12, 6, 54, 36, 18, 9};
-    return mac_is_ofdm(p) ? 10 * mbit[p[0] & 7] : p[0] ? p[0] : 1;
+    static const uint16_t mcs[8] = {65, 130, 195, 260, 390, 520, 585, 650};
+    if (kind == HT)
+        return p[3] & 0x80 ? mcs[p[0] & 7] * 10 / 9 : mcs[p[0] & 7];  // with the short guard interval
+    return kind == OFDM ? 10 * mbit[p[0] & 7] : p[0] ? p[0] : 1;
 }
 
 static bool same(const uint8_t *a, const uint8_t *b) {
@@ -179,16 +199,27 @@ static bool is_sound_poll(const uint8_t *f, uint32_t bytes) {
     return serves && f[0] == POLL && bytes == HEAD + RTS_BYTES && is_known(f + 10);
 }
 
-// For us. Of the control frames only these two: an access point that loses frames asks with RTS if it may send
-static bool wants_answer(const uint8_t *f, uint32_t bytes) {
-    return same(f + 4, me) && ((f[0] & 0x0c) != 4 || is_sound_rts(f, bytes) || is_sound_poll(f, bytes));
+// The access point asks which frames of a traffic class came (Block Ack request). Its last 4 bytes, with the class and a number, come
+// too late to look at them before the answer has to be ready
+static bool is_sound_ask(const uint8_t *f, uint32_t bytes) {
+    return !serves && f[0] == SCORE_ASK && bytes == HEAD + SCORE_ASK_BYTES + 4 && same(f + 10, home);
 }
 
-static void load_answer(const uint8_t *in) {
+// For us. Of the control frames only these: an access point that loses frames asks with RTS if it may send
+static bool wants_answer(const uint8_t *f, uint32_t bytes) {
+    return same(f + 4, me) && ((f[0] & 0x0c) != 4 || is_sound_rts(f, bytes) || is_sound_poll(f, bytes) || is_sound_ask(f, bytes));
+}
+
+// The rate of the answer to a frame. in: from the 2 bytes before its PLCP header on
+static rate_t answer_to(const uint8_t *in, uint32_t kind) {
+    return answer_rate(kind != DSSS, bits_per_10us(in + 2, kind) / 10);
+}
+
+static void load_answer(const uint8_t *in, uint32_t kind) {
     static uint32_t w[4];
     const uint8_t *f = in + HEAD;
     uint8_t *p = (uint8_t *)w;
-    rate_t r = answer_rate(mac_is_ofdm(in + 2), bits_per_10us(in + 2) / 10);
+    rate_t r = answer_to(in, kind);
     memset(w, 0, sizeof w);
     plcp(p, ACK_BYTES, r);
     p[6] = 0xd4;
@@ -203,12 +234,34 @@ static void load_answer(const uint8_t *in) {
     mac_ready(ACK_AT, 6 + ACK_BYTES, r.ofdm, r.ofdm);
 }
 
+// The Block Ack of a traffic class instead: the list of its frames that came. What is in the list is known late, 2 us after the
+// end of an aggregate and 10 us after the end of a request, whose last bytes come so late. So all before the list is loaded ahead,
+// with from = 0, and then only the rest, with from = SCORE_LIST and ready = true
+enum { SCORE_LIST = 20 };  // in the sample memory: from here on it depends on the class and its frames
+static void load_score(const score_t *s, uint32_t class, rate_t r, uint32_t from, bool ready) {
+    static uint32_t w[(PLCP + SCORE_ANSWER_BYTES + 3) / 4];
+    uint8_t *p = (uint8_t *)w;
+    plcp(p, SCORE_ANSWER_BYTES, r);
+    score_answer(s, class, home, me, p + PLCP);
+    mac_put(ACK_AT + from, w + from / 4, PLCP + SCORE_ANSWER_BYTES - from);
+    if (ready)
+        mac_ready(ACK_AT, PLCP + SCORE_ANSWER_BYTES, r.ofdm, r.ofdm);
+}
+
+// A good frame for us with a traffic class came. n: its number, and behind it its class
+static void keep_score(const uint8_t *n) {
+    if ((n[2] & 15) < CLASSES)
+        score_add(&score[n[2] & 15], (n[0] | n[1] << 8) >> 4);
+}
+
 // The frame that comes in
 static struct {
     enum { QUIET, SKIPPED, COMES } is;
     bool timed, asked, ours;
     bool missed;        // its end, and with it the time for an answer
     bool told;          // the transmitter, without waiting for the checksum
+    uint8_t kind;       // DSSS, OFDM or HT
+    uint8_t from;       // where it will begin in wmac_frame_t.data
     uint8_t who;        // sent it: one of our stations, or NOBODY
     uint8_t opened;     // the number of the key, 0 = not by the MAC
     int way;
@@ -221,11 +274,12 @@ static struct {
 // What to do with a frame. Encrypted ones for us are opened by the MAC and come by the DMA, so it is known at their end if they
 // are good, in time for the answer. Of the others the CPU reads and checks up to WHOLE word by word, and longer ones for everybody
 // come by the DMA and are checked later
-enum { READ, OPEN, CHECK };
+// The frames of an aggregate (A-MPDU), IN_PARTS, all go the way of OPEN one after the other, see hear_parts()
+enum { READ, OPEN, CHECK, IN_PARTS };
 enum { OPEN_FROM = 80 };  // bytes, no packet of IP or ARP is shorter. The MAC has to be told at byte 54
 static int way_of(const uint8_t *b, uint32_t bytes, bool ours, uint32_t with) {  // with: this key
     const uint8_t *f = b + HEAD;
-    if (bytes > HEAD + WMAC_MOST + 4 || !wanted(f, ours))
+    if (bytes > HEAD + WMAC_MOST + 4 - in.from || !wanted(f, ours))
         return READ;
     if (ours)
         return keys[with].number && f[1] & HIDDEN && bytes >= OPEN_FROM ? OPEN : READ;
@@ -247,24 +301,23 @@ static void look_at_station(const uint8_t *f, uint32_t who) {
 }
 #endif
 
-static int give(const uint8_t *f, uint32_t bytes, bool ours, uint8_t opened, int8_t dbm, uint32_t began) {
-    if (f[0] == 0xd4)
-        return same(f + 4, me) ? ACK : HEARD;
+// Does the program get this good frame? Also what it says besides its content. from: as in.from
+static bool wants(const uint8_t *f, uint32_t bytes, bool ours, uint32_t from, uint32_t began) {
 #if CYW_NET_AP
     if (serves && ours)
         look_at_station(f, in.who);
 #endif
-    if (bytes < 24 || bytes > WMAC_MOST || (f[0] & 0x0c) == 4 || (f[0] & 0x4c) == 0x48)
-        return HEARD;  // the last: data without content
+    if (bytes < 24 || bytes > WMAC_MOST - from || (f[0] & 0x0c) == 4 || (f[0] & 0x4c) == 0x48)
+        return false;  // the last: data without content
     if (!wanted(f, ours) || (!serves && same(f + 16, me)))
-        return HEARD;  // the last: our own, to everybody
+        return false;  // the last: our own, to everybody
     if (ours) {
-        static uint8_t numbers[RECEIVERS][2];
-        uint8_t *last = numbers[in.who];
+        static uint8_t numbers[RECEIVERS][16 + 1][2];  // each traffic class counts for itself, and the frames without one
+        uint8_t *last = numbers[in.who][wmac_is_qos(f) ? f[24] & 15 : 16];
         count.ours_at = cyw_time_us();
         if (f[1] & AGAIN && !memcmp(f + 22, last, 2)) {  // our answer got lost
             count.again++;
-            return HEARD;
+            return false;
         }
         memcpy(last, f + 22, 2);
     }
@@ -273,24 +326,23 @@ static int give(const uint8_t *f, uint32_t bytes, bool ours, uint8_t opened, int
         count.beacons++;
         doze_beacon(f, bytes, began);
     }
-    if (!have_place())
-        return HEARD;
-    if (f != next->data)
-        memcpy(next->data, f, bytes);
-    next->bytes = bytes, next->dbm = dbm, next->opened = opened;
-    mac_take(next);
-    next = NULL;
-    return HEARD;
+    return true;
+}
+
+static void take(wmac_frame_t *m, uint32_t bytes, uint32_t from, uint8_t opened, int8_t dbm) {
+    m->bytes = bytes, m->dbm = dbm, m->opened = opened, m->from = from;
+    mac_take(m);
 }
 
 // What the DMA brought, and what is good, begins as the frame in the shared memory. Bytes 20 to 31 have the number of the frame and of the packet.
 // It is still there after mac_drop(), until hear() lets the next one in (measured)
-static bool is_it(const wmac_frame_t *m) {
-    const uint32_t *f = (const uint32_t *)(m->data + 20);
+static bool is_it(const uint8_t *f) {
     REG32(MAC_MEM_ADDR) = 0x02010000 | (BUFFER / 2 + (HEAD + 20) / 4);
-    for (int i = 0; i < 3; i++)
-        if (f[i] != REG32(MAC_MEM_DATA))
+    for (int i = 0; i < 3; i++) {
+        uint32_t w = REG32(MAC_MEM_DATA);
+        if (memcmp(f + 20 + 4 * i, &w, 4))
             return false;
+    }
     return true;
 }
 
@@ -310,8 +362,8 @@ enum { HEADER_US = 250 };  // it is there at most 192 us after the beginning on 
 enum { REST_US = 20 };  // after the signal the last bytes still come, with OFDM for about 10 us
 
 static void due_after(const uint8_t *b, uint32_t bytes) {  // that many, with the 2 before the PLCP header
-    int32_t left = bytes - 2 - (mac_is_ofdm(b + 2) ? LAG_OFDM : LAG) - REG16(MAC_RX_BYTES);
-    left = left > 0 ? left * 80 / bits_per_10us(b + 2) : 0;
+    int32_t left = bytes - 2 - (in.kind == DSSS ? LAG : LAG_OFDM) - REG16(MAC_RX_BYTES);
+    left = left > 0 ? left * 80 / bits_per_10us(b + 2, in.kind) : 0;
     in.due = cyw_time_us() + (left < LONGEST_US ? left : LONGEST_US);
 }
 
@@ -319,9 +371,194 @@ static bool too_early(void) {
     return (int32_t)(in.due - cyw_time_us()) > STAY;
 }
 
+// ---- an aggregate (A-MPDU) ---------------------------------------------------------------------
+
+// Several frames in one, each with a delimiter before it that says its length. All measured, docs/80211n.md: the MAC stops before
+// each part, shows that length in MAC_RX_PART, and takes the part when it is told that length. Each comes into the shared memory
+// as a frame of its own, with a copy of the PLCP header before it, and goes through AES and the DMA as one. Until the last one
+// has ended there are 2 us between two parts, so the DMA gets a room for each before the one before is there, and nothing waits
+// for it. The answer to all of them is one Block Ack, which lists what came of the traffic class, score.h
+enum { LET_IN = 0x20c0, LET_NEXT = 0x30c0 };  // MAC_RX_QUEUE: take what follows, the first part and each other one
+enum { QOS_FROM = 2, QOS_HEAD = 26 };  // all of them have a traffic class
+static struct {
+    wmac_frame_t *room[PARTS];
+    uint16_t bytes[PARTS];   // with the checksum
+    uint8_t head[PARTS][8];  // bytes 20 to 27: the numbers of the frame and of the packet, and between them the class
+    bool good[PARTS];
+    uint8_t count;           // that the DMA brings
+    uint8_t place;           // of the first one there
+    uint8_t class;           // of the last good one
+    bool on_air;             // one more is let in, and has not ended
+    bool full;               // no more are let in
+    bool any;                // of them was good
+    bool answered;
+    uint32_t quiet;          // cycles, when the signal was seen to be gone, 0 = not yet
+} parts;
+
+static void part_head(uint32_t from, uint32_t *w, uint32_t words) {  // from the shared memory
+    REG32(MAC_MEM_ADDR) = 0x02010000 | (BUFFER / 2 + from);
+    for (uint32_t i = 0; i < words; i++)
+        w[i] = REG32(MAC_MEM_DATA);
+}
+
+// Its delimiter is there. False = it is not taken, and it has not begun
+static bool part_begins(const uint8_t *b, uint32_t bytes) {
+    uint32_t n = parts.count, let = REG16(MAC_RX_QUEUE) & 0x3f;
+    cyw_ccmp_frame_t c = {HT, QOS_HEAD, bytes};
+    if (n == PARTS || HEAD + bytes < OPEN_FROM || bytes > WMAC_MOST - QOS_FROM + 4 || !have_place())
+        return false;
+    void *room = (uint8_t *)next + QOS_FROM;
+    if (n) {  // AES and the DMA must know of it before
+        cyw_ccmp_part(c, parts.place + n, room, sizeof *next - QOS_FROM);
+        REG16(MAC_RX_EXPECT) = bytes;
+        REG16(MAC_RX_QUEUE) = let | LET_NEXT;
+        cyw_rx_pass(true);
+    } else {  // as a frame of its own: they are told when it is known to be for us
+        enum { WORDS = (HEAD + QOS_HEAD + 3) / 4 };
+        uint32_t w[WORDS], t = cyw_time_us();
+        const uint8_t *f = (const uint8_t *)w + HEAD;
+        REG16(MAC_RX_EXPECT) = bytes;
+        REG16(MAC_RX_QUEUE) = let | LET_IN;
+        while (REG16(MAC_RX_BYTES) + 2 < 4 * WORDS + 3)
+            if (!(REG16(MAC_RX_STATUS) & SIGNAL) || cyw_time_us() - t >= 500)
+                return false;
+        part_head(0, w, WORDS);
+        if (serves || !same(f + 4, me) || !same(f + 10, home) || !wmac_is_qos(f) || !(f[1] & HIDDEN) || !keys[opens].number)
+            return false;
+        parts.place = cyw_rx_place();
+        if (!cyw_ccmp_go_on(keys[opens].key, c, room, sizeof *next - QOS_FROM))
+            return false;
+    }
+    if (!n)
+        load_score(&score[0], 0, answer_to(b, HT), 0, false);
+    parts.room[n] = next, parts.bytes[n] = bytes, parts.on_air = true;
+    next = NULL;
+    due_after(b, HEAD + bytes);
+    return true;
+}
+
+static void parts_answer(const uint8_t *b) {
+    if (parts.answered || !parts.any)
+        return;
+    load_score(&score[parts.class], parts.class, answer_to(b, HT), SCORE_LIST, true);
+    cyw_ccmp_answer(ANSWER);
+    parts.answered = true;
+}
+
+static void part_ends(const uint8_t *b) {  // all of it has come
+    uint32_t n = parts.count, w[2];
+    uint8_t *h = parts.head[n];
+    part_head((HEAD + 20) / 4, w, 2);
+    memcpy(h, w, 8);
+    parts.good[n] = cyw_ccmp_good((cyw_ccmp_frame_t){HT, QOS_HEAD, parts.bytes[n]});
+    if (parts.good[n]) {
+        keep_score(h + 2);
+        parts.any = true, parts.class = h[4] & 15;
+    }
+    // The answer has to begin before the DMA does, which needs too long to have the answer wait for it. So if no part follows at once,
+    // the DMA waits until the signal is gone: it can stay for some us after the last byte, longer at the slow rates
+    for (uint32_t c = cyw_cycles(); REG16(MAC_RX_PART) & MAC_RX_PART_WAIT_M && cyw_cycles() - c < LONGEST_US * MHZ;)
+        if (!(REG16(MAC_RX_STATUS) & SIGNAL)) {
+            parts.quiet = cyw_cycles() | 1;
+            parts_answer(b);
+            break;
+        }
+    cyw_rx_end(true);
+    parts.count = n + 1, parts.on_air = false;
+}
+
+static int hear_parts(const uint8_t *b) {
+    for (uint32_t began = cyw_cycles();;) {
+        uint32_t s = REG16(MAC_RX_STATUS), n = parts.count;
+        bool long_ago = cyw_cycles() - began > LONGEST_US * MHZ;
+        if (!(s & SIGNAL) && !parts.quiet) {
+            parts.quiet = cyw_cycles() | 1;
+            if (!parts.on_air)
+                parts_answer(b);
+        }
+        bool gone = parts.quiet && cyw_cycles() - parts.quiet > REST_US * MHZ;
+        if (parts.on_air) {
+            if (s & SIGNAL && too_early())
+                return PART;
+            if (REG16(MAC_RX_BYTES) >= PLCP + parts.bytes[n])
+                part_ends(b);
+            else if (gone || long_ago) {  // it broke off. The DMA has its room, and the next frame will come there
+                unused(parts.room[n]);
+                break;
+            }
+        } else if (s & MAC_RX_STATUS_LAST_M || gone || long_ago)
+            break;
+        else if (!(REG16(MAC_RX_PART) & MAC_RX_PART_WAIT_M) && !parts.full && !part_begins(b, REG16(MAC_RX_PART) & MAC_RX_PART_LENGTH_M)) {
+            if (!n) {  // not for us, or nothing that we take
+                in.is = SKIPPED;
+                return HEARD;
+            }
+            parts.full = true;
+        }
+    }
+    // The answer goes out while the DMA brings the last ones
+    uint32_t n = parts.count, t = cyw_time_us();
+    int8_t dbm = REG16(MAC_RX_RSSI);
+    while (n && cyw_rx_came(parts.place) < n && cyw_time_us() - t < 60 * PARTS) {
+    }
+    bool there = !n || cyw_rx_came(parts.place) == n, some = false;
+    cyw_ccmp_stop();
+    mac_drop();
+    while (mac_sends() && cyw_time_us() - t < 1000) {
+    }
+    in.is = QUIET;
+    if (!there) {
+        cyw_rx_start();
+        count.missing++;
+    }
+    count.aggregates += parts.answered;
+    for (uint32_t i = 0; i < n; i++) {
+        wmac_frame_t *m = parts.room[i];
+        const uint8_t *f = m->data + QOS_FROM;
+        uint32_t bytes = parts.bytes[i] - 4;
+        bool good = there && parts.good[i];
+        count.rates[rate_number(b + 2, HT)]++;
+        if (good && memcmp(f + 20, parts.head[i], 8))
+            count.strange++, good = false;
+        else
+            count.good += good, count.bad += !good;
+        some |= good;
+        if (good && wants(f, bytes, true, QOS_FROM, in.since))
+            take(m, bytes, QOS_FROM, keys[opens].number, dbm), count.parts++;
+        else
+            unused(m);
+    }
+    if (n && !some && keys[KEY_BEFORE].number)  // they come again, as they were not acknowledged
+        opens ^= KEY ^ KEY_BEFORE;
+    return HEARD;
+}
+
+// ---- one frame ---------------------------------------------------------------------------------
+
+// An HT frame stops after its PLCP header, which says if it is an aggregate. False = it broke off
+static bool ht_begins(uint32_t *w) {
+    while (REG16(MAC_RX_BYTES) < PLCP)
+        if (!(REG16(MAC_RX_STATUS) & SIGNAL) || cyw_time_us() - in.since >= HEADER_US)
+            return false;
+    part_head(0, w, HEAD / 4);
+    in.words = HEAD / 4;
+    if (((const uint8_t *)w)[2 + 3] & 8) {
+        in.way = IN_PARTS, in.who = NOBODY;
+        parts = (typeof(parts)){0};
+    } else {
+        REG16(MAC_RX_EXPECT) = 0;  // all of it
+        REG16(MAC_RX_QUEUE) = LET_IN;
+    }
+    return true;
+}
+
 static int hear(void) {  // one look
     static bool asked;  // and no data since then
     static uint32_t w[ROOM / 4 + 1];
+    static struct {  // a Block Ack request that was answered before its checksum was there, and what it says
+        score_t score;
+        uint8_t class;
+    } ask;
     const uint8_t *b = (const uint8_t *)w, *f = b + HEAD;
     uint32_t s = REG16(MAC_RX_STATUS), bytes;
     bool good, there = true, answers = false;
@@ -345,12 +582,21 @@ static int hear(void) {  // one look
             count.broken++;
             return HEARD;
         }
+        in.kind = (REG16(MAC_RX_KIND) & MAC_RX_KIND_KIND_M) >> MAC_RX_KIND_KIND_S == HT ? HT : DSSS;  // or OFDM, its PLCP header shows it
         REG16(MAC_RX_TO) = BUFFER;
         REG16(MAC_RX_MOST) = ROOM;
+        REG16(MAC_RX_EXPECT) = in.kind == HT ? PLCP : 0;
         REG16(MAC_RX_QUEUE) = 0x40;
         in.is = COMES;
+        if (in.kind == HT && !ht_begins(w)) {
+            in.is = SKIPPED;
+            count.broken++;
+            return HEARD;
+        }
     } else if (!(s & SIGNAL))
         in.ours = false, in.missed = true;
+    if (in.way == IN_PARTS)
+        return hear_parts(b);
     REG32(MAC_MEM_ADDR) = 0x02010000 | (BUFFER / 2 + in.words);  // goes on by itself with every word that is read
     // From its end on 7 us are left for the answer, so nothing slow may be in here, as cyw_time_us()
     uint32_t words = in.words, c = in.c, from = cyw_cycles(), gone = 0;
@@ -386,7 +632,9 @@ static int hear(void) {  // one look
             break;
         if (words >= HEAD / 4 && !in.timed) {
             in.timed = true;
-            in.bytes = HEAD + length(b + 2);
+            if (in.kind != HT)
+                in.kind = mac_is_ofdm(b + 2) ? OFDM : DSSS;
+            in.bytes = HEAD + length(b + 2, in.kind);
             due_after(b, 4 * ASK + 3);
         }
         if (words == ASK && !in.asked) {
@@ -397,23 +645,39 @@ static int hear(void) {  // one look
                 in.is = SKIPPED;
                 return HEARD;
             }
-            if (in.ours)
-                load_answer(b);
-            if (in.ours && (f[0] & 0x0c) == 4) {  // now, and the MAC begins at the right time by itself
+            if (in.ours && f[0] == SCORE_ASK)
+                load_score(&score[0], 0, answer_to(b, in.kind), 0, false);
+            else if (in.ours)
+                load_answer(b, in.kind);
+            if (in.ours && (f[0] & 0x0c) == 4 && f[0] != SCORE_ASK) {  // now, and the MAC begins at the right time by itself
                 REG16(MAC_TX_CONTROL) = ANSWER;
                 in.told = true;
             }
             due_after(b, in.bytes);
             uint32_t with = serves ? in.who : opens;
+            in.from = wmac_is_qos(f) ? QOS_FROM : 0;
             in.way = way_of(b, in.bytes, in.ours, with);
             if (in.ours && (f[0] & 0x0c) == 8)
-                count.rates[rate_number(b + 2)]++, asked = false;
+                count.rates[rate_number(b + 2, in.kind)]++, asked = false;
+            void *room = (uint8_t *)next + in.from;
             if (in.way == OPEN) {
                 in.opened = keys[with].number;
-                if (!cyw_ccmp_go_on(keys[with].key, mac_is_ofdm(b + 2), next, sizeof *next))
+                if (!cyw_ccmp_go_on(keys[with].key, (cyw_ccmp_frame_t){in.kind, wmac_head(f), in.bytes - HEAD}, room, sizeof *next - in.from))
                     in.way = READ, in.opened = 0;  // its checksum shows that it is damaged
             } else if (in.way == CHECK)
-                cyw_rx_go_on(next, sizeof *next);
+                cyw_rx_go_on(room, sizeof *next - in.from, in.kind == HT);
+        }
+        if (in.ours && f[0] == SCORE_ASK && !in.told && words >= (HEAD + SCORE_ASK_BYTES) / 4) {
+            ask.class = f[17] >> 4;
+            if ((f[16] & 6) != 4 || ask.class >= CLASSES)  // only the short list of one class
+                in.ours = false;
+            else {
+                ask.score = score[ask.class];
+                score_from(&ask.score, (f[18] | f[19] << 8) >> 4);
+                load_score(&ask.score, ask.class, answer_to(b, in.kind), SCORE_LIST, true);
+                REG16(MAC_TX_CONTROL) = ANSWER;
+                in.told = true;
+            }
         }
         if (more && in.timed && !stays) {
             if (too_early()) {
@@ -432,13 +696,16 @@ static int hear(void) {  // one look
             answers = mac_begins(100);
     } else {
         // If it is good but does not come, it was answered all the same. TCP asks for it again
-        good = in.way == OPEN ? cyw_ccmp_end(in.bytes - HEAD, in.ours ? ANSWER : 0) : (cyw_rx_end(), true);
+        if (in.way == OPEN)
+            good = cyw_ccmp_end((cyw_ccmp_frame_t){in.kind, wmac_head(f), in.bytes - HEAD}, in.ours ? ANSWER : 0);
+        else
+            cyw_rx_end(in.kind == HT), good = true;
         answers = mac_sends();  // now, as it can be over before the frame is there
         for (uint32_t t = cyw_time_us(); !(there = cyw_rx_there()) && cyw_time_us() - t < 60;) {
         }
         if (in.way == OPEN)
             cyw_ccmp_stop();
-        f = next->data, bytes = in.bytes;
+        f = next->data + in.from, bytes = in.bytes;
     }
     int8_t dbm = REG16(MAC_RX_RSSI);
     mac_drop();
@@ -451,7 +718,7 @@ static int hear(void) {  // one look
     }
     if (in.way == CHECK)
         good = crc(~0u, (const uint32_t *)f, bytes - HEAD) == GOOD;
-    if (good && in.way != READ && !is_it(next)) {
+    if (good && in.way != READ && !is_it(f)) {
         count.strange++;
         return HEARD;
     }
@@ -466,7 +733,23 @@ static int hear(void) {  // one look
     count.acknowledged += answers;
     if (in.ours && f[0] == RTS)
         count.rts++, count.cts += answers, count.rts_again += asked, asked = true;
-    return give(f, bytes - HEAD - 4, in.ours, in.opened, dbm, in.since);
+    if (f[0] == 0xd4)
+        return same(f + 4, me) ? ACK : HEARD;
+    if (in.ours && f[0] == SCORE_ASK && in.told)
+        score[ask.class] = ask.score;
+    if (in.ours && wmac_is_qos(f) && !serves)
+        keep_score(f + 22);
+    bytes -= HEAD + 4;
+    if (!wants(f, bytes, in.ours, in.from, in.since))
+        return HEARD;
+    if (in.way == READ) {
+        if (!have_place())
+            return HEARD;
+        memcpy(next->data + in.from, f, bytes);
+    }
+    take(next, bytes, in.from, in.opened, dbm);
+    next = NULL;
+    return HEARD;
 }
 
 // ---- sending -----------------------------------------------------------------------------------
@@ -786,6 +1069,14 @@ void mac_doze_group(bool more) {
     uint32_t was = cyw_lock();
     doze_group(more);
     cyw_unlock(was);
+}
+
+void mac_block(uint32_t class, uint32_t number) {
+    score_begin(&score[class], number);
+}
+
+uint32_t mac_block_from(uint32_t class) {
+    return score[class].from;
 }
 
 doze_wish_t mac_doze_wish(void) {

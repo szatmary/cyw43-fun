@@ -204,6 +204,14 @@ static void do_radio(char **a, int n) {
     else
         ops_fail("CHIP", "");
 }
+
+// 802.11n from the next time on that the board joins, to compare both on one board: tests/ht_compare.py
+static void do_ht(char **a, int n) {
+    if (cyw_net_chip_radio_ht(atoi(a[0])))
+        ops_fail("CHIP", "");
+    else
+        ops_ok("");
+}
 #endif
 
 // The Pico does nothing for the chip meanwhile, as if it were asleep
@@ -392,6 +400,7 @@ const command_t platform_commands[] = {
 #endif
 #if CYW_NET_BARE
     {"radio", 0, do_radio},
+    {"ht", 1, do_ht},
 #endif
     {"hold", 1, do_hold},
     {"memory", 0, do_memory},

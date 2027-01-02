@@ -4,7 +4,7 @@
 #include "tkip.h"
 #include "wipe.h"
 
-enum { HEAD = 24 };    // of a frame
+enum { HEAD = 24 };    // of a frame without a traffic class, see wmac_head()
 enum { FORGERIES = 2 };  // with TKIP, then its key is not used any more
 
 #include "mac_ccm.h"
@@ -16,7 +16,7 @@ static void prepare(cipher_t *c, const uint8_t k[16]) {
 }
 
 static bool open(cipher_t *c, uint8_t *f, uint32_t n) {  // with a wrong proof the frame is as before, for another key
-    uint8_t proof[CCMP_PROOF], *at = f + HEAD + CCMP_HEAD + n;
+    uint8_t proof[CCMP_PROOF], *at = f + wmac_head(f) + CCMP_HEAD + n;
     memcpy(proof, at, sizeof proof);
     if (mac_ccm(c, f, n, false))
         return true;
@@ -26,13 +26,21 @@ static bool open(cipher_t *c, uint8_t *f, uint32_t n) {  // with a wrong proof t
 }
 
 enum { BEFORE = CCMP_KEYS, PLACES };  // the key of CCMP_PAIR before this one, while the access point may still use it
+// The sender counts all its frames with one number, but it may send those of one traffic class before those of another that it
+// numbered earlier. So the numbers only rise within a class (IEEE 802.11 12.5.3.4.4). The last one is for frames without a class
+enum { CLASSES = 8, NO_CLASS = CLASSES, ORDERS };
+
+typedef struct {
+    uint64_t last;        // number of the last frame
+    uint64_t first, end;  // see fresh()
+} order_t;
 
 static struct {
     cipher_t cipher;
     uint8_t key[TKIP_KEY], bytes;
     uint8_t forged;  // frames with TKIP that somebody has changed
-    uint64_t last, sent;  // number of the last frame, and of ours
-    uint64_t first, end;  // see fresh()
+    order_t came[ORDERS];
+    uint64_t sent;        // number of our last frame
     uint8_t number;       // of this key in the MAC
     bool on;
 } keys[PLACES];
@@ -74,16 +82,24 @@ void ccmp_key(uint32_t i, const uint8_t *k, uint32_t bytes, uint64_t last) {
     if (bytes == 16)
         prepare(&keys[i].cipher, k);
     memcpy(keys[i].key, k, bytes);
-    keys[i].bytes = bytes, keys[i].forged = 0, keys[i].last = last, keys[i].sent = 0, keys[i].on = true;
-    keys[i].first = keys[i].end = 0;
+    keys[i].bytes = bytes, keys[i].forged = 0, keys[i].sent = 0, keys[i].on = true;
+    for (int k = 0; k < ORDERS; k++)
+        keys[i].came[k] = (order_t){.last = last};
     if (i == CCMP_PAIR) {
         keys[i].number = number = number % 255 + 1;
         tell_mac(i);
     }
 }
 
+static uint64_t newest(uint32_t i) {  // number of the last frame of any class
+    uint64_t n = 0;
+    for (int k = 0; k < ORDERS; k++)
+        n = keys[i].came[k].last > n ? keys[i].came[k].last : n;
+    return n;
+}
+
 bool ccmp_heard(void) {
-    return keys[CCMP_PAIR].last || keys[BEFORE].on;
+    return newest(CCMP_PAIR) || keys[BEFORE].on;
 }
 
 bool ccmp_before(void) {
@@ -118,30 +134,40 @@ uint32_t ccmp_seal(uint8_t *f, uint32_t n) {
 // to `end`, are over then, and the ones below `first` have not been there with this key. RESTART: who holds back frames of the new key
 // can make it look the same, and then bring them behind so many others at most
 enum { RESTART = 16 };  // so many frames with the old count, and the first one after them has no higher number
-static bool fresh(uint32_t i, uint64_t number) {
-    if (number <= keys[i].last)
-        return !keys[i].end && number < keys[i].first && number <= RESTART && keys[i].last - keys[i].first < RESTART;
-    return number < keys[i].first || number > keys[i].end;
+static bool fresh(const order_t *o, uint64_t number) {
+    if (number <= o->last)
+        return !o->end && number < o->first && number <= RESTART && o->last - o->first < RESTART;
+    return number < o->first || number > o->end;
 }
 
-static void has_come(uint32_t i, uint64_t number) {
-    if (i == CCMP_PAIR && !keys[i].last && keys[BEFORE].on && number > keys[BEFORE].last)
-        keys[i].first = keys[BEFORE].last + 1;
-    if (number < keys[i].last)
-        keys[i].end = keys[i].last;
-    keys[i].last = number;
+static void has_come(uint32_t i, order_t *o, uint64_t number) {
+    uint64_t before = keys[BEFORE].came[o - keys[i].came].last;
+    if (i == CCMP_PAIR && !o->last && keys[BEFORE].on && number > before)
+        o->first = before + 1;
+    if (number < o->last)
+        o->end = o->last;
+    o->last = number;
+}
+
+// Of a data frame, or -1: one of those that nobody uses (8 to 15), or a header that we do not take
+static int class_of(const uint8_t *f) {
+    if (!(f[0] & WMAC_QOS))
+        return NO_CLASS;
+    return f[1] & 0x80 || f[HEAD] & 8 ? -1 : f[HEAD] & 7;  // the first: 4 more bytes of header (HT control)
 }
 
 static int open_with(uint32_t i, uint8_t *f, uint32_t bytes, bool opened) {
-    uint8_t *h = f + HEAD;
+    uint32_t head = wmac_head(f);
+    uint8_t *h = f + head;
     bool tkip = keys[i].bytes == TKIP_KEY;
-    int n = bytes - HEAD - CCMP_HEAD - (tkip ? TKIP_PROOF : CCMP_PROOF);
+    int n = bytes - head - CCMP_HEAD - (tkip ? TKIP_PROOF : CCMP_PROOF), class = class_of(f);
     uint64_t number = (tkip ? h[2] | h[0] << 8 : h[0] | h[1] << 8) | (uint64_t)(h[4] | h[5] << 8 | h[6] << 16 | (uint32_t)h[7] << 24) << 16;
-    if (!keys[i].on || n < 0)
+    if (!keys[i].on || n < 0 || class < 0 || (tkip && class != NO_CLASS))  // tkip.c knows no traffic classes
         return -1;
+    order_t *o = &keys[i].came[class];
     if (!tkip && (h[2] || h[3] & 0x1f))  // always 0, and the proof does not cover them
         return -1;
-    if (!fresh(i, number)) {
+    if (!fresh(o, number)) {
         ccmp_old++;
         return -1;
     }
@@ -156,7 +182,7 @@ static int open_with(uint32_t i, uint8_t *f, uint32_t bytes, bool opened) {
         ccmp_wrong++;
         return -1;
     }
-    has_come(i, number);
+    has_come(i, o, number);
     return n;
 }
 
@@ -164,7 +190,7 @@ static int open_ours(uint8_t *f, uint32_t bytes, uint32_t opened) {
     bool both = !opened && keys[BEFORE].on;  // the MAC has not opened it, so it is acknowledged already and will not come again
     uint32_t wrong = ccmp_wrong;
     used = opened && opened == keys[BEFORE].number ? BEFORE : CCMP_PAIR;
-    if (f[HEAD + 3] >> 6)  // the key has no other place
+    if (f[wmac_head(f) + 3] >> 6)  // the key has no other place
         return -1;
     if (opened && opened != keys[used].number)  // it waited while the key was changed
         return -1;
@@ -179,8 +205,8 @@ static int open_ours(uint8_t *f, uint32_t bytes, uint32_t opened) {
 }
 
 int ccmp_open(uint8_t *f, uint32_t bytes, uint32_t opened) {
-    const uint8_t *h = f + HEAD;
-    if (bytes < HEAD + CCMP_HEAD || !(h[3] & 0x20))
+    const uint8_t *h = f + wmac_head(f);
+    if (bytes < wmac_head(f) + CCMP_HEAD || !(h[3] & 0x20))
         return -1;
     return f[4] & 1 ? open_with(CCMP_GROUP + (h[3] >> 6), f, bytes, opened) : open_ours(f, bytes, opened);
 }

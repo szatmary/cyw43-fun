@@ -1,5 +1,6 @@
 """Encryption of Wi-Fi frames for the access point of virtual boards, written from IEEE 802.11 and not from firmware/wifi:
-CCMP (12.5.3) and TKIP (12.5.2). head: the 24 bytes of a data frame without QoS. number: of the frame, from 1."""
+CCMP (12.5.3) and TKIP (12.5.2). head: the 24 bytes of a data frame, or the 26 of one with a traffic class (QoS), which only
+CCMP takes here. number: of the frame, from 1."""
 import struct, zlib
 from functools import lru_cache
 from cryptography.exceptions import InvalidTag
@@ -20,10 +21,17 @@ class Wrong(Exception):
 
 # ---- CCMP -------------------------------------------------------------------------------------------------------
 
+def head_bytes(frame):
+    return HEAD + 2 if frame[0] & 0x8c == 0x88 else HEAD
+
+
 def about(head, number):
     """Nonce, and what is proved but not hidden: without the bits that may change on the way"""
-    proved = bytes([head[0] & 0x8f, head[1] & 0xc7]) + head[4:22] + bytes([head[22] & 15, 0])
-    return b"\0" + head[10:16] + number.to_bytes(6, "big"), proved
+    qos = head_bytes(head) > HEAD
+    proved = bytes([head[0] & 0x8f, head[1] & (0x47 if qos else 0xc7)]) + head[4:22] + bytes([head[22] & 15, 0])
+    if qos:
+        proved += bytes([head[24] & 15, 0])
+    return bytes([head[24] & 15 if qos else 0]) + head[10:16] + number.to_bytes(6, "big"), proved
 
 
 def ccmp_seal(key, head, number, content, slot=0):
@@ -35,7 +43,7 @@ def ccmp_seal(key, head, number, content, slot=0):
 
 def ccmp_number(frame):
     """Of the frame, and the number of its key"""
-    h = frame[HEAD:HEAD + NUMBER]
+    h = frame[head_bytes(frame):head_bytes(frame) + NUMBER]
     if len(h) < NUMBER or not h[3] & EXTENDED:
         raise Wrong("no CCMP header")
     return int.from_bytes(h[:2] + h[4:], "little"), h[3] >> 6
@@ -44,7 +52,7 @@ def ccmp_number(frame):
 def ccmp_open(key, frame):
     nonce, proved = about(frame, ccmp_number(frame)[0])
     try:
-        return ccm(key).decrypt(nonce, frame[HEAD + NUMBER:], proved)
+        return ccm(key).decrypt(nonce, frame[head_bytes(frame) + NUMBER:], proved)
     except InvalidTag:
         raise Wrong("wrong proof") from None
 

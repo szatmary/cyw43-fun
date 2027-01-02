@@ -72,6 +72,10 @@ wmac_frame_t *mac_place(void) {
     return m;
 }
 
+void mac_unused(wmac_frame_t *m) {
+    give_back(m);
+}
+
 void mac_take(wmac_frame_t *m) {
     queue[queue_in % QUEUE] = m;
     publish();
@@ -142,6 +146,20 @@ void radio_doze_group(bool more) {
 
 doze_wish_t radio_doze_wish(void) {
     return mac_doze_wish();
+}
+
+void radio_free(wmac_frame_t *m) {
+    give_back(m);
+}
+
+void radio_block(uint32_t class, uint32_t number) {
+    take_radio();
+    mac_block(class, number);
+    give_radio();
+}
+
+uint32_t radio_block_from(uint32_t class) {
+    return mac_block_from(class);
 }
 
 // ---- For net.c or tight.c -----------------------------------------------------------------------
@@ -218,7 +236,8 @@ static bool got_packet(wmac_frame_t *m, const uint8_t to[6], const uint8_t from[
 }
 
 bool join_packet(wmac_frame_t *m, uint8_t *content, uint32_t bytes) {
-    return got_packet(m, m->data + 4, m->data + 16, content + SNAP, bytes - SNAP);
+    const uint8_t *f = wmac_frame(m);
+    return got_packet(m, f + 4, f + 16, content + SNAP, bytes - SNAP);
 }
 
 #if CYW_NET_AP
@@ -286,6 +305,10 @@ static bool serves(void) {
 #else
     return false;
 #endif
+}
+
+CYW_CALL(void, radio_ht, uint32_t on) {  // before radio_enter(): see join_ht()
+    join_ht(on);
 }
 
 CYW_CALL(void, radio_leave) {

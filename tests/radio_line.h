@@ -24,10 +24,13 @@ static inline bool radio_line(char *text, size_t size) {
              "no_send=%lu waiting=%lu beacons=%lu beacon_ms=%lu ours_ms=%lu joins=%lu keys=%lu", us / 1000, w->off_us / 1000, (uint32_t)(c.cycles / 96ull * 100 / us),
              c.deaf / 96, c.full, j.up, j.dbm, w->good, w->bad, w->acknowledged, w->again, w->rts, w->cts, w->rts_bad, w->rts_again, w->broken, w->missing, w->strange, w->sent, w->lost,
              f.old, f.wrong, h.no_send, f.waiting, w->beacons, f.beacon_ms, f.ours_ms, f.joins, f.keys);
-    static const char *const rate[] = {"48", "24", "12", "6", "54", "36", "18", "9", "1", "2", "5.5", "11"};
-    for (int i = 0; i < 12; i++)  // at so many Mb/s: if they are few, the access point loses frames
+    static const char *const rate[] = {"48", "24", "12", "6", "54", "36", "18", "9", "1", "2", "5.5", "11",
+                                       "mcs0", "mcs1", "mcs2", "mcs3", "mcs4", "mcs5", "mcs6", "mcs7"};
+    for (int i = 0; i < 20; i++)  // at so many Mb/s, or with 802.11n: if the fast ones are few, the access point loses frames
         if (w->rates[i])
             snprintf(text + strlen(text), size - strlen(text), " at_%s=%lu", rate[i], w->rates[i]);
+    if (w->aggregates)
+        snprintf(text + strlen(text), size - strlen(text), " aggregates=%lu parts=%lu", w->aggregates, w->parts);
     if (w->served)
         snprintf(text + strlen(text), size - strlen(text), " served=%lu late_us=%lu latest_us=%lu", w->served, w->late_us / w->served, w->latest_us);
     return true;

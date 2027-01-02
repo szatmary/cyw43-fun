@@ -12,6 +12,11 @@ bool radio_send(uint8_t *f, uint32_t bytes, bool fast);  // numbers it, see mac_
 void radio_doze(uint32_t number, uint32_t interval);  // these as in mac.h
 void radio_doze_group(bool more);
 doze_wish_t radio_doze_wish(void);
+void radio_free(wmac_frame_t *m);  // one that join_frame() has kept, when it is not needed any more
+// Block Ack, see ../wifi/block.h: a new agreement for a traffic class, from the frame with this number on, and the number
+// before which the access point sends nothing any more
+void radio_block(uint32_t class, uint32_t number);
+uint32_t radio_block_from(uint32_t class);
 static inline uint32_t radio_us(void) {
     return cyw_time_us();
 }

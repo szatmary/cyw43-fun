@@ -49,12 +49,12 @@ static void hear(void) {  // a frame is on air
     bytes = length((uint8_t *)w + 2);
     bool go = bytes > 100 && bytes <= MOST && REG16(MAC_RX_STATUS) & MAC_RX_STATUS_SIGNAL_M;
     if (go)
-        cyw_rx_go_on(room, sizeof room);
+        cyw_rx_go_on(room, sizeof room, false);
     while (REG16(MAC_RX_STATUS) & MAC_RX_STATUS_SIGNAL_M && cyw_time_us() - t < 25000) {
     }
     if (go) {
         t = cyw_time_us();
-        cyw_rx_end();
+        cyw_rx_end(false);
         while (!cyw_rx_there() && cyw_time_us() - t < 60) {
         }
         if (cyw_rx_there()) {

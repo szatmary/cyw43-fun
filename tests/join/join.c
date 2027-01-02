@@ -3,6 +3,7 @@
 // frame has memory of just its size, so the sanitizer sees what reads behind it.
 #include <stdlib.h>
 #include <string.h>
+#include "block.h"
 #include "ccmp.h"
 #include "join.h"
 #include "mac.h"
@@ -30,6 +31,10 @@ static uint64_t old_number;            // the same with the key before, and
 static uint32_t late;                  // for so many more frames it goes on with that, see fresh() in ccmp.c
 static bool goes_back;                 // the last frame had such a number, which is higher than those of the next
 static uint32_t last_id[2];   // of the packets of the living access point, for us and for everybody
+static uint32_t held;         // frames that join_frame() has kept
+static uint32_t block_class, block_start, block_from[8];  // what the MAC was told of Block Ack, and what it tells
+static uint8_t order[64];     // first bytes of the content of the last packets, see in_order()
+static uint32_t order_count;
 
 static uint32_t dice(uint32_t n) {
     random_state ^= random_state << 13;
@@ -119,6 +124,19 @@ doze_wish_t radio_doze_wish(void) {
     return DOZE_NOTHING;
 }
 
+void radio_free(wmac_frame_t *m) {
+    MUST(held--);
+    free(m);
+}
+
+void radio_block(uint32_t class, uint32_t from) {
+    block_class = class, block_start = block_from[class] = from;
+}
+
+uint32_t radio_block_from(uint32_t class) {
+    return block_from[class];
+}
+
 static void fly(const uint8_t *f, uint32_t bytes);
 
 static bool full;  // the queue of the radio
@@ -140,10 +158,12 @@ void join_link(bool up) {
 }
 
 bool join_packet(wmac_frame_t *m, uint8_t *content, uint32_t bytes) {
-    MUST(content == m->data + HEAD + CCMP_HEAD && content + bytes + CCMP_PROOF <= m->data + m->bytes);
+    uint8_t *f = wmac_frame(m);
+    MUST(content == f + wmac_head(f) + CCMP_HEAD && content + bytes + CCMP_PROOF <= f + m->bytes);
     packets++;
+    order[order_count++ % sizeof order] = content[8];
     if (last_id[0]) {
-        uint32_t id, *last = &last_id[m->data[4] & 1];
+        uint32_t id, *last = &last_id[f[4] & 1];
         memcpy(&id, content + 8, 4);
         MUST(id > *last);  // each packet only once
         *last = id;
@@ -165,7 +185,7 @@ static bool mac_opens(wmac_frame_t *m) {
         uint8_t copy[WMAC_MOST];
         memcpy(copy, f, m->bytes);
         mac_aes_key(&k, mac_keys[i]);
-        if (mac_numbers[i] && mac_ccm(&k, f, m->bytes - HEAD - CCMP_HEAD - CCMP_PROOF, false)) {
+        if (mac_numbers[i] && mac_ccm(&k, f, m->bytes - wmac_head(f) - CCMP_HEAD - CCMP_PROOF, false)) {
             m->opened = mac_numbers[i];
             return true;
         }
@@ -176,18 +196,21 @@ static bool mac_opens(wmac_frame_t *m) {
 
 static void give(const uint8_t *f, uint32_t bytes) {
     wmac_frame_t *m = malloc(offsetof(wmac_frame_t, data) + bytes);
-    m->bytes = bytes, m->dbm = -50, m->opened = 0;
+    m->bytes = bytes, m->dbm = -50, m->opened = 0, m->from = 0;
     memcpy(m->data, f, bytes);
-    if (mac_opens(m))
-        join_frame(m);
-    free(m);
+    if (mac_opens(m) && join_frame(m))
+        held++;
+    else
+        free(m);
 }
 
 static void head(uint8_t *f, uint8_t type, const uint8_t to[6]) {
     memset(f, 0, HEAD);
-    f[0] = type, f[1] = type == 8 ? 2 : 0;
+    f[0] = type, f[1] = (type & 0x7f) == 8 ? 2 : 0;
     memcpy(f + 4, to, 6), memcpy(f + 10, ap, 6), memcpy(f + 16, ap, 6);
 }
+
+static bool ap_ht;  // the access point has 802.11n and traffic classes
 
 static uint32_t make_beacon(uint8_t *f, uint32_t clock) {
     head(f, 0x80, all);
@@ -195,13 +218,19 @@ static uint32_t make_beacon(uint8_t *f, uint32_t clock) {
     memcpy(f + HEAD, &clock, 4);
     memcpy(f + HEAD + 12, "\0\3net\3\1\6", 8);
     memcpy(f + HEAD + 20, rsn, 22);
-    return HEAD + 42;
+    if (!ap_ht)
+        return HEAD + 42;
+    memset(f + HEAD + 42, 0, 28 + 26);
+    memcpy(f + HEAD + 42, "\x2d\x1a", 2);
+    memcpy(f + HEAD + 70, "\xdd\x18\0\x50\xf2\2\1\1", 8);
+    return HEAD + 96;
 }
 
 // A frame with content, encrypted with frame_key, or the one of message_3() if it is for everybody
 static uint32_t make_data(uint8_t *f, const uint8_t *kind, const void *data, uint32_t bytes) {
     mac_aes_t k;
-    uint8_t *h = f + HEAD, group[16];
+    uint32_t head = wmac_head(f);
+    uint8_t *h = f + head, group[16];
     memset(group, 9, 16);
     bool goes_on = late && !(f[4] & 1);
     late -= goes_on, goes_back = goes_on;
@@ -211,7 +240,7 @@ static uint32_t make_data(uint8_t *f, const uint8_t *kind, const void *data, uin
     memcpy(h + 8, kind, 8), memcpy(h + 16, data, bytes);
     mac_aes_key(&k, f[4] & 1 ? group : frame_key);
     mac_ccm(&k, f, 8 + bytes, true);
-    return HEAD + 8 + 8 + bytes + 8;
+    return head + 8 + 8 + bytes + 8;
 }
 
 static void wrap(uint8_t *p, uint32_t n) {  // n bytes at p + 8
@@ -354,18 +383,16 @@ static void only_encrypted(void) {
     head(f, 8, me);
     memcpy(f + HEAD, llc, 8);
     MUST(!taken(f, HEAD + 40));  // without encryption
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < 4; i++) {
         head(f, 8, me);
         if (i == 0)
             f[1] |= 4;     // the first piece of a frame
         else if (i == 1)
             f[22] = 1;     // the second
         else if (i == 2)
-            f[0] = 0x88;   // with QoS, where several packets in one begin
-        else if (i == 3)
             f[1] = 1;      // as if from a client
         n = make_data(f, llc, "hello", 5);
-        MUST(taken(f, n) == (i == 4));
+        MUST(taken(f, n) == (i == 3));
     }
     sent_bytes = 0;  // messages about keys without encryption, when there are keys
     give_plain(m, make_message(m, ACK | PAIR, NULL, 0));
@@ -752,6 +779,182 @@ static void random_frames(uint32_t rounds) {
     MUST(packets > in_all);
 }
 
+// ---- Traffic classes and Block Ack ----------------------------------------------------------------
+
+static const uint8_t *element(const uint8_t *f, uint32_t bytes, uint32_t from, uint8_t kind) {
+    for (const uint8_t *p = f + from; p + 2 <= f + bytes && p + 2 + p[1] <= f + bytes; p += 2 + p[1])
+        if (p[0] == kind)
+            return p;
+    return NULL;
+}
+
+static void asks_for_ht(void) {  // only if it is wanted and the access point has it, and then with traffic classes
+    for (int kind = 0; kind < 4; kind++) {
+        ap_ht = kind & 1;
+        join_ht(kind & 2);
+        go_to(ASKED);
+        const uint8_t *ht = element(sent, sent_bytes, HEAD + 4, 45), *wmm = element(sent, sent_bytes, HEAD + 4, 221);
+        MUST(!ht == (kind != 3) && !wmm == (kind != 3));
+        if (ht)  // 20 MHz, one antenna: MCS 0 to 7 and no others
+            MUST(ht[1] == 26 && !(ht[2] & 2) && ht[5] == 0xff && !ht[6] && !ht[7] && wmm[1] == 7 && !memcmp(wmm + 2, "\0\x50\xf2\2\0\1", 6));
+    }
+    ap_ht = false;
+    join_ht(false);
+}
+
+// With a traffic class and its number there. The numbers of the encryption rise in the order of these calls, as those of an
+// access point do that gives each frame its numbers once
+static uint32_t make_classed(uint8_t *f, uint32_t class, uint32_t number_there, uint8_t what) {
+    head(f, 0x88, me);
+    memcpy(f + 22, (uint8_t[4]){number_there << 4, number_there >> 4, class}, 4);
+    return make_data(f, llc, &what, 1);
+}
+
+static void came(const char *what) {  // these packets, since the last call
+    MUST(order_count == strlen(what) && !memcmp(order, what, order_count));
+    order_count = 0;
+}
+
+static void classes(void) {
+    uint8_t f[4][WMAC_MOST];
+    uint32_t n[4];
+    go_to(UP);
+    order_count = 0;
+    for (int i = 0; i < 4; i++)  // the numbers rise within a class, not from one to another
+        n[i] = make_classed(f[i], i & 1, 50 + i, 'a' + i);
+    head(f[3], 8, me);
+    n[3] = make_data(f[3], llc, "d", 1);  // without a class: as one more of them
+    for (int i = 3; i >= 0; i--) {
+        uint8_t copy[WMAC_MOST];
+        memcpy(copy, f[i], n[i]);
+        MUST(taken(copy, n[i]) == (i != 0) && !taken(f[i], n[i]));  // 0 has the class of 2, which was there
+    }
+    came("dcb");
+    for (int i = 0; i < 3; i++) {  // not taken: classes that nobody uses, several packets in one frame, a longer header
+        uint32_t bytes = make_classed(f[0], i == 0 ? 8 : i == 1 ? 0x80 : 0, 60, 'x');
+        f[0][1] |= i == 2 ? 0x80 : 0;
+        MUST(!taken(f[0], bytes));
+    }
+    MUST(!held);
+}
+
+static uint32_t ask_block(uint32_t class, uint32_t from, uint32_t most, bool immediate) {  // returns the status of the answer
+    uint8_t f[HEAD + 9];
+    uint32_t parameters = (immediate ? 2 : 0) | class << 2 | most << 6;
+    head(f, 0xd0, me);
+    memcpy(f + HEAD, (uint8_t[9]){3, 0, 7, parameters, parameters >> 8, 5, 6, from << 4, from >> 4}, 9);
+    sent_bytes = 0;
+    give(f, sizeof f);
+    MUST(sent_bytes == HEAD + 9 && sent[0] == 0xd0 && !memcmp(sent + 4, ap, 6) && !memcmp(sent + HEAD, "\3\1\7", 3));
+    MUST(sent[HEAD + 7] == 5 && sent[HEAD + 8] == 6);
+    return sent[HEAD + 3] | sent[HEAD + 4] << 8;
+}
+
+static uint8_t stock[64][WMAC_MOST];  // frames of an aggregate: number FIRST + i, content 'a' + i
+static uint32_t stock_bytes;
+enum { FIRST = 4090 };  // so the numbers start again at 0 on the way
+
+static void fill_stock(uint32_t class) {
+    for (uint32_t i = 0; i < 64; i++)
+        stock_bytes = make_classed(stock[i], class, (FIRST + i) % 4096, 'a' + i);
+}
+
+static bool comes(uint32_t i) {
+    uint8_t copy[WMAC_MOST];
+    uint32_t before = packets + held;
+    memcpy(copy, stock[i], stock_bytes);
+    give(copy, stock_bytes);
+    return packets + held != before;
+}
+
+static void in_order(void) {
+    go_to(UP);
+    order_count = 0;
+    MUST(ask_block(9, FIRST, 64, true) == 38 && ask_block(3, FIRST, 64, false) == 37);
+    MUST(!ask_block(3, FIRST, 64, true) && block_class == 3 && block_start == FIRST);
+    MUST((sent[HEAD + 5] | sent[HEAD + 6] << 8) == (2 | 3 << 2 | BLOCK_WINDOW << 6));  // not more than we can keep, and no frames with several packets
+    MUST(!ask_block(3, FIRST, 4, true) && (sent[HEAD + 5] | sent[HEAD + 6] << 8) == (2 | 3 << 2 | 4 << 6));
+    fill_stock(3);
+    MUST(comes(0) && comes(2) && comes(3) && !comes(2));
+    came("a");
+    MUST(comes(1) && !comes(1) && !comes(0) && !held);
+    came("bcd");
+    // 4 and 5 are missing, and the access point gives them up: what comes is too far ahead of them
+    MUST(comes(6) && comes(7) && comes(8) && held == 3 && comes(4 + BLOCK_WINDOW + 1) && held == 1);
+    came("ghi");
+    MUST(!comes(5) && comes(10) && comes(9));
+    came("jk");
+    now_us += BLOCK_WAIT_US - 1000;
+    join_step();
+    MUST(held == 1);
+    now_us += 2000;  // 11 and 12 do not come, and nothing else: it waits only so long
+    join_step();
+    came("n");
+    MUST(!held && !comes(12) && comes(16) && comes(15) && comes(18) && held == 3);
+    block_from[3] = (FIRST + 16) % 4096;  // the access point says that nothing before 16 comes any more
+    join_step();
+    came("pq");
+    MUST(held == 1 && !comes(14));
+    uint8_t f[HEAD + 4];
+    head(f, 0xd0, me);
+    memcpy(f + HEAD, "\3\2\0\x38", 4);  // the agreement ends, from the side that sends
+    give(f, sizeof f);
+    came("s");
+    MUST(!held && comes(20) && !comes(19));  // one by one now, and the numbers of the encryption still have to rise
+    came("u");
+    MUST(!ask_block(3, (FIRST + 30) % 4096, 64, true) && comes(31) && comes(32) && held == 2);
+    go_to(UP);  // what waits is freed when the network is left, and the agreement is over
+    MUST(!held);
+    fill_stock(3);
+    MUST(comes(1) && !held);
+    came("b");
+}
+
+// An access point that sends up to `window` frames ahead of the first one that we have not got, some of them in each
+// aggregate, and sends again what got lost. If it gives one up, it says so. Each packet has to come once, in the order of
+// the numbers, and not later than BLOCK_WAIT_US after a later one was there
+static void aggregates(uint32_t rounds) {
+    for (uint32_t r = 0; r < rounds; r++) {
+        enum { FRAMES = 64, TRIES = 5 };
+        uint32_t window = 1 + dice(2 * BLOCK_WINDOW), class = dice(8), loss = dice(3) ? dice(60) : 0, first = 0, before = packets;
+        uint8_t tries[FRAMES] = {0};
+        bool got[FRAMES] = {0}, gives_up = dice(2), given_up = false;
+        go_to(UP);
+        MUST(!ask_block(class, FIRST, window, true));
+        window = window < BLOCK_WINDOW ? window : BLOCK_WINDOW;
+        for (uint32_t i = 0; i < FRAMES; i++) {
+            uint32_t id = 2 + i;
+            head(stock[i], 0x88, me);
+            memcpy(stock[i] + 22, (uint8_t[4]){(FIRST + i) << 4, (FIRST + i) >> 4, class}, 4);
+            stock_bytes = make_data(stock[i], llc, &id, 4);
+        }
+        last_id[0] = 0;
+        while (first < FRAMES) {
+            for (uint32_t i = first; i < first + window && i < FRAMES; i++) {
+                if (got[i] || dice(4) == 0)
+                    continue;
+                tries[i]++;
+                if (dice(100) >= loss) {
+                    last_id[0] = last_id[0] ? last_id[0] : 1;  // from now on join_packet() looks at the order
+                    MUST(comes(i) && held < BLOCK_WINDOW);
+                    got[i] = true;
+                }
+            }
+            while (first < FRAMES && (got[first] || (gives_up && tries[first] >= TRIES))) {
+                given_up |= !got[first];
+                first++;
+            }
+            block_from[class] = (FIRST + first) % 4096;  // the Block Ack request after what was given up
+            now_us += dice(3000);
+            join_step();
+        }
+        now_us += BLOCK_WAIT_US + 1;
+        join_step();
+        MUST(!held && (given_up || packets - before == FRAMES));
+        last_id[0] = 0;
+    }
+}
+
 // ---- An access point that remembers, and frames that get lost -------------------------------------
 // The other tests show what must not be accepted. Here both sides have to find back to each other: the access point repeats
 // its messages about keys, throws out who does not answer, starts again, gives new keys and stops its beacons.
@@ -1031,6 +1234,10 @@ int main(int n, char **a) {
     new_start();
     silence();
     out_of_order();
+    asks_for_ht();
+    classes();
+    in_order();
+    aggregates(n > 1 ? atoi(a[1]) / 100 : 1000);
     short_frames();
     random_frames(n > 1 ? atoi(a[1]) : 100000);
     for (int i = 0; i < 2; i++, mac_from = 512) {

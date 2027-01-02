@@ -52,6 +52,20 @@ void radio_join(const uint8_t address[6], uint32_t rates) {
     (void)address, (void)rates;
 }
 
+// It does not ask for 802.11n, so no frame waits for one before it, see firmware/wifi/block.h
+void radio_free(wmac_frame_t *m) {
+    (void)m;
+}
+
+void radio_block(uint32_t class, uint32_t number) {
+    (void)class, (void)number;
+}
+
+uint32_t radio_block_from(uint32_t class) {
+    (void)class;
+    return 0;
+}
+
 bool radio_send(uint8_t *f, uint32_t bytes, bool fast) {
     (void)fast;
     static uint16_t number;
@@ -95,7 +109,8 @@ void join_link(bool up) {
 
 bool join_packet(wmac_frame_t *m, uint8_t *content, uint32_t bytes) {
     uint8_t ethernet[WMAC_MOST];
-    memcpy(ethernet, m->data + 4, 6), memcpy(ethernet + 6, m->data + 16, 6);
+    const uint8_t *f = wmac_frame(m);
+    memcpy(ethernet, f + 4, 6), memcpy(ethernet + 6, f + 16, 6);
     memcpy(ethernet + 12, content + 6, bytes - 6);
     python.packet(ethernet, bytes + 6);
     return false;
@@ -113,7 +128,7 @@ void station_start(const python_t *p, const uint8_t address[6], const uint8_t se
 void station_frame(const uint8_t *frame, uint32_t bytes, uint32_t opened) {
     static wmac_frame_t m;
     memcpy(m.data, frame, bytes);
-    m.bytes = bytes, m.dbm = -40, m.opened = opened;
+    m.bytes = bytes, m.dbm = -40, m.opened = opened, m.from = 0;
     join_frame(&m);
 }
 

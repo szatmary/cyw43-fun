@@ -17,7 +17,8 @@ void ccmp_key(uint32_t which, const uint8_t *key, uint32_t bytes, uint64_t last)
 // the chip, which encrypts it, and returns all its bytes
 uint32_t ccmp_seal(uint8_t *f, uint32_t n);
 // opened: the MAC did it with the key of this number, and the number of the frame is left to look at; 0 = it did not.
-// Returns the bytes of the content, which begins at f + 24 + CCMP_HEAD, or -1
+// Returns the bytes of the content, which begins CCMP_HEAD after the header (24 bytes, or 26 with a traffic class), or -1.
+// The numbers must rise within a traffic class, so frames of an aggregate come here in their order, after ../wifi/block.h
 int ccmp_open(uint8_t *f, uint32_t bytes, uint32_t opened);
 // The same as an access point, for a station or for EVERYBODY of mac.h. They are also the numbers of the keys in the MAC. ccmp_forget() first
 enum { CCMP_GROUP_PLACE = 1 };  // what a frame to everybody says about its key

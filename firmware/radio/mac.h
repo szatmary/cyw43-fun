@@ -28,6 +28,9 @@ void mac_rest(bool on);
 void mac_doze(uint32_t number, uint32_t interval);  // see doze_begin(); join() and tune() end it
 void mac_doze_group(bool more);  // see doze_group()
 doze_wish_t mac_doze_wish(void);
+// Block Ack, see score.h: the record of a traffic class begins anew with the frame of this number
+void mac_block(uint32_t class, uint32_t number);
+uint32_t mac_block_from(uint32_t class);  // the number before which the access point sends nothing any more, as it has said
 
 // As an access point, with CYW_NET_AP. It answers the frames of everybody that are for us, sends the beacon by itself, and keeps the
 // frames of stations that sleep, see queue.h. key() sets the key of a station then, 0 to STATIONS - 1, or of EVERYBODY, and mac_send()
@@ -38,6 +41,7 @@ void mac_station(uint32_t who, const uint8_t address[6]);  // another one, witho
 uint32_t mac_seen(uint32_t who);  // the last sign of life, us
 uint64_t mac_clock(void);         // as in the beacon, us
 
-// The program has these two. They run where mac_poll() does
-wmac_frame_t *mac_place(void);    // for a frame, NULL = no room. wmac.c has one of them at most
-void mac_take(wmac_frame_t *m);   // it is complete
+// The program has these. They run where mac_poll() does
+wmac_frame_t *mac_place(void);     // for a frame, NULL = no room. wmac.c has one of them, and one more for each frame of an aggregate on air
+void mac_take(wmac_frame_t *m);    // it is complete
+void mac_unused(wmac_frame_t *m);  // it got no frame

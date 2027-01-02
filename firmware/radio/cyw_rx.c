@@ -30,25 +30,45 @@ void cyw_rx_start(void) {
     REG16(MAC_CRYPTO) = TO_AIR;  // also after a frame that did not come
 }
 
-void cyw_rx_to(void *room, uint32_t bytes) {
-    uint32_t at = position(), i = at / sizeof *ring;
+uint32_t cyw_rx_place(void) {
+    return position() / sizeof *ring;
+}
+
+void cyw_rx_to_place(uint32_t place, void *room, uint32_t bytes) {
+    uint32_t i = place % PLACES;
     ring[i].flags = i == PLACES - 1 ? 1u << 28 : 0;
     ring[i].bytes = bytes;
     ring[i].at = CYW_WIFI_ADDRESS(room);
-    REG32(MAC_RX_DMA_STOP) = (CYW_WIFI_ADDRESS(ring) + (at + sizeof *ring) % sizeof ring) & 0xffff;
+    REG32(MAC_RX_DMA_STOP) = (CYW_WIFI_ADDRESS(ring) + (i + 1) % PLACES * sizeof *ring) & 0xffff;
 }
 
-void cyw_rx_go_on(void *room, uint32_t bytes) {
+uint32_t cyw_rx_came(uint32_t place) {
+    return (cyw_rx_place() - place) % PLACES;
+}
+
+void cyw_rx_to(void *room, uint32_t bytes) {
+    cyw_rx_to_place(cyw_rx_place(), room, bytes);
+}
+
+static void queue(uint32_t what, bool ht) {
+    REG16(MAC_RX_QUEUE) = ht ? (REG16(MAC_RX_QUEUE) & ~3u) | what : what;
+}
+
+void cyw_rx_pass(bool ht) {
+    queue(2, ht);
+}
+
+void cyw_rx_go_on(void *room, uint32_t bytes, bool ht) {
     cyw_rx_to(room, bytes);
     REG16(MAC_CRYPTO) = TO_DMA;  // the way to the DMA leads through it
-    REG16(MAC_RX_QUEUE) = 2;
+    cyw_rx_pass(ht);
 }
 
-void cyw_rx_end(void) {
+void cyw_rx_end(bool ht) {
     before = position();
     REG16(MAC_RX_HEADER) = HEADER_AT;
     REG16(MAC_RX_HEADER_WORDS) = HEADER_WORDS;
-    REG16(MAC_RX_QUEUE) = 1;
+    queue(1, ht);
 }
 
 bool cyw_rx_there(void) {

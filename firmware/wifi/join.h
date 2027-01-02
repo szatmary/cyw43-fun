@@ -10,6 +10,7 @@ extern uint32_t join_times;         // how often it was there
 
 void join_begin(const uint8_t address[6]);  // ours. Once, when the radio runs, with wpa_seed()
 void join_network(const char *name);   // after wpa_pmk()
+void join_ht(bool on);  // before it: ask for 802.11n where the access point has it. Without a call: WMAC_HT
 void join_leave(void);
 bool join_frame(wmac_frame_t *m);  // with each that comes. The result of join_packet(), or false
 void join_step(void);              // call it all the time
