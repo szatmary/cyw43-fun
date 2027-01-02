@@ -103,6 +103,31 @@ static void lost(void) {
     MUST(doze_listens(at + 50000) && !doze_asleep() && !doze_can());
 }
 
+// Anybody can send a beacon with the address of the access point. After one of them we must still hear the real ones: of the next
+// 50 at least half, also if the forged one comes while we sleep
+static void forged(bool asleep, int32_t at, uint32_t units) {
+    const uint32_t start = 1000000;
+    uint32_t heard = 0, quiet = start;
+    fall_asleep(start);
+    if (!asleep)
+        doze_acknowledged(false);
+    beacon(start, 0, 1, 0, 0);
+    uint8_t f[36] = {0x80};
+    f[32] = units, f[33] = units >> 8;
+    for (uint32_t t = start + STEP; t != start + 51 * INTERVAL; t += STEP) {
+        if (t == start + INTERVAL + at && doze_listens(t))
+            doze_beacon(f, sizeof f, t);
+        if ((t - start) % INTERVAL == 0 && doze_listens(t))
+            beacon(t, 0, 1, 0, 0), heard++;
+        if (doze_called())
+            doze_acknowledged(false), quiet = t;
+        else if (doze_can() && t - quiet > 100000 && t > start + INTERVAL + at)
+            doze_acknowledged(true);
+    }
+    printf("a forged beacon %d us from the real one, interval %u: %u of 50 heard\n", at, units, heard);
+    MUST(heard >= 25);
+}
+
 int main(void) {
     hears_all(12345, 0);
     hears_all(0xfff00000, 4);  // over the end of the clock
@@ -110,6 +135,9 @@ int main(void) {
     what_waits();
     broadcasts();
     lost();
+    forged(true, -400, INTERVAL / 1024);
+    forged(false, -40000, INTERVAL / 1024);
+    forged(true, -400, 65535);
     for (int cut = 9; cut <= 45; cut++) {  // shorter than a beacon can be
         doze_begin(NUMBER);
         beacon(5, cut, 0, 1, 255);
