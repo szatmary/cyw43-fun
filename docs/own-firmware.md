@@ -137,6 +137,14 @@ block can be cut into three parts with 512 bytes for data.
 The shares are what makes one pool safe: acknowledgements always find a block, and no connection can stop another one, however slow
 its program reads. Of the rest, one socket may take three times what stays free. A promised TCP window is never taken back.
 
+**Whoever was told a closed window is told when it opens.** A client that may have to wait for a socket gets a window of 0 with the first answer.
+`tip_half_t.closed` remembers that, and when the client gets a socket, `tip_socket_t.opens` counts how often it still hears of its open window,
+until its data comes. It makes no difference if the socket was free at once or somebody else's, closed or reset. In a connection whose program
+did not read, reading opens the window again, and its share makes that possible whatever others hold. This one is told once: if that gets lost, the
+other side asks, as TCP wants it.
+
+One computer can have all 32 places of the waiting line, but not keep them from others: see [tcpip.md](tcpip.md#more-clients-than-sockets).
+
 A ping is answered in the frame it came in, and takes neither a socket nor the Pico. If the radio's queue is full the answer waits there
 for up to 200 ms.
 
@@ -196,6 +204,10 @@ builds of 2027-01-01:
 The pool has 50 KB of the 114, and code and constants 38 KB. With TLS it is 218 KB (`tests/tls`): 88 KB for the pool of 56 blocks, 87 KB of
 code and constants.
 
+AES-GCM has one key ready for use, in 508 bytes of RAM (`ready` in `firmware/tls/tls_record.c`): 256 for the table of GHASH and the rest for AES. They
+are there once for all connections, for the direction used last. The table is made from the key, so it cannot be in flash. Each change of the key
+or the direction makes it again. ChaCha20 needs none.
+
 Flash: 195 KB less than with the vendor firmware (both not packed).
 
 ## Radio limits
@@ -240,11 +252,11 @@ firmware.
 | | WPA3, open networks, roaming | missing |
 | pool | received packets and data to send | board: all blocks came back. Never without a free one |
 | | TLS records of 16 KB | PC: random tests. Board: one connection, and two at once with 300 KB each way. Three or more at once: PC only |
-| TCP/IP | TCP, UDP, DHCP, DNS, ping | board: all with the pool, DNS before it. 1 MB at 195 to 410 KB/s each way, depending on the channel, with lwIP 190 to 290 in one run. PC ([virtual board](tests.md#virtual-boards)): a DHCP lease of 60 s is renewed at half of its time, 100 s of transfers. Before, each lease below 120 s ran out and was asked for again from the start |
+| TCP/IP | TCP, UDP, DHCP, DNS, ping | board: all with the pool, DNS before it. 1 MB at 240 to 590 KB/s from the board and 57 to 904 to it, in 36 transfers with three boards; most of those to it above 400. Open: why 5 of the 18 to it took below 300. Before the receiver took all frames it was 195 to 410 each way, and 190 to 290 with lwIP in one run. PC ([virtual board](tests.md#virtual-boards)): a DHCP lease of 60 s is renewed at half of its time, 100 s of transfers. Before, each lease below 120 s ran out and was asked for again from the start |
 | sockets | as with the vendor firmware | board: 7 cases of `tests/net.py` with the pool, more before it. PC: all of `tests/net.py` with a [virtual board](tests.md#virtual-boards), which has the real `wmac.c` on a model of the MAC |
-| TLS | client 1.2, up to three connections | board: all of `tests/tls.py`, and the program that decides about a server (`verify`). 1 MB at 110 to 290 KB/s each way in two runs, a handshake in 0.33 s, 0.07 s with an old session. A long record is decrypted one packet at a time, and after 5 ms others get a turn |
+| TLS | client 1.2, up to three connections | board: all of `tests/tls.py`, and the program that decides about a server (`verify`). 1 MB at 250 to 530 KB/s each way with ChaCha20, 109 in one run, and 155 to 290 with AES-GCM, a handshake in 0.33 s, 0.07 s with an old session. A long record is decrypted one packet at a time, and after 5 ms others get a turn. For 1 MB the CPU works 1.7 to 2.1 s with ChaCha20, which we ask for first, and 3.7 to 3.9 s with AES-GCM (4.4 to 4.6 before GHASH had a table) |
 | | client 1.3 | PC: the handshake alone, [tls13.md](tls13.md) |
-| HTTP | client, also over TLS, and server | board. Clients for whom there is no socket wait in line: 20 that keep their connections with 8 requests each, all answered in 4 of 5 runs, 159 of 160 in the other. Open: that one was reset, likely because the radio brought nothing for 1.5 s, see [tcpip.md](tcpip.md#more-clients-than-sockets) |
+| HTTP | client, also over TLS, and server | board. Clients for whom there is no socket wait in line: 20 that keep their connections with 8 requests each, all answered in 20 of 20 runs, see [tcpip.md](tcpip.md#more-clients-than-sockets) |
 | | replies packed with gzip (`CYW_NET_HTTP_GZIP`) | PC: unpacker and client, compared with zlib. Not on a board yet |
 | MQTT | client, also over TLS; the pings come from the chip | board, with Mosquitto: all 13 cases of `tests/mqtt.py` with and without TLS, in one of them 3000 messages each way and none lost |
 | waiting | signal to the Pico | board: `on_ready`, 300 of 300 signals came |
