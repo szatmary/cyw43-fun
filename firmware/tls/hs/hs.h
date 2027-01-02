@@ -9,16 +9,14 @@
 // One handshake at a time, as the check of certificates is there once. A call may take as long as a signature; it calls
 // side_pause() in between.
 #pragma once
+#include "common.h"
 #include "curve.h"
 #include "fault.h"
 #include "later.h"
 #include "session.h"
 #include "../certificates.h"
 
-enum {
-    HS_MESSAGE_MAX = 1024,  // of one message. Certificates and requests for one are not stored, and may be longer
-    HS_HELLO_MAX = 1900,    // what we send. The longest name, ticket and cookie fit together
-};
+enum { HS_HELLO_MAX = 1900 };  // what we send. The longest name, ticket and cookie fit together
 
 typedef struct {
     const hs_carrier_t *carrier;
@@ -51,8 +49,7 @@ typedef struct {
     schedule_t schedule;
     uint8_t ours[HASH_MAX], theirs[HASH_MAX];  // traffic secrets of the handshake
 
-    uint8_t message[HS_MESSAGE_MAX];  // the one in work, or what we need of a long one
-    uint32_t have, size;
+    frame_t frame;                // the message in work, or what we need of a long one
     uint8_t hello[HS_HELLO_MAX];  // not on the stack, which has no room for it
     struct {  // Certificate and CertificateRequest, which are used as they come
         uint8_t type, part;
