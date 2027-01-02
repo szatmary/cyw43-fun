@@ -247,10 +247,14 @@ def no_step_down(p):
     "B does not take WPA2 from a name that it has joined with WPA3"
     secure(p, MIXED)
     p.together()
+    address = p.b.values("info")["ip"]
+    to_a, to_b = datagrams(p, address)
+    ok("datagrams get through both ways", to_a and to_b > 5, to_a, to_b)
     secure(p, WPA2, anew=False)
-    ok("B is out", is_out(p))
-    time.sleep(30)
-    ok("B does not come back with WPA2", is_out(p) and proof(p) == "WPA3", "it asks for " + proof(p))
+    start = time.time()
+    for after in 0, 10, 20, 30, 45:
+        time.sleep(max(0, start + after - time.time()))
+        ok("B is out, look at %d s" % after, is_out(p, address) and proof(p) == "WPA3", "it asks for " + proof(p))
     r = p.join(ms=6000)
     ok("nor with another call", not r.ok and r.words[0] == "EOPNOTSUPP", *r.words)
     secure(p, WPA3, anew=False)
@@ -275,13 +279,14 @@ def new_password(p):
 def another_password(p):
     for how in "while the network is open", "after a stop":
         p.together()
+        address = p.b.values("info")["ip"]
         old, p.password = p.password, secrets.token_hex(12)
         if how == "after a stop":
             p.a.do("ap_stop")
         p.open()
-        ok("another password " + how + ": B is out", is_out(p))
+        ok("another password " + how + ": B is out", is_out(p, address))
         time.sleep(30)
-        ok("B does not come back", is_out(p))
+        ok("B does not come back", is_out(p, address))
         r = p.join(old, 15000)
         ok("old password", not r.ok and r.words[0] == "EACCES", *r.words, "%.1f s" % (r.us / 1e6))
         r = p.join()
@@ -384,19 +389,30 @@ def answers(p):
     return r.ok
 
 
-def is_out(p):
-    """A does not have B in its list, and nothing that B sends gets to A. B itself may still believe that it is in the
-    network: A can begin anew without B noticing, so what B says is no proof"""
+def datagrams(p, address):
+    "How many of 5 datagrams get from B to A, and of 10 from A to B, half of them to everybody. address = the last one of B"
     a, port = p.a.bound("udp")
-    b, _ = p.b.bound("udp")
-    p.a.do("timeout %d r 1000" % a)
-    got = 0
+    b, b_port = p.b.bound("udp")
+    p.a.do("option %d broadcast 1" % a)
+    for d, fd in (p.a, a), (p.b, b):
+        d.do("timeout %d r 500" % fd)
+    to_a = to_b = 0
     for i in range(5):
-        p.b.call("sendto %d %s %d 100 %d" % (b, ME, port, i))  # without a network it fails
-        got += p.a.call("recvfrom %d 1472" % a).ok
+        # without a network, or without an answer to the question for the address, sending fails
+        p.b.call("sendto %d %s %d 100 %d" % (b, ME, port, i))
+        to_a += p.a.call("recvfrom %d 1472" % a).ok
+        for to in address, HERE + "255":
+            p.a.call("sendto %d %s %d 100 %d" % (a, to, b_port, i))
+            to_b += p.b.call("recvfrom %d 1472" % b).ok
     p.a.close(a)
     p.b.close(b)
-    return not got and p.a.stations() == {}
+    return to_a, to_b
+
+
+def is_out(p, address):
+    """A does not have B in its list, and no datagram gets through either way. B itself may still believe that it is in
+    the network: A can begin anew without B noticing, so what B says is no proof"""
+    return p.a.stations() == {} and datagrams(p, address) == (0, 0) and p.a.stations() == {}
 
 
 def hears(p):
