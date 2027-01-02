@@ -56,6 +56,10 @@ void ccmp_key(uint32_t i, const uint8_t *k, uint32_t bytes, uint64_t last) {
     }
 }
 
+bool ccmp_heard(void) {
+    return keys[CCMP_PAIR].last;
+}
+
 uint32_t ccmp_seal(uint8_t *f, uint32_t n) {
     uint8_t *h = f + HEAD;
     sent++;

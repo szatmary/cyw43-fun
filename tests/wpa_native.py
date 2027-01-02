@@ -66,6 +66,7 @@ void back_begin(back_t *b, const uint8_t key[16]) { memcpy(b->key, key, 16); }
 void back(back_t *b, uint8_t block[16]) { test_back(b->key, block); }
 void ccmp_key(uint32_t i, const uint8_t *k, uint32_t n, uint64_t last) { test_key(i, k, n, last); }
 void ccmp_forget(void) {}
+bool ccmp_heard(void) { return true; }
 ''')
     subprocess.run(["cc", "-shared", "-fPIC", "-Wall", "-Werror", "-DCYW_NET_BARE=1", "-DWPA_OF_TEST",
                     "-I", ROOT / "firmware/wifi", stub, ROOT / "firmware/wifi/wpa.c", "-o", out], check=True)
@@ -91,9 +92,11 @@ def main(folder):
     for name, f in ("test_hmac", sha), ("test_back", back), ("test_key", set_key):
         p.in_dll(c, name).value = ctypes.cast(f, p).value
 
-    def say(message):
+    ready = ctypes.c_bool.in_dll(c, "wpa_ready")
+
+    def say(message):  # encrypted as soon as there are keys
         out, new = ctypes.create_string_buffer(256), ctypes.c_bool()
-        size = c.wpa_message(message, len(message), out, ctypes.byref(new))
+        size = c.wpa_message(message, len(message), ready, out, ctypes.byref(new))
         return out.raw[:size], new.value
 
     def begin(group=AES):
@@ -131,7 +134,7 @@ def main(folder):
         ok("message 3 gives the key for everybody, message 4 is right",
            new and ap.signed(answer) and len(answer) == 99 and keys == {GROUP + 1: (key, 0x123456789a)})
         c.wpa_install()
-        ok("the key for us", keys[PAIR] == (ap.ptk[32:48], 0) and ctypes.c_bool.in_dll(c, "wpa_ready").value)
+        ok("the key for us", keys[PAIR] == (ap.ptk[32:48], 0) and ready.value)
         key = r.randbytes(size)
         answer, new = say(ap.message(ACK | MIC | SECURE | ENCRYPTED, ap.wrap(key, 2, b""), last=7))
         ok("a new key for everybody", not new and ap.signed(answer) and keys[GROUP + 2] == (key, 7))

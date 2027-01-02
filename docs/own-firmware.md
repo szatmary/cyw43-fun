@@ -220,8 +220,10 @@ firmware.
 | | temperature, power saving | missing |
 | joining | WPA2, mixed WPA/WPA2, in the chip, coming back | board: after 2 and 12 s without the access point, and the Pico did nothing |
 | | new keys for the frames to everybody, and for ours | board: 44 and 27 new keys, one each second, all answered |
-| | | open, PC (`tests/virtual_native.py`, `Faults`): if the access point misses the last of the four messages and repeats the third without encryption, as usual, we ignore it, and are thrown out after some seconds |
-| | | open, PC (there, too): an access point that starts again before we have heard a beacon after joining is not noticed |
+| | the last of the four messages got lost | PC (`tests/virtual_native.py`): the access point has no keys then, and repeats the third without encryption. We answer it the same way, and install nothing again. Only until the first frame with the new key |
+| | an access point that starts again | PC (there, too): its clock goes back, also if the last beacon was the one of the search |
+| | | open, PC (`Faults`): new keys for ours, and the last message got lost. The access point repeats the third with the old key, which we have forgotten: thrown out, 6 s without traffic |
+| | a network that is silent | PC (there, too): we leave after 5 s without a beacon and without a good packet. Before, beacons alone counted: if they did not come, all stood still for 4 to 8 s, and up to 10 s for TCP |
 | main loop | a round should be short | board: at most 2 to 6 ms in all runs without TLS, up to 190 ms before. The CPU had waited in the interrupt for each frame. With TLS only measured without this change: up to 270 ms in 12 transfers and handshakes. The two over 100 ms, 205 and 270 ms, were spent in `link_round()`, which goes on until no received frame is left, and not in TLS. A handshake alone makes rounds of up to 71 ms |
 | | WPA3, open networks, roaming | missing |
 | pool | received packets and data to send | board: all blocks came back. Never without a free one |

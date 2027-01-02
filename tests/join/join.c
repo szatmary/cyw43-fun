@@ -257,7 +257,7 @@ static void keys_end(void) {
     MUST(!mac_number && !memcmp(mac_key, none, 16));
     join_network("net");
     climb(KEYS_3);
-    MUST(!wpa_message(m, message_3(m), out, &new_keys));  // without the key of the network
+    MUST(!wpa_message(m, message_3(m), false, out, &new_keys));  // without the key of the network
 }
 
 static void only_encrypted(void) {
@@ -316,6 +316,64 @@ static void same_key_again(void) {  // KRACK: message 3 comes again, and no numb
     head(f, 8, me);
     give(f, make_data(f, llc_keys, m, bytes));  // the same counter
     MUST(!sent_bytes);
+}
+
+static void answer_lost(void) {  // the access point did not get message 4: it has no keys, and message 3 comes again without encryption
+    uint8_t f[WMAC_MOST], m[512];
+    go_to(UP);
+    join_send(ap, llc, 8);
+    uint32_t joined = links, had = mac_number;
+    sent_bytes = 0;
+    give_plain(m, make_message(m, ACK | PAIR, NULL, 0));  // anybody can send this one
+    uint32_t bytes = message_3(m);
+    m[81] ^= 1;  // a wrong proof
+    give_plain(m, bytes);
+    MUST(!sent_bytes);
+    give_plain(m, message_3(m));
+    MUST(sent_bytes == MESSAGE + KEYS && !(sent[1] & 0x40) && sent[MESSAGE + 6] == (PAIR | 2));
+    sent_bytes = 0;
+    give_plain(m, KEYS + 56);  // the same counter
+    MUST(!sent_bytes && links == joined && mac_number == had);
+    join_send(ap, llc, 8);
+    MUST(sent[HEAD] == 2);  // KRACK: no number starts again
+    head(f, 8, me);
+    MUST(taken(f, make_data(f, llc, "hello", 5)));
+    sent_bytes = 0;
+    give_plain(m, message_3(m));  // now it has the keys
+    MUST(!sent_bytes && join_up());
+}
+
+static void new_start(void) {  // of the access point, seen from its clock: also if the last beacon was the one of the search
+    uint8_t f[WMAC_MOST];
+    for (int heard = 0; heard < 2; heard++) {
+        go_to(UP);
+        if (heard)
+            give(f, make_beacon(f, 1001));
+        MUST(join_up());
+        give(f, make_beacon(f, 999));
+        MUST(!join_up());
+        climb(UP);
+    }
+}
+
+static void silence(void) {  // beacons or good packets show that the access point is there, and nothing else
+    uint8_t f[WMAC_MOST];
+    for (int kind = 0; kind < 5; kind++) {
+        go_to(UP);
+        for (int i = 0; i < 3; i++) {
+            now_us += 3000000;
+            head(f, 8, kind == 2 ? all : me);
+            uint32_t n = make_data(f, llc, "hello", 5);
+            f[n - 1] ^= kind == 3;  // a wrong proof
+            f[1] &= kind == 4 ? ~0x40 : ~0;  // without encryption
+            if (!kind)
+                n = make_beacon(f, 2000 + i);
+            give(f, n);
+            join_step();
+            MUST(join_up() || (kind > 2 && i));
+        }
+        MUST(join_up() == (kind < 3));
+    }
 }
 
 static void out_of_order(void) {
@@ -397,6 +455,9 @@ int main(int n, char **a) {
     keys_end();
     only_encrypted();
     same_key_again();
+    answer_lost();
+    new_start();
+    silence();
     out_of_order();
     short_frames();
     random_frames(n > 1 ? atoi(a[1]) : 100000);

@@ -6,8 +6,8 @@ from cipher import HEAD, HIDDEN, Wrong, ccmp_number, ccmp_open, ccmp_seal, tkip_
 
 ASSOCIATE, ASSOCIATED, REASSOCIATE, REASSOCIATED, PROBE, PROBED, BEACON = 0x00, 0x10, 0x20, 0x30, 0x40, 0x50, 0x80
 DISASSOCIATE, AUTHENTICATE, DEAUTHENTICATE, DATA = 0xa0, 0xb0, 0xc0, 0x08
-TO_NET, FROM_NET, AGAIN = 1, 2, 8
-NAME, RATES, CHANNEL, MORE_RATES, RSN = 0, 1, 3, 50, 48
+TO_NET, FROM_NET, AGAIN, SLEEPS = 1, 2, 8, 0x10
+NAME, RATES, CHANNEL, WAITING, MORE_RATES, RSN = 0, 1, 3, 5, 50, 48
 TU, INTERVAL = 1024e-6, 100
 ALL, SNAP, EAPOL = b"\xff" * 6, b"\xaa\xaa\x03\0\0\0", b"\x88\x8e"
 AES, TKIP, SUITE, OLD_SUITE = 4, 2, b"\0\x0f\xac", b"\0\x50\xf2"
@@ -80,8 +80,8 @@ def group_element(key, slot):
 class Station:
     """What the access point knows of one"""
 
-    def __init__(s, address):
-        s.address = address
+    def __init__(s, address, id):
+        s.address, s.id = address, id    # id: its bit in the beacons
         s.associated = s.up = False      # up: it has the keys
         s.offer = None                   # the element with which it asked
         s.keys = s.next_keys = None      # (KCK, KEK, TK)
@@ -90,6 +90,7 @@ class Station:
         s.sequence = None                # of its last frame
         s.waits = s.timer = None         # for which answer: "2", "4" or "group"
         s.later = collections.deque()    # packets while the keys change
+        s.asleep, s.kept = False, []     # it has said so, and packets until it says that it is awake
 
 
 class AccessPoint:
@@ -117,6 +118,7 @@ class AccessPoint:
         p.on, p.began, p.beacons = True, time.monotonic(), 0
         p.stations.clear()
         p.slot, p.group_key, p.group_number, p.old_group = 1, p.new_group_key(), 0, None
+        p.kept = []  # packets to everybody, while one sleeps: they go out behind a beacon
         p.beacon()
 
     def switch_off(p):
@@ -154,7 +156,20 @@ class AccessPoint:
     def beacon(p):
         p.beacons += 1
         p.beacon_timer = p.loop.call_later(max(0, p.began + p.beacons * INTERVAL * TU - time.monotonic()), p.beacon)
-        p.air.send_all(p.head(BEACON, ALL) + p.about() + element(5, b"\0\1\0\0") + p.more())
+        if p.air.trouble.hits("no_beacon"):
+            return
+        p.air.send_all(p.head(BEACON, ALL) + p.about() + p.waiting() + p.more())
+        kept, p.kept = p.kept, []
+        for packet in kept:
+            p.to_all_now(*packet)
+
+    def waiting(p):
+        """For which sleeping stations it has something (9.4.2.5)"""
+        bits = bytearray(1 + max((s.id for s in p.stations.values() if s.kept), default=0) // 8)
+        for s in p.stations.values():
+            if s.kept:
+                bits[s.id // 8] |= 1 << s.id % 8
+        return element(WAITING, bytes([0, 1, bool(p.kept)]) + bits)
 
     def receive(p, f):
         try:
@@ -174,6 +189,8 @@ class AccessPoint:
                 p.count["twice"] += 1
                 return
             s.sequence = sequence
+            if s.associated:
+                p.sleeps(s, bool(f[1] & SLEEPS))
         if kind == PROBE:
             if elements(body).get(NAME) in (b"", p.name):
                 p.answer(PROBED, sender, p.about() + p.more())
@@ -194,13 +211,19 @@ class AccessPoint:
             elif kind != 0x48:  # nothing in it
                 raise Wrong("data of the kind %02x" % kind)
 
+    def sleeps(p, s, asleep):
+        s.asleep = asleep
+        while s.kept and not s.asleep:
+            p.to_station(s, *s.kept.pop(0))
+
     def authenticate(p, sender, sequence, algorithm, step, status):
         if step != 1:
             raise Wrong("authentication step %d" % step)
         if sender in p.stations:
             p.forget(p.stations[sender])
         if not algorithm:
-            p.stations[sender] = Station(sender)
+            used = {s.id for s in p.stations.values()}
+            p.stations[sender] = Station(sender, next(i for i in range(1, 2008) if i not in used))
             p.stations[sender].sequence = sequence
         p.answer(AUTHENTICATE, sender, struct.pack("<HHH", algorithm, 2, 13 if algorithm else 0))
 
@@ -220,7 +243,7 @@ class AccessPoint:
         p.stop_waiting(s)
         s.associated, s.up, s.keys, s.offer = not status, False, None, element(RSN, found.get(RSN, b""))
         p.answer(ASSOCIATED if kind == ASSOCIATE else REASSOCIATED, s.address,
-                 struct.pack("<HHH", 0x0411, status, 0xc001) + element(RATES, bytes([0x82, 0x84, 0x8b, 0x96, 12, 18, 24, 36])))
+                 struct.pack("<HHH", 0x0411, status, 0xc000 | s.id) + element(RATES, bytes([0x82, 0x84, 0x8b, 0x96, 12, 18, 24, 36])))
         if status:
             p.log("%s is refused, status %d" % (s.address.hex(":"), status))
         else:
@@ -373,6 +396,9 @@ class AccessPoint:
         if s.waits == "4" and s.up and content[:2] != EAPOL:  # with which key? It knows after the answer
             s.later.append((sender, content))
             return
+        if s.asleep:
+            s.kept.append((sender, content))
+            return
 
         def make():
             if not p.on or p.stations.get(s.address) is not s:
@@ -384,7 +410,13 @@ class AccessPoint:
             return ccmp_seal(s.keys[2], head, s.number, SNAP + content)
         p.air.send(s.address, make)
 
-    def to_all(p, to, sender, content):
+    def to_all(p, *packet):
+        if any(s.asleep for s in p.stations.values()):
+            p.kept.append(packet)
+        else:
+            p.to_all_now(*packet)
+
+    def to_all_now(p, to, sender, content):
         head = p.head(DATA, to, FROM_NET, sender)
         if p.old_group:
             slot, key, number = p.old_group

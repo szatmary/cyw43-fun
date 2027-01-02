@@ -17,6 +17,8 @@ class Trouble:
     lost_from: float = 0    # tries of a board that nobody hears
     unheard_to: float = 0   # a board acknowledged, and it was not heard: the frame comes twice
     unheard_from: float = 0  # the same for the frames of a board
+    behind: float = 0       # the first try is not heard, and the next frame goes out before the second: then its packet number is old
+    no_beacon: float = 0    # beacons that the access point does not send
     forged: float = 0       # before a frame comes a copy of it with a wrong tag
     drop: float = 0         # packets between the access point and the network, which nobody sends again
     double: float = 0       # packets there that come twice
@@ -57,6 +59,7 @@ class Board:
         b.frames = collections.deque()  # for it alone
         b.waits = None                  # number of the frame that has no answer yet
         b.unheard = False               # its answer will not be heard
+        b.behind = None                 # the frame that the next one overtakes
 
 
 class Waiting:
@@ -178,6 +181,15 @@ class Air:
     def next(a, b):
         while b.waits is None and b.frames:
             f = b.frames[0]
+            if not f.tries and not b.behind and a.trouble.hits("behind", b.address) and f.prepare(False):
+                f.tries = 1
+                b.behind = b.frames.popleft()
+                a.count["behind"] += 1
+                a.loop.call_later(0.05, a.catch_up, b, f)  # if there is no next one
+                continue
+            if b.behind and b.behind is not f:
+                b.frames.insert(1, b.behind)
+                b.behind = None
             if f.tries == TRIES or not f.tries and not f.prepare(a.trouble.hits("forged", b.address)):
                 a.count["given up"] += f.tries == TRIES
                 b.frames.popleft()
@@ -195,6 +207,12 @@ class Air:
             a.number += 1
             b.waits, b.unheard = a.number, not f.tries or a.trouble.hits("unheard_to", b.address)
             a.put(b, FRAME, frame, a.number)
+
+    def catch_up(a, b, f):
+        if b.behind is f:
+            b.behind = None
+            b.frames.appendleft(f)
+            a.next(b)
 
     def answered(a, b, acknowledged):
         b.waits = None

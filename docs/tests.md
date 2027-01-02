@@ -62,7 +62,8 @@ network, and runs the tests for a board with it. They need no change. For exampl
     python tests/virtual/air.py --trouble lost_to=10 --trouble drop=1 -- tests/net.py PORT tcp_client udp_address
 
 Without a command the boards run until Ctrl-C, and `tests/virtual/control.py` gives commands: trouble, new keys, the access point goes
-away and comes back. `air.py --help` and `control.py` list everything. On a Mac `tools/ci.sh` runs some cases
+away and comes back. `air.py --help` and `control.py` list everything. `--capture FILE` keeps
+the packets of the network for `tcpdump -r` and Wireshark. On a Mac `tools/ci.sh` runs some cases
 of `tests/net.py` this way.
 
 - **The access point** (`access_point.py`, `cipher.py`): WPA2, and with `--mixed` WPA/WPA2 with TKIP for the frames to everybody. Written from
@@ -72,8 +73,29 @@ of `tests/net.py` this way.
 - **The sockets** (`sockets.py`, `gateway.c`): TCP of the board ends at lwIP, and goes on through a socket of 127.0.0.1. The PC's Python programs
   get sockets that know 192.0.2.0/24, so the board sees the right addresses and ports, and so do they. Other programs (`curl`) get a SOCKS proxy.
   Each test has a home folder of its own, with a made-up name and password, so the real ones cannot be used.
-- **Trouble** (`radio.py`): on the air (lost, not acknowledged, forged), and behind the access point (lost, double, swapped, late). The same
-  `--seed` makes the same decisions.
+- **Trouble** (`radio.py`): on the air (lost, not acknowledged, forged, out of order, no beacons), and behind the access point (lost, double, swapped, late). The same
+  `--seed` makes the same decisions. `tests/net.py --udp-trouble PERCENT` says how many datagrams are lost or doubled on purpose, for the
+  cases `latency`, `udp_echo`, `udp_ring` and `udp_sizes`; the other cases with datagrams need each one.
+
+### What stops the traffic
+
+`python tests/virtual/air.py -- tests/virtual/stalls.py PORT [case ...]` makes one trouble after the other while a board returns small messages,
+and shows the longest gap and what the board's command `radio` has counted. To find out which of them a stall on a real board was:
+
+| trouble | UDP | TCP | the line `radio` |
+|---|---|---|---|
+| repeated frames come after the next one (`behind`) | each is lost for good, no gap | 0.6 s | `old` grows by one for each, and nothing else |
+| the access point does not hear our acknowledgements | nothing lost, no gap | no gap | `again` |
+| we do not hear its acknowledgements | nothing lost, no gap | no gap | `lost`, and `sent` far above `answered` |
+| we hear nothing for 1 or 3 s | that time | 1.6 or 4.0 s: the PC repeats later and later | nothing grows. Afterwards only the missing frames show it; during it `ours_ms` and `beacon_ms` are both large |
+| nobody hears us for 1 s | that time | that time | `lost`, `no_send` |
+| new keys, 20 in 1 s, for ours or for everybody | no gap | no gap | nothing |
+| the access point believes that we sleep (`asleep`) | until we send something, whatever it is | the same | nothing grows, `ours_ms` is large and `beacon_ms` small |
+| no beacons for 1 or 3 s | no gap | no gap | nothing, only `beacon_ms` during it |
+| no beacons for 7 s | no gap. Before packets counted, too: 3.8 s, as we left after 5 s and joined again | no gap, before 4 to 10 s | `beacon_ms` |
+| nothing at all for more than 5 s | until about 3 s after it: we leave and join again. New connections fail, too | longer, the PC repeats later and later | nothing afterwards. Only the log of the chip has "the network is gone", with the times of the last beacon and packet |
+
+`no_send` counts each new try of a frame for which the queue has no room, not frames. The times of TCP are those of lwIP on the PC's side.
 
 ### The board
 
