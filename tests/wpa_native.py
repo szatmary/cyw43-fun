@@ -43,10 +43,10 @@ class AccessPoint:
         self.r, self.pmk, self.offer, self.wpa3 = r, pmk, offer, wpa3
         self.nonce, self.counter, self.ptk = r.randbytes(32), 0, bytes(48)
 
-    def message(self, info, data=b"", nonce=None, last=0, kck=None, counter=None):
+    def message(self, info, data=b"", nonce=None, last=0, kck=None, counter=None, version=None):
         self.counter += 1
         return key_message(info, counter or self.counter, nonce or self.nonce, last, data,
-                           (kck or self.ptk[:16]) if info & MIC else None, self.wpa3)
+                           (kck or self.ptk[:16]) if info & MIC else None, self.wpa3, version)
 
     def derive(self, theirs):
         self.ptk = b"".join(pair_keys(self.pmk, AP, ME, self.nonce, theirs, self.wpa3))
@@ -149,6 +149,11 @@ def wpa3(c, r, keys, say, start, three):
     ok("a new key for protected frames", proved(1, bytes(16), 5) and proved(10))
     say(ap.message(ACK | MIC | SECURE | ENCRYPTED, wrapped(ap.ptk[16:32], group_element(key, 2) + protect_element(bytes(16), 5, 0))))
     ok("the same key again does not start its numbers again", not proved(1, bytes(16), 5) and proved(2, bytes(16), 5))
+    content = wrapped(ap.ptk[16:32], group_element(key, 1))
+    answer, _ = say(ap.message(ACK | MIC | SECURE | ENCRYPTED, content, version=3))
+    ok("WPA3: a new key for everybody with the version 3", ap.signed(answer) and answer[6] & 7 == 3 and keys[GROUP + 1] == (key, 0))
+    ok("WPA3: not the other messages, and no other version", say(ap.message(ACK | PAIRWISE, version=3)) == (b"", False)
+       and say(ap.message(ACK | MIC | SECURE | ENCRYPTED, content, version=2)) == (b"", False))
     c.protect_forget()
     ok("no keys", not proved(99) and not proved(99, bytes(16)))
 

@@ -394,6 +394,31 @@ Programs that do not want to wait in a call get one with `cyw_net_on_ready()`, a
 
 The other way there is no signal: the interrupt each 10 us wakes the chip, and it looks at the counters then.
 
+## The time of day
+
+The chip asks a time server (SNTP, `firmware/ip/time.c`) and keeps the clock (`firmware/sockets/clock.c`); the Pico reads it with one call,
+`cyw_net_time()`, and need not wake for the rest. A question and its answer are one UDP packet of 48 bytes each. In every build with our
+TCP/IP: with TLS from the first address on, as certificates need the time, else from the first call that asks for the time or names a server.
+
+- **Which server.** `pool.ntp.org`, or the CMake option `CYW_NET_TIME_SERVER`, until the program names one with `cyw_net_time_server()`:
+  a name or an address, at any time, asked at once. If the program wants it, the server that DHCP names (option 42) is asked first. A
+  server that was given by its address, or by DHCP, and does not answer three times gives way to the one with the name. The choice is not
+  kept over a restart: a program that wants that has the store (`pico/store`) for it.
+- **How good.** The answer has the server's clock when the question came and when the answer left, and we know when we asked and when the
+  answer came. So the time on the way is known, and the result is wrong by half of it at most, if the server is right. The Pico gets
+  that bound with the time, and what the chip's clock may have drifted since.
+- **How often.** Again before the bound reaches 100 ms (`CYW_NET_TIME_GOOD_MS`), and not earlier: the wait is what is left of the 100 ms
+  after the last answer, at a drift of 40 ppm, and 64 s at least. That is 36 minutes after an answer that was on its way for 25 ms, and 15
+  after one of 125 ms. Without an answer: after 2, 4, ... 128 s, as before.
+- **The clock between answers** is the chip's own, which goes on while the radio sleeps. Measured on one board against the clock of
+  the PC, with no server to correct it: -9.1 ppm in 7 minutes without traffic, the receiver off for 53 % of the time, and -2.6 ppm in
+  4 minutes with a packet each 20 ms. 40 ppm is four times that, for other boards and temperatures, which are not measured.
+- Not there: more than one server at a time, and any check of who answers. Whoever can forge an answer sets the clock; a certificate
+  with another name or root stays wrong all the same.
+
+Board, at home with `pool.ntp.org`, `time.cloudflare.com` and an address of `time.apple.com`: 2 to 11 ms from the clock of the PC in 7
+answers, with bounds of 12 to 63 ms (`clock` of `tests/net.py`).
+
 ## Encryption
 
 | | by | |
@@ -435,6 +460,7 @@ with much to do may ask for a token: the same commit goes out again with it. Wit
 | sends its confirm right behind its commit, and not again before we repeat ours | keep a confirm that comes while we calculate, and check it after ours went out |
 | refuses a station that can protect management frames but does not insist on it (status 45) | insist on it, when we join with WPA3 |
 | with WPA2 and WPA3 together does not take our encrypted goodbye. To the next commit it answers as if it was a join without SAE | give up this try at once, say goodbye without encryption, and search again. The join then takes 2 s more |
+| sends a new key for everybody with the version 3 in its message, where the standard says 0 for WPA3. Both mean AES-CMAC and the same key wrap | take both there, and answer with the same |
 
 **Which way:** if any access point of that name offers WPA3 in the search, only those are candidates, also if one with WPA2 is stronger. A network with both
 ("transition mode") is joined with WPA3. Once we have been in a network with WPA3, no access point of that name is joined with WPA2
@@ -489,17 +515,20 @@ own one sent back to us: anybody can send it, and the right one may still come.
 ## Memory
 
 RAM of the chip for our program: about 505 KB, with a stack of 4 KB at the end. `tests/net` with 8 sockets,
-builds of 2027-01-01:
+builds of 2027-01-01, and of 2027-01-02 with our own firmware:
 
 | | program | free |
 |---|---:|---:|
 | vendor firmware, lwIP | 172 KB | about 20 KB |
 | vendor firmware, our TCP/IP | 47 KB | about 145 KB |
-| own firmware, lwIP | 217 KB | about 288 KB |
-| **own firmware, our TCP/IP** | **114 KB** | **about 391 KB** |
+| own firmware, lwIP | 246 KB | about 259 KB |
+| **own firmware, our TCP/IP** | **147 KB** | **about 358 KB** |
 
-The pool has 50 KB of the 114, and code and constants 38 KB. With TLS it is 218 KB (`tests/tls`): 88 KB for the pool of 56 blocks, 87 KB of
+The pool has 50 KB of the 147, and code and constants 61 KB. With TLS it is 246 KB (`tests/tls`): 88 KB for the pool of 56 blocks, 104 KB of
 code and constants.
+
+WPA3 is in every build of our firmware, and costs 15.3 KB of code and constants and 7.5 KB of variables (3 KB of them are the stack for the curve). With TLS,
+which has the curve and SHA-256 already, it is 9.1 KB and 7.5 KB. Both by the program of 2027-01-02 with and without it.
 
 AES-GCM has one key ready for use, in 508 bytes of RAM (`ready` in `firmware/tls/aead.c`): 256 for the table of GHASH and the rest for AES. They
 are there once for all connections, for the direction used last. The table is made from the key, so it cannot be in flash. Each change of the key
@@ -552,7 +581,7 @@ firmware.
 | | new keys for ours while we send at full speed | board: in 10 of 10 runs of `pair` in `tests/rekey.py`, 526 new keys, the data went on and we never had to join again. Before, 6 of 6 failed. In the 2 that recorded the numbers the access point had begun with the old ones, and 2 more runs showed this for 4 of 108 keys. An answer that waits for the queue, and joining again when the keys do not fit: PC (`tests/join_native.py`, `tests/virtual_native.py`) |
 | | a network that is silent | PC (there, too): we leave after 5 s without a beacon and without a good packet. Before, beacons alone counted: if they did not come, all stood still for 4 to 8 s, and up to 10 s for TCP |
 | main loop | a round should be short | board: at most 2 to 6 ms in all runs without TLS, up to 190 ms before. The CPU had waited in the interrupt for each frame. With TLS only measured without this change: up to 270 ms in 12 transfers and handshakes. The two over 100 ms, 205 and 270 ms, were spent in `link_round()`, which goes on until no received frame is left, and not in TLS. A handshake alone makes rounds of up to 71 ms |
-| | WPA3, both ways to the point, tokens, lost frames, protected management frames, no step down to WPA2 | PC: against an access point in Python that shares no code with ours (`tests/virtual_native.py`), on a [virtual board](tests.md#virtual-boards), and 300,000 random frames with a sanitizer (`tests/join_native.py`). Board, against the access point of the vendor firmware: WPA3 only 4 of 4 joins in 2.4 to 2.9 s, WPA2 and WPA3 4 of 4 in 2.5 to 4.5 s, each time with WPA3 and with TCP after it; a wrong password and a finished key are refused. New keys and long transfers with WPA3 are not tested on a board yet |
+| | WPA3, both ways to the point, tokens, lost frames, protected management frames, no step down to WPA2 | PC: against an access point in Python that shares no code with ours (`tests/virtual_native.py`), on a [virtual board](tests.md#virtual-boards), and 300,000 random frames with a sanitizer (`tests/join_native.py`). Board, against the access point of the vendor firmware: WPA3 only 4 of 4 joins in 2.4 to 2.9 s, WPA2 and WPA3 4 of 4 in 2.5 to 4.5 s, each time with WPA3 and with TCP after it; a wrong password and a finished key are refused. 10 new keys for everybody and 10 for the two of us, none without an answer, 8 transfers of 1 MB at 343 to 570 KB/s, and back 2 to 3 s after the access point started again. By hunting only on a PC, and no other access point than that one was tried |
 | | open networks, roaming | missing |
 | pool | received packets and data to send | board: all blocks came back. Never without a free one |
 | | TLS records of 16 KB | PC: random tests. Board: one connection, and two at once with 300 KB each way. Three or more at once: PC only |
@@ -561,8 +590,8 @@ firmware.
 | TLS | client 1.2, up to three connections | board: all of `tests/tls.py`, and the program that decides about a server (`verify`). 1 MB at 250 to 530 KB/s each way with ChaCha20, 109 in one run, and 155 to 290 with AES-GCM, a handshake in 0.33 s, 0.07 s with an old session. A long record is decrypted one packet at a time, and after 5 ms others get a turn. For 1 MB the CPU works 1.7 to 2.1 s with ChaCha20, which we ask for first, and 3.7 to 3.9 s with AES-GCM (4.4 to 4.6 before GHASH had a table) |
 | | client 1.3 | PC: the handshake alone, [tls13.md](tls13.md) |
 | HTTP | client, also over TLS, and server | board. Clients for whom there is no socket wait in line: 20 that keep their connections with 8 requests each, all answered in 18 of 18 runs, see [tcpip.md](tcpip.md#more-clients-than-sockets) |
-| | replies packed with gzip (`CYW_NET_HTTP_GZIP`) | PC: unpacker and client, compared with zlib. Not on a board yet |
 | MQTT | client, also over TLS; the pings come from the chip | board, with Mosquitto: all 13 cases of `tests/mqtt.py` with and without TLS, in one of them 3000 messages each way and none lost |
+| time of day | SNTP in the chip for programs, the server at run time | board: 2 to 11 ms from the PC's clock, see [The time of day](#the-time-of-day). PC: `tests/tcpip/services.c`, and a virtual board with a second server that is 1000 s ahead |
 | waiting | signal to the Pico | board: `on_ready`, 300 of 300 signals came |
 | | the Pico sleeps while it waits | board: `idle` 99.6 % asleep, 15 wake-ups/s; `wake` 200 of 200 in time |
 | | chip sleeps until the next timer | planned. Of no use before the radio has an interrupt for each frame: today one each 10 us wakes it |
@@ -633,25 +662,29 @@ ask the client for a certificate, and AWS IoT and many MQTT brokers accept nothi
 
 A TLS server on the board, which does not exist yet either, needs the same storage and the same signature.
 
-### To do: an NTP client for programs
-
-The chip asks a time server already (`firmware/sockets/clock.c`, `pool.ntp.org` or `CYW_NET_TIME_SERVER`), but only in builds with
-TLS and only for itself, as certificates need the time. A program can tell the chip the time (`cyw_tls_time()`), and cannot ask for
-it. Wanted:
-
-- **The time for programs.** A call that gives the Unix time with its fraction, and says when the chip does not know it yet. Also
-  in builds without TLS.
-- **Where.** All in the chip, as today: the request and the answer are one UDP packet of 48 bytes each, so the Pico need not wake,
-  and reads the clock when it wants it. Or split: the chip asks and keeps the offset, the Pico keeps the clock between answers.
-- **Which server and how often.** The server at run time and not only at build time, also the one that DHCP names. Asked again at
-  an interval that keeps the chip's clock within a stated error, and not more often: each question wakes the radio.
-- **The clock between answers.** The chip's own, which goes on while the radio sleeps. Measure its drift, and say how good the time is.
-
 ### To do: sending a ping
 
 The chip answers pings by itself. A program cannot send one. Wanted: a call that pings a host and gives the time until the answer,
 or says that none came. The chip has the parts: it builds and reads these packets already. All in the chip, with the time measured
 there, so that the bus and the Pico's wake-up are not in the number.
+
+### To do: more of roaming
+
+Moving to a better access point of the same network by our own decision is being built. Wanted beyond that, whether the vendor
+firmware has it or not; the aim is to do better than it:
+
+- **The access point asks us to move** (802.11v, BSS transition management). It knows which of its fellows is less busy, and it
+  announces when it will throw us out. Answer the request, weigh its candidates with what we measure ourselves, and move before the
+  link is cut. Only from the access point that we are joined to, and only in protected frames where the network protects them.
+- **The channel changes** (channel switch announcement, in beacons and in action frames). Follow the access point to its new channel at
+  the announced beacon without joining again, and send nothing on the old one from then on.
+- **A list of neighbours** (802.11k, neighbour report). Ask the access point which others of the network there are and on which
+  channels, so that a search listens on two or three channels and not on all. Also its measurement requests, as far as they are cheap.
+- **A fast move** (802.11r, fast transition). The keys for the next access point are made before the move, over the air or through
+  the old access point, so that a move takes two exchanges and not the whole join. With WPA3 also the kept key of an access point
+  that we have been with (PMK caching), which is being built.
+- **Measure.** For each: the time without traffic at a move, frames on air, and receiver-on time, against a move without it and
+  against the vendor firmware.
 
 ### Goals for later: TLS 1.3 and what builds on it
 
@@ -683,13 +716,15 @@ OpenSSL, and random damaged input before it is used.
 | the chip keeps data until it is acknowledged | it cannot read the RAM of the Pico, and a busy program must not stop repeats |
 | TLS in the chip, HTTP and MQTT on the Pico | keys and checks belong where the data is. The place of HTTP and MQTT is to be compared once this is stable |
 | certificates are checked on the Pico, the handshake and the keys stay in the chip (decided 2027-01-02, being built) | a program must be able to decide about a server itself: its own certificates, a self-signed server, a pin, a list of refused keys. So the question has to go to the Pico anyway, and a second check in the chip would be the same work twice. Certificates are public, so nothing secret leaves the chip. The roots then lie in the Pico's flash, where they can be changed without new firmware. The program sets a callback; without one, a default of ours does what the chip did, with the same roots |
+| the library keeps nothing across a restart; storing and reading back is the application's (decided 2027-01-02) | we provide calls, the application calls them: the time server, certificates and keys, roots, the Wi-Fi name and password all come in at run time. How and where an application keeps them is not our business, and we have no opinion about it. `pico/store` is a helper that an application may use for it, nothing in the library depends on it |
 | one TLS of our own, without BearSSL (decided 2027-01-02, being built) | TLS 1.3 needs a handshake of our own, as BearSSL has none. Two implementations next to each other would do the same things twice: records, key derivation, hashes, the check of certificates. So one handshake speaks 1.3 and 1.2, with one record layer and one set of hashes, and DTLS uses the same. The maths of ciphers and curves stays published constant-time code; the protocol is ours |
 | the vendor firmware is a yardstick only (2027-01-02) | the goal is our own firmware. Work on builds with the vendor firmware brought nothing for it. It is compared against, and it is the other side in tests |
 | the radio does what the vendor firmware does: its power for each rate, channel and country, probe requests when it searches (2027-01-02) | limits of our own below that had no reason, and cost 8 to 11 dB of signal and slow searches. The vendor's tables are lists of facts and are checked in as a header |
 | a look each 10 us, no microcode of our own | works, and was quick to build. It costs CPU time and sleep, see "Later" |
 | the MAC gets what needs microseconds or is the same for each frame, the CPU keeps what is a decision | the MAC encrypts all frames and decrypts those for us. Planned as an experiment: a program of a few instructions in the PSM that wakes the CPU for a frame. Retries, ping and TCP stay with the CPU. See [stock-gaps.md](stock-gaps.md) |
 | the standard headers stay | `stdint.h`, `stdbool.h` and `stddef.h` contain no code. Of the C library about 1 KB is in the program (measured: `strcmp()`, `memmove()`, `memcmp()` and smaller ones), and `memcpy()`, `memset()`, `printf()` and the division of 64 bits (`firmware/base/div64.c`) are our own |
-| the program for the chip stays packed with LZMA, not DEFLATE | DEFLATE is 5.3 KB larger for the firmware with TLS and needs heap of the Pico; it would start 0.1 s sooner. Measured in [compression.md](compression.md#deflate-for-our-own-firmware-measured-lzma-stays). The unpacker made for it serves HTTP |
+| the program for the chip stays packed with LZMA, not DEFLATE | DEFLATE is 5.3 KB larger for the firmware with TLS and needs heap of the Pico; it would start 0.1 s sooner. Measured in [compression.md](compression.md#deflate-for-our-own-firmware-measured-lzma-stays) |
+| no unpacker for gzip in HTTP (2027-01-02) | an unpacker on the Pico is worth its flash if it does two jobs, HTTP and the packed program for the chip. That one stays with LZMA, so DEFLATE would be a second unpacker for HTTP alone: 10 KB of flash, and 32 KB of RAM while it works. It was built and tested on a PC, and taken out: [compression.md](compression.md#gzip-for-http-built-then-taken-out) |
 | the packer may take a minute, the unpacker stays as small and fast as it was | the build tries 2,152 settings of the encoder and two filters for each image and keeps the smallest; LZMA takes its contexts from the kind of a byte in Thumb code. The firmware with TLS packs to 59,092 bytes instead of 60,074, for 156 bytes more in the unpacker and 1 % more of its time (counted, not on a board). The codecs with mixed contexts would save 1.6 KB more after their larger unpacker, for more than twice the time: not built. [compression.md](compression.md#built-in-contexts-for-thumb-code-long-branches-steps-for-moved-words) |
 | no update over the air | not wanted |
 | Zigbee, Thread with Matter, SDR, and LoRa at 2.4 GHz later, each as a firmware of its own | wanted back, not now. They need the radio, but neither Wi-Fi nor our TCP/IP, so `firmware/radio` must stay usable alone. Their code is in the history, last in commit 284eb92 |

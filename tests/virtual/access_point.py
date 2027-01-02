@@ -2,7 +2,7 @@
 a mistake there is not repeated here. mixed: also offers WPA, with TKIP for the frames to everybody. security: "wpa2", "wpa3" with
 protected management frames, or "both". by_hash: knows hash-to-element. wants_token: each SAE needs a second commit, with a token.
 as_vendor: what was seen of the vendor firmware. Its confirm comes right behind its commit, it wants stations with WPA3 to insist on protected
-frames, and it answers without SAE to a station that it believes to be joined."""
+frames, it answers without SAE to a station that it believes to be joined, and a new key for everybody comes with the version 3."""
 import collections, hashlib, hmac, struct, time
 import sae
 from cryptography.hazmat.primitives.keywrap import InvalidUnwrap, aes_key_wrap
@@ -63,12 +63,12 @@ def pair_keys(pmk, one, other, nonce, other_nonce, wpa3=False):
 
 
 def sign(message, kck):
-    how = hash_ if message[6] & 7 else cmac
+    how = hash_ if message[6] & 7 == 2 else cmac
     return message[:PROOF] + how(kck, message[:PROOF] + bytes(16) + message[PROOF + 16:])[:16] + message[PROOF + 16:]
 
 
-def key_message(info, counter, nonce=bytes(32), last=0, data=b"", kck=None, wpa3=False):
-    m = bytes([2, 3]) + struct.pack(">HBHHQ", CONTENT - 4 + len(data), 2, info | (0 if wpa3 else 2), 16, counter) + nonce + bytes(16)
+def key_message(info, counter, nonce=bytes(32), last=0, data=b"", kck=None, wpa3=False, version=None):
+    m = bytes([2, 3]) + struct.pack(">HBHHQ", CONTENT - 4 + len(data), 2, info | ((0 if wpa3 else 2) if version is None else version), 16, counter) + nonce + bytes(16)
     m += last.to_bytes(6, "little") + bytes(2 + 8 + 16) + struct.pack(">H", len(data)) + data
     return sign(m, kck) if kck else m
 
@@ -470,7 +470,7 @@ class AccessPoint:
         s.waits = s.timer = None
 
     def keys_message(p, s, m):
-        if len(m) < CONTENT or m[1] != 3 or m[4] != 2 or m[6] & 7 != (0 if s.wpa3 else 2) or len(m) < 4 + int.from_bytes(m[2:4], "big"):
+        if len(m) < CONTENT or m[1] != 3 or m[4] != 2 or m[6] & 7 != (3 if s.wpa3 and p.as_vendor and s.waits == "group" else 0 if s.wpa3 else 2) or len(m) < 4 + int.from_bytes(m[2:4], "big"):
             raise Wrong("no message about keys")
         m = m[:4 + int.from_bytes(m[2:4], "big")]
         info, = struct.unpack_from(">H", m, 5)
@@ -530,7 +530,7 @@ class AccessPoint:
             if s.up:
                 content = group_element(p.group_key, p.slot) + p.protect_key_for(s)
                 p.ask(s, "group", lambda s=s, content=content: key_message(ACK | MIC | SECURE | ENCRYPTED, s.counter, last=0,
-                                                          data=wrapped(s.keys[1], content), kck=s.keys[0], wpa3=s.wpa3))
+                                                          data=wrapped(s.keys[1], content), kck=s.keys[0], wpa3=s.wpa3, version=3 if s.wpa3 and p.as_vendor else None))
         p.group_changed()
 
     def group_changed(p):

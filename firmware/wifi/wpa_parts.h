@@ -11,6 +11,7 @@ enum { WPA_KEYS = 60 };  // 16 bytes each: for the proof, for the keys inside of
 // What differs between the two: how the keys are made (SHA-1 or SHA-256) and the messages proved (HMAC-SHA-1 or AES-CMAC)
 typedef enum { WPA2, WPA3 } wpa_way_t;
 #define KEY_VERSION(way) ((way) == WPA3 ? 0 : 2)  // the lowest 3 bits at INFO
+enum { KEY_VERSIONS = 7, VERSION_CMAC = 3 };  // those bits, and another name for what WPA3 does
 
 void wpa_seed(const uint8_t seed[32]);  // first. Random, other ones after each start
 void wpa_random(uint8_t out[32]);       // another one each time

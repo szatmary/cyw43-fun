@@ -53,7 +53,7 @@
 #define TIP_SHARE_PARTS 1   // of blocks, to send: each socket can always have so many, whatever the others do
 #endif
 #ifndef TIP_ASKERS
-#define TIP_ASKERS    1     // who can ask for a name at the same time. time.c needs 2
+#define TIP_ASKERS    2     // who can ask for a name at the same time: the program, and time.c
 #endif
 
 enum {
@@ -323,6 +323,7 @@ bool tip_datagram_go(const tip_ends_t *e, uint32_t bytes, uint32_t ttl);
 
 typedef struct {
     uint32_t ip, mask, gateway, dns[2];  // 0 = none
+    uint32_t time;                       // a server for tip_time_ask()
 } tip_lease_t;
 
 // Address of the network 0. The functions with _in get what tip_datagram() has in `in`. True = it was for them
@@ -339,8 +340,10 @@ tip_name_t tip_dns_answer(uint32_t who, uint32_t *ip);
 void tip_dns_round(void);
 bool tip_dns_in(const tip_ends_t *e, const uint8_t *data, uint32_t bytes);
 
-// SNTP. It asks for its name with tip_dns_ask(1, ...)
-void tip_time_ask(const char *server);  // there is a network: asks now, and then every hour. The name must stay
+// SNTP. There is a network: asks now, and then when tip_time_is() says. ip: of a server to ask first, 0 = none. If there is
+// none or it does not answer, the one with this name, asked for with tip_dns_ask(1, ...). The name must stay
+void tip_time_ask(const char *server, uint32_t ip);
+void tip_time_stop(void);
 void tip_time_round(void);
 bool tip_time_in(const tip_ends_t *e, const uint8_t *data, uint32_t bytes);
 
@@ -348,7 +351,9 @@ bool tip_time_in(const tip_ends_t *e, const uint8_t *data, uint32_t bytes);
 
 void tip_leased(const tip_lease_t *lease);  // by tip_dhcp_round() and tip_dhcp_in(). ip 0 = it is not ours any more
 
-void tip_time_is(uint32_t seconds);         // by tip_time_in(): Unix time
+// By tip_time_in(): the Unix time now, and the answer was `way_ms` on its way there and back, so that is wrong by half of it
+// at most. Returns the ms until the next question
+uint32_t tip_time_is(uint32_t seconds, uint32_t ms, uint32_t way_ms);
 
 typedef struct {  // the packet in work
     uint8_t *frame;
