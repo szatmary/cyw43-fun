@@ -3,6 +3,7 @@
 // is sent (cyw_ccmp.h), and it sends at 24 Mb/s. Joining and the keys are in ../wifi.
 #include <string.h>
 #include "cyw_ccmp.h"
+#include "doze.h"
 #include "frame.h"
 #include "wifi_mac.h"
 
@@ -181,7 +182,7 @@ static int way_of(const uint8_t *b, uint32_t bytes, bool ours) {
 
 enum { NOTHING, HEARD, ACK, PART };  // PART: the rest of it is still on air
 
-static int give(const uint8_t *f, uint32_t bytes, bool ours, uint8_t opened, int8_t dbm) {
+static int give(const uint8_t *f, uint32_t bytes, bool ours, uint8_t opened, int8_t dbm, uint32_t began) {
     if (f[0] == 0xd4)
         return same(f + 4, me) ? ACK : HEARD;
     if (bytes < 24 || bytes > WMAC_MOST || (f[0] & 0x0c) == 4 || (f[0] & 0x4c) == 0x48)
@@ -197,8 +198,11 @@ static int give(const uint8_t *f, uint32_t bytes, bool ours, uint8_t opened, int
         }
         memcpy(last, f + 22, 2);
     }
-    if (f[0] == 0x80 && !searching())
+    if (f[0] == 0x80 && !searching()) {
         count.beacon_at = cyw_time_us();
+        doze_beacon(f, bytes, began);
+    } else if (f[4] & 1)
+        doze_group(f[1] & 0x20);  // that bit: more of them follow
     if (!have_place())
         return HEARD;
     if (f != next->data)
@@ -400,7 +404,7 @@ static int hear(void) {  // one look
     count.acknowledged += answers;
     if (in.ours && f[0] == RTS)
         count.rts++, count.cts += answers, count.rts_again += asked, asked = true;
-    return give(f, bytes - HEAD - 4, in.ours, in.opened, dbm);
+    return give(f, bytes - HEAD - 4, in.ours, in.opened, dbm, in.since);
 }
 
 // ---- sending -----------------------------------------------------------------------------------
@@ -462,7 +466,9 @@ bool mac_send(const uint8_t *f, uint32_t bytes, bool fast) {
 }
 
 static void over(int times) {
+    const uint8_t *p = (const uint8_t *)waiting[waiting_out % PLACES].start;
     count.lost += !times;
+    doze_acknowledged(times && p[7] & SLEEPS);
     memset(waiting[waiting_out % PLACES].key, 0, sizeof waiting->key);
     mac_backoff(1);
     step = NEXT;
@@ -505,8 +511,30 @@ static void go(waiting_t *w) {
     mac_backoff(tries);  // somebody else was faster, this was no try
 }
 
+// Switches the receiver. False = it is off, as we sleep and there is nothing to send
+static bool listens(void) {
+    static bool off;
+    static uint32_t since;
+    if (!off && !doze_asleep())
+        return true;
+    bool sends = waiting_out != waiting_in, on = sends || step != NEXT || in.is != QUIET || doze_listens(cyw_time_us());
+    if (on != off || (!on && REG16(MAC_RX_STATUS) & SIGNAL))  // as it was, or a frame is on air
+        return !off;
+    cyw_radio_receive(on);
+    off = !on;
+    if (off)
+        since = cyw_time_us();
+    else
+        count.off_us += cyw_time_us() - since;
+    if (sends)
+        mac_backoff(1);  // somebody may be sending, which is heard only from now on
+    return on;
+}
+
 // One look at the radio, and the next step of the frame that is sent
 static void turn(void) {
+    if (!listens())
+        return;
     waiting_t *w = &waiting[waiting_out % PLACES];
     if (step == ON_AIR) {
         uint32_t t = cyw_time_us();
@@ -553,6 +581,7 @@ static void turn(void) {
 
 CYW_CALL(int, tune, uint32_t channel) {  // 1 to 13
     waiting_out = waiting_in, step = NEXT;  // they were for the other channel
+    doze_end();
     memset(waiting, 0, sizeof waiting);
     cyw_ccmp_stop();
     int e = cyw_radio_tune(2407 + 5 * channel);
@@ -589,6 +618,7 @@ CYW_CALL(void, join, const uint8_t address[6], uint32_t rates) {
     basic = rates;
     keys[KEY].number = keys[KEY_BEFORE].number = 0;
     opens = seals = KEY;
+    doze_end();
 }
 
 CYW_CALL(void, key, uint32_t which, const uint8_t k[16], uint32_t number) {
@@ -601,6 +631,18 @@ CYW_CALL(void, key, uint32_t which, const uint8_t k[16], uint32_t number) {
 
 void key_to_send(uint32_t which) {
     seals = which;
+}
+
+void mac_doze(uint32_t number) {
+    uint32_t was = cyw_lock();
+    doze_begin(number);
+    cyw_unlock(was);
+}
+
+doze_wish_t mac_doze_wish(void) {
+    if (waiting_out != waiting_in)
+        return DOZE_NOTHING;
+    return doze_called() ? DOZE_AWAKE : doze_can() ? DOZE_SLEEP : DOZE_NOTHING;
 }
 
 void mac_poll(void) {

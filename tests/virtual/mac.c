@@ -35,6 +35,7 @@ static const uint64_t never = UINT64_MAX;
 uint8_t vb_registers[VB_REGISTERS] __attribute__((aligned(8)));
 static uint8_t samples[SAMPLES], shared[SHARED] __attribute__((aligned(4)));
 static uint32_t channel;  // 0 = off
+static bool deaf;         // the receiver is off
 static int power;
 static air_t waiting[WAITING];  // what came over the air, the receiver has not seen it
 static uint32_t waiting_in, waiting_out;
@@ -271,6 +272,8 @@ static void their_frame(uint64_t at) {
     rx.asks = !memcmp(m->data + 4, vb_address(), 6);
     noticed = 0;
     begin_rx(h, at);
+    if (deaf)
+        rx.shows = rx.hides = at;
 }
 
 static void tell(bool acknowledged) {  // the air, about the frame that came
@@ -351,6 +354,8 @@ static uint64_t tx_begins(void) {
 }
 
 static void our_frame(uint64_t at) {
+    if (deaf)
+        vb_fail("a frame begins, and the receiver is off");
     static const uint8_t none[16];
     uint16_t way = *reg16(MAC_CRYPTO);
     bool ofdm = *reg16(MAC_TX_RATE) & MAC_TX_RATE_KIND_M, seals = way == SEAL_TO_AIR;
@@ -547,7 +552,7 @@ void vb_mac_reset(void) {
     memset(&backoff, 0, sizeof backoff);
     dma.ready = never;
     *reg16(MAC_SLOT) = 510 + 20, *reg16(MAC_EIFS) = 0xb45;  // as cyw_radio_start() does
-    channel = 0;
+    channel = 0, deaf = false;
     quiet();
 }
 
@@ -557,6 +562,15 @@ void vb_mac_tune(uint32_t to, int dbm) {
     channel = to, power = dbm;
     quiet();
     vb_air_put(&m);
+}
+
+void vb_mac_receive(bool on) {
+    uint64_t now = vb_now();
+    if (!on && now >= rx.shows && now < rx.hides)
+        vb_fail("the receiver goes off in the middle of a frame");
+    if (!on && now >= rx.begins && now < rx.shows)  // that one is not noticed
+        rx.shows = rx.hides = now;
+    deaf = !on;
 }
 
 void vb_mac_hear(void) {

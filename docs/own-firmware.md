@@ -128,6 +128,22 @@ acknowledgement got lost is noticed by its number and dropped.
 
 Each place keeps the key with which it got its number, so new keys cannot be used with an old number.
 
+## Sleep between beacons
+
+The receiver takes nearly all the power while nothing happens, so it is off then. `doze.c` decides when, the interrupt switches it.
+
+1. After 100 ms without a packet to or from us, an empty frame tells the access point that we sleep. That counts only when it was
+   acknowledged, as the access point keeps our packets only from then on.
+2. The receiver goes on 0.5 ms before the time at which beacons usually come, and off after the beacon. Some come late, 2 % by 10 ms or
+   more, so it waits for 20 ms. After three beacons missed in a row it stays on, and the
+   access point hears that we are awake, as no beacon tells us what waits. We sleep again after the next one that comes.
+3. The beacon says that something waits for us: an empty frame tells that we are awake, and the access point sends it all. Anything that we
+   send ourselves says the same.
+4. The beacon says that broadcasts follow: the receiver stays on until the last of them, or until the next beacon. On a full channel the first came up to 53 ms after the beacon.
+
+The price: a packet that comes first after a pause waits for the next beacon, up to 102 ms. Only the receiver is off. The clocks go on, and
+the CPU looks each 10 us as before.
+
 ## The pool
 
 All that waits for something is in **one pool of blocks with 1600 bytes**: received packets and data to send, TCP and UDP.
@@ -260,7 +276,8 @@ firmware.
 | | DMA straight into the block | board: 1 MB and UDP in both directions at home, no frame missing |
 | | choice of the rate | tried, no gain, not built in: 24 Mb/s stays, see [the numbers](net-without-firmware.md#a-choice-of-the-rate-that-was-not-worth-it) |
 | | 802.11n | studied, [80211n.md](80211n.md). Board: single frames go both ways, MCS 0 to 4 with few losses, MCS 5 to 7 with many. Aggregates: the MAC makes them and finds the parts, but only the first part arrives right; the Block Ack is in time |
-| | temperature, power saving | missing |
+| | sleep between beacons | board, two of them, in turns with the same program that never sleeps: receiver off for 76 to 89 % of the time at home without traffic, for 69 to 77 % with one ping each second. All pings came back, after 87 to 99 ms on average and not 11 to 17. Broadcasts heard: 57 to 60 of 60, and 56 to 58 without sleep (4 runs each). What it saves in mW is not measured yet |
+| | calibration with the temperature | missing |
 | joining | WPA2, mixed WPA/WPA2, in the chip, coming back | board: after 2 and 12 s without the access point, and the Pico did nothing |
 | | new keys for the frames to everybody, and for ours | board: 44 and 27 new keys, one each second, all answered |
 | | the last of the four messages got lost | PC (`tests/virtual_native.py`): the access point has no keys then, and repeats the third without encryption. We answer it the same way, and install nothing again. Only until the first frame with the new key |
@@ -286,7 +303,7 @@ firmware.
 
 ## Next, from the bottom up
 
-1. Sleep between beacons, as the receiver takes nearly all the power.
+1. Measure what sleep between beacons saves in mW. Start the MAC again when frames come and none of them is good.
    A program for the small processor in the MAC that wakes the CPU when a frame begins comes later. Tried: its interrupt is on line 2, answered
    after 0.3 to 0.5 us on average and 2.7 at most (measured twice, all of 3985). With it a look each 100 us is enough while nothing happens, and the
    CPU share in quiet falls from 10 or 11 to 7 or 8 %. While 1 MB goes through nothing changes (29 to 35 %), nor do speed and repeats
@@ -307,7 +324,10 @@ firmware.
      between two boards (medians of 300);
    - a window of 16 packets and not 6 does not help: 130 KB/s and not 190 (medians of 12, in turns). The vendor firmware had 255 in the same
      hour. 802.11n, with several packets each time the access point sends to us, would have to explain that; it is not proved.
-5. Later: 802.11n, an interrupt for each frame and not each 10 us, then sleep of the chip between frames.
+5. Frames to us over 500 bytes that are not encrypted: the CPU cannot read them, and the MAC decrypts nothing there. We say "no answer" if the
+   answer to our request to join is so long. At home it has 87 bytes, and the messages about keys 135 and 239 (7 times each). Those cannot be
+   longer than about 390, as we take at most 256 bytes of keys. Other access points are not measured.
+6. Later: 802.11n, an interrupt for each frame and not each 10 us, then sleep of the chip between frames.
 
 The reasons are in [stock-gaps.md](stock-gaps.md).
 

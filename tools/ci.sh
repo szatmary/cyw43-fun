@@ -113,6 +113,7 @@ else
   left_out "tests/net.py and tests/virtual/full_queue.py with a virtual board" "tests/virtual/build.py needs a Mac"
 fi
 python3 "$root/tests/join_native.py"
+python3 "$root/tests/doze_native.py"
 cmake -S "$root/examples" -B "$out/examples" -G Ninja -DPICO_BOARD=$board -DCYW_GUARD=1
 cmake --build "$out/examples" --target all bt_echo
 if wanted unicorn; then

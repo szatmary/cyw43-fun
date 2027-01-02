@@ -104,6 +104,14 @@ static void check_number(const uint8_t *f) {
     used[i].last = n;
 }
 
+void radio_doze(uint32_t number) {
+    (void)number;
+}
+
+doze_wish_t radio_doze_wish(void) {
+    return DOZE_NOTHING;
+}
+
 static void fly(const uint8_t *f, uint32_t bytes);
 
 bool radio_send(uint8_t *f, uint32_t bytes, bool fast) {

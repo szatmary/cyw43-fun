@@ -30,6 +30,7 @@ void vb_switch_stack(void **from, void *to, void (*begin)(void));
 enum { VB_REGISTERS = 0x1000 };
 extern uint8_t vb_registers[VB_REGISTERS];  // of the MAC, from MAC_BASE on. An access of the chip there does what mac.c says
 void vb_mac_tune(uint32_t channel, int dbm);
+void vb_mac_receive(bool on);
 // Memory that nobody may use until it is said to be in use again. It is filled with a8 54 .., and build.py --sanitize ends the
 // board at the first access to it
 void vb_chip_unused(void *memory, size_t bytes, bool unused);

@@ -15,9 +15,9 @@ any difference is within the scatter.
 
 - **Gained:** about 285 KB of free memory in the chip instead of 17, and 195 KB of flash (93 KB if both are packed). No
   vendor code runs on the Wi-Fi CPU, and we decide when a frame is sent and where a received one is put.
-- **Lost:** much of what makes a normal Wi-Fi device: power saving, 802.11n with its aggregation, WPA3 and PMF,
+- **Lost:** much of what makes a normal Wi-Fi device: sleep with the clocks off, 802.11n with its aggregation, WPA3 and PMF,
   the access point, Bluetooth next to it, and somebody who keeps the radio within the law.
-- **For efficiency the vendor firmware is the better one today**, see [Pipeline](#pipeline): it can sleep between beacons, and
+- **For efficiency the vendor firmware is the better one today**, see [Pipeline](#pipeline): it can switch its clocks off between beacons, and
   it can send more data in less time on air. What we could do better is memory and copies.
 
 **For whom:** people who want to see or change all of the Wi-Fi, and devices of one's own that need much memory in the
@@ -191,7 +191,7 @@ offered for normal use.
 | WPA3 | none | 8 | high: SAE with P-256 in constant time, in slices | later. Networks with only WPA3 stay out |
 | 802.11n | none: no MCS, no aggregation, no QoS | 20 or more | high: how the PHY sends HT frames is not known here | later. Routers set to "n only" or newer refuse the client |
 | rate control | starts each frame at 24 Mb/s, after 4 tries 6, then 1 | 2 | low. Tried, no gain near the access point; at the edge of the range not tried | **forbids**: a weak link loses 4 tries of each frame |
-| power saving | the receiver is always on | 8 | high: sleep between beacons, wake-up of the radio, clocks | later. Forbids battery devices |
+| power saving | the receiver is off between beacons, the clocks stay on | 8 | the clocks: high | later |
 | temperature | the oscillator is calibrated when the radio is tuned, the zero once at the start | 3 | medium: needs tests with cold and heat; 3 h 50 min at room temperature is all there is | **forbids** |
 | region and transmit power | see below | 2, and a laboratory | high: law, not technology | **forbids products** |
 | Bluetooth next to it | one antenna, nobody shares it out | 15 or more | high | the normal version has it |
@@ -266,12 +266,12 @@ acknowledgement, whatever the rate. With 1460 bytes of data in a frame of 1552:
 | received twice, as our answer got lost | **about 2 % (measured)**, 175 of 9614 | not known |
 | TCP acknowledgements to receive 1 MB | **600 to 642 transmissions (measured)**. 360 would do | the same lwIP, so probably as many |
 | CPU of the chip, for the radio alone | **11 % with little traffic, 32 to 35 % while receiving 1 MB, 30 to 32 % while sending (measured)**, on a full channel. 15, 45 to 49 and 34 to 37 % on the same board in turns when the CPU waited for each frame | not measured. The PSM acknowledges by itself |
-| CPU and receiver asleep between beacons | no, neither | yes: the version with it switches power saving on with a wake time of 200 ms after the last packet |
+| CPU and receiver asleep between beacons | the receiver, 100 ms after the last packet | yes: the version with it switches power saving on with a wake time of 200 ms after the last packet |
 | AES | hardware for all that is sent and for received frames to us, else software | hardware |
 | aggregation | none | yes, if the access point has 802.11n |
 | slow rates for a weak link | 24, 6, 1 Mb/s, always from the top | follows the link |
 
-**Plainly: for power and air time the normal version is ahead**, and will stay so until we have sleep and 802.11n. Without
+**Plainly: for power and air time the normal version is ahead**, and will stay so until the clocks sleep too and we have 802.11n. Without
 firmware only our share could become smaller: fewer acknowledgements of TCP (they come from our small windows, and can be had with the
 firmware too), fewer copies, and fewer wake-ups.
 
@@ -284,10 +284,8 @@ firmware too), fewer copies, and fewer wake-ups.
   interrupt status at spr042 and spr043 (read in its code). That a program of ours can do the same, and with which interrupt number of the CPU,
   is still to be tried: [stock-gaps.md](stock-gaps.md#4-acknowledgement-in-the-psm).
 
-**Sleeping between beacons** is possible in principle. The client tells the access point that it sleeps, wakes for a beacon every 102 ms
-and reads there whether something waits for it. 3 ms of each 102 would be 3 % of the time. A clock that runs on meanwhile is there: the vendor's
-microcode uses `PMU_TIMER` and measures it against the crystal before each sleep. Missing: turning the receiver off and on without a new
-calibration, and telling the access point. The time to turn the radio on is not known and decides what it is worth. See
+**Sleeping between beacons:** the receiver does, see [own-firmware.md](own-firmware.md#sleep-between-beacons). The clocks do not. One that runs on
+meanwhile is there: the vendor's microcode uses `PMU_TIMER` and measures it against the crystal before each sleep. See
 [stock-gaps.md](stock-gaps.md#2-sleep-between-beacons).
 
 ### AES without the firmware

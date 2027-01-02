@@ -392,7 +392,7 @@ rate below is measured):
 - There is Wake-on-WLAN (`wowl`, `wowl_pkt`, TCP keepalive offload `tko`) and a `deepsleep` path for longer idle.
 
 pico-sdk leaves PM2 on by default, which is why a board in the default mode misses about 1 in 10 broadcasts
-([api.md](api.md), measured). Our own stack has **no** sleep — the receiver is always on.
+([api.md](api.md), measured). Our own stack switches only the receiver off between beacons ([own-firmware.md](own-firmware.md#sleep-between-beacons)).
 This is the only route to battery operation and is item 4.
 
 ## Joining and roaming

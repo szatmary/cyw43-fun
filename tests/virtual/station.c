@@ -35,6 +35,14 @@ void radio_slot(bool is_short) {
     (void)is_short;
 }
 
+void radio_doze(uint32_t number) {
+    (void)number;
+}
+
+doze_wish_t radio_doze_wish(void) {  // this one never sleeps by itself
+    return DOZE_NOTHING;
+}
+
 void radio_join(const uint8_t address[6], uint32_t rates) {
     (void)address, (void)rates;
 }

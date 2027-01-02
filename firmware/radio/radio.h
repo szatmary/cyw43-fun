@@ -9,6 +9,8 @@ void radio_slot(bool is_short);
 // Takes the frames of this access point. Zeros = beacons of all. rates: bits for 6, 12, 24 Mb/s, those that everybody must know
 void radio_join(const uint8_t address[6], uint32_t rates);
 bool radio_send(uint8_t *f, uint32_t bytes, bool fast);  // numbers it, see mac_send()
+void radio_doze(uint32_t number);   // as mac_doze() and mac_doze_wish()
+doze_wish_t radio_doze_wish(void);
 static inline uint32_t radio_us(void) {
     return cyw_time_us();
 }

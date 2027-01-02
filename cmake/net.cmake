@@ -41,7 +41,7 @@ if(CYW_NET_BARE)
       message(FATAL_ERROR "CYW_NET_BARE with ${v}: only the vendor firmware can do that")
     endif()
   endforeach()
-  cyw_add_library(cyw_net_wmac SOURCES ${firmware}/radio/wmac.c
+  cyw_add_library(cyw_net_wmac SOURCES ${firmware}/radio/wmac.c ${firmware}/radio/doze.c
     OPTIONS -O3 -DCYW_NET_BARE=1)  # it has to answer a frame within 10 us
   set(mode RADIO)
   list(APPEND chip ${firmware}/wifi/link.c ${firmware}/wifi/join.c ${firmware}/wifi/wpa.c ${firmware}/wifi/ccmp.c

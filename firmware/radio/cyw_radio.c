@@ -52,11 +52,15 @@ static bool wait(volatile uint32_t *a, uint32_t m) {
         }                                                                                          \
     } while (0)
 
+void cyw_radio_receive(bool on) {
+    CYW_ROM(ROM_RX_OFF, PH, !on);
+}
+
 // Finds the zero of the receiver, 0.1 to 0.4 ms
 static void dc_calibration(void) {
-    CYW_ROM(ROM_RX_OFF, PH, 1);
+    cyw_radio_receive(false);
     CYW_ROM(ROM_DC_CAL, PH, 3, 10);
-    CYW_ROM(ROM_RX_OFF, PH, 0);
+    cyw_radio_receive(true);
 }
 
 static void own_zero(bool on) {  // true = the zero is what PHY_DC_I and PHY_DC_Q say
