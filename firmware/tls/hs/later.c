@@ -86,7 +86,7 @@ void later_take(later_t *l, uint32_t now, const uint8_t *data, uint32_t n) {
         l->head[l->have++] = *data++;
         n--;
         uint32_t size = (uint32_t)l->head[1] << 16 | l->head[2] << 8 | l->head[3];
-        if (l->head[0] != 4 && l->head[0] != 24)
+        if (l->head[0] != 24 && (l->head[0] != 4 || l->server))
             l->fault = (hs_fault_t){UNEXPECTED_MESSAGE, HS_PROTOCOL};
         else if (l->have == 4 && size != 1 && (l->head[0] == 24 || !size))
             l->fault = (hs_fault_t){DECODE_ERROR, HS_PROTOCOL};

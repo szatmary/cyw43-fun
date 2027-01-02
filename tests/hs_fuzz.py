@@ -68,13 +68,20 @@ def handshakes(native, ca):
             yield bytes([how]) + steps
 
 
-def main(seconds=60, keep=None):
+def client_inputs(folder):
+    """The program for libFuzzer, and inputs to start from"""
+    native, fuzz = build(folder), build(folder, "hs_fuzz.c", ("certificates.c", "chain.c", "later.c", "session.c"), os.environ["FUZZ_CLANG"])
+    return fuzz, handshakes(native, Authority(folder, "root", "P-256"))
+
+
+def run(inputs, seconds=60, keep=None):
+    """inputs(folder): as client_inputs()"""
     with tempfile.TemporaryDirectory() as folder:
         folder = Path(folder)
-        native, fuzz = build(folder), build(folder, "hs_fuzz.c", ("certificates.c", "chain.c", "later.c", "session.c"), os.environ["FUZZ_CLANG"])
+        fuzz, handshakes = inputs(folder)
         good = folder / "good"
         good.mkdir()
-        for i, data in enumerate(handshakes(native, Authority(folder, "root", "P-256"))):
+        for i, data in enumerate(handshakes):
             (good / str(i)).write_bytes(data)
         found = Path(keep) if keep else folder / "found"
         found.mkdir(exist_ok=True)
@@ -88,4 +95,4 @@ def main(seconds=60, keep=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main(*sys.argv[1:]))
+    sys.exit(run(client_inputs, *sys.argv[1:]))

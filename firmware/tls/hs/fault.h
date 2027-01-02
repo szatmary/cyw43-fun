@@ -20,6 +20,7 @@ typedef struct {
 
 enum {  // alerts (RFC 8446, 6)
     UNEXPECTED_MESSAGE = 10,
+    HANDSHAKE_FAILURE = 40,
     BAD_CERTIFICATE = 42,
     UNSUPPORTED_CERTIFICATE = 43,
     CERTIFICATE_EXPIRED = 45,

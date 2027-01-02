@@ -40,6 +40,32 @@ bool key_signed_ecdsa(const tls_key_t *k, const uint8_t *hash, uint32_t hash_byt
     return uECC_verify(k->n + 1, hash, hash_bytes, raw, c);  // checks the key too
 }
 
+// A number of 32 bytes as a positive INTEGER of DER in its shortest form
+static void put_integer(writer_t *w, const uint8_t *number) {
+    uint32_t n = 32;
+    while (n > 1 && !*number)
+        number++, n--;
+    put_number(w, 2, 1);
+    put_number(w, n + (*number >> 7), 1);
+    if (*number >> 7)
+        put_number(w, 0, 1);
+    put_bytes(w, number, n);
+}
+
+bool key_sign_ecdsa(const uint8_t *secret, const uint8_t *hash, uint32_t hash_bytes, uint8_t signature[KEY_ECDSA_MAX], uint32_t *n) {
+    uint8_t raw[64];
+    if (!uECC_sign(secret, hash, hash_bytes, raw, ecc_p256()))
+        return false;
+    writer_t w = {signature, signature + KEY_ECDSA_MAX, false};
+    put_number(&w, 0x30, 1);
+    uint8_t *list = put_begin(&w, 1);
+    put_integer(&w, raw);
+    put_integer(&w, raw + 32);
+    put_end(&w, list, 1);
+    *n = w.at - signature;
+    return true;
+}
+
 // ---- RSA ----------------------------------------------------------------------------------------
 
 // The number that the signature stands for, in s->t. Returns its length, which is that of the modulus, 0 = there is none

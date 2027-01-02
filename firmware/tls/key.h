@@ -19,3 +19,10 @@ typedef struct {
 bool key_signed_ecdsa(const tls_key_t *k, const uint8_t *hash, uint32_t hash_bytes, const uint8_t *signature, uint32_t n);
 bool key_signed_pkcs1(const tls_key_t *k, hash_t kind, const uint8_t *hash, const uint8_t *signature, uint32_t n);
 bool key_signed_pss(const tls_key_t *k, hash_t kind, const uint8_t *hash, const uint8_t *signature, uint32_t n);
+
+enum { KEY_ECDSA_MAX = 72 };  // of a signature with P-256 in DER
+
+// Signs with the secret number of a key for P-256, 32 bytes, for a server and for a client that shows a certificate. hash: of
+// the message. Here the time must not depend on the key, which micro-ecc sees to. Calls side_pause().
+// False = there are no random numbers, see uECC_set_rng()
+bool key_sign_ecdsa(const uint8_t *secret, const uint8_t *hash, uint32_t hash_bytes, uint8_t signature[KEY_ECDSA_MAX], uint32_t *n);

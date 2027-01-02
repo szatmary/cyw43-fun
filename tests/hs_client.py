@@ -63,6 +63,8 @@ class State:
 class Program:
     """Jobs for the process, and its events"""
 
+    State = State  # of this program
+
     def __init__(p, path):
         p.p = subprocess.Popen([path], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         p.messages, p.secrets, p.state, p.decisions = [], [], None, []
@@ -94,7 +96,7 @@ class Program:
             elif kind == 4:
                 p.numbers = [data[i:i + 48] for i in range(0, n, 48)]
             else:
-                p.state = State(a, b, c, d, data)
+                p.state = p.State(a, b, c, d, data)
                 return p.state
 
     def root(p, name, key):
