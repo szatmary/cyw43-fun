@@ -27,5 +27,6 @@ typedef struct {
     uint32_t ours_at;       // us, the last good frame for us, not counting acknowledgements
     uint32_t rates[12];     // data for us that began, good or not, at 48, 24, 12, 6, 54, 36, 18, 9, 1, 2, 5.5, 11 Mb/s
     uint32_t rts, cts;      // somebody asked if it may send to us, and we answered
+    uint32_t rts_bad;       // answered, as that cannot wait for the checksum, and it was wrong
     uint32_t rts_again;     // asked once more, as no data began after the last time
 } wmac_count_t;

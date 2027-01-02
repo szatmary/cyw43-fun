@@ -80,6 +80,13 @@ for the last 20 us it stays. So the main loop goes on while a frame is on air, a
 within 7. So 4 to 17 % of these answers never got on air, as somebody else had begun. Encrypted frames over 512 bytes do not wait for it: the MAC has
 checked their proof in time.
 
+**RTS is answered without waiting for its checksum.** Too late, our CTS often does not count, and the access point asks again. So the CPU tells the
+transmitter as soon as the address of the sender is there, and the MAC begins at the right time by itself. What is not checked then is limited: both
+addresses must be right, the access point's and ours, and the time that it reserves at most 13.3 ms. That is what the longest frame that we take needs
+at 1 Mb/s, with CTS, acknowledgement and pauses; the CTS repeats that time to everybody around, and a damaged one could say 33 ms. With more, we wait
+for the checksum as before. `rts_bad` counts the RTS that were answered and damaged. We do not look whether others have reserved the channel (the
+standard asks for that before a CTS); that was so before, too, see [net-without-firmware.md](net-without-firmware.md#reservations-of-others-are-not-why-our-frames-get-lost).
+
 They exchange only addresses of blocks in a queue, and counters with one writer each.
 
 ## Receiving
@@ -237,7 +244,8 @@ firmware.
 | | is it this frame | what the DMA brought must have the same bytes 20 to 31 (numbers of the frame and of the packet) as the beginning in the shared memory. If not it is dropped and counted as `strange`, and its numbers change nothing. It may be acknowledged already, so the sender does not repeat it: TCP does, a datagram is lost. Only on the virtual board: 13 of 13 shifted ones found, 0 without the check |
 | | frames at 6, 9 and 12 Mb/s | the end of a frame was expected up to 28 us too late, as we took the lag of `MAC_RX_BYTES` for shorter than it is. Two boards, `tests/rates.py`, encrypted frames of 1500 bytes, 50 each: 5, 23 and 37 were taken before, 50, 50 and 49 now. An access point goes down to such rates when frames get lost, and then we lost even more. The command `radio` of the test programs shows the rates of the data for us (`at_6=...`) |
 | | other rates | `tests/rates.py`, 1 to 54 Mb/s: nothing with a wrong key or a wrong checksum was given on, and the AES was through at our first or second look. From 1 to 36 Mb/s at most 2 of 50 good ones were lost. At 54 Mb/s it was 4 to 56 %, also without encryption, see [who loses 64-QAM](80211n.md#who-loses-64-qam) |
-| | RTS before the frames for us | the access point on channel 11 asks 0.5 to 0.9 times for each data frame, before short ones as well as long ones. We answer 99 %. 7 to 34 % of them come again without data in between. With the lag of 6 and of 27 bytes it is the same (3 runs of 7 MB each in turns: 0.63, 0.63, 0.88 and 0.62, 0.62, 0.87). The one on channel 6 asks 0.04 to 0.12 times, with the same firmware and boards, so it is not what we say when we join. Why some runs have many more repeats is open |
+| | RTS before the frames for us | the access point on channel 11 asks 0.5 to 0.9 times for each data frame, before short ones as well as long ones. We answer 99 %. 7 to 34 % of them come again without data in between. With the lag of 6 and of 27 bytes it is the same (3 runs of 7 MB each in turns: 0.63, 0.63, 0.88 and 0.62, 0.62, 0.87). The one on channel 6 asks 0.04 to 0.12 times, with the same firmware and boards, so it is not what we say when we join. |
+| | CTS in time | board, channel 11, RTS that were followed by another RTS and not by data: of those answered without waiting for the checksum 4 % (79 of 2013), of those that waited, in the same program, 63 % (3367 of 5383). Now none waits, and it is 3 % (121 of 4371). In whole transfers of 7 MB, in turns with the version before, 3 each: 153, 217 and 129 such RTS, 580, 278 and 406 before. `tests/rates.py` is complete, so the addresses are not read too early at any rate |
 | | open: a wait of 25 s | seen once, before the line on 6, 9 and 12 Mb/s, with the receiver switched off in each 8th frame, channel 6, -55 dBm, TLS to the board. TCP waited behind a gap of one segment, and no segment came for 25 s, until the time limit of the test. The DMA and the pool were in order, frames for us were still acknowledged (16 in 8 s). If the access point repeated it at a slow rate, that line explains it; the rates were not counted then. Not seen again in 19 such rounds on channel 6, 9 of them still with the old lag |
 | | queue for sending | board. No gain in speed proved |
 | | DMA straight into the block | board: 1 MB and UDP in both directions at home, no frame missing |

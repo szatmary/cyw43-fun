@@ -138,6 +138,13 @@ static bool wants_answer(const uint8_t *f) {
     return same(f + 4, me) && ((f[0] & 0x0c) != 4 || f[0] == RTS);
 }
 
+// Its checksum is known 12 to 14 us after its end, too late for the CTS: then the access point often asks again. So it is answered
+// before, if both addresses are right and the time that it asks for is not more than the longest frame needs that we take, at 1 Mb/s
+static bool is_sound_rts(const uint8_t *f) {
+    enum { PAUSE = 10 };
+    return f[0] == RTS && same(f + 10, home) && (f[2] | f[3] << 8) <= 2 * answer_us(rate_1) + PAUSE + air_us(WMAC_MOST, rate_1);
+}
+
 static void load_answer(const uint8_t *in) {
     static uint32_t w[4];
     const uint8_t *f = in + HEAD;
@@ -226,6 +233,7 @@ enum { REST_US = 20 };  // after the signal the last bytes still come, with OFDM
 static struct {
     enum { QUIET, SKIPPED, COMES } is;
     bool timed, asked, ours;
+    bool told;          // the transmitter, without waiting for the checksum
     uint8_t opened;     // the number of the key, 0 = not by the MAC
     int way;
     uint32_t bytes;     // of all of it, from its PLCP header
@@ -287,7 +295,8 @@ static int hear(void) {  // one look
                 count.bad++;
                 return HEARD;
             }
-            uint32_t end = all ? (bytes + 3) / 4 : bytes > 6 ? (bytes - 3) / 4 : 0;  // the last are on their way
+            // The last bytes are on their way. One is enough for the first words, and with more the addresses of an RTS came too late
+            uint32_t late = in.asked ? 3 : 1, end = all ? (bytes + 3) / 4 : bytes > 6 ? (bytes - late) / 4 : 0;
             end = end > ROOM / 4 ? ROOM / 4 : end;
             if (!in.asked && end > ASK)
                 end = ASK;
@@ -315,6 +324,10 @@ static int hear(void) {  // one look
             }
             if (in.ours)
                 load_answer(b);
+            if (in.ours && is_sound_rts(f)) {  // now, and the MAC begins at the right time by itself
+                REG16(MAC_TX_CONTROL) = ANSWER;
+                in.told = true;
+            }
             due_after(b, in.bytes);
             in.way = way_of(b, in.bytes, in.ours);
             if (in.ours && (f[0] & 0x0c) == 8)
@@ -337,10 +350,10 @@ static int hear(void) {  // one look
     in.is = QUIET;
     if (in.way == READ) {
         good = c == GOOD;
-        if (good && in.ours) {
+        if (good && in.ours && !in.told)
             REG16(MAC_TX_CONTROL) = ANSWER;
+        if ((good && in.ours) || in.told)
             answers = mac_begins(100);
-        }
     } else {
         // If it is good but does not come, it was answered all the same. TCP asks for it again
         good = in.way == OPEN ? cyw_ccmp_end(in.bytes - HEAD, in.ours ? ANSWER : 0) : (cyw_rx_end(), true);
@@ -353,6 +366,8 @@ static int hear(void) {  // one look
     }
     int8_t dbm = REG16(MAC_RX_RSSI);
     mac_drop();
+    for (uint32_t t = cyw_time_us(); mac_sends() && cyw_time_us() - t < 1000;) {
+    }
     if (!there) {
         cyw_rx_start();
         count.missing++;
@@ -365,6 +380,7 @@ static int hear(void) {  // one look
         return HEARD;
     }
     if (!good) {
+        count.rts_bad += in.told;
         if (in.way == OPEN && keys[KEY_BEFORE].number)  // it comes again, as it was not acknowledged
             opens ^= KEY ^ KEY_BEFORE;
         count.bad++;
@@ -374,8 +390,6 @@ static int hear(void) {  // one look
     count.acknowledged += answers;
     if (in.ours && f[0] == RTS)
         count.rts++, count.cts += answers, count.rts_again += asked, asked = true;
-    for (uint32_t t = cyw_time_us(); mac_sends() && cyw_time_us() - t < 1000;) {
-    }
     return give(f, bytes - HEAD - 4, in.ours, in.opened, dbm);
 }
 
