@@ -233,6 +233,7 @@ CYW_CALL(int, radio_start, const link_start_t *s) {
     cyw_stack_mark();
     packets_begin();
     int e = start(s->address, WMAC_DBM);
+    mac_rest(true);
     join_begin(s->address);
     wpa_seed(s->seed);
     looked = cyw_cycles();
@@ -242,11 +243,13 @@ CYW_CALL(int, radio_start, const link_start_t *s) {
 
 CYW_CALL(void, radio_leave) {
     join_leave();
+    mac_rest(true);
     joined = (link_joined_t){0};
 }
 
 CYW_CALL(void, radio_enter, const link_network_t *n) {
     radio_leave();
+    mac_rest(false);
     wpa_pmk(n->key);
     join_network(n->name);
     wipe((void *)n, sizeof *n);  // the arguments stay until the next call that has some

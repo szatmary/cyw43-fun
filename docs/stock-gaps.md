@@ -21,7 +21,7 @@ brcmsmac, **names** = only strings in the firmware, which prove little, **guess*
 | 7 | [Protected management frames, open networks, WPA3](#7-security-of-joining) | later | needed for networks with only WPA3, saves nothing |
 | 8 | [Choice of the rate](#8-choice-of-the-rate) | later, at the edge of the range | tried near the access point, no gain (measured) |
 | 9 | [Roaming](#9-roaming) | later | only for devices that move, and it wants 2 first |
-| 10 | [Bluetooth next to Wi-Fi](#10-bluetooth-next-to-wi-fi) | later | needs the work on the Bluetooth ROM |
+| 10 | [Bluetooth next to Wi-Fi](#10-bluetooth-next-to-wi-fi) | **done** the easy way: Bluetooth has the antenna while Wi-Fi sleeps | giving way during transfers needs the signals between the radios |
 | 11 | [Access point](#11-access-point) | later | low priority, and it wants 4 first |
 | | [Channel access and retries in the PSM](#channel-access-and-retries-in-the-psm) | never for itself | the hardware does the waiting already |
 | | [Country limits](#country-limits-and-power) | no change | stays as it is |
@@ -285,11 +285,13 @@ On chip-sockets-11n; only the relation to the rest here.
 
 - **Stock** shares the antenna, `btc_mode=1` in the board's table. The microcode takes part: it reads requests and switches `MAC_ANT_A` and `MAC_ANT_B` (code, `L145C` to
   `L14B8`). When which side wins was not read.
-- **We**: one of them has the antenna (`cyw_radio_antenna()`).
-- **Cost**: no Bluetooth next to our own Wi-Fi.
-- **Takes**: the signals between both radios, see the work on the Bluetooth ROM. An easier way without them: with point 2 we know when Wi-Fi sleeps, and can give Bluetooth the antenna for that time.
-- **Recommendation**: later, and then the easier way first.
-- **Experiment**: after 2, the antenna on Bluetooth between beacons; count beacons, and advertisements heard by a second board.
+- **We**: the antenna follows the Wi-Fi receiver: Bluetooth has it while no network is wanted and between the beacons, Wi-Fi whenever it
+  listens or sends. See [own-firmware.md](own-firmware.md#bluetooth-next-to-wi-fi) for the rule and the numbers.
+- **Cost**: with Wi-Fi awake, so while it searches, joins and transfers, Bluetooth is 32 dB weaker (measured). Next to each other a
+  connection lives through a transfer of 1 MB each way (5 of 5), across a room it would not (calculated).
+- **Takes**, to give way to a Bluetooth connection during a transfer: to know when Bluetooth is on air. A proposal with its cost is in
+  own-firmware.md; the vendor's way is in the microcode and was not read.
+- **Recommendation**: leave it until somebody needs a connection across a room during long transfers.
 
 ## 11. Access point
 
