@@ -113,7 +113,10 @@ static void answer(uint32_t end) {
     mac_ready(ANSWER_AT, ANSWER, true, 0x1002);
     if (go(MAC_TX_CONTROL_START_M | MAC_TX_CONTROL_CHECKSUM_M))
         least_most(answers, cyw_cycles() - end);
-    mac_on_air(40, 100);
+    uint32_t t = cyw_time_us();
+    if (mac_begins(40))
+        while (mac_sends() && cyw_time_us() - t < 100) {
+        }
 }
 
 CYW_CALL(void, answer_with, const uint8_t f[36], uint32_t late_us) {  // late_us: additional, 1000 = no answers
