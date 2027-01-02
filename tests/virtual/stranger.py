@@ -10,9 +10,8 @@ import net
 from control import Control
 
 TIMES = 20
-# Some RTS that begin 0.1 to 0.2 ms after the board's own frame, as here after the answer to a ping, get no CTS: the board does not see
-# them at all. 3 to 5 of 100 on a PC that does nothing else, up to 3 of 20 with four runs at once, none 3 ms later. Why is open, see
-# "Next, from the bottom up" in docs/own-firmware.md
+# An RTS at 24 Mb/s shows for 7.5 us, and the board looks each 10 us. Those that no look finds get no CTS: 3 to 5 of 100 on a PC that does
+# nothing else, up to 3 of 20 with four runs at once. See "Next, from the bottom up" in docs/own-firmware.md
 ENOUGH = TIMES // 2
 
 
