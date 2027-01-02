@@ -256,7 +256,7 @@ bool ap_frame(wmac_frame_t *m) {
 // ---- for the user --------------------------------------------------------------------------------
 
 static void step(uint32_t i) {
-    uint32_t t = radio_us(), silent = t - mac_seen(i);
+    uint32_t seen = mac_seen(i), t = radio_us(), silent = t - seen;  // in this order: the interrupt may see it in between
     if (stations[i].state == ASKS && (int32_t)(t - stations[i].next) >= 0) {
         if (stations[i].tries == KEYS_TRIES)
             throw_out(i, NO_KEYS);

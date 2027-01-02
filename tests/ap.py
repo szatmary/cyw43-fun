@@ -100,6 +100,7 @@ def join(p):
 def tcp(p):
     "TCP in both directions, 1 MB each"
     p.together()
+    joins = p.b.bare and p.b.values("radio")["joins"]
     for server, client, to in (p.a, p.b, ME), (p.b, p.a, p.b.values("info")["ip"]):
         listener, port = server.listener()
         fd = client.open()
@@ -113,6 +114,8 @@ def tcp(p):
             ok("%s to %s" % (sender.name, receiver.name), r.ok and s.ok, speed(1048576, r.us), *r.words)
         for d in client, server:
             d.clean()
+    if p.b.bare:  # TCP would hide that it was thrown out
+        ok("B stayed in the network", p.b.values("radio")["joins"] == joins)
 
 
 @case
@@ -145,9 +148,11 @@ def http(p):
     "A is a web server for B"
     p.together()
     p.a.start("http_serve 80 20", 60)
-    good = 0
+    good, end = 0, time.time() + 5
     for i in range(20):
         r = p.b.call("http_get http://%s/page%d" % (ME, i))
+        while not i and r.words == ["ECONNREFUSED"] and time.time() < end:  # A does not listen yet
+            r = p.b.call("http_get http://%s/page0" % ME)
         good += r.ok and r.words == ["status=200", "page=/page%d" % i]
     r = p.a.finish()
     ok("20 pages", good == 20 and r.ok, good, *r.words)
